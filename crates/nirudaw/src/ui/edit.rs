@@ -21,6 +21,9 @@ use niruaudio::gui::theme::{Palette, Rgb};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+#[path = "notemenu.rs"]
+pub(super) mod notemenu;
+
 /// The velocity lane's number in `EditView::lanes` (controller lanes use
 /// the `CcLane` numbers: 0..127, 128 pitch bend, 129 pressure).
 pub const LANE_VEL: u8 = 255;
@@ -429,6 +432,11 @@ pub struct EditView {
     pub(super) drum_rename: Option<(u32, u8, niruaudio::gui::textfield::TextEdit, R)>,
     /// Drum mode: a plain hit's velocity.
     pub(super) hit_vel: u8,
+    /// The note menu (a right click in the roll).
+    pub(super) note_menu: Option<super::menu::Menu<notemenu::NoteAct>>,
+    /// A right press in the roll that has not moved yet: a click opens
+    /// the note menu, a drag erases.
+    rclick: Option<(f32, f32)>,
 }
 
 impl Default for EditView {
@@ -480,6 +488,8 @@ impl EditView {
             drum_pending: None,
             drum_rename: None,
             hit_vel: super::drum::HIT_VEL,
+            note_menu: None,
+            rclick: None,
         }
     }
 
@@ -1420,6 +1430,9 @@ impl View for EditView {
         self.glide_step();
         self.want_draw = false;
         self.draw_all(c, ctx);
+        if let Some(m) = &self.note_menu {
+            m.draw(c, ctx.pal);
+        }
     }
 
     fn overlay(&mut self, c: &mut Canvas, r: R, ctx: &Ctx) -> Vec<R> {
@@ -1463,6 +1476,23 @@ impl View for EditView {
         if self.clip(ctx).is_none() {
             return false;
         }
+        if let Some(mut nm) = self.note_menu.take() {
+            match m.ev {
+                MouseEv::Down { .. } => {
+                    let o = nm.click(m.x, m.y);
+                    self.note_menu = Some(nm);
+                    self.note_menu_out(o, ctx, out);
+                }
+                MouseEv::Move => {
+                    if nm.hover_at(m.x, m.y) {
+                        out.push(Action::Redraw);
+                    }
+                    self.note_menu = Some(nm);
+                }
+                _ => self.note_menu = Some(nm),
+            }
+            return true;
+        }
         if self.geo.audio {
             return self.audio_mouse(m, ctx, out);
         }
@@ -1479,6 +1509,12 @@ impl View for EditView {
         self.sync(r, ctx);
         if self.clip(ctx).is_none() {
             return false;
+        }
+        if let Some(mut nm) = self.note_menu.take() {
+            let o = nm.key(k);
+            self.note_menu = Some(nm);
+            self.note_menu_out(o, ctx, out);
+            return true;
         }
         let gk = k.ch().map(|c| c.to_ascii_lowercase()) == Some('g') && !k.ctrl;
         let taken = if self.drum_rename.is_some() {
@@ -1537,6 +1573,11 @@ impl View for EditView {
         }
         vec![
             ("Double-click", "Draw or delete a note"),
+            (
+                "Right click",
+                "The note menu (copy, quantize, velocity, chords, insert bar)",
+            ),
+            ("Right drag", "Erase the notes it passes"),
             ("Arrows", "Move by the grid and semitones"),
             ("Shift+arrows", "By a bar, by an octave"),
             ("Alt+Left / Right", "Shorter, longer"),
@@ -1749,11 +1790,11 @@ impl EditView {
         }
         let hit = self.hit_note(ctx, x, y);
         if button == 3 {
-            // Erase: right click or right drag over notes.
-            let mut d = Drag::Erase { base: clip };
-            self.erase_at(&mut d, x, y, ctx);
-            self.drag = Some(d);
-            out.push(Action::Redraw);
+            // A right click: the note menu (on its Up); a right drag
+            // erases the notes it passes over.
+            let _ = hit;
+            self.rclick = Some((x, y));
+            self.drag = Some(Drag::Erase { base: clip });
             return true;
         }
         if button != 1 {
@@ -2069,7 +2110,18 @@ impl EditView {
                 s.sort_unstable();
                 self.sel = s;
             }
-            Drag::Erase { .. } => self.erase_at(&mut d, x, y, ctx),
+            Drag::Erase { .. } => {
+                if let Some((x0, y0)) = self.rclick {
+                    if (x - x0).abs() + (y - y0).abs() < 4.0 {
+                        self.drag = Some(d);
+                        return;
+                    }
+                    // A drag after all: erase from where it started.
+                    self.rclick = None;
+                    self.erase_at(&mut d, x0, y0, ctx);
+                }
+                self.erase_at(&mut d, x, y, ctx)
+            }
             Drag::Lane { cc, .. } => {
                 let cc = *cc;
                 if let Some((_, _, area)) = self.geo.lanes.iter().find(|l| l.0 == cc).copied() {
@@ -2236,6 +2288,11 @@ impl EditView {
                 }
                 if let Some(c) = preview {
                     self.commit(c, ctx, out);
+                }
+            }
+            Some(Drag::Erase { .. }) if self.rclick.is_some() => {
+                if let Some((x, y)) = self.rclick.take() {
+                    self.open_note_menu(x, y, ctx, out);
                 }
             }
             Some(Drag::Erase { .. }) | Some(Drag::Lane { .. }) | Some(Drag::ClipEnd { .. }) => {

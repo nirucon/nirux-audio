@@ -57,6 +57,7 @@ fn audio_clip(file: &str, start: f64, frames: u64) -> Clip {
             fade_in: 0,
             fade_out: 0,
             gain_db: 0.0,
+            fade_curve: 0,
         },
     }
 }

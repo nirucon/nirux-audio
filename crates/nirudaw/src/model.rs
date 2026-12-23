@@ -110,7 +110,33 @@ pub enum ClipData {
         fade_out: u64,
         #[serde(default)]
         gain_db: f32,
+        /// The fades' shape (`model::FADE_CURVES`): 0 linear, 1 smooth
+        /// (equal power), 2 fast, 3 slow.
+        #[serde(default, skip_serializing_if = "is_zero_u8")]
+        fade_curve: u8,
     },
+}
+
+fn is_zero_u8(v: &u8) -> bool {
+    *v == 0
+}
+
+/// The fade shapes a clip can have (menu names).
+pub const FADE_CURVES: [&str; 4] = ["LINEAR", "SMOOTH", "FAST", "SLOW"];
+
+/// A fade's gain at `t` (0..1 of the fade) for curve `curve`.
+#[inline]
+pub fn fade_gain(curve: u8, t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    match curve {
+        // Equal power: a quarter sine.
+        1 => (t * std::f32::consts::FRAC_PI_2).sin(),
+        // Fast: up quickly, then easing in.
+        2 => 1.0 - (1.0 - t) * (1.0 - t),
+        // Slow: a long quiet start.
+        3 => t * t,
+        _ => t,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

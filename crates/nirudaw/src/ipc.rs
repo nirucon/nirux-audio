@@ -160,6 +160,47 @@ pub struct ExportSpec {
     pub artist: Option<String>,
 }
 
+/// How a track export sounds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrackSound {
+    /// The track's plugins, fader and pan (no sends, no master).
+    #[default]
+    Fx,
+    /// The clips through the instrument only: no effects, unity fader.
+    Dry,
+    /// Soloed in place: its sends and busses and the master chain.
+    Master,
+}
+
+/// The time a track export covers (the engine resolves it).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrackRange {
+    /// From the start to the end of the project.
+    #[default]
+    Song,
+    /// The loop range.
+    Loop,
+    /// The part at the play position (else the first part).
+    Part,
+    /// The span of `TrackJob::clips`.
+    Clips,
+}
+
+/// What `ToEngine::ExportTracks` writes.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TrackJob {
+    pub tracks: Vec<u32>,
+    #[serde(default)]
+    pub sound: TrackSound,
+    #[serde(default)]
+    pub range: TrackRange,
+    /// Only these clips of the track play (EXPORT CLIP); empty: all.
+    #[serde(default)]
+    pub clips: Vec<u32>,
+}
+
 fn yes() -> bool {
     true
 }
@@ -527,6 +568,27 @@ pub enum ToEngine {
         spec: ExportSpec,
     },
     ExportRpp,
+    /// Tracks to files: EXPORT TRACK (one track, with its effects, dry
+    /// or through the master), EXPORT CLIP (some of its clips) or the
+    /// stems of some tracks (`spec.what` Stems).
+    ExportTracks {
+        spec: ExportSpec,
+        job: TrackJob,
+    },
+    /// Render track `track` (or only its `clips`) to a new audio track
+    /// under it, with its effects (`fx`) or the instrument alone; the
+    /// source (or those clips) is muted and kept. One undo step.
+    RenderInPlace {
+        track: u32,
+        fx: bool,
+        #[serde(default)]
+        clips: Vec<u32>,
+    },
+    /// Audio clips' gain so each one's peak is at -1 dBFS (one undo
+    /// step).
+    Normalize {
+        clips: Vec<u32>,
+    },
     Devices,
     OpenDevice {
         choice: DeviceChoice,

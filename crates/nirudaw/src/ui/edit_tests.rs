@@ -271,6 +271,7 @@ pub(crate) fn demo(dir: &Path) -> Fx {
             fade_in: rate as u64 / 2,
             fade_out: rate as u64 * 2,
             gain_db: -3.0,
+            fade_curve: 0,
         },
     }));
     p.tracks = vec![Arc::new(d), Arc::new(m), Arc::new(b), Arc::new(a)];
@@ -773,12 +774,15 @@ fn a_rubber_band_selects_and_right_drag_erases() {
         &fx.ctx(),
         &mut out,
     );
+    // A right drag (a plain right click opens the note menu).
+    v.mouse(&ms(MouseEv::Drag, x + 5.0, y), VIEW, &fx.ctx(), &mut out);
     v.mouse(
-        &ms(MouseEv::Up { button: 3 }, x, y),
+        &ms(MouseEv::Up { button: 3 }, x + 5.0, y),
         VIEW,
         &fx.ctx(),
         &mut out,
     );
+    assert!(v.note_menu.is_none());
     fx.apply(&out);
     assert_eq!(ops(&out).len(), 1);
     assert_eq!(notes(&fx).len(), before - 1);
@@ -2344,4 +2348,104 @@ fn f_follows_and_shift_f_is_left_for_the_fx_panel() {
     assert_eq!(v.follow, was);
     assert!(v.key(&text("f"), &fx.ctx(), &mut out));
     assert_eq!(v.follow, !was);
+}
+
+/// A right click (no drag) on a note opens the note menu; its rows act
+/// as one undo step; on empty space it has PASTE HERE, SELECT ALL and
+/// INSERT BAR.
+#[test]
+fn a_right_click_opens_the_note_menu() {
+    use super::edit::notemenu::NoteAct;
+    use super::menu::Row;
+    let d = tmpdir("notemenu");
+    let mut fx = demo(&d);
+    let mut v = view(&fx);
+    let before = notes(&fx);
+    let (x, y) = note_at(&v, &fx, 0);
+    let rclick = |v: &mut EditView, fx: &Fx, x: f32, y: f32| {
+        let mut out = Vec::new();
+        v.mouse(
+            &ms(
+                MouseEv::Down {
+                    button: 3,
+                    double: false,
+                },
+                x,
+                y,
+            ),
+            VIEW,
+            &fx.ctx(),
+            &mut out,
+        );
+        v.mouse(
+            &ms(MouseEv::Up { button: 3 }, x, y),
+            VIEW,
+            &fx.ctx(),
+            &mut out,
+        );
+        out
+    };
+    let out = rclick(&mut v, &fx, x, y);
+    assert!(ops(&out).is_empty(), "a click deletes nothing");
+    let m = v.note_menu.as_ref().expect("the note menu");
+    assert!(m.at.right() <= VIEW.right() && m.at.bottom() <= VIEW.bottom());
+    assert_eq!(v.selection(), &[0]);
+    let row = |v: &EditView, want: &NoteAct| {
+        v.note_menu
+            .as_ref()
+            .unwrap()
+            .rows
+            .iter()
+            .position(|r| matches!(r, Row::Item { act: Some(a), .. } if a == want))
+            .expect("the row")
+    };
+    // DELETE: one op, the note gone.
+    let i = row(&v, &NoteAct::Delete);
+    let r = v.note_menu.as_ref().unwrap().row_rect(i);
+    let mut out = Vec::new();
+    v.mouse(&down(r.cx(), r.cy()), VIEW, &fx.ctx(), &mut out);
+    fx.apply(&out);
+    assert_eq!(ops(&out).len(), 1);
+    assert_eq!(notes(&fx).len(), before.len() - 1);
+    assert!(v.note_menu.is_none());
+    // The keys: Escape closes.
+    let (x, y) = note_at(&v, &fx, 0);
+    rclick(&mut v, &fx, x, y);
+    assert!(v.note_menu.is_some());
+    key(
+        &mut v,
+        &mut fx,
+        KeyEvent {
+            key: Some(Key::Escape),
+            ..Default::default()
+        },
+    );
+    assert!(v.note_menu.is_none());
+    // Empty space: INSERT BAR moves the later notes a bar on.
+    let n = notes(&fx);
+    let roll = v.geo.roll;
+    let (ex, ey) = (roll.x + 3.0, roll.y + 4.0);
+    assert!(v.hit_note(&fx.ctx(), ex, ey).is_none());
+    let bar = (v.beat_at(ex) / 4.0).floor() * 4.0;
+    rclick(&mut v, &fx, ex, ey);
+    let m = v.note_menu.as_ref().expect("the menu");
+    assert!(
+        matches!(&m.rows[0], Row::Item { act: None, .. }),
+        "nothing to paste"
+    );
+    let i = row(&v, &NoteAct::InsertBar(bar, 4.0));
+    let r = v.note_menu.as_ref().unwrap().row_rect(i);
+    let mut out = Vec::new();
+    v.mouse(&down(r.cx(), r.cy()), VIEW, &fx.ctx(), &mut out);
+    fx.apply(&out);
+    assert_eq!(ops(&out).len(), 1);
+    let mut want: Vec<f64> = n
+        .iter()
+        .map(|x| if x.0 >= bar - 1e-9 { x.0 + 4.0 } else { x.0 })
+        .collect();
+    let mut got: Vec<f64> = notes(&fx).iter().map(|x| x.0).collect();
+    want.sort_by(f64::total_cmp);
+    got.sort_by(f64::total_cmp);
+    assert_eq!(got, want);
+    let _ = std::fs::remove_dir_all(d);
 }

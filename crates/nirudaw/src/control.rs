@@ -490,7 +490,9 @@ pub fn show_blocks(m: &ToEngine) -> Option<&'static str> {
         ToEngine::SaveAs { .. } => "save as",
         ToEngine::Import { .. } => "importing",
         ToEngine::AddFromTemplate { .. } | ToEngine::SampleTrack { .. } => "a new track",
-        ToEngine::Render { .. } | ToEngine::Unfreeze { .. } => "rendering",
+        ToEngine::Render { .. } | ToEngine::Unfreeze { .. } | ToEngine::RenderInPlace { .. } => {
+            "rendering"
+        }
         _ => return None,
     })
 }
@@ -653,6 +655,9 @@ const REF_MAX_MIN: f64 = 20.0;
 struct Rendered {
     track: u32,
     freeze: bool,
+    /// A render in place (`ToEngine::RenderInPlace`): with the effects,
+    /// the clips rendered (empty: all), the beat the file starts at.
+    place: Option<(bool, Vec<u32>, f64)>,
     /// The file (relative to the project) and its frames, or why not.
     result: Result<(String, u64), String>,
 }
@@ -3682,6 +3687,8 @@ impl Engine {
                 self.notes_out.clear();
             }
             ToEngine::Render { track, freeze } => self.render_track(track, freeze),
+            ToEngine::RenderInPlace { track, fx, clips } => self.render_in_place(track, fx, clips),
+            ToEngine::Normalize { clips } => self.normalize_clips(&clips),
             ToEngine::ClipFx { clip, fx } => self.clip_fx(clip, fx),
             ToEngine::VaryPreset { slot, amount, seed } => self.vary_preset(slot, amount, seed),
             ToEngine::Reference { path } => self.load_reference(path),
@@ -3855,8 +3862,9 @@ impl Engine {
                 );
             }
             ToEngine::Import { path, track, beat } => self.import(&path, track, beat),
-            ToEngine::Export { spec } => self.export(Some(spec)),
-            ToEngine::ExportRpp => self.export(None),
+            ToEngine::Export { spec } => self.export(Some(spec), None),
+            ToEngine::ExportTracks { spec, job } => self.export(Some(spec), Some(job)),
+            ToEngine::ExportRpp => self.export(None, None),
             ToEngine::Devices => {
                 let (tx, rx) = mpsc::channel();
                 let current = self.audio.device.as_ref().map(devices::info);
@@ -4386,6 +4394,7 @@ impl Engine {
                 let _ = tx.send(Rendered {
                     track,
                     freeze,
+                    place: None,
                     result,
                 });
             })
@@ -4393,6 +4402,147 @@ impl Engine {
         self.workers.push(prx);
         self.renders.push(rx);
         self.message(&format!("{what}: {} ...", t.name), false);
+    }
+
+    /// RENDER IN PLACE / RENDER CLIP: track `track` (only `clips` when
+    /// given), with its effects or dry, to a new audio track under it on
+    /// a worker thread.
+    fn render_in_place(&mut self, track: u32, fx: bool, clips: Vec<u32>) {
+        let Some(t) = self.project.track(track).cloned() else {
+            return self.message("No such track", true);
+        };
+        if t.kind == TrackKind::Bus {
+            return self.message("A bus is not rendered (render the tracks)", true);
+        }
+        if t.frozen.is_some() {
+            return self.message(&format!("{} is frozen (unfreeze it first)", t.name), true);
+        }
+        let any = t.clips.iter().any(|c| {
+            if clips.is_empty() {
+                !c.mute
+            } else {
+                clips.contains(&c.id)
+            }
+        });
+        if !any {
+            return self.message(&format!("{} has nothing to render", t.name), true);
+        }
+        self.flush_states();
+        let (mut p, dir) = (self.project.clone(), self.dir.clone());
+        p.sample_rate = self.audio.rate();
+        let (tx, rx) = mpsc::channel();
+        let (ptx, prx) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("nirudaw-render".into())
+            .spawn(move || {
+                let mut last = Instant::now();
+                let mut progress = |f: f32| {
+                    if last.elapsed() > Duration::from_millis(100) {
+                        last = Instant::now();
+                        let _ = ptx.send(FromEngine::Progress {
+                            what: "Render".into(),
+                            done: f.min(0.999),
+                        });
+                    }
+                };
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    crate::export::render_track_with(&p, &dir, track, fx, &clips, &mut progress)
+                }))
+                .unwrap_or_else(|_| Err("the render failed".into()));
+                let _ = ptx.send(FromEngine::Progress {
+                    what: "Render".into(),
+                    done: 1.0,
+                });
+                let (result, start) = match result {
+                    Ok((f, n, s)) => (Ok((f, n)), s),
+                    Err(e) => (Err(e), 0.0),
+                };
+                let _ = tx.send(Rendered {
+                    track,
+                    freeze: false,
+                    place: Some((fx, clips, start)),
+                    result,
+                });
+            })
+            .ok();
+        self.workers.push(prx);
+        self.renders.push(rx);
+        self.message(&format!("Render: {} ...", t.name), false);
+    }
+
+    /// A render in place is there: one undo step.
+    fn rendered_in_place(
+        &mut self,
+        track: u32,
+        fx: bool,
+        clips: Vec<u32>,
+        start: f64,
+        file: String,
+        frames: u64,
+    ) {
+        let Some(t) = self.project.track(track).cloned() else {
+            return;
+        };
+        if let Some(l) = &self.mirror.leader {
+            l.media(&file);
+        }
+        self.broadcast(&FromEngine::Media { file: file.clone() });
+        let ops = render_place_ops(&self.project, &t, fx, &clips, start, file, frames);
+        let name = t.name.clone();
+        if self.apply(Op::Batch { ops }, None) {
+            let what = if clips.is_empty() {
+                "the source is muted"
+            } else {
+                "the clips are muted"
+            };
+            self.message(
+                &format!("{name} rendered to a new audio track ({what}; Ctrl+Z undoes it)"),
+                false,
+            );
+        }
+    }
+
+    /// NORMALIZE: each audio clip's gain so its peak (in the take that
+    /// plays) is at -1 dBFS. One undo step.
+    fn normalize_clips(&mut self, ids: &[u32]) {
+        let mut ops = Vec::new();
+        for id in ids {
+            let Some((_, c)) = self.project.find_clip(*id) else {
+                continue;
+            };
+            let ClipData::Audio { frames, .. } = &c.data else {
+                continue;
+            };
+            let Some(take) = c.audio() else { continue };
+            let Ok(m) = crate::engine::media::Media::open(&self.dir.join(&take.file)) else {
+                continue;
+            };
+            let end = (take.src + frames).min(m.frames);
+            let mut peak = 0.0f32;
+            for f in take.src..end {
+                for ch in 0..m.channels.max(1) {
+                    peak = peak.max(m.sample(f, ch).abs());
+                }
+            }
+            if peak <= 1e-6 {
+                continue;
+            }
+            let g = (crate::export::NORMALIZE_PEAK_DB - 20.0 * peak.log10()).clamp(-60.0, 40.0);
+            let mut n = (**c).clone();
+            if let ClipData::Audio { gain_db, .. } = &mut n.data {
+                *gain_db = (g * 10.0).round() / 10.0;
+            }
+            ops.push(Op::SetClip { clip: n });
+        }
+        match ops.len() {
+            0 => self.message("Nothing to normalize (silent or no audio)", true),
+            1 => {
+                self.apply(ops.remove(0), None);
+            }
+            _ => {
+                self.apply(Op::Batch { ops }, None);
+            }
+        }
     }
 
     // ------------------------------------------------------------ clip effects
@@ -4670,7 +4820,12 @@ impl Engine {
         });
         for r in done {
             match r.result {
-                Ok((file, frames)) => self.rendered(r.track, r.freeze, file, frames),
+                Ok((file, frames)) => match r.place {
+                    Some((fx, clips, start)) => {
+                        self.rendered_in_place(r.track, fx, clips, start, file, frames)
+                    }
+                    None => self.rendered(r.track, r.freeze, file, frames),
+                },
                 Err(e) => self.message(&format!("Render: {e}"), true),
             }
         }
@@ -4744,6 +4899,7 @@ impl Engine {
                 fade_in: 0,
                 fade_out: 0,
                 gain_db: 0.0,
+                fade_curve: 0,
             },
         };
         if let Some(l) = &self.mirror.leader {
@@ -4755,7 +4911,7 @@ impl Engine {
 
     /// Export (Some) or the REAPER project (None) on a worker thread; the
     /// live sound plays on.
-    fn export(&mut self, spec: Option<ExportSpec>) {
+    fn export(&mut self, spec: Option<ExportSpec>, job: Option<crate::ipc::TrackJob>) {
         self.flush_states();
         // The artist typed is remembered; none given: the remembered one.
         let spec = spec.map(|mut s| {
@@ -4774,6 +4930,7 @@ impl Engine {
             s
         });
         let (p, dir) = (self.project.clone(), self.dir.clone());
+        let at = self.beat_now();
         let (tx, rx) = mpsc::channel();
         let what = if spec.is_some() {
             "Export"
@@ -4796,8 +4953,13 @@ impl Engine {
                                 });
                             }
                         };
-                        crate::export::export_report(&p, &dir, s, &mut progress)
-                            .map(|r| r.message())
+                        match &job {
+                            Some(j) => {
+                                crate::export::export_tracks(&p, &dir, s, j, at, &mut progress)
+                            }
+                            None => crate::export::export_report(&p, &dir, s, &mut progress),
+                        }
+                        .map(|r| r.message())
                     }
                     None => crate::rpp::write(&p, &dir).map(|f| {
                         format!("{what}: {}", f.strip_prefix(&dir).unwrap_or(&f).display())
@@ -5364,6 +5526,7 @@ fn write_retro(r: &crate::engine::rt::Retro, q: &RetroReq) -> RetroDone {
                     fade_in: fade,
                     fade_out: fade,
                     gain_db: 0.0,
+                    fade_curve: 0,
                 },
             },
             rel,
@@ -5394,6 +5557,7 @@ fn audio_clip(
             fade_in: 0,
             fade_out: 0,
             gain_db: 0.0,
+            fade_curve: 0,
         },
     };
     if let (Some((ls, le)), false) = (r.loop_range, r.looped.is_empty()) {
@@ -5529,6 +5693,7 @@ pub fn render_ops(p: &Project, t: &Track, freeze: bool, file: String, frames: u6
                 fade_in: 0,
                 fade_out: 0,
                 gain_db: 0.0,
+                fade_curve: 0,
             },
         },
     });
@@ -5549,6 +5714,55 @@ pub fn render_ops(p: &Project, t: &Track, freeze: bool, file: String, frames: u6
                 bypass,
             })),
         });
+    }
+    ops
+}
+
+/// The Ops of a render in place: `render_ops`' new audio track (named
+/// RENDER or DRY), the render starting at `start`; with `clips` only
+/// those clips are muted, not the source track.
+pub fn render_place_ops(
+    p: &Project,
+    t: &Track,
+    fx: bool,
+    clips: &[u32],
+    start: f64,
+    file: String,
+    frames: u64,
+) -> Vec<Op> {
+    let mut ops = render_ops(p, t, false, file, frames);
+    let label = if fx { "RENDER" } else { "DRY" };
+    let name = if clips.is_empty() {
+        format!("{} {label}", t.name)
+    } else {
+        let c = t
+            .clips
+            .iter()
+            .find(|c| clips.contains(&c.id))
+            .map(|c| c.name.clone())
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or_else(|| "CLIP".into());
+        format!("{} {c} {label}", t.name)
+    };
+    for op in ops.iter_mut() {
+        match op {
+            Op::AddTrack { name: n, .. } => *n = name.clone(),
+            Op::AddClip { clip, .. } => {
+                clip.start = start;
+                clip.name = name.clone();
+            }
+            _ => {}
+        }
+    }
+    if !clips.is_empty() {
+        ops.retain(
+            |o| !matches!(o, Op::SetTrack { id, field: TrackField::Mute(true) } if *id == t.id),
+        );
+        for c in t.clips.iter().filter(|c| clips.contains(&c.id) && !c.mute) {
+            let mut n = (**c).clone();
+            n.mute = true;
+            ops.push(Op::SetClip { clip: n });
+        }
     }
     ops
 }

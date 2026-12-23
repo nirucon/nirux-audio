@@ -1927,6 +1927,7 @@ mod tests {
                 fade_in: 0,
                 fade_out: 0,
                 gain_db: 0.0,
+                fade_curve: 0,
             },
         };
         let (l, r) = split_clip(&a, 1.0, 2, &tm);

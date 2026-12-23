@@ -2228,6 +2228,7 @@ fn stress_many_tracks_recorded_live() {
                     fade_in: 0,
                     fade_out: 0,
                     gain_db: -12.0,
+                    fade_curve: 0,
                 },
             }
         };
@@ -2952,6 +2953,7 @@ fn clip_effects_render_new_takes() {
                 fade_in: 0,
                 fade_out: 480,
                 gain_db: 0.0,
+                fade_curve: 0,
             },
         },
     });
@@ -3715,6 +3717,7 @@ fn a_comp_plays_each_section_from_its_take() {
                 fade_in: 0,
                 fade_out: 0,
                 gain_db: 0.0,
+                fade_curve: 0,
             },
             color: None,
             comp: Vec::new(),
@@ -3864,4 +3867,238 @@ fi
     want.sort();
     assert_eq!(got, want, "{calls}");
     let _ = std::fs::remove_dir_all(&side);
+}
+
+/// The peak and the RMS of a WAV file (both channels).
+fn wav_level(path: &Path) -> (f32, f32, u64) {
+    let m = Media::open(path).unwrap();
+    let mut peak = 0.0f32;
+    let mut sum = 0.0f64;
+    for f in 0..m.frames {
+        for ch in 0..m.channels {
+            let v = m.sample(f, ch);
+            peak = peak.max(v.abs());
+            sum += (v * v) as f64;
+        }
+    }
+    let rms = (sum / (m.frames.max(1) * m.channels as u64) as f64).sqrt() as f32;
+    (peak, rms, m.frames)
+}
+
+fn exported(c: &mut Conn) -> String {
+    c.wait(90.0, |m| match m {
+        FromEngine::Message { text, error } if text.starts_with("Export") => {
+            assert!(!error, "{text}");
+            Some(text.clone())
+        }
+        _ => None,
+    })
+}
+
+/// EXPORT TRACK and EXPORT CLIP: one file "<Project> - <TRACK>" per
+/// export; with FX includes the fader, DRY leaves it (and the effects)
+/// out, MASTER goes through the master; a clip export covers the clip.
+#[test]
+fn a_track_exports_with_fx_dry_through_the_master_and_as_a_clip() {
+    let mut e = Engine::start("trackexport", &[]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "TRACKS".into(),
+        template: Template::SynthAndAudio,
+    });
+    let (mut p, dir) = c.project();
+    let synth = track(&p, "SYNTH");
+    for (start, key) in [(0.0, 60u8), (8.0, 67)] {
+        let op = c.op(Op::AddClip {
+            track: synth,
+            clip: Clip {
+                color: None,
+                comp: Vec::new(),
+                id: 0,
+                start,
+                name: format!("K{key}"),
+                mute: false,
+                take: 0,
+                data: ClipData::Midi {
+                    looped: None,
+                    len: 4.0,
+                    takes: vec![MidiTake {
+                        notes: vec![Note(0.0, 3.0, key, 110, 0)],
+                        cc: vec![],
+                    }],
+                },
+            },
+        });
+        follow(&mut p, &op);
+    }
+    // The fader 12 dB down, the master 6 dB down.
+    let op = c.op(Op::SetTrack {
+        id: synth,
+        field: TrackField::Volume(-12.0),
+    });
+    follow(&mut p, &op);
+    for field in [
+        nirudaw::ops::MasterField::Volume(-6.0),
+        nirudaw::ops::MasterField::Limiter(false),
+    ] {
+        let op = c.op(Op::SetMaster { field });
+        follow(&mut p, &op);
+    }
+    let spec = ExportSpec {
+        what: ExportWhat::Mix,
+        format: ExportFormat::Wav32f,
+        range: None,
+        normalize: None,
+        tail: false,
+        dir: None,
+        artist: None,
+    };
+    let level = |c: &mut Conn, sound: TrackSound, range: TrackRange, clips: Vec<u32>| {
+        c.send(ToEngine::ExportTracks {
+            spec: spec.clone(),
+            job: TrackJob {
+                tracks: vec![synth],
+                sound,
+                range,
+                clips,
+            },
+        });
+        let text = exported(c);
+        let name = text.trim_start_matches("Exported ").to_string();
+        let path = dir.join("export").join(&name);
+        assert!(path.exists(), "{}", path.display());
+        (name, wav_level(&path))
+    };
+    let (name, (fx_peak, _, frames)) = level(&mut c, TrackSound::Fx, TrackRange::Song, vec![]);
+    assert_eq!(name, "TRACKS - SYNTH.wav");
+    // 12 beats at 120: 6 s.
+    assert!((frames as f64 / 48_000.0 - 6.0).abs() < 0.05, "{frames}");
+    assert!(fx_peak > 0.003, "not silent: {fx_peak}");
+    let (name2, (dry_peak, _, _)) = level(&mut c, TrackSound::Dry, TrackRange::Song, vec![]);
+    assert_eq!(name2, "TRACKS - SYNTH 2.wav", "never overwritten");
+    let ratio = 20.0 * (dry_peak / fx_peak).log10();
+    assert!(
+        (ratio - 12.0).abs() < 1.5,
+        "dry is the fader louder: {ratio} dB"
+    );
+    let (_, (master_peak, _, _)) = level(&mut c, TrackSound::Master, TrackRange::Song, vec![]);
+    let ratio = 20.0 * (fx_peak / master_peak).log10();
+    assert!((ratio - 6.0).abs() < 1.5, "the master's 6 dB: {ratio} dB");
+    // EXPORT CLIP: the second clip alone, its 4 beats.
+    let second = p.track(synth).unwrap().clips[1].id;
+    let (name, (peak, _, frames)) = level(&mut c, TrackSound::Fx, TrackRange::Clips, vec![second]);
+    assert_eq!(name, "TRACKS - SYNTH - K67.wav");
+    assert!((frames as f64 / 48_000.0 - 2.0).abs() < 0.05, "{frames}");
+    assert!(peak > 0.003);
+    // Stems of some tracks only.
+    c.send(ToEngine::ExportTracks {
+        spec: ExportSpec {
+            what: ExportWhat::Stems,
+            ..spec.clone()
+        },
+        job: TrackJob {
+            tracks: vec![synth],
+            ..Default::default()
+        },
+    });
+    let text = exported(&mut c);
+    assert!(text.contains("01-SYNTH"), "one stem: {text}");
+    c.send(ToEngine::Bye { quit: true });
+    assert_eq!(e.wait_exit(10), Some(0));
+}
+
+/// RENDER IN PLACE (dry), RENDER CLIP and NORMALIZE: each one undo step.
+#[test]
+fn render_in_place_render_clip_and_normalize_are_one_step_each() {
+    let mut e = Engine::start("inplace", &[]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "INPLACE".into(),
+        template: Template::SynthAndAudio,
+    });
+    let (mut p, dir) = c.project();
+    let synth = track(&p, "SYNTH");
+    let op = c.op(Op::AddClip {
+        track: synth,
+        clip: Clip {
+            color: None,
+            comp: Vec::new(),
+            id: 0,
+            start: 4.0,
+            name: "HOOK".into(),
+            mute: false,
+            take: 0,
+            data: ClipData::Midi {
+                looped: None,
+                len: 4.0,
+                takes: vec![MidiTake {
+                    notes: vec![Note(0.0, 2.0, 64, 110, 0)],
+                    cc: vec![],
+                }],
+            },
+        },
+    });
+    follow(&mut p, &op);
+    let tracks = p.tracks.len();
+    // Dry, whole track: a DRY track under it, the source muted.
+    c.send(ToEngine::RenderInPlace {
+        track: synth,
+        fx: false,
+        clips: vec![],
+    });
+    let op = c.wait(60.0, |m| match m {
+        FromEngine::Applied { op, .. } => Some(op.clone()),
+        FromEngine::Message { text, error: true } => panic!("engine: {text}"),
+        _ => None,
+    });
+    assert!(matches!(op, Op::Batch { .. }), "one step");
+    follow(&mut p, &op);
+    assert_eq!(p.tracks.len(), tracks + 1);
+    let i = p.track_index(synth).unwrap();
+    let r = p.tracks[i + 1].clone();
+    assert_eq!(r.name, "SYNTH DRY");
+    assert!(p.track(synth).unwrap().mute);
+    assert_eq!(r.clips[0].start, 0.0);
+    let take = r.clips[0].audio().unwrap().clone();
+    assert!(take.file.starts_with("media/dry-"), "{}", take.file);
+    let (peak, _, _) = wav_level(&dir.join(&take.file));
+    assert!(peak > 0.003, "the render sounds: {peak}");
+    c.send(ToEngine::Undo);
+    let (mut p, _) = c.project();
+    // RENDER CLIP: the clip starts where it was; only it is muted.
+    assert_eq!(p.tracks.len(), tracks, "undo took the render away");
+    let clip = p.track(synth).unwrap().clips[0].id;
+    c.send(ToEngine::RenderInPlace {
+        track: synth,
+        fx: true,
+        clips: vec![clip],
+    });
+    let op = c.wait(60.0, |m| match m {
+        FromEngine::Applied { op, .. } => Some(op.clone()),
+        FromEngine::Message { text, error: true } => panic!("engine: {text}"),
+        _ => None,
+    });
+    follow(&mut p, &op);
+    let i = p.track_index(synth).unwrap();
+    let r = p.tracks[i + 1].clone();
+    assert_eq!(r.name, "SYNTH HOOK RENDER");
+    assert_eq!(r.clips[0].start, 4.0);
+    let t = p.track(synth).unwrap();
+    assert!(!t.mute && t.clips[0].mute, "the clip, not the track");
+    // NORMALIZE the render: its peak goes to -1 dBFS.
+    let rid = r.clips[0].id;
+    let (peak, _, _) = wav_level(&dir.join(&r.clips[0].audio().unwrap().file));
+    c.send(ToEngine::Normalize { clips: vec![rid] });
+    let op = c.applied();
+    follow(&mut p, &op);
+    let (_, rc) = p.find_clip(rid).unwrap();
+    let ClipData::Audio { gain_db, .. } = rc.data else {
+        panic!("audio");
+    };
+    let want = -1.0 - 20.0 * peak.log10();
+    assert!((gain_db - want).abs() < 0.11, "{gain_db} vs {want}");
+    c.send(ToEngine::Bye { quit: true });
+    assert_eq!(e.wait_exit(10), Some(0));
 }

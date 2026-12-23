@@ -414,6 +414,143 @@ impl StepInput {
     }
 }
 
+/// Set the selected notes' velocity to `v` (1..127).
+pub fn velocity_set(t: &mut MidiTake, sel: &[usize], v: u8) -> Vec<usize> {
+    let v = v.clamp(1, 127);
+    each(t, sel, |n| n.3 = v)
+}
+
+/// Scale the selected notes' velocity by `f` (kept in 1..127).
+pub fn velocity_scale(t: &mut MidiTake, sel: &[usize], f: f32) -> Vec<usize> {
+    each(t, sel, |n| {
+        n.3 = ((n.3 as f32 * f).round() as i32).clamp(1, 127) as u8;
+    })
+}
+
+/// A velocity ramp over the selected notes in time order: from `a` at
+/// the first start to `b` at the last (a chord shares one value).
+pub fn velocity_ramp(t: &mut MidiTake, sel: &[usize], a: u8, b: u8) -> Vec<usize> {
+    let fl = flags(t, sel);
+    let (mut s0, mut s1) = (f64::MAX, f64::MIN);
+    for (n, s) in t.notes.iter().zip(&fl) {
+        if *s {
+            s0 = s0.min(n.0);
+            s1 = s1.max(n.0);
+        }
+    }
+    let span = (s1 - s0).max(EPS);
+    each(t, sel, |n| {
+        let k = if s1 > s0 { (n.0 - s0) / span } else { 1.0 };
+        n.3 = ((a as f64 + (b as f64 - a as f64) * k).round() as i32).clamp(1, 127) as u8;
+    })
+}
+
+/// Chords on the selected notes: for each, notes at `intervals`
+/// semitones above it (same start, length, velocity and channel). With
+/// a scale (root 0..11) and no intervals: a triad of the scale (the
+/// third and fifth scale steps above). The new notes are selected with
+/// the old ones; keys above 127 are left out.
+pub fn chord_from(
+    t: &mut MidiTake,
+    sel: &[usize],
+    intervals: &[i32],
+    scale: Option<(u8, &Scale)>,
+) -> Vec<usize> {
+    let fl = flags(t, sel);
+    let mut tagged: Vec<(Note, bool)> = t
+        .notes
+        .iter()
+        .zip(fl.iter())
+        .map(|(n, s)| (*n, *s))
+        .collect();
+    for (n, s) in t.notes.iter().zip(fl) {
+        if !s {
+            continue;
+        }
+        let keys: Vec<i32> = match (intervals.is_empty(), scale) {
+            (true, Some((root, sc))) => {
+                // Two and four scale steps up from the note's own place.
+                let up = |from: u8, steps: usize| -> Option<u8> {
+                    let mut k = from;
+                    let mut left = steps;
+                    while left > 0 {
+                        k = k.checked_add(1).filter(|k| *k <= 127)?;
+                        if crate::scales::contains(sc, root % 12, k) {
+                            left -= 1;
+                        }
+                    }
+                    Some(k)
+                };
+                let base = snap(sc, root % 12, n.2, 0);
+                [up(base, 2), up(base, 4)]
+                    .iter()
+                    .flatten()
+                    .map(|k| *k as i32)
+                    .collect()
+            }
+            _ => intervals.iter().map(|i| n.2 as i32 + i).collect(),
+        };
+        for k in keys.into_iter().filter(|k| (0..=127).contains(k)) {
+            let k = k as u8;
+            if !tagged
+                .iter()
+                .any(|(m, _)| m.2 == k && (m.0 - n.0).abs() < EPS && m.4 == n.4)
+            {
+                tagged.push((Note(n.0, n.1, k, n.3, n.4), true));
+            }
+        }
+    }
+    finish(t, tagged)
+}
+
+/// Make room: every note starting at or after `at` (beats from the clip
+/// start) and every controller point after it moves `len` later; notes
+/// that cross `at` are left where they are. The selection follows.
+pub fn insert_time(t: &mut MidiTake, sel: &[usize], at: f64, len: f64) -> Vec<usize> {
+    for l in t.cc.iter_mut() {
+        for p in l.points.iter_mut() {
+            if p.0 >= at - EPS {
+                p.0 += len;
+            }
+        }
+    }
+    let fl = flags(t, sel);
+    let tagged = t
+        .notes
+        .iter()
+        .zip(fl)
+        .map(|(n, s)| {
+            let mut n = *n;
+            if n.0 >= at - EPS {
+                n.0 += len;
+            }
+            (n, s)
+        })
+        .collect();
+    finish(t, tagged)
+}
+
+/// A gentle variation of the selected notes (the same `seed`, the same
+/// result): about one note in three moves one or two steps (in the scale
+/// when one is given), velocities change up to +-12.
+pub fn vary(t: &mut MidiTake, sel: &[usize], seed: u64, scale: Option<(u8, &Scale)>) -> Vec<usize> {
+    let mut rng = Rng(seed);
+    each(t, sel, |n| {
+        let moves = rng.next() % 3 == 0;
+        let step = if rng.next() % 2 == 0 { 1 } else { 2 };
+        let dir = if rng.next() % 2 == 0 { 1 } else { -1 };
+        let dv = rng.int(12);
+        if moves {
+            let k = (n.2 as i32 + step * dir).clamp(0, 127) as u8;
+            n.2 = match scale {
+                Some((root, s)) => snap(s, root % 12, k, dir),
+                None => k,
+            };
+        }
+        n.3 = (n.3 as i32 + dv).clamp(1, 127) as u8;
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -725,5 +862,82 @@ mod tests {
         assert_eq!(st.cursor, 0.0);
         // A stray release writes nothing.
         assert!(st.note(50, 0, 0.5).is_none());
+    }
+
+    #[test]
+    fn velocity_set_scale_and_ramp() {
+        let mut t = take(&[
+            (0.0, 1.0, 60, 100),
+            (1.0, 1.0, 62, 100),
+            (2.0, 1.0, 64, 100),
+        ]);
+        velocity_set(&mut t, &[0, 1, 2], 90);
+        assert!(t.notes.iter().all(|n| n.3 == 90));
+        velocity_scale(&mut t, &[1], 1.5);
+        assert_eq!(t.notes[1].3, 127);
+        velocity_scale(&mut t, &[0], 0.0);
+        assert_eq!(t.notes[0].3, 1);
+        let s = velocity_ramp(&mut t, &[0, 1, 2], 20, 120);
+        assert_eq!(s, vec![0, 1, 2]);
+        let v: Vec<u8> = t.notes.iter().map(|n| n.3).collect();
+        assert_eq!(v, vec![20, 70, 120]);
+    }
+
+    #[test]
+    fn chords_from_notes_with_intervals_and_in_a_scale() {
+        let mut t = take(&[(0.0, 1.0, 60, 100), (1.0, 1.0, 62, 100)]);
+        let s = chord_from(&mut t, &[0], &[4, 7], None);
+        let keys: Vec<u8> = t.notes.iter().filter(|n| n.0 == 0.0).map(|n| n.2).collect();
+        assert_eq!(keys, vec![60, 64, 67]);
+        assert_eq!(s.len(), 3);
+        // Again on the root: no doubled notes.
+        chord_from(&mut t, &[0], &[4, 7], None);
+        assert_eq!(t.notes.iter().filter(|n| n.0 == 0.0).count(), 3);
+        // C major, on D: D F A (a minor triad of the scale).
+        let mut t = take(&[(0.0, 1.0, 62, 100)]);
+        let major = crate::scales::find("major").unwrap();
+        chord_from(&mut t, &[0], &[], Some((0, major)));
+        let keys: Vec<u8> = t.notes.iter().map(|n| n.2).collect();
+        assert_eq!(keys, vec![62, 65, 69]);
+    }
+
+    #[test]
+    fn insert_time_moves_what_comes_after() {
+        let mut t = take(&[
+            (0.0, 1.0, 60, 100),
+            (4.0, 1.0, 62, 100),
+            (3.5, 1.0, 64, 100),
+        ]);
+        t.cc.push(crate::model::CcLane {
+            cc: 1,
+            points: vec![(1.0, 0.5), (5.0, 1.0)],
+        });
+        insert_time(&mut t, &[], 4.0, 4.0);
+        let starts: Vec<f64> = t.notes.iter().map(|n| n.0).collect();
+        assert_eq!(starts, vec![0.0, 3.5, 8.0]);
+        assert_eq!(t.cc[0].points, vec![(1.0, 0.5), (9.0, 1.0)]);
+    }
+
+    #[test]
+    fn vary_is_repeatable_and_stays_in_the_scale() {
+        let notes: Vec<(f64, f64, u8, u8)> = (0..24)
+            .map(|i| (i as f64, 1.0, 60 + (i % 8) as u8, 100))
+            .collect();
+        let major = crate::scales::find("major").unwrap();
+        let mut a = take(&notes);
+        let all: Vec<usize> = (0..a.notes.len()).collect();
+        for k in &mut a.notes {
+            k.2 = crate::scales::snap(major, 0, k.2, 0);
+        }
+        let mut b = a.clone();
+        let before = a.clone();
+        vary(&mut a, &all, 7, Some((0, major)));
+        vary(&mut b, &all, 7, Some((0, major)));
+        assert_eq!(a, b);
+        assert_ne!(a, before);
+        assert!(a
+            .notes
+            .iter()
+            .all(|n| crate::scales::contains(major, 0, n.2)));
     }
 }

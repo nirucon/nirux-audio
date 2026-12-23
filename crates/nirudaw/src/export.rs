@@ -44,7 +44,7 @@ use crate::engine::dsp::{integrated, TruePeak};
 use crate::engine::host::pair;
 use crate::engine::program::BLOCK;
 use crate::engine::rt::Cmd;
-use crate::ipc::{ExportFormat, ExportSpec, ExportWhat};
+use crate::ipc::{ExportFormat, ExportSpec, ExportWhat, TrackJob, TrackRange, TrackSound};
 use crate::model::{clip_end, Monitor, Project, Target, TrackKind};
 use crate::tempo::TempoMap;
 use std::path::{Path, PathBuf};
@@ -127,6 +127,17 @@ pub fn export_report(
     spec: &ExportSpec,
     progress: &mut dyn FnMut(f32),
 ) -> Result<Report, String> {
+    export_report_only(p, dir, spec, None, progress)
+}
+
+/// `export_report`; stems only of the tracks in `only` when given.
+pub fn export_report_only(
+    p: &Project,
+    dir: &Path,
+    spec: &ExportSpec,
+    only: Option<&[u32]>,
+    progress: &mut dyn FnMut(f32),
+) -> Result<Report, String> {
     let tm = TempoMap::new(&p.time, p.sample_rate);
     let (a, b) = match (spec.what, spec.range) {
         (_, Some(r)) => r,
@@ -187,7 +198,10 @@ pub fn export_report(
         }
         ExportWhat::Stems => {
             let stem_dir = out.join(format!("{base}-stems-{stamp}"));
-            let stems = stem_list(p);
+            let mut stems = stem_list(p);
+            if let Some(o) = only {
+                stems.retain(|(id, _)| o.contains(id));
+            }
             if stems.is_empty() {
                 return Err("Nothing to export: no tracks".into());
             }
@@ -320,6 +334,286 @@ pub fn render_track(
         &crate::mp3::Tags::default(),
     )?;
     Ok((format!("media/{name}"), l.len() as u64))
+}
+
+/// A file name that keeps the words as they are ("NIRUX TEST - SNARE"):
+/// letters, digits, spaces, `-`, `_`, `.`, `(`, `)`, `&` and `+` kept,
+/// everything else becomes a space (runs collapsed), at most 80
+/// characters, never empty.
+pub fn file_title(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        let c = if c.is_alphanumeric() || " -_.()&+".contains(c) {
+            c
+        } else {
+            ' '
+        };
+        if c == ' ' && (out.ends_with(' ') || out.is_empty()) {
+            continue;
+        }
+        out.push(c);
+        if out.chars().count() >= 80 {
+            break;
+        }
+    }
+    let t = out.trim().trim_start_matches('.').trim().to_string();
+    if t.is_empty() {
+        "untitled".into()
+    } else {
+        t
+    }
+}
+
+/// `dir/name.ext`, or `dir/name 2.ext` (3, ...) when that is taken.
+fn free_path(dir: &Path, name: &str, ext: &str) -> PathBuf {
+    let mut p = dir.join(format!("{name}.{ext}"));
+    let mut k = 2;
+    while p.exists() {
+        p = dir.join(format!("{name} {k}.{ext}"));
+        k += 1;
+    }
+    p
+}
+
+/// The beats (start, end) a track export covers. `at`: the play
+/// position (for the part it is in).
+pub fn track_range(p: &Project, job: &TrackJob, at: f64) -> Result<(f64, f64), String> {
+    let tm = TempoMap::new(&p.time, p.sample_rate);
+    let r = match job.range {
+        TrackRange::Song => (0.0, p.end_beat(&tm)),
+        TrackRange::Loop => (p.looping.start, p.looping.end),
+        TrackRange::Part => {
+            let part = p
+                .parts
+                .iter()
+                .find(|q| q.start <= at && q.end > at)
+                .or(p.parts.first())
+                .ok_or("no parts in this project (choose SONG or LOOP)")?;
+            (part.start, part.end)
+        }
+        TrackRange::Clips => {
+            let mut s = f64::MAX;
+            let mut e = f64::MIN;
+            for t in &p.tracks {
+                for c in t.clips.iter().filter(|c| job.clips.contains(&c.id)) {
+                    s = s.min(c.start);
+                    e = e.max(clip_end(c, &tm));
+                }
+            }
+            if e <= s {
+                return Err("no such clips".into());
+            }
+            (s, e)
+        }
+    };
+    if r.1 - r.0 < 1e-6 {
+        return Err("Nothing to export: the range is empty".into());
+    }
+    Ok(r)
+}
+
+/// The project as track `id` sounds alone (`sound`), only `clips` of it
+/// playing when given.
+pub fn track_copy(p: &Project, id: u32, sound: TrackSound, clips: &[u32]) -> Project {
+    let mut q = offline_copy(p);
+    if sound != TrackSound::Master {
+        q.master.fx.clear();
+        q.master.volume_db = 0.0;
+        q.master.automation.clear();
+        q.master.limiter = false;
+    }
+    for x in q.tracks.iter_mut() {
+        let me = x.id == id;
+        if !me && !x.solo {
+            continue;
+        }
+        let x = Arc::make_mut(x);
+        x.solo = me;
+        if !me {
+            continue;
+        }
+        x.mute = false;
+        if !clips.is_empty() {
+            for c in x.clips.iter_mut() {
+                let m = !clips.contains(&c.id);
+                if c.mute != m {
+                    Arc::make_mut(c).mute = m;
+                }
+            }
+        }
+        match sound {
+            TrackSound::Master => {}
+            TrackSound::Fx | TrackSound::Dry => {
+                x.sends.clear();
+                x.output = None;
+                x.automation
+                    .retain(|l| !matches!(l.target, Target::Send(_)));
+                if sound == TrackSound::Dry {
+                    let inst = x.instrument.as_ref().map(|i| i.id);
+                    x.fx.clear();
+                    x.volume_db = 0.0;
+                    x.pan = 0.0;
+                    x.automation
+                        .retain(|l| matches!(&l.target, Target::Param(s, _) if Some(*s) == inst));
+                }
+            }
+        }
+    }
+    q
+}
+
+/// EXPORT TRACK / EXPORT CLIP: one file per track of `job` named
+/// "<Project> - <TRACK>" (a clip: "<Project> - <TRACK> - <CLIP>") in the
+/// export folder; the stems of some tracks when `spec.what` is Stems.
+/// `at` is the play position (TrackRange::Part).
+pub fn export_tracks(
+    p: &Project,
+    dir: &Path,
+    spec: &ExportSpec,
+    job: &TrackJob,
+    at: f64,
+    progress: &mut dyn FnMut(f32),
+) -> Result<Report, String> {
+    if spec.what == ExportWhat::Stems {
+        return export_report_only(p, dir, spec, Some(&job.tracks), progress);
+    }
+    if job.tracks.is_empty() {
+        return Err("no track to export".into());
+    }
+    if spec.format.is_mp3() && !crate::mp3::available() {
+        return Err(crate::mp3::MISSING_HINT.into());
+    }
+    let tm = TempoMap::new(&p.time, p.sample_rate);
+    let (a, b) = match spec.range {
+        Some(r) => r,
+        None => track_range(p, job, at)?,
+    };
+    let (a, b) = (a.min(b).max(0.0), a.max(b).max(0.0));
+    let from = tm.beat_to_sample(a).round() as i64;
+    let frames = (tm.beat_to_sample(b).round() as i64 - from).max(0) as usize;
+    let out = spec.dir.clone().unwrap_or_else(|| dir.join("export"));
+    let ext = match spec.format {
+        ExportFormat::Flac24 => "flac",
+        ExportFormat::Mp3Cbr320 | ExportFormat::Mp3V0 => "mp3",
+        _ => "wav",
+    };
+    let mut report = Report::default();
+    let n = job.tracks.len();
+    for (k, id) in job.tracks.iter().enumerate() {
+        let t = p.track(*id).ok_or("no such track")?;
+        let copy = track_copy(p, *id, job.sound, &job.clips);
+        let (mut l, mut r) = render(&copy, dir, None, from, frames, spec.tail, &mut |f| {
+            progress((k as f32 + f) / n as f32 * 0.95)
+        });
+        if let Some(target) = spec.normalize {
+            let (g, nn) = normalize_gain(&l, &r, p.sample_rate, target);
+            apply_gain(&mut l, &mut r, g);
+            report.normalized = Some(finish_norm(nn, g, &[(&l, &r)], p.sample_rate));
+        }
+        let track = if t.name.trim().is_empty() {
+            format!("TRACK {}", k + 1)
+        } else {
+            t.name.clone()
+        };
+        let mut title = format!("{} - {track}", p.name);
+        if !job.clips.is_empty() {
+            let clip = t
+                .clips
+                .iter()
+                .find(|c| job.clips.contains(&c.id))
+                .map(|c| c.name.clone())
+                .filter(|n| !n.trim().is_empty())
+                .unwrap_or_else(|| "CLIP".into());
+            title = format!("{title} - {clip}");
+        }
+        std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+        let path = free_path(&out, &file_title(&title), ext);
+        let artist = spec.artist.clone().unwrap_or_default();
+        write_file(
+            &path,
+            spec.format,
+            p.sample_rate,
+            &l,
+            &r,
+            &crate::mp3::Tags { title, artist },
+        )?;
+        if report.files.is_empty() {
+            report.seconds = l.len() as f64 / p.sample_rate as f64;
+        }
+        report.files.push(path);
+    }
+    progress(1.0);
+    Ok(report)
+}
+
+/// Render track `id` for a render in place: with its plugins (`fx`) or
+/// the instrument alone, only `clips` of it when given (from their
+/// start), before its fader, pan, sends and output. Returns the file
+/// (relative to the project), its frames and the beat it starts at.
+pub fn render_track_with(
+    p: &Project,
+    dir: &Path,
+    id: u32,
+    fx: bool,
+    clips: &[u32],
+    progress: &mut dyn FnMut(f32),
+) -> Result<(String, u64, f64), String> {
+    let t = p.track(id).ok_or("no such track")?.clone();
+    let mut q = track_copy(p, id, TrackSound::Dry, clips);
+    if fx {
+        // The plugins back (track_copy's dry took them away).
+        if let Some(x) = q.tracks.iter_mut().find(|x| x.id == id) {
+            let x = Arc::make_mut(x);
+            x.fx = t.fx.clone();
+            x.automation = t
+                .automation
+                .iter()
+                .filter(|l| !matches!(l.target, Target::Volume | Target::Pan | Target::Send(_)))
+                .cloned()
+                .collect();
+        }
+    }
+    let tm = TempoMap::new(&q.time, q.sample_rate);
+    let playing: Vec<&Arc<crate::model::Clip>> = t
+        .clips
+        .iter()
+        .filter(|c| !c.mute || clips.contains(&c.id))
+        .filter(|c| clips.is_empty() || clips.contains(&c.id))
+        .collect();
+    let end = playing
+        .iter()
+        .map(|c| clip_end(c, &tm))
+        .fold(0.0f64, f64::max);
+    let start = if clips.is_empty() {
+        0.0
+    } else {
+        playing.iter().map(|c| c.start).fold(f64::MAX, f64::min)
+    };
+    let from = tm.beat_to_sample(start).round().max(0.0) as i64;
+    let frames = (tm.beat_to_sample(end).round() as i64 - from).max(0) as usize;
+    if frames == 0 {
+        return Err("nothing to render".into());
+    }
+    let (l, r) = render(&q, dir, None, from, frames, true, progress);
+    let media = dir.join("media");
+    std::fs::create_dir_all(&media).map_err(|e| format!("{}: {e}", media.display()))?;
+    let kind = if fx { "render" } else { "dry" };
+    let base = format!("{kind}-{}-{}", safe_name(&t.name), stamp());
+    let mut name = format!("{base}.wav");
+    let mut k = 2;
+    while media.join(&name).exists() {
+        name = format!("{base}-{k}.wav");
+        k += 1;
+    }
+    write_file(
+        &media.join(&name),
+        ExportFormat::Wav32f,
+        q.sample_rate,
+        &l,
+        &r,
+        &crate::mp3::Tags::default(),
+    )?;
+    Ok((format!("media/{name}"), l.len() as u64, start))
 }
 
 /// The tracks that get a stem: (id, name), every unmuted track and bus in
@@ -817,6 +1111,7 @@ pub(crate) mod tests {
                         fade_in: 0,
                         fade_out: 480,
                         gain_db: 0.0,
+                        fade_curve: 0,
                     },
                 },
             },

@@ -284,6 +284,7 @@ impl EditView {
             fade_in,
             fade_out,
             gain_db,
+            ..
         } = &mut c.data
         else {
             return c;
