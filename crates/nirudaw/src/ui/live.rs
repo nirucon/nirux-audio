@@ -60,6 +60,9 @@ pub struct LiveView {
     cpu_hold: Cell<(f32, Option<Instant>)>,
     /// The lyrics teleprompter (T); it shows when the project has lyrics.
     prompter: bool,
+    // 1.5.0 left
+    /// The confirm for the files of deleted takes.
+    media: super::taketools::MediaConfirm,
 }
 
 impl Default for LiveView {
@@ -84,6 +87,7 @@ impl LiveView {
             big: false,
             prompter: true,
             cpu_hold: Cell::new((0.0, None)),
+            media: Default::default(),
         }
     }
 
@@ -1330,13 +1334,16 @@ impl LiveView {
 
 impl View for LiveView {
     fn draw(&mut self, c: &mut Canvas, r: R, ctx: &Ctx) {
+        self.media.poll(r);
         self.draw_all(c, r, ctx);
+        self.media.draw(c, ctx.pal);
     }
 
     /// Everything on the stage moves with the music, and the whole view
     /// takes about a millisecond: the overlay draws it all again.
     fn overlay(&mut self, c: &mut Canvas, r: R, ctx: &Ctx) -> Vec<R> {
         self.draw_all(c, r, ctx);
+        self.media.draw(c, ctx.pal);
         vec![r]
     }
 
@@ -1398,6 +1405,9 @@ impl View for LiveView {
     }
 
     fn mouse(&mut self, m: &Mouse, r: R, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
+        if self.media.mouse(m, out) {
+            return true;
+        }
         let shown = Self::shown(ctx);
         let n = shown.len();
         let band = Self::banded(ctx);
@@ -1463,6 +1473,9 @@ impl View for LiveView {
     }
 
     fn key(&mut self, k: &KeyEvent, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
+        if self.media.key(k, out) {
+            return true;
+        }
         // F3 is the Mix view here too (it used to be panic, which cut a
         // show's notes when F3 was pressed to see the mixer).
         let song = |cmd| Some(Action::Send(ToEngine::Setlist { cmd }));

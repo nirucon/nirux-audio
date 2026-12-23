@@ -67,6 +67,9 @@ pub struct EngineState {
     pub templates: Option<Vec<TemplateInfo>>,
     /// The setlist (Live).
     pub setlist: SetlistInfo,
+    // 1.5.0 left
+    /// The DISK report (None: not asked).
+    pub disk: Option<crate::mediatools::DiskReport>,
 }
 
 impl Default for EngineState {
@@ -105,6 +108,7 @@ impl Default for EngineState {
             history: None,
             templates: None,
             setlist: SetlistInfo::default(),
+            disk: None,
         }
     }
 }
@@ -193,6 +197,10 @@ impl EngineState {
             }
             FromEngine::MediaUnused { report } => {
                 super::taketools::set_pending(report);
+                ch.other = true;
+            }
+            FromEngine::Disk { report } => {
+                self.disk = Some(report);
                 ch.other = true;
             }
             FromEngine::Versions { list, now } => {

@@ -6,7 +6,7 @@ use super::app::PanelKind;
 use super::conn::EngineState;
 use super::keymap::{self, Chord};
 use super::record::edit_key;
-use super::view::{Ctx, Mouse, MouseEv};
+use super::view::{Action, Ctx, Mouse, MouseEv};
 use super::widgets::{self as w, Glyph};
 use crate::ipc::*;
 use crate::model::{ClickOut, TimeMode, TrackKind};
@@ -156,6 +156,14 @@ enum Hit {
     DeleteTemplate(usize),
     /// Project panel: open the versions.
     ShowVersions,
+    // 1.5.0 left
+    /// Project panel: open DISK AND MEDIA; its buttons.
+    ShowDisk,
+    DiskRefresh,
+    DiskCollect,
+    DiskArchive,
+    DiskTakes,
+    DiskUnused,
     /// Setlist: song k (select), go to it, move it up or down, remove it;
     /// add project k of the list, or the open project.
     Song(usize),
@@ -546,6 +554,7 @@ impl Panels {
         let ask = match kind {
             PanelKind::Project => vec![ToEngine::ListProjects],
             PanelKind::Versions => vec![ToEngine::Versions],
+            PanelKind::Disk => vec![ToEngine::Disk],
             PanelKind::History => vec![ToEngine::History],
             PanelKind::Setlist => vec![
                 ToEngine::Setlist {
@@ -707,6 +716,7 @@ impl Panels {
             PanelKind::History => "UNDO HISTORY",
             PanelKind::Setlist => "SETLIST",
             PanelKind::Moments => "GOOD MOMENTS",
+            PanelKind::Disk => "DISK AND MEDIA",
         };
         c.retro_dots(r.x + 16.0, r.y + 14.0, 1.6, 1.0, pal.text, None, title);
         if matches!(kind, PanelKind::Settings) {
@@ -750,10 +760,187 @@ impl Panels {
                 self.draw_setlist_songs(c, body, ctx);
             }
             PanelKind::Moments => self.draw_moments(c, body, ctx),
+            PanelKind::Disk => self.draw_disk(c, body, st, ctx),
         }
     }
 
     /// The versions of the open project, newest first, with RESTORE.
+    // 1.5.0 left
+    /// DISK AND MEDIA: what takes the folder's space, and the tools that
+    /// free it, bring outside files in or pack the project.
+    fn draw_disk(&mut self, c: &mut Canvas, b: R, st: &EngineState, ctx: &Ctx) {
+        use super::diskpanel as dp;
+        let pal = ctx.pal;
+        let line = |c: &mut Canvas, y: f32, text: &str, col| {
+            w::text_in(
+                c,
+                R::new(b.x, y, b.w, 14.0),
+                Face::Sans,
+                9.5,
+                Align::Left,
+                col,
+                1.0,
+                text,
+            );
+        };
+        let mut y = b.y;
+        self.btn(
+            c,
+            R::new(b.right() - 80.0, y - 4.0, 80.0, 20.0),
+            pal,
+            "REFRESH",
+            false,
+            Hit::DiskRefresh,
+        );
+        let Some(r) = st.disk.as_ref() else {
+            line(c, y, "Reading the project folder ...", pal.label);
+            return;
+        };
+        line(c, y + 2.0, &dp::head(r), pal.text);
+        y += 26.0;
+        Self::section(c, b.x, y, pal, "Tracks");
+        y += 14.0;
+        let rows = dp::track_rows(r);
+        // Room for the rest of the panel below the tracks.
+        let fit = (((b.bottom() - y - 300.0) / 15.0).floor().max(2.0)) as usize;
+        if rows.is_empty() {
+            line(c, y, "No audio on any track yet.", pal.label);
+            y += 15.0;
+        }
+        for (name, plays, idle) in rows.iter().take(fit) {
+            w::text_in(
+                c,
+                R::new(b.x, y, b.w * 0.34, 14.0),
+                Face::Sans,
+                9.5,
+                Align::Left,
+                pal.text,
+                1.0,
+                name,
+            );
+            w::text_in(
+                c,
+                R::new(b.x + b.w * 0.35, y, b.w * 0.27, 14.0),
+                Face::Mono,
+                8.5,
+                Align::Left,
+                pal.text,
+                1.0,
+                plays,
+            );
+            w::text_in(
+                c,
+                R::new(b.x + b.w * 0.63, y, b.w * 0.37, 14.0),
+                Face::Mono,
+                8.5,
+                Align::Left,
+                pal.label,
+                1.0,
+                idle,
+            );
+            y += 15.0;
+        }
+        if rows.len() > fit {
+            line(
+                c,
+                y,
+                &format!("{} more tracks", rows.len() - fit),
+                pal.label,
+            );
+            y += 15.0;
+        }
+        let idle = dp::idle_takes(r);
+        if idle > 0 {
+            self.btn(
+                c,
+                R::new(b.x, y + 2.0, 190.0, 22.0),
+                pal,
+                &format!("DELETE {idle} UNUSED TAKES..."),
+                false,
+                Hit::DiskTakes,
+            );
+            y += 28.0;
+        }
+        y += 8.0;
+        Self::section(c, b.x, y, pal, "Audio the project does not use");
+        y += 14.0;
+        let mut any = false;
+        for (text, can) in dp::unused_rows(r) {
+            any |= can;
+            line(c, y, &text, if can { pal.text } else { pal.label });
+            y += 15.0;
+        }
+        if any {
+            self.btn(
+                c,
+                R::new(b.x, y + 2.0, 190.0, 22.0),
+                pal,
+                "CLEAN UP UNUSED AUDIO...",
+                false,
+                Hit::DiskUnused,
+            );
+            y += 28.0;
+        }
+        y += 8.0;
+        Self::section(c, b.x, y, pal, "Versions");
+        y += 14.0;
+        line(c, y, &dp::versions_row(r), pal.text);
+        y += 15.0;
+        for (what, n) in &r.other {
+            line(
+                c,
+                y,
+                &format!("{}: {}", what, crate::taketools::size_text(*n)),
+                pal.label,
+            );
+            y += 15.0;
+        }
+        y += 8.0;
+        Self::section(c, b.x, y, pal, "Files from outside the folder");
+        y += 14.0;
+        line(c, y, &dp::outside_row(r), pal.text);
+        y += 15.0;
+        for o in r.outside.iter().take(3) {
+            line(
+                c,
+                y,
+                &format!("{}  ({} on {})", o.path, o.plugin, o.track),
+                pal.label,
+            );
+            y += 14.0;
+        }
+        if !r.outside.is_empty() {
+            self.btn(
+                c,
+                R::new(b.x, y + 2.0, 190.0, 22.0),
+                pal,
+                "COLLECT INTO THE PROJECT",
+                false,
+                Hit::DiskCollect,
+            );
+            y += 28.0;
+        }
+        y += 8.0;
+        Self::section(c, b.x, y, pal, "Archive");
+        y += 14.0;
+        for t in [
+            "A copy beside your projects with only what this project uses,",
+            "the audio as FLAC where that is lossless, no versions, no undo.",
+            "It opens like any project and sounds exactly the same.",
+        ] {
+            line(c, y, t, pal.label);
+            y += 14.0;
+        }
+        self.btn(
+            c,
+            R::new(b.x, y + 4.0, 190.0, 22.0),
+            pal,
+            "ARCHIVE THE PROJECT",
+            false,
+            Hit::DiskArchive,
+        );
+    }
+
     fn draw_versions(&mut self, c: &mut Canvas, b: R, st: &EngineState, pal: &Palette) {
         let mut y = b.y;
         for line in [
@@ -1304,6 +1491,14 @@ impl Panels {
             "VERSIONS OF THIS PROJECT",
             false,
             Hit::ShowVersions,
+        );
+        self.btn(
+            c,
+            R::new(b.right() - 290.0, y - 8.0, 114.0, 22.0),
+            pal,
+            "DISK AND MEDIA",
+            false,
+            Hit::ShowDisk,
         );
         y += 20.0;
         let list = R::new(b.x, y, b.w, b.bottom() - y);
@@ -4755,6 +4950,37 @@ impl Panels {
                     send(out, m);
                 }
             }
+            Hit::ShowDisk | Hit::DiskRefresh => {
+                for m in self.show(PanelKind::Disk, false) {
+                    send(out, m);
+                }
+            }
+            Hit::DiskCollect => send(out, ToEngine::Collect),
+            Hit::DiskArchive => send(out, ToEngine::Archive),
+            Hit::DiskTakes | Hit::DiskUnused => {
+                // The confirm opens in the view: the panel goes.
+                let mut acts = Vec::new();
+                if h == Hit::DiskTakes {
+                    let ids = super::taketools::all_with_unused(ctx);
+                    super::taketools::drop_takes(&ids, ctx, &mut acts);
+                } else if let Some(r) = &st.disk {
+                    let files = super::diskpanel::unused_files(r);
+                    if files.is_empty() {
+                        acts.push(Action::Say("no unused media".into()));
+                    } else {
+                        acts.push(Action::Send(ToEngine::MediaUnused { files }));
+                    }
+                }
+                for a in acts {
+                    match a {
+                        Action::Op(op) => out.push(PanelOut::Op(op)),
+                        Action::Send(m) => send(out, m),
+                        Action::Say(s) => out.push(PanelOut::Say(s, false)),
+                        _ => {}
+                    }
+                }
+                self.close();
+            }
             Hit::DeleteTemplate(k) => {
                 if let Some(t) = st.templates.as_ref().and_then(|v| v.get(k)) {
                     send(
@@ -5232,6 +5458,7 @@ mod tests {
             PanelKind::History,
             PanelKind::Setlist,
             PanelKind::Moments,
+            PanelKind::Disk,
         ];
         kinds.push(PanelKind::Presets {
             slot: 900,

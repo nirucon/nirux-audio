@@ -34,6 +34,9 @@ pub struct AudioEdit {
     drag: Option<ADrag>,
     /// A trim edge under the mouse (true: the start).
     hot: Option<bool>,
+    // 1.5.0 left
+    /// A comp boundary's crossfade dragged in the comp strip.
+    pub xf: Option<super::edit_comp::XfDrag>,
 }
 
 impl AudioEdit {
@@ -202,6 +205,10 @@ impl EditView {
                 }
             }
         }
+        // A crossfade in the comp strip being dragged.
+        if self.comp_drag(m, ctx, out) {
+            return true;
+        }
         match m.ev {
             MouseEv::Down { button, double } => {
                 if let Some(&(hw, _)) = g.items.iter().find(|(_, r)| r.contains(x, y)) {
@@ -212,6 +219,9 @@ impl EditView {
                     return false;
                 }
                 let clip = self.clip(ctx).cloned().expect("a clip");
+                if button != 2 && self.comp_down(&clip, button, x, y, ctx, out) {
+                    return true;
+                }
                 if button == 2 {
                     self.drag = Some(Drag::Pan {
                         x0: x,
@@ -991,6 +1001,7 @@ impl EditView {
             c.text(Face::Sans, 10.0, tx, ty, Align::Left, pal.accent, 1.0, &t);
         }
         self.draw_env(c, ctx, clip);
+        self.draw_comp_strip(c, ctx, clip, tcol);
         // Handles: fades at the top corners, trims at the edges.
         for (x, on) in [(xfi, fi > 0), (xfo, fo > 0)] {
             if x >= roll.x - 5.0 && x <= roll.right() + 5.0 {

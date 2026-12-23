@@ -66,6 +66,9 @@ pub enum PanelKind {
     Setlist,
     /// The good moments (GOOD markers): jump to one.
     Moments,
+    // 1.5.0 left
+    /// DISK AND MEDIA: what takes the project's space, COLLECT, ARCHIVE.
+    Disk,
 }
 
 /// What a view of this package asks the frame for (beyond `Action`).
@@ -1529,13 +1532,19 @@ impl App {
     }
 
     /// Alt+K: the play position to the next place a recording clipped
-    /// (the marks on the takes that play), round to the first.
-    fn next_clip_mark(&mut self) {
+    /// (the marks on the takes that play), round to the first; with
+    /// Shift (1.5.0) the previous one, round to the last.
+    fn next_clip_mark(&mut self, forward: bool) {
         let p = &self.conn.st.project;
         let tm = &self.conn.st.tm;
         let beat = self.conn.st.status.beat;
         let all = crate::recsafety::timeline_marks(p, tm);
-        match crate::recsafety::next_mark(p, tm, beat) {
+        let found = if forward {
+            crate::recsafety::next_mark(p, tm, beat)
+        } else {
+            crate::recsafety::prev_mark(p, tm, beat)
+        };
+        match found {
             Some((b, track, _)) => {
                 let k = all.iter().position(|m| m.0 == b).unwrap_or(0) + 1;
                 let name = p
@@ -1692,7 +1701,8 @@ impl App {
                     on: !st.low_latency,
                 });
             }
-            (_, Some('k')) if k.alt && !k.ctrl && !k.shift => self.next_clip_mark(),
+            (_, Some('k')) if k.alt && !k.ctrl && !k.shift => self.next_clip_mark(true),
+            (_, Some('k')) if k.alt && !k.ctrl && k.shift => self.next_clip_mark(false),
             (_, Some('l')) if k.ctrl && k.shift && !k.alt => {
                 self.conn.send(&ToEngine::ShowMode { on: !st.show });
             }

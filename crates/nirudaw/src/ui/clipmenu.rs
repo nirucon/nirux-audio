@@ -158,6 +158,92 @@ pub enum ClipAct {
         ms: f32,
         curve: u8,
     },
+    // 1.5.0 left
+    /// The CLIP MARKS row: where a recording clipped.
+    Mark(MarkAct),
+}
+
+/// The CLIP MARKS submenu's choices (1.5.0).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MarkAct {
+    /// The clip's next (true) or previous mark from the play position.
+    Step(bool),
+    /// Mark `k` (0-based) at a beat.
+    Go(usize, f64),
+    /// The marks of every take of the clip forgotten.
+    Clear,
+}
+
+/// The most marks the CLIP MARKS submenu lists one by one.
+const MARK_ROWS: usize = 12;
+
+/// The CLIP MARKS row of an audio clip whose playing take clipped while
+/// it was recorded (none without marks).
+fn mark_rows(clip: &Clip, ctx: &Ctx) -> Option<Row<ClipAct>> {
+    let marks = crate::recsafety::clip_marks(ctx.project, ctx.tm, clip.id);
+    if marks.is_empty() {
+        return None;
+    }
+    let mut v = vec![
+        Row::item("NEXT CLIP MARK", ClipAct::Mark(MarkAct::Step(true)))
+            .key(key(ctx, "next_clip_mark")),
+        Row::item("PREVIOUS CLIP MARK", ClipAct::Mark(MarkAct::Step(false)))
+            .key(key(ctx, "prev_clip_mark")),
+        Row::Sep,
+    ];
+    for (k, b) in marks.iter().enumerate().take(MARK_ROWS) {
+        let (bar, count, _) = ctx.tm.bar_of(*b);
+        v.push(Row::item(
+            format!("MARK {}  AT {}.{}", k + 1, bar + 1, count + 1),
+            ClipAct::Mark(MarkAct::Go(k, *b)),
+        ));
+    }
+    if marks.len() > MARK_ROWS {
+        v.push(Row::off(format!("{} MORE", marks.len() - MARK_ROWS)));
+    }
+    v.push(Row::Sep);
+    v.push(Row::item(
+        "CLEAR THE CLIP MARKS",
+        ClipAct::Mark(MarkAct::Clear),
+    ));
+    Some(Row::sub(format!("CLIP MARKS ({})", marks.len()), v))
+}
+
+/// A CLIP MARKS choice for clip `clip`.
+fn mark_act(m: MarkAct, clip: u32, ctx: &Ctx, out: &mut Vec<Action>) {
+    let marks = crate::recsafety::clip_marks(ctx.project, ctx.tm, clip);
+    let go = |k: usize, b: f64, out: &mut Vec<Action>| {
+        out.push(Action::Send(ToEngine::Transport {
+            cmd: crate::ipc::TransportCmd::Locate { beat: b },
+        }));
+        out.push(Action::Say(format!(
+            "clip mark {} of {} in this clip",
+            k + 1,
+            marks.len()
+        )));
+    };
+    match m {
+        MarkAct::Step(fwd) => match crate::recsafety::step_mark(&marks, ctx.status.beat, fwd) {
+            Some((k, b)) => go(k, b, out),
+            None => out.push(Action::Say("no clip marks in this clip".into())),
+        },
+        MarkAct::Go(k, b) => go(k, b, out),
+        MarkAct::Clear => {
+            let Some((_, c)) = ctx.project.find_clip(clip) else {
+                return;
+            };
+            let mut n = (**c).clone();
+            for i in n.x.info.iter_mut() {
+                i.clips.clear();
+            }
+            if n != **c {
+                out.push(Action::Op(Op::SetClip { clip: n }));
+                out.push(Action::Say(
+                    "clip marks cleared (Ctrl+Z brings them back)".into(),
+                ));
+            }
+        }
+    }
 }
 
 /// The menu of a comp boundary's crossfade at offset `at`: its length,
@@ -486,6 +572,9 @@ fn clip_rows(clip: &Clip, ctx: &Ctx, here: Option<f64>) -> Vec<Row<ClipAct>> {
         v.push(Row::sub(format!("TAKES ({})", clip.takes()), t));
     } else {
         v.push(Row::off("TAKES"));
+    }
+    if let Some(r) = mark_rows(clip, ctx) {
+        v.push(r);
     }
     v.push(Row::Sep);
     v.push(Row::item("RENDER CLIP", ClipAct::Render));
@@ -865,6 +954,7 @@ pub fn act(a: &ClipAct, clip: u32, ctx: &Ctx, out: &mut Vec<Action>) -> Local {
                 }
             }
         }
+        ClipAct::Mark(m) => mark_act(*m, clip, ctx, out),
         ClipAct::DropTakes => super::taketools::drop_takes(&ids, ctx, out),
         ClipAct::DropTakesAll => {
             super::taketools::drop_takes(&super::taketools::all_with_unused(ctx), ctx, out)

@@ -3138,20 +3138,7 @@ impl RecordView {
             return None;
         }
         // The last drawn wins.
-        for (i, xc, hw, _, _) in self.xf_marks(cr, clip, ctx).into_iter().rev() {
-            if hw >= 5.0 {
-                if (x - (xc - hw)).abs() < 3.0 {
-                    return Some((i, 1, -1.0));
-                }
-                if (x - (xc + hw)).abs() < 3.0 {
-                    return Some((i, 1, 1.0));
-                }
-            }
-            if (x - xc).abs() < hw.max(4.0) {
-                return Some((i, 0, 1.0));
-            }
-        }
-        None
+        super::xfbox::hit(&self.xf_marks(cr, clip, ctx), x)
     }
 
     /// The comp boundaries' crossfades over `area`: the two fades as
@@ -3165,44 +3152,7 @@ impl RecordView {
                 continue;
             }
             let hot = matches!(&self.drag, Some(Drag::Xf { clip: id, idx, .. }) if *id == clip.id && *idx == i);
-            let r = R::new(x - hw, area.y, 2.0 * hw, area.h);
-            c.rect(r, pal.accent, if hot { 0.30 } else { 0.14 });
-            if hw >= 4.0 {
-                let n = 12;
-                let pts = |rising: bool| -> Vec<(f32, f32)> {
-                    (0..=n)
-                        .map(|k| {
-                            let t = k as f32 / n as f32;
-                            let g = if rising {
-                                crate::model::fade_gain(curve, t)
-                            } else {
-                                crate::model::fade_gain(curve, 1.0 - t)
-                            };
-                            (r.x + t * r.w, r.bottom() - 1.0 - g * (r.h - 2.0))
-                        })
-                        .collect()
-                };
-                c.polyline(&pts(false), ink, 0.8, 1.0);
-                c.polyline(&pts(true), pal.accent, 0.95, 1.2);
-            }
-            c.rect(R::new(x - 0.5, area.y, 1.0, area.h), pal.accent, 0.9);
-            c.rect(
-                R::new(x - 3.0, area.bottom() - 6.0, 6.0, 6.0),
-                pal.accent,
-                1.0,
-            );
-            if hot || hw > 16.0 {
-                c.text(
-                    Face::Mono,
-                    7.5,
-                    x + hw.max(4.0) + 2.0,
-                    area.bottom() - 10.0,
-                    Align::Left,
-                    ink,
-                    0.9,
-                    &format!("{ms:.0} MS"),
-                );
-            }
+            super::xfbox::draw(c, pal, x, hw, area, ms, curve, hot, ink);
         }
     }
 

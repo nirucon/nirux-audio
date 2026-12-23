@@ -29,6 +29,86 @@ pub fn take_pending() -> Option<MediaReport> {
     PENDING.with(|p| p.borrow_mut().take())
 }
 
+// 1.5.0 left: the confirm in views without a clip menu (Mix, Live).
+/// The confirm menu for the files of deleted takes in a view that has no
+/// clip menu of its own (Mix, Live; 1.5.0): it opens when the engine's
+/// answer arrives while that view is the one drawn, takes the mouse and
+/// the keys while open, and does what Record's and Edit's do.
+#[derive(Default)]
+pub struct MediaConfirm {
+    pub menu: Option<Menu<ClipAct>>,
+}
+
+impl MediaConfirm {
+    /// Open it in the middle of `bounds` when an answer waits.
+    pub fn poll(&mut self, bounds: R) {
+        if let Some(rep) = take_pending() {
+            self.menu = Some(media_menu(&rep, bounds));
+        }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.menu.is_some()
+    }
+
+    pub fn draw(&self, c: &mut Canvas, pal: &niruaudio::gui::theme::Palette) {
+        if let Some(m) = &self.menu {
+            m.draw(c, pal);
+        }
+    }
+
+    /// The mouse while it is open (true: taken).
+    pub fn mouse(&mut self, m: &super::view::Mouse, out: &mut Vec<Action>) -> bool {
+        use super::view::MouseEv;
+        let Some(mut menu) = self.menu.take() else {
+            return false;
+        };
+        match m.ev {
+            MouseEv::Down { .. } => {
+                let o = menu.click(m.x, m.y);
+                self.out(menu, o, out);
+            }
+            MouseEv::Move => {
+                if menu.hover_at(m.x, m.y) {
+                    out.push(Action::Redraw);
+                }
+                self.menu = Some(menu);
+            }
+            _ => self.menu = Some(menu),
+        }
+        true
+    }
+
+    /// A key while it is open (true: taken).
+    pub fn key(&mut self, k: &niruaudio::gui::keys::KeyEvent, out: &mut Vec<Action>) -> bool {
+        let Some(mut menu) = self.menu.take() else {
+            return false;
+        };
+        let o = menu.key(k);
+        self.out(menu, o, out);
+        true
+    }
+
+    fn out(&mut self, menu: Menu<ClipAct>, o: super::menu::Out<ClipAct>, out: &mut Vec<Action>) {
+        use super::menu::Out;
+        match o {
+            Out::Keep => self.menu = Some(menu),
+            Out::Close => out.push(Action::Say("the files stay".into())),
+            Out::Pick(ClipAct::DeleteMedia {
+                files,
+                undo,
+                versions,
+            }) => out.push(Action::Send(ToEngine::DeleteMedia {
+                files,
+                undo,
+                versions,
+            })),
+            Out::Pick(_) => out.push(Action::Say("the files stay".into())),
+        }
+        out.push(Action::Redraw);
+    }
+}
+
 fn files(n: usize) -> String {
     format!("{n} {}", if n == 1 { "FILE" } else { "FILES" })
 }
@@ -45,7 +125,7 @@ pub fn media_menu(r: &MediaReport, bounds: R) -> Menu<ClipAct> {
     if !r.free.is_empty() {
         v.push(Row::item(
             format!(
-                "DELETE {} ({})",
+                "DELETE {} ({}), FORGETS NOTHING",
                 files(r.free.len()),
                 tt::size_text(tt::bytes(&r.free))
             ),
@@ -79,14 +159,19 @@ pub fn media_menu(r: &MediaReport, bounds: R) -> Menu<ClipAct> {
         let b = tt::bytes(&r.free) + tt::bytes(&r.undo) + tt::bytes(&r.versions);
         v.push(Row::item(
             format!(
-                "DELETE {} ({}), FORGET {} {}",
+                "DELETE {} ({}), FORGET {}{} {}",
                 files(n),
                 tt::size_text(b),
+                if r.undo_steps > 0 {
+                    format!("{} UNDO + ", r.undo_steps)
+                } else {
+                    String::new()
+                },
                 r.version_files,
                 if r.version_files == 1 {
-                    "VERSION"
+                    "AUTOSAVE"
                 } else {
-                    "VERSIONS"
+                    "AUTOSAVES"
                 }
             ),
             ClipAct::DeleteMedia {
@@ -104,7 +189,23 @@ pub fn media_menu(r: &MediaReport, bounds: R) -> Menu<ClipAct> {
         v.push(Row::off("UNDO STEPS THAT USE THEM GO (IT SAVES FIRST)"));
     }
     if !r.versions.is_empty() {
-        v.push(Row::off("VERSIONS (CTRL+ALT+O) THAT USE THEM GO"));
+        v.push(Row::off("AUTOSAVE VERSIONS THAT USE THEM GO"));
+    }
+    if !r.saved.is_empty() {
+        v.push(Row::off(format!(
+            "KEPT: {} ({}) IN {} SAVED {}",
+            files(r.saved.len()),
+            tt::size_text(tt::bytes(&r.saved)),
+            r.saved_files,
+            if r.saved_files == 1 {
+                "VERSION"
+            } else {
+                "VERSIONS"
+            }
+        )));
+        v.push(Row::off(
+            "VERSIONS YOU SAVED (CTRL+S) ARE NEVER DELETED HERE",
+        ));
     }
     let mut m = Menu::titled("FILES OF THE DELETED TAKES", v, 0.0, 0.0, bounds);
     m.at.x = (bounds.cx() - m.at.w * 0.5).max(bounds.x + 2.0).floor();
@@ -444,6 +545,8 @@ mod tests {
             undo_steps: 3,
             versions: vec![("media/c.wav".into(), 500_000)],
             version_files: 2,
+            saved: vec![("media/g.wav".into(), 700_000)],
+            saved_files: 1,
         };
         let m = media_menu(&r, R::new(0.0, 0.0, 1280.0, 720.0));
         let items: Vec<(String, ClipAct)> = m
@@ -458,15 +561,64 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(items[0].0, "DELETE 1 FILE (2.5 MB)");
+        assert_eq!(items[0].0, "DELETE 1 FILE (2.5 MB), FORGETS NOTHING");
         assert_eq!(items[1].0, "DELETE 2 FILES (3.5 MB), FORGET 3 UNDO STEPS");
-        assert_eq!(items[2].0, "DELETE 3 FILES (4.0 MB), FORGET 2 VERSIONS");
+        assert_eq!(
+            items[2].0,
+            "DELETE 3 FILES (4.0 MB), FORGET 3 UNDO + 2 AUTOSAVES"
+        );
         assert_eq!(items[3].1, ClipAct::KeepMedia);
+        // The file a saved version keeps is in no choice, only said.
+        assert!(items.iter().all(|(_, a)| match a {
+            ClipAct::DeleteMedia { files, .. } => !files.iter().any(|f| f.contains("g.wav")),
+            _ => true,
+        }));
+        let offs: Vec<String> = m
+            .rows
+            .iter()
+            .filter_map(|r| match r {
+                Row::Item {
+                    label, act: None, ..
+                } => Some(label.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            offs.iter()
+                .any(|l| l == "KEPT: 1 FILE (700 KB) IN 1 SAVED VERSION"),
+            "{offs:?}"
+        );
         assert!(matches!(
             &items[1].1,
             ClipAct::DeleteMedia { files, undo: true, versions: false } if files.len() == 2
         ));
         assert!(m.at.x > 100.0 && m.at.right() < 1180.0, "in the middle");
+        // The same menu in a view without a clip menu (Mix, Live).
+        let mut mc = MediaConfirm::default();
+        set_pending(r.clone());
+        mc.poll(R::new(0.0, 0.0, 1280.0, 720.0));
+        assert!(mc.is_open());
+        let row = mc.menu.as_ref().unwrap().row_rect(0);
+        let mut out = Vec::new();
+        let click = super::super::view::Mouse {
+            ev: super::super::view::MouseEv::Down {
+                button: 1,
+                double: false,
+            },
+            x: row.cx(),
+            y: row.cy(),
+            mods: Default::default(),
+        };
+        assert!(mc.mouse(&click, &mut out));
+        assert!(!mc.is_open());
+        assert_eq!(
+            sends(&out),
+            vec![&ToEngine::DeleteMedia {
+                files: vec!["media/a.wav".into()],
+                undo: false,
+                versions: false,
+            }]
+        );
         let _ = std::fs::remove_dir_all(d);
     }
 }

@@ -912,3 +912,62 @@ start, MIDI note start/end, CC point and comp offset, automation point,
 marker and lyric through old map -> samples -> new map, then `SetTime`.
 Parts, songs, loop and punch keep their beats. The ops are not group
 ops, so `groups::expand` passes the batch through as it is.
+## 19. Media tools and the 1.4.2 leftovers (1.5.0)
+
+* **DISK** (`mediatools::disk_report`, `ToEngine::Disk` ->
+  `FromEngine::Disk`): `tree_size` of the folder; per track the bytes of
+  the files of takes that play (`taketools::used_takes`) and of the others;
+  every `media/**.wav` the project does not use goes through
+  `taketools::classify`, so the panel and DELETE UNUSED TAKES agree on what
+  keeps a file. Version counts come from `project::versions`. The engine
+  broadcasts a fresh report after COLLECT and `DeleteMedia`. The panel is
+  `PanelKind::Disk` (`Panels::draw_disk`, words in `ui/diskpanel.rs`).
+* **DELETE UNUSED TAKES and versions**: `MediaReport` gained `saved` and
+  `saved_files` (serde default). `classify` checks the `project-*` versions
+  first: a file one of them names is in `saved` and in no choice.
+  `forget_versions` only ever deletes `auto-*` files. The confirm menu
+  (`ui/taketools::media_menu`) is also `MediaConfirm` for views without a
+  clip menu (Mix, Live), opened when the engine's answer arrives while that
+  view is drawn.
+* **COLLECT** (`mediatools::collect`): plugin text slots
+  (`string.KEY = "VALUE"` header lines of a state) whose value is an
+  absolute or `~/` path to a file outside the folder are copied to
+  `media/collected/` (one copy per file, an identical file of the same
+  name is reused, another gets `name-2.ext`), and the line is rewritten
+  with `niruaudio::preset`'s quoting to the copy's absolute path. A path to
+  a file that is gone but has a same-named copy in `media/collected/` is
+  pointed at it (the folder moved). The edits are one `Op::Batch` of
+  `SetSlotState`; the engine sets `need_sync`, so `Host::sync` loads the
+  new state into the running plugins (a same file at a new path sounds the
+  same).
+* **ARCHIVE** (`mediatools::archive`, a worker thread): `needed_files` (every
+  media file `taketools::project_uses`), each read through `Media`; a file
+  whose every sample is exactly int16 or int24 over 2^15 or 2^23 and comes
+  back to the same float bits (`flac::int_grid`; -0.0, +1.0 and processed
+  audio fail) is written with `flac.rs` and decoded again with claxon to
+  compare; anything else is copied as it is. `project.json` is written with
+  `project::save_plain` (no versions, no autosave), the list goes in
+  `ARCHIVE.json`. The folder is made as `.NAME.part` and renamed when
+  complete. `project::load` calls `mediatools::restore` when `ARCHIVE.json`
+  is there: every FLAC is decoded to a 44-byte-header float WAV, checked
+  against the frame count, then the FLAC files and the marker go; a missing
+  or wrong FLAC fails the open and leaves the archive as it was. Renders of
+  the restored project are bit-identical (samples are the same floats; the
+  header may differ from a recording's).
+* **FLAC encoder** (`flac.rs`): blocks of 4096, fixed predictors 0 to 4 with
+  partitioned Rice (RICE2, partition order up to 8 chosen from summed
+  residuals), constant and verbatim subframes, the cheapest of independent,
+  left/side, side/right and mid/side, CRC-8/16, STREAMINFO with the MD5 of
+  the samples. Tests: RFC MD5 vectors, a decode round trip of every block
+  kind (24-bit stereo, silence, full-scale extremes, odd last block, 16-bit
+  mono shorter than a block), UTF-8 frame numbers.
+* **Edit's comp strip** (`ui/edit_comp.rs`): `COMP_H` 26 px at the bottom
+  of the audio editor for a clip with a comp; sections from
+  `comp::sections`, boxes drawn by `ui/xfbox.rs` (shared with Record's comp
+  lanes); a drag is `AudioEdit::xf` (`XfDrag`) and ends in one `SetClip`
+  through `comp::move_boundary`/`set_xf`, so `groups::expand` mirrors it.
+* **Clip marks**: `recsafety::prev_mark`, `clip_marks`, `step_mark`; the
+  clip menu's CLIP MARKS row (`ClipAct::Mark(MarkAct)`), `Alt+Shift+K`
+  (`prev_clip_mark`). CLEAR empties every `TakeInfo::clips` (one SetClip).
+* **Group tags**: COMPACT draws `w::group_tag` beside the BUS tag under the
+  name, CONSOLE at the left of the scribble strip (the name shrinks).

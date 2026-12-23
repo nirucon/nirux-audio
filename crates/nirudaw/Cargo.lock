@@ -273,6 +273,7 @@ dependencies = [
 name = "nirudaw"
 version = "1.4.1"
 dependencies = [
+ "claxon",
  "libc",
  "niru4tdarkness",
  "niruaudio",

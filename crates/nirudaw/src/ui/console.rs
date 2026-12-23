@@ -1127,9 +1127,17 @@ impl Console {
                 1.0,
             );
         }
+        // 1.5.0 left: the edit group's tag on the tape's left end; the
+        // name keeps the rest.
+        let mut name_r = tape.shrink(3.0);
+        if let Some(gid) = t.x.group {
+            let tw = w::group_tag(c, tape.x + 3.0, tape.cy(), gid, ctx.status.groups_off, pal);
+            name_r.x += tw + 2.0;
+            name_r.w -= tw + 2.0;
+        }
         w::text_in(
             c,
-            tape.shrink(3.0),
+            name_r,
             Face::Sans,
             11.0,
             Align::Center,
