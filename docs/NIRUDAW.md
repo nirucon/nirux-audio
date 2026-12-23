@@ -217,7 +217,8 @@ Each is one undo step.
 Right click a track's header in Record (or anywhere on a channel in Mix,
 in every look, but its plugin slots and sends) for the track menu: DUPLICATE TRACK, DUPLICATE
 WITHOUT CLIPS, RENAME, FREEZE or UNFREEZE, RENDER IN PLACE, RENDER IN
-PLACE DRY, EXPORT TRACK..., SAVE AS TEMPLATE and DELETE TRACK, with the
+PLACE DRY, EXPORT TRACK..., the edit group rows (below), SAVE AS TEMPLATE
+and DELETE TRACK, with the
 sixteen colours as swatches below (the track's own colour is marked). The
 arrow keys, `Return` and `Escape` work in it.
 
@@ -246,6 +247,35 @@ then "SNARE 3"), and is one undo step. `Alt` + drag a track header drops a
 copy wherever you let go. A copy of a frozen track plays live, with its
 plugins awake. DELETE TRACK asks once more when the track has clips;
 `Ctrl+Z` brings it back.
+
+### Edit groups: several mics edited as one
+
+Tracks that belong together (a guitar's DI and its two mics, a drum kit's
+close mics and rooms) go in an **edit group** from the track menu: GROUP
+WITH THE NEXT TRACK, GROUP WITH THE ARMED TRACKS (arm the mics, then group
+them) or JOIN GROUP G1 (G2, ...). A grouped track shows a small coloured
+tag (G1) after its name in Record and Mix. LEAVE ITS EDIT GROUP takes one
+track out (a group of one is no group); UNGROUP THE WHOLE GROUP ends it.
+
+An edit on a clip of a grouped track is made on the matching clip of every
+track of the group in the same undo step: comp swipes and the take that
+plays, splits, trims, slips, moves and nudges, range edits (delete, silence,
+crop, gain, fades), fades, crossfades, copies, pastes and deletes. The
+matching clip is the one with the same start and length (what recording
+the tracks together gives); splits, moves and deletes also take a clip
+covering nearly the same time. Each track keeps its own audio, its clip
+gain (a change is added to it), polarity and channel mode, so every cut
+and crossfade lands on the same sample on every mic and nothing smears
+the phase between them. Arming a grouped track arms the group (a record
+safe track stays unarmed). Notes are each track's own: on MIDI tracks a
+group follows takes, comps, moves, splits and deletes, not note edits.
+Effects that read the audio (NORMALIZE, REVERSE, clip effects, PROCESS)
+work on the clip you chose only.
+
+`Ctrl+Alt+G` (also the track menu's GROUP EDITING OFF FOR NOW, learnable
+in Settings, KEYS) turns group editing off for a while: edits touch one
+track, the status line says GROUPS OFF and the tags dim. The same key turns
+it on again. It is not saved with the project.
 
 ### The clip menu
 
@@ -1507,6 +1537,7 @@ The defaults:
 | `Ctrl+Escape` | panic | | `Escape` | close a panel, clear the selection |
 | `F3` | Mix | | `?` | every key of the view |
 | `Ctrl+Alt+D` | duplicate the selected track | | `Shift+Delete` | silence the audio range |
+| `Ctrl+Alt+G` | group editing off for a while, on again | | | |
 | `Left`, `Right` | nudge the selected clips by the grid | | `Shift+Left`, `Shift+Right` | nudge 10 ms (`Alt+Shift`: 1 ms) |
 
 The version you run shows quietly at the right end of the status line, in

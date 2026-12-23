@@ -27,6 +27,8 @@ pub enum TrackField {
     Frozen(Option<crate::model::Frozen>),
     /// The Edit view's drum grid settings (NOTES/HITS, row names).
     Drum(crate::model::DrumView),
+    /// The edit group it is in (`groups`), or none.
+    Group(Option<u32>),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -308,6 +310,8 @@ impl Op {
                 TrackField::Frozen(Some(_)) => "Freeze".into(),
                 TrackField::Frozen(None) => "Unfreeze".into(),
                 TrackField::Drum(_) => "Drum grid".into(),
+                TrackField::Group(Some(g)) => format!("Edit group {}", crate::groups::tag(*g)),
+                TrackField::Group(None) => "Leave edit group".into(),
                 _ => "Track setting".into(),
             },
             Op::AddSlot { plugin, .. } => format!("Add {}", plugin.to_uppercase()),
@@ -566,6 +570,8 @@ fn duplicate_track(p: &mut Project, i: usize, clips: bool, states: &[(u32, Strin
     t.name = copy_name(p, &src);
     t.id = p.new_id();
     t.arm = false;
+    // A copy is a track of its own, not another mic of the group.
+    t.x.group = None;
     let mut map: Vec<(u32, u32)> = Vec::new();
     for s in t.slots_mut() {
         let new = p.new_id();
@@ -701,6 +707,7 @@ pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
                 TrackField::Height(v) => t.height = v.clamp(24, 400),
                 TrackField::Frozen(v) => t.frozen = v,
                 TrackField::Drum(v) => t.drum = v,
+                TrackField::Group(v) => t.x.group = v,
             }
             if matches!(field, TrackField::Output(_)) && has_cycle(p) {
                 return Err("that would make a loop of busses".into());

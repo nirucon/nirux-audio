@@ -834,6 +834,7 @@ impl App {
         {
             mix(b as u64);
         }
+        mix(st.groups_off as u64);
         h
     }
 
@@ -1471,6 +1472,17 @@ impl App {
             (Some(Key::Home), _) => self.transport(TransportCmd::Start),
             (Some(Key::End), _) => self.transport(TransportCmd::End),
             (_, Some(' ')) if plain => self.transport(TransportCmd::Toggle),
+            // Ctrl+Alt+G: group editing off for a while, and on again.
+            (_, Some('g')) if k.ctrl && k.alt && !k.shift => {
+                if p.tracks.iter().any(|t| t.x.group.is_some()) {
+                    self.conn.send(&ToEngine::GroupEdit { on: st.groups_off });
+                } else {
+                    self.say(
+                        "no edit groups: right-click a track header to group tracks",
+                        false,
+                    );
+                }
+            }
             (_, Some('r')) if k.ctrl && k.alt && !k.shift => match st.reference.as_ref() {
                 Some(r) => self.conn.send(&ToEngine::RefListen { on: !r.on }),
                 None => self.say("no reference: drop a song file on Mix first", true),
@@ -3301,6 +3313,9 @@ fn draw_status_right(c: &mut Canvas, r: R, conn: &Conn, pal: &Palette, ui: &UiSt
             pal.accent,
             true,
         ));
+    }
+    if st.groups_off {
+        chips.push(("GROUPS OFF".into(), pal.warn, false));
     }
     match st.auto_mode {
         crate::ipc::AutoMode::Touch => chips.push(("AUTO TOUCH".into(), pal.accent, true)),

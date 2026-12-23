@@ -614,6 +614,8 @@ pub struct Engine {
     setlist_sent: Option<SetlistInfo>,
     /// Show mode: destructive edits are locked.
     show: bool,
+    /// Group editing turned off for a while (`groups`).
+    groups_off: bool,
     /// The UI's main window and screen setup (plugin windows).
     ui_xid: Option<u32>,
     ui_setup: String,
@@ -773,6 +775,7 @@ impl Engine {
             relive: false,
             setlist_sent: None,
             show: false,
+            groups_off: false,
             ui_xid: None,
             ui_setup: String::new(),
             editor_pos: HashMap::new(),
@@ -1085,6 +1088,22 @@ impl Engine {
     }
 
     // ------------------------------------------------------------ ops
+
+    /// Apply an Op from a client or a controller with the same edit on
+    /// the other tracks of a grouped track's edit group (`groups`): one
+    /// undo step. Group editing off: the op alone.
+    pub fn apply_grouped(&mut self, op: Op, from: Option<u64>) -> bool {
+        let ops = if self.groups_off {
+            vec![op]
+        } else {
+            crate::groups::expand(&self.project, op)
+        };
+        let mut ok = true;
+        for o in ops {
+            ok &= self.apply(o, from);
+        }
+        ok
+    }
 
     /// Apply an Op (undo step, broadcast, the engine follows). Errors go
     /// back to `from` (or everyone).
@@ -2807,7 +2826,7 @@ impl Engine {
                     .or_else(|| self.input_track());
                 if let Some(t) = id.and_then(|id| self.project.track(id)) {
                     let (id, arm) = (t.id, !t.arm);
-                    self.apply(
+                    self.apply_grouped(
                         Op::SetTrack {
                             id,
                             field: TrackField::Arm(arm),
@@ -2852,7 +2871,7 @@ impl Engine {
                         Action::TrackSolo(_) => TrackField::Solo(!t.solo),
                         _ => TrackField::Arm(!t.arm),
                     };
-                    self.apply(Op::SetTrack { id, field }, None);
+                    self.apply_grouped(Op::SetTrack { id, field }, None);
                 }
             }
             Action::MasterVolume => {
@@ -3636,6 +3655,7 @@ impl Engine {
                 .unwrap_or(0.0),
             cpu_peak: (load_peak.min(9.99) * 100.0).round() / 100.0,
             show: self.show,
+            groups_off: self.groups_off,
             clock_in: match s.follow.load(Ordering::Relaxed) {
                 crate::engine::rt::FOLLOW_NONE => "NO CLOCK".into(),
                 crate::engine::rt::FOLLOW_READY => {
@@ -3884,7 +3904,24 @@ impl Engine {
                             .collect();
                     }
                 }
-                self.apply(op, Some(client));
+                self.apply_grouped(op, Some(client));
+            }
+            ToEngine::Group { track, cmd } => {
+                for op in crate::groups::group_ops(&self.project, track, cmd) {
+                    self.apply(op, Some(client));
+                }
+            }
+            ToEngine::GroupEdit { on } => {
+                self.groups_off = !on;
+                self.message(
+                    if on {
+                        "Group editing on: edits on a grouped track touch the whole group"
+                    } else {
+                        "Group editing off: edits touch one track (Ctrl+Alt+G turns it on)"
+                    },
+                    false,
+                );
+                self.last_status_at = Instant::now() - Duration::from_secs(1);
             }
             ToEngine::Undo => self.undo(false),
             ToEngine::Redo => self.undo(true),

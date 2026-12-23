@@ -682,6 +682,16 @@ pub enum ToEngine {
     SetPadsLive {
         on: bool,
     },
+    /// Track `track`'s edit group (the track menu's GROUP rows).
+    Group {
+        track: u32,
+        cmd: crate::groups::GroupCmd,
+    },
+    /// Edits on grouped tracks touch the whole group (true) or one track
+    /// (false, for a while: Ctrl+Alt+G).
+    GroupEdit {
+        on: bool,
+    },
     Mirror {
         cmd: MirrorCmd,
     },
@@ -813,6 +823,9 @@ pub struct Status {
     /// Show mode is on (destructive edits locked).
     #[serde(default)]
     pub show: bool,
+    /// Group editing is off: edits touch one track of a group.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub groups_off: bool,
     /// The reference song for Mix A/B, when one is loaded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference: Option<RefStatus>,

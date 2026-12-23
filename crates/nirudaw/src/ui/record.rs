@@ -2016,7 +2016,8 @@ impl RecordView {
             // The name as given; a bus says so with a tag, as in Mix.
             let name = w::track_name(t);
             let bus = t.kind == TrackKind::Bus;
-            let room = if bus { name_r.w - 34.0 } else { name_r.w };
+            let room = if bus { name_r.w - 34.0 } else { name_r.w }
+                - if t.x.group.is_some() { 26.0 } else { 0.0 };
             let shown = w::fit(c, Face::Sans, 11.5, room, &name);
             w::text_in(
                 c,
@@ -2031,6 +2032,18 @@ impl RecordView {
             if bus {
                 let tw = c.text_width(Face::Sans, 11.5, &shown, 0.0);
                 w::bus_tag(c, name_r.x + tw + 6.0, name_r.cy(), pal, false);
+            }
+            // Its edit group.
+            if let Some(gid) = t.x.group {
+                let tw = c.text_width(Face::Sans, 11.5, &shown, 0.0);
+                w::group_tag(
+                    c,
+                    name_r.x + tw + 6.0,
+                    name_r.cy(),
+                    gid,
+                    ctx.status.groups_off,
+                    pal,
+                );
             }
         }
         let b = self.header_buttons(g, row);
@@ -3850,11 +3863,15 @@ impl RecordView {
             ("Ctrl+right-click a marker or part", "Its colour"),
             (
                 "Right-click a track header",
-                "Duplicate, rename, freeze, render, export, template, delete, colour",
+                "Duplicate, rename, freeze, render, export, edit group, template, delete, colour",
             ),
             (
                 "Ctrl+Alt+D",
                 "Duplicate the selected track (with its clips)",
+            ),
+            (
+                "Ctrl+Alt+G",
+                "Group editing off for a while, on again (edit groups)",
             ),
             (
                 "Alt+drag a track header",
@@ -4189,14 +4206,12 @@ pub fn edit_key(ed: &mut TextEdit, k: &KeyEvent) -> bool {
 
 impl RecordView {
     /// The track menu for `t` at (x, y).
-    fn open_track_menu(&mut self, t: &Track, x: f32, y: f32, out: &mut Vec<Action>) {
+    fn open_track_menu(&mut self, t: &Track, x: f32, y: f32, ctx: &Ctx, out: &mut Vec<Action>) {
         self.menu = None;
-        self.track_menu = Some(super::trackmenu::TrackMenu::open(
-            t,
-            x,
-            y,
-            self.last_r.get(),
-        ));
+        self.track_menu = Some(
+            super::trackmenu::TrackMenu::open(t, x, y, self.last_r.get())
+                .with_groups(ctx.project, ctx.status.groups_off),
+        );
         out.push(Action::Redraw);
     }
 
@@ -5203,7 +5218,7 @@ impl RecordView {
                 if x < g.body.x + 6.0 {
                     if button == 3 {
                         out.push(Action::SelectTrack(Some(id)));
-                        self.open_track_menu(t, x, y, out);
+                        self.open_track_menu(t, x, y, ctx, out);
                     } else {
                         let n = super::edit::PALETTE.len() as u8;
                         out.push(Action::Op(Op::SetTrack {
@@ -5273,7 +5288,7 @@ impl RecordView {
                 } else if button == 3 {
                     // Right click: the track's menu.
                     out.push(Action::SelectTrack(Some(id)));
-                    self.open_track_menu(t, x, y, out);
+                    self.open_track_menu(t, x, y, ctx, out);
                 } else {
                     out.push(Action::SelectTrack(Some(id)));
                     if button == 1 {

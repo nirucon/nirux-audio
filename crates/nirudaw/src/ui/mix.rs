@@ -787,6 +787,16 @@ impl MixView {
         if bus {
             w::bus_tag(c, g.name.x + 6.0, g.name.y + 15.0, pal, false);
         }
+        if let Some(gid) = t.x.group {
+            w::group_tag(
+                c,
+                g.name.x + 6.0,
+                g.name.y + 15.0,
+                gid,
+                ctx.status.groups_off,
+                pal,
+            );
+        }
         // Trim.
         let kn = |db: f32| (db + 24.0) / 48.0;
         w::small_knob(
@@ -1677,7 +1687,8 @@ impl View for MixView {
                 self.console.unhover();
                 self.track_menu = Some(
                     super::trackmenu::TrackMenu::open(t, m.x, m.y, r)
-                        .with_strip(self.console.clipboard.is_some()),
+                        .with_strip(self.console.clipboard.is_some())
+                        .with_groups(ctx.project, ctx.status.groups_off),
                 );
                 out.push(Action::SelectTrack(Some(t.id)));
                 out.push(Action::Redraw);

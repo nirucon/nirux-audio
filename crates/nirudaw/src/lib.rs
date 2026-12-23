@@ -12,6 +12,7 @@ pub mod devices;
 pub mod engine;
 pub mod export;
 pub mod generate;
+pub mod groups;
 pub mod ipc;
 pub mod midiedit;
 pub mod mirror;

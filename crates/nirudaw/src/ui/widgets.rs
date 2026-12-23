@@ -46,6 +46,33 @@ pub fn bus_tag(c: &mut Canvas, x: f32, cy: f32, pal: &Palette, right: bool) -> f
     tw
 }
 
+/// The small edit group tag ("G1" in the group's colour; dim while group
+/// editing is off) at `x`; its width.
+pub fn group_tag(c: &mut Canvas, x: f32, cy: f32, g: u32, off: bool, pal: &Palette) -> f32 {
+    let s = crate::groups::tag(g);
+    let tw = c.text_width(Face::Sans, 7.5, &s, 0.8) + 8.0;
+    let r = R::new(x, (cy - 6.0).round(), tw, 12.0);
+    let col = track_color(crate::groups::color(g), pal);
+    c.rrect(r, 2.5, col, if off { 0.25 } else { 0.85 });
+    let ink = if col.luma() > 0.55 {
+        Rgb::BLACK
+    } else {
+        Rgb::WHITE
+    };
+    c.text_spaced(
+        Face::Sans,
+        7.5,
+        r.x + 4.0,
+        r.y + 1.5,
+        Align::Left,
+        if off { pal.label } else { ink },
+        0.9,
+        &s,
+        0.8,
+    );
+    tw
+}
+
 pub fn track_color(i: u8, pal: &Palette) -> Rgb {
     super::edit::track_color(i, pal)
 }

@@ -2284,3 +2284,158 @@ fn a_looped_clip_keeps_its_envelope_over_the_whole_clip() {
     }
     let _ = std::fs::remove_dir_all(d);
 }
+
+// ------------------------------------------------------------ 1.4.1 edit groups
+
+/// Two grouped mono audio tracks (DI and MIC) with different noise, one
+/// clip each of two takes recorded together.
+fn group_project(d: &std::path::Path) -> (Project, u32, u32) {
+    let mut seed = 11u32;
+    for name in ["di-0", "di-1", "mic-0", "mic-1"] {
+        let x: Vec<f32> = (0..96_000)
+            .map(|_| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                (seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5
+            })
+            .collect();
+        write_wav_f32(&d.join(format!("media/{name}.wav")), 48000, &[&x]).unwrap();
+    }
+    let mut p = Project::new("group");
+    p.master.limiter = false;
+    let mut ids = Vec::new();
+    for name in ["DI", "MIC"] {
+        op(
+            &mut p,
+            Op::AddTrack {
+                kind: TrackKind::Audio,
+                name: name.into(),
+                plugin: None,
+                index: None,
+            },
+        );
+        let t = last_track(&p);
+        ids.push(t);
+        let lower = name.to_lowercase();
+        let mut c = audio_clip(&format!("media/{lower}-0.wav"), 0.0, 96_000);
+        if let ClipData::Audio { takes, .. } = &mut c.data {
+            takes.push(AudioTake {
+                file: format!("media/{lower}-1.wav"),
+                src: 0,
+            });
+        }
+        c.take = 1;
+        op(&mut p, Op::AddClip { track: t, clip: c });
+    }
+    for o in crate::groups::group_ops(&p, ids[0], crate::groups::GroupCmd::WithNext) {
+        op(&mut p, o);
+    }
+    (p, ids[0], ids[1])
+}
+
+/// The edits of the group test on track `t` alone: a comp swipe, a split,
+/// faded edges and the right half moved 480 frames over the left one (an
+/// automatic crossfade), each `via` (the group's expand, or straight).
+fn group_edits(p: &mut Project, t: u32, via: &dyn Fn(&Project, Op) -> Vec<Op>) {
+    let run = |p: &mut Project, o: Op| {
+        for o in via(p, o) {
+            op(p, o);
+        }
+    };
+    let mut c = (*p.track(t).unwrap().clips[0]).clone();
+    crate::comp::swipe(&mut c, 30_000.0, 60_000.0, 0);
+    run(p, Op::SetClip { clip: c });
+    let id = p.track(t).unwrap().clips[0].id;
+    run(
+        p,
+        Op::SplitClips {
+            ids: vec![id],
+            at: 2.0,
+        },
+    );
+    let cs = p.track(t).unwrap().clips.clone();
+    let mut l = (*cs[0]).clone();
+    let mut r = (*cs[1]).clone();
+    if let ClipData::Audio { fade_out, .. } = &mut l.data {
+        *fade_out = 960;
+    }
+    if let ClipData::Audio { fade_in, .. } = &mut r.data {
+        *fade_in = 960;
+    }
+    run(
+        p,
+        Op::Batch {
+            ops: vec![Op::SetClip { clip: l }, Op::SetClip { clip: r }],
+        },
+    );
+    run(
+        p,
+        Op::MoveClips {
+            ids: vec![cs[1].id],
+            beats: -0.02,
+            tracks: 0,
+        },
+    );
+}
+
+fn muted(p: &Project, t: u32) -> Project {
+    let mut q = p.clone();
+    op(
+        &mut q,
+        Op::SetTrack {
+            id: t,
+            field: TrackField::Mute(true),
+        },
+    );
+    q
+}
+
+#[test]
+fn a_grouped_edit_lands_on_the_same_frames_on_every_track_of_the_group() {
+    let d = tmp("group");
+    let (p0, di, mic) = group_project(&d);
+    // Edited on DI only, through the group.
+    let mut g = p0.clone();
+    group_edits(&mut g, di, &|p, o| crate::groups::expand(p, o));
+    // The same edits made by hand on each track (no group).
+    let mut h = p0.clone();
+    for t in [di, mic] {
+        Arc::make_mut(h.tracks.iter_mut().find(|x| x.id == t).unwrap())
+            .x
+            .group = None;
+    }
+    group_edits(&mut h, di, &|_, o| vec![o]);
+    group_edits(&mut h, mic, &|_, o| vec![o]);
+    crate::groups::testkit::same_boundaries(&g, di, mic);
+    assert_eq!(g.track(mic).unwrap().clips.len(), 2, "the MIC was split");
+    let n = 96_000;
+    for (t, other) in [(mic, di), (di, mic)] {
+        let a = render(&muted(&g, other), &d, 48000.0, 0, n, 256);
+        let b = render(&muted(&h, other), &d, 48000.0, 0, n, 256);
+        assert_eq!(
+            a, b,
+            "track {t}: the grouped edit sounds like the hand-made one"
+        );
+        // Its own sound, not the other track's.
+        let o = render(&muted(&g, t), &d, 48000.0, 0, n, 256);
+        assert!(a
+            .0
+            .iter()
+            .zip(o.0.iter())
+            .any(|(x, y)| (x - y).abs() > 0.01));
+    }
+    // An ungrouped project gets nothing more.
+    let mut u = h.clone();
+    let id = u.track(di).unwrap().clips[0].id;
+    let v = crate::groups::expand(
+        &u,
+        Op::MoveClips {
+            ids: vec![id],
+            beats: 1.0,
+            tracks: 0,
+        },
+    );
+    assert_eq!(v.len(), 1);
+    assert!(matches!(v[0], Op::MoveClips { .. }));
+    op(&mut u, v[0].clone());
+    let _ = std::fs::remove_dir_all(d);
+}

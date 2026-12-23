@@ -304,6 +304,13 @@ pub const ACTIONS: &[ActionDef] = &[
         None,
     ),
     a(
+        "group_edit",
+        G,
+        "Group editing off for a while, or on again (edit groups)",
+        &["Ctrl+Alt+G"],
+        None,
+    ),
+    a(
         "duplicate_track",
         REC,
         "Duplicate the selected track (sound, clips, automation)",

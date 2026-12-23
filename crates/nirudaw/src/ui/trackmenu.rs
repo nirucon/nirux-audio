@@ -34,7 +34,29 @@ pub enum Item {
     RenderDry,
     /// EXPORT TRACK...: the menu turns into the export choices.
     ExportTrack,
+    /// Edit groups (`groups`): with the next track, with the armed
+    /// tracks, into group n, out, the whole group apart, and group
+    /// editing off or on again for a while.
+    GroupNext,
+    GroupArmed,
+    Join(u32),
+    Leave,
+    Dissolve,
+    GroupEditOff,
+    GroupEditOn,
 }
+
+/// JOIN GROUP rows (the first groups only).
+const JOIN: [&str; 8] = [
+    "JOIN GROUP G1",
+    "JOIN GROUP G2",
+    "JOIN GROUP G3",
+    "JOIN GROUP G4",
+    "JOIN GROUP G5",
+    "JOIN GROUP G6",
+    "JOIN GROUP G7",
+    "JOIN GROUP G8",
+];
 
 impl Item {
     pub fn label(self) -> &'static str {
@@ -58,6 +80,13 @@ impl Item {
             Item::Render => "RENDER IN PLACE",
             Item::RenderDry => "RENDER IN PLACE, DRY",
             Item::ExportTrack => "EXPORT TRACK...",
+            Item::GroupNext => "GROUP WITH THE NEXT TRACK",
+            Item::GroupArmed => "GROUP WITH THE ARMED TRACKS",
+            Item::Join(g) => JOIN.get(g as usize - 1).copied().unwrap_or("JOIN GROUP"),
+            Item::Leave => "LEAVE ITS EDIT GROUP",
+            Item::Dissolve => "UNGROUP THE WHOLE GROUP",
+            Item::GroupEditOff => "GROUP EDITING OFF FOR NOW",
+            Item::GroupEditOn => "GROUP EDITING BACK ON",
         }
     }
 
@@ -65,6 +94,7 @@ impl Item {
     fn key(self) -> &'static str {
         match self {
             Item::Duplicate => "Ctrl+Alt+D",
+            Item::GroupEditOff | Item::GroupEditOn => "Ctrl+Alt+G",
             _ => "",
         }
     }
@@ -121,6 +151,8 @@ pub struct TrackMenu {
     /// before the channel presets opened.
     bounds: R,
     main: Vec<Item>,
+    /// The first edit group row (a line above it).
+    first_group: Option<Item>,
 }
 
 fn swatches() -> usize {
@@ -164,6 +196,7 @@ impl TrackMenu {
             name: super::widgets::track_name(t),
             bounds,
             main: Vec::new(),
+            first_group: None,
         }
     }
 
@@ -208,6 +241,58 @@ impl TrackMenu {
         }
         rows.push(Item::ResetStrip);
         rows.push(Item::StripPresets);
+        self.items.splice(at..at, rows);
+        self.fit();
+        self
+    }
+
+    /// The edit group rows (before SAVE AS TEMPLATE): `p` is the
+    /// project, `off` whether group editing is off for now.
+    pub fn with_groups(mut self, p: &crate::model::Project, off: bool) -> TrackMenu {
+        let Some(t) = p.track(self.track) else {
+            return self;
+        };
+        if t.kind == TrackKind::Bus {
+            return self;
+        }
+        let mut rows = Vec::new();
+        match t.x.group {
+            Some(_) => {
+                rows.push(Item::Leave);
+                rows.push(Item::Dissolve);
+            }
+            None => {
+                let i = p.tracks.iter().position(|x| x.id == t.id).unwrap_or(0);
+                if p.tracks[i + 1..].iter().any(|x| x.kind != TrackKind::Bus) {
+                    rows.push(Item::GroupNext);
+                }
+                if p.tracks
+                    .iter()
+                    .any(|x| x.arm && x.id != t.id && x.kind != TrackKind::Bus)
+                {
+                    rows.push(Item::GroupArmed);
+                }
+                rows.extend(
+                    crate::groups::groups(p)
+                        .into_iter()
+                        .filter(|g| (1..=JOIN.len() as u32).contains(g))
+                        .map(Item::Join),
+                );
+            }
+        }
+        if !crate::groups::groups(p).is_empty() {
+            rows.push(if off {
+                Item::GroupEditOn
+            } else {
+                Item::GroupEditOff
+            });
+        }
+        let at = self
+            .items
+            .iter()
+            .position(|i| *i == Item::SaveTemplate)
+            .unwrap_or(self.items.len());
+        self.first_group = rows.first().copied();
         self.items.splice(at..at, rows);
         self.fit();
         self
@@ -377,7 +462,7 @@ impl TrackMenu {
             } else if hot {
                 c.rrect(ir, 3.0, pal.accent, 0.25);
             }
-            if matches!(it, Item::Delete | Item::Render) {
+            if matches!(it, Item::Delete | Item::Render) || Some(*it) == self.first_group {
                 // Apart from the rest.
                 c.rect(
                     R::new(ir.x + 4.0, ir.y - 0.5, ir.w - 8.0, 1.0),
@@ -495,6 +580,22 @@ pub fn act(track: &Track, p: Pick, out: &mut Vec<Action>) -> bool {
         }
         // The track menu turns into the export choices itself.
         Pick::Item(Item::ExportTrack) => {}
+        Pick::Item(
+            it
+            @ (Item::GroupNext | Item::GroupArmed | Item::Join(_) | Item::Leave | Item::Dissolve),
+        ) => {
+            use crate::groups::GroupCmd;
+            let cmd = match it {
+                Item::GroupNext => GroupCmd::WithNext,
+                Item::GroupArmed => GroupCmd::WithArmed,
+                Item::Join(g) => GroupCmd::Join(g),
+                Item::Leave => GroupCmd::Leave,
+                _ => GroupCmd::Dissolve,
+            };
+            out.push(Action::Send(ToEngine::Group { track: id, cmd }));
+        }
+        Pick::Item(Item::GroupEditOff) => out.push(Action::Send(ToEngine::GroupEdit { on: false })),
+        Pick::Item(Item::GroupEditOn) => out.push(Action::Send(ToEngine::GroupEdit { on: true })),
         Pick::Export => {
             if let Some(m) = super::trackexport::take_ready() {
                 out.push(Action::Send(m));
@@ -657,6 +758,64 @@ mod tests {
         let b = m.item_rect(m.items.len() - 1);
         assert_eq!(m.click(b.cx(), b.cy()), Out::Keep);
         assert!(m.items.contains(&Item::CopyStrip));
+    }
+
+    #[test]
+    fn the_group_rows_follow_the_track_and_send_the_engine_a_group_command() {
+        use crate::groups::GroupCmd;
+        let bounds = R::new(0.0, 0.0, 1280.0, 720.0);
+        let mut p = crate::model::Project::new("g");
+        for (k, n) in ["DI", "MIC"].iter().enumerate() {
+            let mut t = Track::new(10 + k as u32, n, TrackKind::Audio);
+            t.arm = k == 1;
+            p.tracks.push(Arc::new(t));
+        }
+        let t = p.tracks[0].clone();
+        let m = TrackMenu::open(&t, 10.0, 10.0, bounds).with_groups(&p, false);
+        let s = m
+            .items
+            .iter()
+            .position(|i| *i == Item::SaveTemplate)
+            .unwrap();
+        assert_eq!(&m.items[s - 2..s], &[Item::GroupNext, Item::GroupArmed]);
+        assert!(m.at.bottom() <= 720.0);
+        let mut out = Vec::new();
+        act(&t, Pick::Item(Item::GroupNext), &mut out);
+        assert!(matches!(
+            &out[0],
+            Action::Send(ToEngine::Group {
+                track: 10,
+                cmd: GroupCmd::WithNext
+            })
+        ));
+        // Grouped: LEAVE, UNGROUP and the group editing switch.
+        for t in p.tracks.iter_mut() {
+            Arc::make_mut(t).x.group = Some(1);
+        }
+        let t = p.tracks[1].clone();
+        let m = TrackMenu::open(&t, 10.0, 10.0, bounds).with_groups(&p, true);
+        let s = m
+            .items
+            .iter()
+            .position(|i| *i == Item::SaveTemplate)
+            .unwrap();
+        assert_eq!(
+            &m.items[s - 3..s],
+            &[Item::Leave, Item::Dissolve, Item::GroupEditOn]
+        );
+        let mut out = Vec::new();
+        act(&t, Pick::Item(Item::GroupEditOn), &mut out);
+        assert!(matches!(
+            &out[0],
+            Action::Send(ToEngine::GroupEdit { on: true })
+        ));
+        // A third track can join G1.
+        p.tracks
+            .push(Arc::new(Track::new(12, "ROOM", TrackKind::Audio)));
+        let t = p.tracks[2].clone();
+        let m = TrackMenu::open(&t, 10.0, 10.0, bounds).with_groups(&p, false);
+        assert!(m.items.contains(&Item::Join(1)));
+        assert_eq!(Item::Join(1).label(), "JOIN GROUP G1");
     }
 
     #[test]
