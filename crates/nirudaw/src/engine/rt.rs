@@ -559,6 +559,10 @@ pub enum Cmd {
     StopRecord,
     /// Punch on the fly: out when in, in again when out.
     FlyPunch,
+    // 1.5.0 loop
+    /// Signals sent straight to device outputs, alone there (a reamp DI,
+    /// the loopback test's mix).
+    Routes([Option<Route>; 2]),
     LiveMode(bool),
     /// Go to part `i` (or the next one for -1) by the part's change rule.
     LiveGo(i64),
@@ -660,6 +664,19 @@ pub enum Event {
     Hop(f64),
 }
 
+// 1.5.0 loop
+/// A signal sent straight to one device output channel, with nothing else
+/// there (`Cmd::Routes`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Route {
+    /// A track's clips as they play, before its effects and fader (a
+    /// reamp DI); None: the mix as main L hears it.
+    pub src: Option<u32>,
+    /// 0 main L, 1 main R, 2 cue L, 3 cue R. Any route to a cue channel
+    /// takes both cue channels (nothing else is heard there).
+    pub out: u8,
+}
+
 pub struct Rt {
     pub rate: f32,
     /// Rendering offline (told to the plugins).
@@ -724,6 +741,11 @@ pub struct Rt {
     heat_compare: bool,
     preview: Option<Box<niruaudio::preview::Clip>>,
     preview_at: usize,
+    // 1.5.0 loop
+    routes: [Option<Route>; 2],
+    route_m: Box<[f32]>,
+    route_l: Box<[f32]>,
+    route_r: Box<[f32]>,
     /// The device outputs' gain, where it goes and by how much a frame.
     out_gain: f32,
     out_to: f32,
@@ -889,6 +911,10 @@ impl Rt {
             heat_compare: false,
             preview: None,
             preview_at: 0,
+            routes: [None; 2],
+            route_m: vec![0.0; BLOCK].into_boxed_slice(),
+            route_l: vec![0.0; BLOCK].into_boxed_slice(),
+            route_r: vec![0.0; BLOCK].into_boxed_slice(),
             out_gain: 1.0,
             out_to: 1.0,
             out_step: 0.0,
@@ -1076,6 +1102,7 @@ impl Rt {
                     self.status.rehearsing.store(rehearse, Ordering::Relaxed);
                 }
                 Cmd::StopRecord => self.stop_record(),
+                Cmd::Routes(r) => self.routes = r,
                 Cmd::FlyPunch => {
                     let pm = &mut self.punch_mon;
                     if self.rec.is_some() && pm.n > 0 {
@@ -2063,6 +2090,14 @@ impl Rt {
                 }
             }
         }
+        if self.routes.iter().any(Option::is_some) {
+            self.route_out(
+                &prog,
+                pos,
+                rolling,
+                [&mut *ml, &mut *mr, &mut *cl, &mut *cr],
+            );
+        }
         if recording {
             if let Some(r) = self.rec.as_mut() {
                 r.frames += len as u64;
@@ -2155,6 +2190,47 @@ pub(super) fn count_back((_, step): (u32, f64), start: i64, s: i64) -> Option<i6
 /// [`count_back`] as the click hears it: Some(accent) on a bar's first count.
 fn count_beat(cs: (u32, f64), start: i64, s: i64) -> Option<bool> {
     count_back(cs, start, s).map(|n| n % cs.0 as i64 == 0)
+}
+
+impl Rt {
+    // 1.5.0 loop
+    /// The routes (`Cmd::Routes`): each one owns its output channel; a
+    /// route to a cue channel silences both cue channels first.
+    fn route_out(&mut self, prog: &Program, pos: i64, rolling: bool, outs: [&mut [f32]; 4]) {
+        let [ml, mr, cl, cr] = outs;
+        let len = ml.len().min(self.route_m.len());
+        let routes = self.routes;
+        self.route_m[..len].copy_from_slice(&ml[..len]);
+        if routes.iter().flatten().any(|r| r.out >= 2) {
+            cl.fill(0.0);
+            cr.fill(0.0);
+        }
+        for r in routes.iter().flatten() {
+            let (a, b) = (&mut self.route_l[..len], &mut self.route_r[..len]);
+            match r.src {
+                None => a.copy_from_slice(&self.route_m[..len]),
+                Some(id) => {
+                    a.fill(0.0);
+                    b.fill(0.0);
+                    if rolling {
+                        if let Some(t) = prog.tracks.iter().find(|t| t.id == id) {
+                            read_clips(t, pos, a, b, |_| 1.0);
+                        }
+                    }
+                    for k in 0..len {
+                        a[k] = 0.5 * (a[k] + b[k]);
+                    }
+                }
+            }
+            let o: &mut [f32] = match r.out {
+                0 => &mut *ml,
+                1 => &mut *mr,
+                2 => &mut *cl,
+                _ => &mut *cr,
+            };
+            o[..len].copy_from_slice(&self.route_l[..len]);
+        }
+    }
 }
 
 /// Whether a count of the meter starts at sample `s` (Some(accent)).

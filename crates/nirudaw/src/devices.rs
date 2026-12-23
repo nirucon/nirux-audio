@@ -446,6 +446,13 @@ impl Measurer {
     pub fn frames(&self) -> usize {
         self.got.len()
     }
+
+    // 1.5.0 loop
+    /// The loudest sample that came back, and the loudest played.
+    pub fn peaks(&self) -> (f32, f32) {
+        let m = |x: &[f32]| x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        (m(&self.got), m(&self.train))
+    }
 }
 
 #[cfg(test)]

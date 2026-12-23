@@ -34,6 +34,9 @@ pub enum TrackField {
     /// Record safe (1.4.1): the track cannot be armed; turning it on
     /// disarms it.
     RecSafe(bool),
+    // 1.5.0 loop
+    /// A reamp track's DI and output (`TrackX::reamp`), or none.
+    Reamp(Option<crate::model::Reamp>),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -355,6 +358,7 @@ impl Op {
                 ),
                 TrackField::RecSafe(true) => "Record safe".into(),
                 TrackField::RecSafe(false) => "Record safe off".into(),
+                TrackField::Reamp(_) => "Reamp".into(),
                 _ => "Track setting".into(),
             },
             Op::AddSlot { plugin, .. } => format!("Add {}", plugin.to_uppercase()),
@@ -790,6 +794,7 @@ pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
                         t.arm = false;
                     }
                 }
+                TrackField::Reamp(r) => t.x.reamp = r,
             }
             if matches!(field, TrackField::Output(_)) && has_cycle(p) {
                 return Err("that would make a loop of busses".into());

@@ -228,6 +228,27 @@ fn yes() -> bool {
     true
 }
 
+// 1.5.0 loop
+/// What the loopback test page asks (`ToEngine::Loopback`). Channels are
+/// device channels, 0-based.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LoopbackCmd {
+    /// Only the state (the stored round trip, the last report).
+    Info,
+    /// Run the whole test: the device is handed to the test for about
+    /// half a minute and opened again after it.
+    Run {
+        out: u32,
+        input: u32,
+        /// A second cable for the group check (output, input).
+        #[serde(default)]
+        second: Option<(u32, u32)>,
+    },
+    /// Store this round trip as the device's (recordings move by it).
+    UseLatency { frames: u32 },
+}
+
 /// An audio device the engine can open.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DeviceInfo {
@@ -715,6 +736,20 @@ pub enum ToEngine {
         out: u32,
         input: u32,
     },
+    // 1.5.0 loop
+    /// The loopback self-test (`LoopbackCmd`); answered with
+    /// `FromEngine::Loopback`.
+    Loopback {
+        cmd: LoopbackCmd,
+    },
+    /// A reamp track for DI track `di`: a new audio track below it,
+    /// recording device input `input`, in an edit group with the DI, its
+    /// DI going out on device output `out` while it records; armed.
+    Reamp {
+        di: u32,
+        out: u16,
+        input: u16,
+    },
     /// The cue (headphone) outputs: a pair of device output channels.
     SetCue {
         channels: Option<(u32, u32)>,
@@ -1069,6 +1104,11 @@ pub enum FromEngine {
     /// The test page's live values (`ToEngine::Test`).
     Test {
         test: TestInfo,
+    },
+    // 1.5.0 loop
+    /// The loopback self-test: running, its step, its last report.
+    Loopback {
+        state: crate::loopback::LoopbackState,
     },
     /// The controls learned (action name, "port: CC 41" ...), on hello
     /// and after a learn or a forget.

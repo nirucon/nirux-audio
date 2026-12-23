@@ -70,6 +70,9 @@ pub struct EngineState {
     // 1.5.0 left
     /// The DISK report (None: not asked).
     pub disk: Option<crate::mediatools::DiskReport>,
+    // 1.5.0 loop
+    /// The loopback test (None: not asked yet).
+    pub loopback: Option<crate::loopback::LoopbackState>,
 }
 
 impl Default for EngineState {
@@ -109,6 +112,7 @@ impl Default for EngineState {
             templates: None,
             setlist: SetlistInfo::default(),
             disk: None,
+            loopback: None,
         }
     }
 }
@@ -260,6 +264,10 @@ impl EngineState {
             }
             FromEngine::Test { test } => {
                 self.test = Some(test);
+                ch.other = true;
+            }
+            FromEngine::Loopback { state } => {
+                self.loopback = Some(state);
                 ch.other = true;
             }
             FromEngine::RecLive { live } => {
