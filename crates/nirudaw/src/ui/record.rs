@@ -24,6 +24,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
+#[path = "songform.rs"]
+mod form;
 #[path = "record_stack.rs"]
 mod stack;
 
@@ -71,6 +73,8 @@ struct Geo {
     /// The rows above the tracks (ui/lanes.rs) and two of them.
     stack: super::lanes::Stack,
     mini: R,
+    /// The FORM row (songform.rs; empty when hidden).
+    form: R,
     tempo: R,
     /// The SONGS row (songs_lane).
     songs: R,
@@ -239,6 +243,15 @@ enum Drag {
         copy: bool,
     },
     Scroll,
+    /// A tile of the FORM row dragged: where it goes in (a tile index,
+    /// None: nowhere yet), the mouse x, Alt (copy).
+    Form {
+        id: u32,
+        x0: f32,
+        x: f32,
+        slot: Option<usize>,
+        copy: bool,
+    },
     /// A lyric or chord moving: its beat now, and the mouse's beat less
     /// the item's when the drag began.
     Lyric {
@@ -433,6 +446,8 @@ pub struct RecordView {
     tempo_hot: THit,
     /// The LYRICS & CHORDS lane.
     lyrics: LyricsLane,
+    /// The selected and the copied part, the FORM row (songform.rs).
+    parts_ui: form::PartsUi,
 }
 
 /// A drag shorter than this (pixels) is a click, not a new clip.
@@ -767,6 +782,7 @@ impl RecordView {
             period_bars: 4,
             seed: 0x5eed_1234,
             lyrics: LyricsLane::default(),
+            parts_ui: Default::default(),
         }
     }
 
@@ -786,7 +802,15 @@ impl RecordView {
     fn geo(&self, r: R, ctx: &Ctx) -> Geo {
         let hw = if r.w < 900.0 { 186.0 } else { 232.0 };
         let lh = lyrics_lane::height(ctx.project);
-        let stack = super::lanes::Stack::new(r.x + hw, r.y, r.w - hw, ctx.project.free_time(), lh);
+        let stack = super::lanes::Stack::with_form(
+            r.x + hw,
+            r.y,
+            r.w - hw,
+            ctx.project.free_time(),
+            lh,
+            self.form_shown(ctx),
+        );
+        let form = stack.get(TopRow::Form);
         let tool = R::new(r.x, r.y, hw, stack.h);
         let ruler = stack.get(TopRow::Ruler);
         let parts = stack.get(TopRow::Parts);
@@ -836,6 +860,7 @@ impl RecordView {
             parts,
             stack,
             mini,
+            form,
             tempo,
             lyrics,
             body,
@@ -1566,6 +1591,9 @@ impl RecordView {
             let looped = Self::part_looped(ctx, p);
             if looped {
                 c.rrect_stroke(pr.grow(1.0), 3.5, pal.accent, 1.0, 1.5);
+            }
+            if self.parts_ui.sel == Some(p.id) {
+                c.rrect_stroke(pr, 3.0, pal.text, 0.95, 1.5);
             }
             // Part morphing: the glide in as a rising wedge, a dot for a
             // snapshot.
@@ -3527,6 +3555,10 @@ impl RecordView {
             out.push(Action::Redraw);
             return true;
         }
+        // A selected or copied part (songform.rs).
+        if self.part_key(k, ctx, out) {
+            return true;
+        }
         let r = self.last_r.get();
         let g = self.geo(r, ctx);
         let sel = ctx.ui.clips.clone();
@@ -3626,6 +3658,7 @@ impl RecordView {
                 out.push(Action::SelectClips(all));
             }
             (_, Some('c')) | (_, Some('x')) if k.ctrl && !k.shift && !sel.is_empty() => {
+                self.parts_ui.clip = None;
                 let clips: Vec<(u32, Clip)> = ctx
                     .project
                     .tracks
@@ -4561,10 +4594,22 @@ impl RecordView {
             }
             return true;
         }
-        // The song overview and the tempo row (record_stack.rs).
+        // A part stays selected while the clicks are on parts.
+        if !g.parts.contains(x, y) && !g.form.contains(x, y) && self.parts_ui.sel.take().is_some() {
+            out.push(Action::Redraw);
+        }
+        // The song overview, the song's form and the tempo row
+        // (record_stack.rs, songform.rs).
+        if g.mini.contains(x, y) && button == 3 {
+            self.form_row_menu(x, y, out);
+            return true;
+        }
         if g.mini.contains(x, y) {
             self.mini_down(double, g, ctx, x, out);
             return true;
+        }
+        if g.form.contains(x, y) {
+            return self.form_down(m, button, double, g, ctx, out);
         }
         if g.tempo.contains(x, y) {
             return self.tempo_down(m, button, double, g, ctx, out);
@@ -4690,6 +4735,7 @@ impl RecordView {
             });
             match hit {
                 Some(p) => {
+                    self.part_pick(p.id, ctx, out);
                     let (x0, x1) = (self.x_of(g, p.start), self.x_of(g, p.end));
                     let pr = self.part_rect(g, p);
                     if button == 3 && m.mods.ctrl {
@@ -4752,7 +4798,7 @@ impl RecordView {
                         tm.bar_start(tm.bar_of(beat).0)
                     };
                     let n = tm.bar_of(bar).0 + 1;
-                    let items: Vec<(String, MenuAct)> = stack::PART_NAMES
+                    let mut items: Vec<(String, MenuAct)> = stack::PART_NAMES
                         .iter()
                         .map(|name| {
                             (
@@ -4764,6 +4810,7 @@ impl RecordView {
                             )
                         })
                         .collect();
+                    self.paste_items(bar, ctx, &mut items);
                     self.open_menu(items, (x, y, 260.0), out);
                 }
                 None => {}
@@ -5724,6 +5771,7 @@ impl RecordView {
             }
             Drag::Scroll => {}
             Drag::Mini => self.mini_scroll(g, ctx, m.x),
+            Drag::Form { .. } => self.form_dragged(m, g, ctx),
             Drag::Tempo { .. } => self.tempo_dragged(m, g, ctx),
             Drag::Section { id, x0, .. } => {
                 let copy = m.mods.alt;
@@ -6037,6 +6085,13 @@ impl RecordView {
             }
             Drag::Point { .. } | Drag::TrackHeight { .. } | Drag::Locate | Drag::Scroll => {}
             Drag::Mini => {}
+            Drag::Form {
+                id,
+                x0,
+                x,
+                slot,
+                copy,
+            } => self.form_released(id, (x0, x), slot, copy, ctx, out),
             Drag::Tempo { time, .. } => {
                 if time != ctx.project.time {
                     out.push(Action::Op(Op::SetTime { time }));
@@ -6692,9 +6747,9 @@ mod tests {
             .items
             .iter()
             .find(|it| matches!(it.1, MenuAct::Do(Op::CopyTime { .. })))
-            .expect("COPY in the part menu");
+            .expect("DUPLICATE in the part menu");
         assert!(
-            copy.0.starts_with("COPY Build AFTER IT (Build 2)"),
+            copy.0.starts_with("DUPLICATE Build (Build 2 AFTER IT)"),
             "{:?}",
             copy.0
         );

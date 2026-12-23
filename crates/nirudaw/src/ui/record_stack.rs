@@ -79,6 +79,7 @@ impl RecordView {
         for (row, _) in g.stack.rows.clone() {
             match row {
                 TopRow::Mini => self.draw_mini(c, g, ctx),
+                TopRow::Form => self.draw_form(c, g, ctx),
                 TopRow::Ruler => self.draw_ruler(c, g, ctx),
                 TopRow::Tempo => self.draw_tempo(c, g, ctx),
                 TopRow::Songs => self.draw_songs(c, g, ctx),
@@ -147,6 +148,9 @@ impl RecordView {
             }
             let col = w::track_color(p.color, pal);
             c.rrect(pr, 2.0, col, 0.8);
+            if self.parts_ui.sel == Some(p.id) {
+                c.rrect_stroke(pr.grow(1.0), 2.5, pal.text, 0.95, 1.0);
+            }
             let tw = c.text_width(Face::Sans, 7.0, &p.name, 0.0);
             if pr.w > tw + 6.0 {
                 let ink = if col.luma() > 0.5 {
@@ -265,6 +269,18 @@ impl RecordView {
                             format!("{}/{} FROM BAR {}", m.num, m.den, tm.bar_of(b).0 + 1),
                         )
                     }),
+                    THit::Line(i) => time.tempo.get(i).map(|p| {
+                        let to = time.tempo.get(i + 1).filter(|_| p.ramp);
+                        let t = match to {
+                            Some(q) => format!(
+                                "{} TO {} BPM",
+                                tempo_lane::bpm_text(p.bpm),
+                                tempo_lane::bpm_text(q.bpm)
+                            ),
+                            None => format!("{} BPM", tempo_lane::bpm_text(p.bpm)),
+                        };
+                        (p.beat, t)
+                    }),
                     THit::Empty => None,
                 };
                 if let Some((b, t)) = text {
@@ -339,6 +355,13 @@ impl RecordView {
                 })
                 .collect()
         };
+        // The line after a point: its menu is the point's; a
+        // double-click on it adds a change as anywhere else.
+        let hit = match hit {
+            THit::Line(i) if button == 3 => THit::Point(i),
+            THit::Line(_) if double => THit::Empty,
+            h => h,
+        };
         if button == 3 {
             let items: Vec<(String, MenuAct)> = match hit {
                 THit::Point(i) => {
@@ -380,7 +403,7 @@ impl RecordView {
                     }
                     v
                 }
-                THit::Empty => {
+                THit::Empty | THit::Line(_) => {
                     let mut v = vec![(
                         format!("ADD A TEMPO CHANGE AT BAR {}\tdouble-click", bar_no(bar)),
                         MenuAct::Stack(StackAct::TempoAdd(bar)),
@@ -424,6 +447,19 @@ impl RecordView {
                     beat0: p.beat,
                     bpm0: p.bpm,
                     axis: 0,
+                });
+            }
+            THit::Line(i) => {
+                // Up or down only: the stretch's tempo.
+                let p = time.tempo[i];
+                self.drag = Some(Drag::Tempo {
+                    time: time.clone(),
+                    hit,
+                    x0: x,
+                    y0: y,
+                    beat0: p.beat,
+                    bpm0: p.bpm,
+                    axis: 1,
                 });
             }
             THit::Meter(i) if i > 0 => {
@@ -510,6 +546,16 @@ impl RecordView {
                 }
                 t
             }
+            THit::Line(i) => {
+                let fine = m.mods.shift;
+                let d = -dy as f64 * if fine { 0.1 } else { 0.5 };
+                let d = if fine {
+                    (d * 10.0).round() / 10.0
+                } else {
+                    d.round()
+                };
+                tempo_lane::shift_line(base, i, d)
+            }
             THit::Empty => base.clone(),
         };
         self.drag = Some(Drag::Tempo {
@@ -560,14 +606,30 @@ impl RecordView {
             ),
             (
                 format!(
-                    "COPY {name} AFTER IT ({})\tAlt+drag",
-                    crate::arrange::next_name(&name)
+                    "DUPLICATE {name} ({} AFTER IT)\tCtrl+D",
+                    crate::arrange::free_name(&ctx.project.parts, &name)
                 ),
                 MenuAct::Do(Op::CopyTime {
                     start: p.start,
                     end: p.end,
                     to: p.end,
                 }),
+            ),
+            (
+                format!("REPEAT x2 ({name} 2 MORE TIMES)"),
+                MenuAct::Do(Op::Batch {
+                    ops: crate::arrange::repeat_ops(p.start, p.end, 3),
+                }),
+            ),
+            (
+                format!("REPEAT x4 ({name} 4 MORE TIMES)"),
+                MenuAct::Do(Op::Batch {
+                    ops: crate::arrange::repeat_ops(p.start, p.end, 5),
+                }),
+            ),
+            (
+                format!("COPY {name} (ALL TRACKS)\tCtrl+C"),
+                MenuAct::Stack(StackAct::PartCopy(p.id)),
             ),
             (
                 format!("INSERT 1 BAR BEFORE {name}"),
@@ -577,7 +639,7 @@ impl RecordView {
                 }),
             ),
             (
-                format!("DELETE {name} AND ITS BARS (CLOSE THE GAP)"),
+                format!("DELETE {name} AND ITS BARS (CLOSE THE GAP)\tDelete"),
                 MenuAct::Do(Op::DeleteTime {
                     start: p.start,
                     end: p.end,
@@ -600,6 +662,8 @@ impl RecordView {
                 MenuAct::PartSnap(p.id),
             ),
         ];
+        // A copied part goes in before, after or over this one.
+        self.paste_at_part(p, ctx, &mut items);
         if scene.is_some_and(|s| s.snap.is_some()) {
             items.push(("FORGET THE SNAPSHOT".to_string(), MenuAct::PartClear(p.id)));
         }
@@ -886,6 +950,8 @@ impl RecordView {
                     set_time(t, out);
                 }
             }
+            StackAct::PartCopy(id) => self.part_copy(id, ctx, out),
+            StackAct::FormRow => self.parts_ui.form_off = !self.parts_ui.form_off,
         }
         out.push(Action::Redraw);
     }
@@ -895,7 +961,10 @@ impl RecordView {
         let at = R::new(x - 4.0, y - 4.0, 8.0, 8.0);
         let say = |s: &str| Some((s.to_string(), at));
         if g.mini.contains(x, y) {
-            return say("The whole song: click or drag to go there, double-click shows it all");
+            return say("The whole song: click or drag to go there, double-click shows it all, right-click: the FORM row");
+        }
+        if g.form.contains(x, y) {
+            return self.form_tip(g, ctx, x, y);
         }
         if g.tempo.contains(x, y) {
             return match tempo_lane::hit(g.tempo, &self.tl(g), &ctx.project.time, ctx.tm, x, y) {
@@ -903,6 +972,7 @@ impl RecordView {
                     "Tempo: drag up or down (Shift fine), sideways along the bars (Shift: the grid); double-click types; right-click: ramp, delete",
                 ),
                 THit::Meter(_) => say("Meter: drag along the bars, double-click types it, right-click picks or deletes"),
+                THit::Line(_) => say("Tempo line: drag up or down to change this stretch (a ramp moves as a whole, Shift fine)"),
                 THit::Empty => say("TEMPO: double-click adds a tempo change, right-click adds a meter change"),
             };
         }
@@ -917,7 +987,7 @@ impl RecordView {
                     if self.part_loop_rect(pr, p).is_some_and(|l| l.contains(x, y)) {
                         say("Loop this part (again: loop off)")
                     } else {
-                        say("Drag moves the section and its music, Alt+drag copies it, Ctrl+drag moves only the part; edges resize; right-click: names, loop, delete")
+                        say("Drag moves the section and its music, Alt+drag copies it, Ctrl+drag moves only the part; edges resize; click selects (Ctrl+C, Ctrl+D, Delete); right-click: duplicate, repeat, names, loop, delete")
                     }
                 }
                 None if ctx.project.parts.is_empty() => None,

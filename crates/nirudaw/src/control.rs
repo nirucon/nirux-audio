@@ -596,6 +596,9 @@ pub struct Engine {
     preload: Option<crate::setlist::Loading>,
     ready: Option<crate::setlist::Preloaded>,
     switching: Option<(usize, Instant)>,
+    /// A jump to a song of this project waiting for the outputs to fade
+    /// out (song index, since).
+    jumping: Option<(usize, Instant)>,
     relive: bool,
     setlist_sent: Option<SetlistInfo>,
     /// Show mode: destructive edits are locked.
@@ -754,6 +757,7 @@ impl Engine {
             preload: None,
             ready: None,
             switching: None,
+            jumping: None,
             relive: false,
             setlist_sent: None,
             show: false,
@@ -2152,6 +2156,20 @@ impl Engine {
     }
 
     fn setlist_tick(&mut self) {
+        // A song jump once the outputs are silent: there, then back up.
+        if let Some((i, since)) = self.jumping {
+            let silent = self
+                .host
+                .status
+                .out_silent
+                .load(std::sync::atomic::Ordering::Relaxed);
+            if silent || since.elapsed() > Duration::from_millis(150) {
+                self.jumping = None;
+                self.jump_now(i);
+                let frames = (self.host.rate * 0.01) as u32;
+                self.host.send(Cmd::OutGain { gain: 1.0, frames });
+            }
+        }
         // A song change once the outputs are silent (and a Live take has
         // come back).
         if let Some((index, since)) = self.switching {
@@ -2288,9 +2306,26 @@ impl Engine {
             .position(|s| s.name.trim().eq_ignore_ascii_case(name.trim()))
     }
 
-    /// Jump to the project's song `i` (instant: the same project goes on
-    /// playing from the song's start).
+    /// Jump to the project's song `i`: the same project goes on playing
+    /// from the song's start. While playing the outputs fade out over
+    /// 30 ms first and back in over 10 ms there (`setlist_tick`), like a
+    /// change of project, so the jump does not click.
     fn jump_song(&mut self, i: usize) {
+        if i >= self.project.songs.len() {
+            return;
+        }
+        if self.playing() && self.jumping.is_none() && self.switching.is_none() {
+            let frames = (self.host.rate * 0.03) as u32;
+            self.host.send(Cmd::OutGain { gain: 0.0, frames });
+            self.jumping = Some((i, Instant::now()));
+            return;
+        }
+        if self.jumping.is_none() {
+            self.jump_now(i);
+        }
+    }
+
+    fn jump_now(&mut self, i: usize) {
         let Some(s) = self.project.songs.get(i) else {
             return;
         };
@@ -6403,7 +6438,9 @@ pub fn run_engine(args: &[String]) -> i32 {
                 revents: 0,
             });
         }
-        let wait = if e.moving() || e.audio.measuring.is_some() || e.mirror.active() {
+        let wait = if e.jumping.is_some() {
+            5
+        } else if e.moving() || e.audio.measuring.is_some() || e.mirror.active() {
             33
         } else {
             200

@@ -11,6 +11,9 @@ use niruaudio::gui::canvas::R;
 pub enum TopRow {
     /// The whole song in one thin strip: the parts, the window shown.
     Mini,
+    /// The song's form: its parts in order as tiles to drag (songform.rs;
+    /// shown when the song has parts and the row is not hidden).
+    Form,
     /// Bars (or time), loop and punch, markers.
     Ruler,
     /// Tempo points (and ramps) and meter changes.
@@ -24,8 +27,9 @@ pub enum TopRow {
 }
 
 /// Top to bottom.
-pub const ORDER: [TopRow; 6] = [
+pub const ORDER: [TopRow; 7] = [
     TopRow::Mini,
+    TopRow::Form,
     TopRow::Ruler,
     TopRow::Tempo,
     TopRow::Songs,
@@ -39,6 +43,7 @@ impl TopRow {
     pub fn height(self, free: bool, lyrics: f32) -> f32 {
         match self {
             TopRow::Mini => 14.0,
+            TopRow::Form => 24.0,
             TopRow::Ruler => 26.0,
             TopRow::Tempo if free => 0.0,
             TopRow::Tempo => 22.0,
@@ -52,6 +57,7 @@ impl TopRow {
     pub fn label(self) -> &'static str {
         match self {
             TopRow::Mini => "SONG",
+            TopRow::Form => "FORM",
             TopRow::Ruler => "",
             TopRow::Tempo => "TEMPO",
             TopRow::Parts => "PARTS",
@@ -70,10 +76,19 @@ pub struct Stack {
 
 impl Stack {
     /// The rows from `y` down, `x..x + w` wide (the timeline's columns).
+    /// (Without the FORM row.)
     pub fn new(x: f32, y: f32, w: f32, free: bool, lyrics: f32) -> Stack {
+        Stack::with_form(x, y, w, free, lyrics, false)
+    }
+
+    /// The rows, the FORM row among them when `form`.
+    pub fn with_form(x: f32, y: f32, w: f32, free: bool, lyrics: f32, form: bool) -> Stack {
         let mut rows = Vec::with_capacity(ORDER.len());
         let mut h = 0.0;
         for row in ORDER {
+            if row == TopRow::Form && !form {
+                continue;
+            }
             let rh = row.height(free, lyrics);
             if rh <= 0.0 {
                 continue;
@@ -150,6 +165,10 @@ pub enum StackAct {
     /// A meter from the bar line at this beat.
     MeterSet(f64, u32, u32),
     MeterDelete(usize),
+    /// Copy a part (Ctrl+C on it): its music goes in again with Ctrl+V.
+    PartCopy(u32),
+    /// The FORM row shown or hidden.
+    FormRow,
 }
 
 #[cfg(test)]
@@ -160,7 +179,16 @@ mod tests {
     fn the_stack_lays_rows_out_in_order_and_drops_tempo_in_free_time() {
         let s = Stack::new(100.0, 10.0, 500.0, false, 18.0);
         let order: Vec<TopRow> = s.rows.iter().map(|r| r.0).collect();
-        assert_eq!(order, ORDER.to_vec());
+        let no_form: Vec<TopRow> = ORDER.into_iter().filter(|r| *r != TopRow::Form).collect();
+        assert_eq!(order, no_form);
+        let sf = Stack::with_form(100.0, 10.0, 500.0, false, 18.0, true);
+        assert_eq!(
+            sf.rows.iter().map(|r| r.0).collect::<Vec<_>>(),
+            ORDER.to_vec()
+        );
+        assert_eq!(sf.get(TopRow::Form).y, 24.0);
+        assert_eq!(sf.get(TopRow::Ruler).y, 48.0);
+        assert_eq!(sf.h, s.h + 24.0);
         assert_eq!(s.get(TopRow::Mini).y, 10.0);
         assert_eq!(s.get(TopRow::Ruler).y, 24.0);
         assert_eq!(s.get(TopRow::Lyrics).bottom(), 10.0 + s.h);

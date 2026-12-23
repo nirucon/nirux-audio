@@ -234,6 +234,41 @@ impl LiveView {
         }
     }
 
+    /// The parts on the stage (indexes in `project.parts`): with songs
+    /// in the project, those of the song playing (or under the
+    /// playhead), else all of them. Tile k (key k + 1) is part
+    /// `shown[k]`.
+    pub fn shown(ctx: &Ctx) -> Vec<usize> {
+        let parts = &ctx.project.parts;
+        let all = || (0..parts.len()).collect::<Vec<usize>>();
+        if ctx.project.songs.is_empty() {
+            return all();
+        }
+        let at = Self::current(ctx)
+            .and_then(|i| parts.get(i))
+            .map(|p| p.start)
+            .unwrap_or(ctx.status.beat.max(0.0));
+        let Some(song) = ctx.project.song_at(at).map(|i| &ctx.project.songs[i]) else {
+            return all();
+        };
+        let v: Vec<usize> = (0..parts.len())
+            .filter(|&i| parts[i].start >= song.start - 1e-9 && parts[i].start < song.end - 1e-9)
+            .collect();
+        if v.is_empty() {
+            all()
+        } else {
+            v
+        }
+    }
+
+    /// A stage hit with its tile turned into the part it shows.
+    fn to_part(hit: Option<LiveHit>, shown: &[usize]) -> Option<LiveHit> {
+        match hit {
+            Some(LiveHit::Part(k)) => shown.get(k).map(|&i| LiveHit::Part(i)),
+            h => h,
+        }
+    }
+
     /// The part playing (Status.part), or the one under the playhead.
     fn current(ctx: &Ctx) -> Option<usize> {
         let parts = &ctx.project.parts;
@@ -310,7 +345,8 @@ impl LiveView {
         let pal = ctx.pal;
         let st = ctx.status;
         let parts = &ctx.project.parts;
-        let g = Self::layout_with(r, parts.len(), Self::banded(ctx));
+        let shown = Self::shown(ctx);
+        let g = Self::layout_with(r, shown.len(), Self::banded(ctx));
         // Stage colours: near black on dark themes, paper on light ones;
         // text at full contrast.
         let (bg, fg, dim) = stage_colors(pal);
@@ -483,7 +519,8 @@ impl LiveView {
             self.draw_button(c, b, hit, ctx, fg, bg, dim);
         }
         // Part tiles.
-        for (i, t) in g.tiles.iter().enumerate() {
+        for (k, t) in g.tiles.iter().enumerate() {
+            let i = shown[k];
             let p = &parts[i];
             let pc = part_color(p, pal);
             let is_cur = cur == Some(i);
@@ -506,8 +543,8 @@ impl LiveView {
                 c.rrect_stroke(t.shrink(1.5), 6.0, pal.accent, 1.0, 3.0);
             }
             let tc = if is_cur { on_color(pc) } else { fg };
-            let num = if i < 9 {
-                format!("{}", i + 1)
+            let num = if k < 9 {
+                format!("{}", k + 1)
             } else {
                 String::new()
             };
@@ -1361,12 +1398,14 @@ impl View for LiveView {
     }
 
     fn mouse(&mut self, m: &Mouse, r: R, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
-        let n = ctx.project.parts.len();
+        let shown = Self::shown(ctx);
+        let n = shown.len();
         let band = Self::banded(ctx);
         let big = self.big;
         match m.ev {
             MouseEv::Down { button: 1, .. } => {
-                let Some(hit) = Self::hit_with(r, n, band, big, m.x, m.y) else {
+                let Some(hit) = Self::to_part(Self::hit_with(r, n, band, big, m.x, m.y), &shown)
+                else {
                     return false;
                 };
                 self.pressed = Some(hit);
@@ -1377,7 +1416,9 @@ impl View for LiveView {
             MouseEv::Down { button: 3, .. } => {
                 // A right click on a part: its glide in, 0, 1, 2, 4, 8, 16
                 // bars round.
-                let Some(LiveHit::Part(i)) = Self::hit(r, n, m.x, m.y) else {
+                let Some(LiveHit::Part(i)) =
+                    Self::to_part(Self::hit_with(r, n, band, false, m.x, m.y), &shown)
+                else {
                     return false;
                 };
                 let Some(p) = ctx.project.parts.get(i) else {
@@ -1405,7 +1446,7 @@ impl View for LiveView {
                 true
             }
             MouseEv::Move => {
-                let h = Self::hit_with(r, n, band, big, m.x, m.y);
+                let h = Self::to_part(Self::hit_with(r, n, band, big, m.x, m.y), &shown);
                 if h != self.hover {
                     self.hover = h;
                     out.push(Action::Redraw);
@@ -1496,8 +1537,8 @@ impl View for LiveView {
                         Some('h') => Some(LiveHit::Hold),
                         Some('r') if !k.shift => Some(LiveHit::Record),
                         Some(d @ '1'..='9') => {
-                            let i = d as usize - '1' as usize;
-                            (i < ctx.project.parts.len()).then_some(LiveHit::Part(i))
+                            let k = d as usize - '1' as usize;
+                            Self::shown(ctx).get(k).map(|&i| LiveHit::Part(i))
                         }
                         _ => None,
                     }

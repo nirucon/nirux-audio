@@ -644,13 +644,24 @@ Above the tracks Record has these rows, top to bottom:
 - **SONG**: the whole song in one thin strip, whatever the zoom: the parts
   in their colours, where there is music, markers, the loop, the playhead
   and a frame for what the timeline shows. Click or drag in it to go
-  there; double-click shows the whole song.
+  there; double-click shows the whole song; right-click shows or hides
+  the FORM row. A selected part is outlined here too.
+- **FORM**: the song's form, its parts in order as tiles of the same
+  width with their number, name and length (1 INTRO 4 BARS, 2 VERSE 8
+  BARS ...). It shows as soon as the song has parts. Drag a tile before
+  or after another to reorder the whole song (every track comes along),
+  Alt+drag to copy it there, click it to go there and select it,
+  double-click to rename it, right-click for the part menu. This is the
+  quickest way to build INTRO VERSE CHORUS VERSE CHORUS BRIDGE CHORUS
+  OUTRO from a few written parts.
 - The **ruler**: bars (or time), loop and punch, markers.
 - **TEMPO**: the tempo map as a line, with a point at each change and the
   meter changes as small tags (3/4, 7/8) on their bar lines.
   Double-click adds a tempo change on the nearest bar line (Shift: on
   the grid); drag a point up or down for its BPM (Shift: in tenths) or
-  sideways along the bars (Shift: the grid); double-click a point to type its tempo. Right
+  sideways along the bars (Shift: the grid); double-click a point to type its tempo.
+  Drag the line between two points up or down to move that stretch's
+  tempo (a ramp moves as a whole, Shift in tenths). Right
   click a point: **RAMP TO THE NEXT TEMPO** (the tempo glides there
   instead of jumping), set or delete it. Right click an empty place:
   add a tempo change or a meter from that bar. Meter tags drag along the
@@ -662,7 +673,7 @@ Above the tracks Record has these rows, top to bottom:
 - **PARTS**: the song's sections as coloured, named blocks. Double-click
   or right-click an empty place to add one (right click offers INTRO,
   VERSE, CHORUS, BRIDGE, OUTRO and more; VERSE counts itself: VERSE 1,
-  VERSE 2). Click a part to go to its start, double-click to rename it,
+  VERSE 2). Click a part to go to its start and select it (outlined), double-click to rename it,
   drag its edges to resize it, click its loop sign to loop it (again: the
   loop off). Dragging a part moves the music, as below.
 - **LYRICS & CHORDS** (under the parts, see below).
@@ -680,7 +691,12 @@ edit is one undo step.
 | drag a part | move the section: its bars with every track's music, automation, markers and tempo go where the bright line shows; what was after it closes up |
 | `Alt`+drag a part | copy the section there (VERSE becomes VERSE 2) |
 | `Ctrl`+drag a part | move only the part's block, not the music |
-| right-click a part | names, rename, colour, loop, hold, copy it after itself, insert a bar before it, delete it with its bars (the gap closes), or delete only the part |
+| right-click a part | names, rename, colour, loop, hold, DUPLICATE, REPEAT x2 / x4, COPY, PASTE (a copied part before, after or over it), insert a bar before it, delete it with its bars (the gap closes), or delete only the part |
+| `Ctrl+D` on a selected part | duplicate it: CHORUS 2 right after it |
+| `Ctrl+C` on a selected part | copy it with every track's music |
+| `Ctrl+V` | put the copied part in at the bar of the play position; later bars move on |
+| `Ctrl+Shift+V` | the copied part over what is there (from the bar of the play position); nothing moves |
+| `Delete` on a selected part | delete it with its bars; the gap closes |
 | right-click the ruler | insert 1 or 4 bars, delete the bar, copy the bar after itself, bars or time |
 
 Inserted bars are empty: automation holds the value it had where they go
@@ -689,6 +705,18 @@ them; the tempo and meter that were in force after them go on. A copied
 part is named one up ("VERSE" becomes "VERSE 2") and brings its clips,
 automation, markers and tempo changes into new bars; what was after it
 moves on.
+
+**Building a song from parts.** A part is a whole section across every
+track. Duplicating, repeating, copying, pasting, moving or deleting it
+carries all tracks' MIDI and audio clips (cut at the part's edges; audio
+clips keep playing the same files), the tracks' and the master's
+automation, tempo and meter changes, lyrics and chords, markers and the
+part block itself, named one up (CHORUS 2, CHORUS 3) with the same colour
+and the same Live morph. Each is one undo step. A part is selected with a
+click on it (in PARTS or FORM) until you click elsewhere; while clips are
+selected the keys work on the clips. COPY remembers the part, so PASTE
+brings what the part holds when you paste. Parts stay independent after a
+copy: changing CHORUS 2 does not change CHORUS.
 
 ### Songs: a whole tape reel in one project
 
@@ -923,7 +951,8 @@ are greyed with a hint.
 
 **REAPER**: Export > REAPER PROJECT (.RPP) writes `<name>.RPP` into the project folder:
 tracks, busses and sends, volume, pan, mute and solo, the audio and MIDI
-items, tempo and meter, markers, the parts as regions, and each plugin as
+items, tempo and meter, markers, the parts as regions, the songs as
+regions ("SONG Night Drive"), and each plugin as
 the same NIRUX AUDIO CLAP plugin. Automation and the master limiter are
 not carried over; REAPER may open a plugin with its default settings.
 
@@ -940,7 +969,7 @@ crossfade, as the part says.
 | `Space` | play, stop |
 | `Right`, `PgDn` | next part |
 | `Left`, `PgUp` | previous part |
-| `1` to `9` | that part |
+| `1` to `9` | that part (with songs in the project: of the song playing) |
 | `Enter` | go now |
 | `H` | hold on or off |
 | `R` | Live recording on or off |
@@ -986,7 +1015,9 @@ setlist).
 **Songs inside a project.** A project with songs in its SONGS row shows
 the song under the play position in the band (SONG 2 OF 5) and the next
 one. `Shift+Right`/`Shift+Left` and `Alt+1` to `Alt+9` jump between them
-at once: it is the same project, so nothing loads. In the setlist, ADD ITS
+at once: it is the same project, so nothing loads (while playing, the
+sound dips for 30 ms around the jump so it does not click). The part
+tiles show the parts of the song playing, numbered from 1 for the keys. In the setlist, ADD ITS
 SONGS puts each song of the open project in as its own entry ("SONG ·
 PROJECT"): going to an entry in the project that is open jumps there at
 once, and an entry in another project opens that project (made ready like

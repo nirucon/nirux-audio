@@ -517,6 +517,13 @@ pub fn copy_time(p: &mut Project, start: f64, end: f64, to: f64) {
     let (met_s, met_to) = (tm.meter_at(start), tm.meter_at(to));
 
     insert_time(p, to, len);
+    // A copy put right after the song it comes from (CHORUS duplicated
+    // at the song's end) belongs to that song.
+    for song in p.songs.iter_mut() {
+        if (song.end - to).abs() <= EPS && start >= song.start - EPS && end <= song.end + EPS {
+            song.end += len;
+        }
+    }
 
     for (tid, mut c) in clips {
         c.id = p.new_id();
@@ -566,10 +573,16 @@ pub fn copy_time(p: &mut Project, start: f64, end: f64, to: f64) {
             .then(a.kind.cmp_key().cmp(&b.kind.cmp_key()))
     });
     for mut q in parts {
+        let old = q.id;
         q.id = p.new_id();
-        q.name = next_name(&q.name);
+        q.name = free_name(&p.parts, &q.name);
         q.start = q.start - start + to;
         q.end = q.end - start + to;
+        // The copy morphs in like its original (Live).
+        if let Some(mut sc) = p.scene(old).cloned() {
+            sc.part = q.id;
+            p.scenes.push(sc);
+        }
         p.parts.push(q);
     }
     p.parts.sort_by(|a, b| a.start.total_cmp(&b.start));
@@ -677,6 +690,56 @@ pub fn move_time(p: &mut Project, start: f64, end: f64, to: f64) {
         p.looping.start = at;
         p.looping.end = at + len;
     }
+    // The copies' scenes went with their ids.
+    let ids: Vec<u32> = p.parts.iter().map(|q| q.id).collect();
+    p.scenes.retain(|s| ids.contains(&s.part));
+}
+
+/// A copy's name no part has yet: "CHORUS" -> "CHORUS 2", or "CHORUS 3"
+/// when there is a CHORUS 2 already.
+pub fn free_name(parts: &[Part], name: &str) -> String {
+    let taken = |n: &str| {
+        parts
+            .iter()
+            .any(|q| q.name.trim().eq_ignore_ascii_case(n.trim()))
+    };
+    let mut n = next_name(name);
+    for _ in 0..999 {
+        if !taken(&n) {
+            break;
+        }
+        n = next_name(&n);
+    }
+    n
+}
+
+/// A section played `times` times in a row: copies of it after it (one
+/// undo step as a batch).
+pub fn repeat_ops(start: f64, end: f64, times: u32) -> Vec<crate::ops::Op> {
+    let len = end - start;
+    (1..times.max(1))
+        .map(|i| crate::ops::Op::CopyTime {
+            start,
+            end,
+            to: start + len * i as f64,
+        })
+        .collect()
+}
+
+/// A copied section put in at `to`: in new time (later things move on),
+/// or over what is there (`over`: the same length of song after `to` is
+/// replaced, nothing moves).
+pub fn paste_ops(start: f64, end: f64, to: f64, over: bool) -> Vec<crate::ops::Op> {
+    use crate::ops::Op;
+    let len = end - start;
+    let mut ops = vec![Op::CopyTime { start, end, to }];
+    if over {
+        ops.push(Op::DeleteTime {
+            start: to + len,
+            end: to + 2.0 * len,
+        });
+    }
+    ops
 }
 
 #[cfg(test)]
@@ -1153,6 +1216,137 @@ mod tests {
             _ => panic!(),
         }
         assert_eq!(cl[1].start, 2.0);
+    }
+
+    #[test]
+    fn repeat_and_paste_make_whole_sections_in_one_step() {
+        // REPEAT x4: the chorus four more times, named on.
+        let (mut p, _) = song();
+        apply(
+            &mut p,
+            &Op::Batch {
+                ops: repeat_ops(8.0, 16.0, 5),
+            },
+        )
+        .unwrap();
+        let parts: Vec<(&str, f64)> = p.parts.iter().map(|q| (q.name.as_str(), q.start)).collect();
+        assert_eq!(
+            parts,
+            vec![
+                ("VERSE", 0.0),
+                ("CHORUS", 8.0),
+                ("CHORUS 2", 16.0),
+                ("CHORUS 3", 24.0),
+                ("CHORUS 4", 32.0),
+                ("CHORUS 5", 40.0)
+            ]
+        );
+        let tm = TempoMap::new(&p.time, p.sample_rate);
+        assert_eq!(p.end_beat(&tm), 48.0);
+        // Each copy has the chorus notes (62 at 1, 64 at 5 of the part).
+        for k in 1..5 {
+            let at = 8.0 + 8.0 * k as f64;
+            let notes: Vec<(f64, u8)> = p.tracks[0]
+                .clips
+                .iter()
+                .filter(|c| c.start >= at - 1e-9 && c.start < at + 8.0 - 1e-9)
+                .flat_map(|c| {
+                    c.midi()
+                        .unwrap()
+                        .notes
+                        .iter()
+                        .map(move |n| (c.start + n.0 - at, n.2))
+                })
+                .collect();
+            assert_eq!(notes, vec![(1.0, 62), (5.0, 64)], "copy {k}");
+        }
+        // Paste the verse in before the chorus: later bars move on.
+        let (mut p, _) = song();
+        apply(
+            &mut p,
+            &Op::Batch {
+                ops: paste_ops(0.0, 8.0, 8.0, false),
+            },
+        )
+        .unwrap();
+        let names: Vec<&str> = p.parts.iter().map(|q| q.name.as_str()).collect();
+        assert_eq!(names, vec!["VERSE", "VERSE 2", "CHORUS"]);
+        assert_eq!(p.markers[0].beat, 20.0);
+        // Over the chorus: the song keeps its length, the chorus is gone.
+        let (mut p, _) = song();
+        apply(
+            &mut p,
+            &Op::Batch {
+                ops: paste_ops(0.0, 8.0, 8.0, true),
+            },
+        )
+        .unwrap();
+        let names: Vec<(&str, f64, f64)> = p
+            .parts
+            .iter()
+            .map(|q| (q.name.as_str(), q.start, q.end))
+            .collect();
+        assert_eq!(names, vec![("VERSE", 0.0, 8.0), ("VERSE 2", 8.0, 16.0)]);
+        let tm = TempoMap::new(&p.time, p.sample_rate);
+        assert_eq!(p.end_beat(&tm), 16.0);
+        let notes: Vec<u8> = p.tracks[0]
+            .clips
+            .iter()
+            .flat_map(|c| c.midi().unwrap().notes.iter().map(|n| n.2))
+            .collect();
+        assert_eq!(notes, vec![60, 60], "the verse twice, the chorus gone");
+        assert!(p.markers.is_empty(), "the chorus's marker went with it");
+        let l = &p.tracks[0].automation[0];
+        assert_eq!(value_at(&l.points, 8.0), Some(-6.0));
+        assert_eq!(value_at(&l.points, 12.0), Some(-4.5));
+    }
+
+    #[test]
+    fn a_copied_part_morphs_like_its_original_and_moves_leave_no_strays() {
+        let (mut p, _) = song();
+        p.scenes.push(PartScene {
+            part: 92,
+            morph_bars: 2,
+            snap: None,
+        });
+        copy_time(&mut p, 8.0, 16.0, 16.0);
+        let copy = p.parts.iter().find(|q| q.name == "CHORUS 2").unwrap().id;
+        assert_eq!(p.scene(copy).map(|s| s.morph_bars), Some(2));
+        assert_eq!(p.scene(92).map(|s| s.morph_bars), Some(2));
+        // A move keeps the part's own scene and makes none for its copy.
+        let (mut p, _) = song();
+        p.scenes.push(PartScene {
+            part: 92,
+            morph_bars: 4,
+            snap: None,
+        });
+        move_time(&mut p, 8.0, 16.0, 0.0);
+        assert_eq!(p.scenes.len(), 1);
+        assert_eq!(p.scenes[0].part, 92);
+        assert_eq!(p.parts[0].id, 92);
+        // A part duplicated at the end of its song stays in the song; the
+        // next song moves on.
+        let (mut p, _) = song();
+        for (id, a, b) in [(1, 0.0, 16.0), (2, 16.0, 32.0)] {
+            p.songs.push(Song {
+                id,
+                name: format!("S{id}"),
+                start: a,
+                end: b,
+                key: String::new(),
+                color: 0,
+            });
+        }
+        copy_time(&mut p, 8.0, 16.0, 16.0);
+        let songs: Vec<(f64, f64)> = p.songs.iter().map(|s| (s.start, s.end)).collect();
+        assert_eq!(songs, vec![(0.0, 24.0), (24.0, 40.0)]);
+        // Names stay free: a third copy of the verse is VERSE 3.
+        let (mut p, _) = song();
+        copy_time(&mut p, 0.0, 8.0, 8.0);
+        copy_time(&mut p, 0.0, 8.0, 8.0);
+        let mut names: Vec<&str> = p.parts.iter().map(|q| q.name.as_str()).collect();
+        names.sort();
+        assert_eq!(names, vec!["CHORUS", "VERSE", "VERSE 2", "VERSE 3"]);
     }
 
     #[test]

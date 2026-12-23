@@ -1498,4 +1498,200 @@ pub(crate) mod tests {
         assert!(mean.abs() < 0.01);
         assert_eq!(to_24(&[1.5, -1.5], &mut d), vec![8_388_607, -8_388_608]);
     }
+
+    /// A song part duplicated with DUPLICATE PART (Op::CopyTime to its
+    /// end) sounds exactly like the original section: every track's
+    /// clips (an audio clip across the part's start cut there, a synth
+    /// clip), the volume automation and a tempo ramp inside the part.
+    #[test]
+    fn a_duplicated_part_renders_like_the_original_section() {
+        let d = tmp("part");
+        let mut p = small_project(&d);
+        let tone_id = id_of(&p, "TONE");
+        let synth = id_of(&p, "SYNTH");
+        // Nothing of the small song before the part sounds into it.
+        for t in &mut p.tracks {
+            let t = Arc::make_mut(t);
+            t.clips.clear();
+            t.sends.clear();
+        }
+        // A 2 s noise-coloured tone (the copy must read the same frames).
+        let x: Vec<f32> = (0..96000)
+            .map(|i| {
+                let t = i as f32 / 48000.0;
+                0.15 * (t * 220.0 * std::f32::consts::TAU).sin()
+                    + 0.05 * (t * 1234.5 * std::f32::consts::TAU).sin()
+            })
+            .collect();
+        write_wav_f32(&d.join("media/long.wav"), 48000, &[&x]).unwrap();
+        let audio = |start: f64| Clip {
+            color: None,
+            comp: Vec::new(),
+            id: 0,
+            start,
+            name: "long".into(),
+            mute: false,
+            take: 0,
+            data: ClipData::Audio {
+                frames: 96000,
+                takes: vec![AudioTake {
+                    file: "media/long.wav".into(),
+                    src: 0,
+                }],
+                fade_in: 0,
+                fade_out: 0,
+                gain_db: 0.0,
+                fade_curve: 0,
+            },
+        };
+        // Across the part's start (6..10) and inside it (14..).
+        for b in [6.0, 14.0] {
+            op(
+                &mut p,
+                Op::AddClip {
+                    track: tone_id,
+                    clip: audio(b),
+                },
+            );
+        }
+        op(
+            &mut p,
+            Op::AddClip {
+                track: synth,
+                clip: Clip {
+                    color: None,
+                    comp: Vec::new(),
+                    id: 0,
+                    start: 8.0,
+                    name: "notes".into(),
+                    mute: false,
+                    take: 0,
+                    data: ClipData::Midi {
+                        looped: None,
+                        len: 16.0,
+                        takes: vec![MidiTake {
+                            notes: vec![
+                                Note(0.0, 1.0, 60, 90, 0),
+                                Note(3.0, 2.0, 64, 80, 0),
+                                Note(7.5, 1.0, 67, 100, 0),
+                                Note(11.0, 1.5, 72, 70, 0),
+                            ],
+                            cc: vec![],
+                        }],
+                    },
+                },
+            },
+        );
+        // The audio's volume rises through the part; the tempo ramps
+        // 100 -> 140 inside it (120 around it).
+        p.track_mut(tone_id).unwrap().automation.push(Lane {
+            target: Target::Volume,
+            points: vec![(8.0, -12.0), (20.0, 0.0)],
+            on: true,
+        });
+        p.time.tempo = vec![
+            TempoPoint {
+                beat: 0.0,
+                bpm: 120.0,
+                ramp: false,
+            },
+            TempoPoint {
+                beat: 12.0,
+                bpm: 100.0,
+                ramp: true,
+            },
+            TempoPoint {
+                beat: 20.0,
+                bpm: 140.0,
+                ramp: false,
+            },
+            TempoPoint {
+                beat: 24.0,
+                bpm: 120.0,
+                ramp: false,
+            },
+        ];
+        p.parts.push(Part {
+            id: 900,
+            name: "CHORUS".into(),
+            start: 8.0,
+            end: 24.0,
+            hold: false,
+            change: Change::Bar,
+            fade_ms: 0,
+            color: 3,
+        });
+        let mut q = p.clone();
+        op(
+            &mut q,
+            Op::CopyTime {
+                start: 8.0,
+                end: 24.0,
+                to: 24.0,
+            },
+        );
+        assert_eq!(
+            q.parts.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(),
+            vec!["CHORUS", "CHORUS 2"]
+        );
+        let tm = TempoMap::new(&q.time, q.sample_rate);
+        let f = |b: f64| tm.beat_to_sample(b).round() as usize;
+        let (a0, a1, b0, b1) = (f(8.0), f(24.0), f(24.0), f(40.0));
+        // As long as the original (to a sample of rounding).
+        assert!((a1 - a0).abs_diff(b1 - b0) <= 1);
+        let n = (a1 - a0).min(b1 - b0);
+        let loud = |v: &[f32]| v.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+        // The audio track with its automation: the same samples (a clip
+        // may land a sample off where beats fall between samples).
+        let (lt, rt) = render(&q, &d, Some(tone_id), 0, f(44.0), false, &mut |_| {});
+        assert!(loud(&lt[a0..a0 + n]) > 0.05, "the section sounds");
+        let block_err = |x: &[f32], y: &[f32]| {
+            x.chunks(256)
+                .zip(y.chunks(256))
+                .enumerate()
+                .map(|(bi, (cx, _))| {
+                    let at = bi * 256;
+                    [-1i64, 0, 1]
+                        .iter()
+                        .map(|&sh| {
+                            (0..cx.len())
+                                .filter_map(|i| {
+                                    let j = (at + i) as i64 + sh;
+                                    (j >= 0 && (j as usize) < y.len())
+                                        .then(|| (cx[i] - y[j as usize]).abs())
+                                })
+                                .fold(0.0f32, f32::max)
+                        })
+                        .fold(f32::MAX, f32::min)
+                })
+                .fold(0.0f32, f32::max)
+        };
+        let e = block_err(&lt[a0..a0 + n], &lt[b0..b0 + n])
+            .max(block_err(&rt[a0..a0 + n], &rt[b0..b0 + n]));
+        assert!(e < 1e-3, "the audio copy differs by {e}");
+        // The ramp of the volume (-12 dB at the start, 0 dB from beat 20)
+        // is in the copy: quieter at its start than at its end.
+        let early = loud(&lt[b0..b0 + 4800]);
+        let late = loud(&lt[f(32.0)..f(32.0) + 4800]);
+        assert!(late > early * 2.0, "{early} {late}");
+        // The whole mix with the synth: the same loudness, 20 ms at a time
+        // (a synth's free-running parts make the samples themselves differ).
+        let (l, _) = render(&q, &d, None, 0, f(44.0), false, &mut |_| {});
+        assert!(
+            loud(&l[a1 - 4800..a1]) < 1e-3,
+            "nothing rings into the copy"
+        );
+        let rms = |v: &[f32]| (v.iter().map(|x| x * x).sum::<f32>() / v.len() as f32).sqrt();
+        for w in (0..n - 960).step_by(960) {
+            let (x, y) = (rms(&l[a0 + w..a0 + w + 960]), rms(&l[b0 + w..b0 + w + 960]));
+            assert!((x - y).abs() <= 0.1 * x.max(y) + 2e-3, "at {w}: {x} vs {y}");
+        }
+        // The original section is what it was before the copy.
+        let (l0, _) = render(&p, &d, None, 0, f(24.0), false, &mut |_| {});
+        let err0 = (0..n)
+            .map(|i| (l[a0 + i] - l0[a0 + i]).abs())
+            .fold(0.0f32, f32::max);
+        assert!(err0 < 1e-5, "the original changed by {err0}");
+        let _ = std::fs::remove_dir_all(d);
+    }
 }
