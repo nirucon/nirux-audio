@@ -152,6 +152,55 @@ pub enum ClipAct {
     Tool(super::cliptools::ToolAct),
     /// A PROCESS tool on the selection only.
     ToolRange(Sel, super::cliptools::Tool),
+    /// A comp boundary's crossfade (at its offset): length (ms), shape.
+    Xf {
+        at: f64,
+        ms: f32,
+        curve: u8,
+    },
+}
+
+/// The menu of a comp boundary's crossfade at offset `at`: its length,
+/// its shape, back to the default.
+pub fn xf_rows(at: f64, ms: f32, curve: u8) -> Vec<Row<ClipAct>> {
+    let lens = [5.0f32, 10.0, 20.0, 40.0, 80.0, 200.0];
+    let on = lens.iter().position(|l| (l - ms).abs() < 0.5);
+    let mut v = vec![Row::chips(
+        "LENGTH MS",
+        lens.iter()
+            .map(|l| (format!("{l:.0}"), ClipAct::Xf { at, ms: *l, curve }))
+            .collect(),
+        on,
+    )];
+    v.push(Row::Sep);
+    for (k, name) in crate::model::FADE_CURVES.iter().enumerate() {
+        let label = if k == 1 {
+            "SMOOTH (EQUAL POWER)".to_string()
+        } else {
+            name.to_string()
+        };
+        v.push(
+            Row::item(
+                label,
+                ClipAct::Xf {
+                    at,
+                    ms,
+                    curve: k as u8,
+                },
+            )
+            .ticked(curve as usize == k),
+        );
+    }
+    v.push(Row::Sep);
+    v.push(Row::item(
+        "DEFAULT (20 MS SMOOTH)",
+        ClipAct::Xf {
+            at,
+            ms: crate::comp::XF_DEFAULT_MS,
+            curve: crate::comp::XF_DEFAULT_CURVE,
+        },
+    ));
+    v
 }
 
 /// What the view does itself after a pick.
@@ -772,6 +821,19 @@ pub fn act(a: &ClipAct, clip: u32, ctx: &Ctx, out: &mut Vec<Action>) -> Local {
         ClipAct::CompLanes => {
             if let Some((t, _)) = p.find_clip(clip) {
                 return Local::CompLanes(t.id);
+            }
+        }
+        ClipAct::Xf { at, ms, curve } => {
+            if let Some((_, c)) = p.find_clip(clip) {
+                let mut n = (**c).clone();
+                crate::comp::set_xf(&mut n, *at, *ms, *curve);
+                if n != **c {
+                    out.push(Action::Say(format!(
+                        "crossfade {ms:.0} ms {}",
+                        crate::model::FADE_CURVES[(*curve as usize).min(3)].to_lowercase()
+                    )));
+                    out.push(Action::Op(Op::SetClip { clip: n }));
+                }
             }
         }
         ClipAct::DropTakes => super::taketools::drop_takes(&ids, ctx, out),

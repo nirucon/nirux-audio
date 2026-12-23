@@ -388,6 +388,8 @@ fn noise_floor(f: &at::Feat, ph: &[at::Phrase]) -> f32 {
 /// shown is the one most of the comp comes from.
 pub fn apply_comp(c: &Clip, ph: &[at::Phrase], range: (u64, u64)) -> Clip {
     let mut n = c.clone();
+    // New boundaries get 1.4.1 crossfades; old ones keep their sound.
+    crate::comp::upgrade(&mut n);
     let offs = at::comp_of(ph);
     if offs.is_empty() {
         return n;

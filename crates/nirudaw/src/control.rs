@@ -335,6 +335,12 @@ struct Recording {
     sent_peaks: Vec<usize>,
     sent_events: usize,
     sent_pass: usize,
+    /// Auto punch with a post-roll: the transport stops here (timeline).
+    auto_stop: Option<i64>,
+    /// Punch on the fly (REC while playing): each REC punches out or in.
+    fly: bool,
+    /// The punches on the fly: (timeline sample, in, loop pass).
+    punches: Vec<(i64, bool, usize)>,
 }
 
 struct LiveRec {
@@ -1708,6 +1714,10 @@ impl Engine {
             master: None,
             start: self.pos().max(0),
             frames: 0,
+            punch: None,
+            punch_h: 0,
+            fly: false,
+            count: true,
         });
         let mut writers = Vec::new();
         let stamp = project::stamp();
@@ -1754,6 +1764,49 @@ impl Engine {
         });
         let punch =
             (p.punch.on && p.punch.end > p.punch.start).then_some((p.punch.start, p.punch.end));
+        // 1.4.1 tape-style punch: with auto punch and the transport
+        // stopped, recording starts the pre-roll before the range and the
+        // transport stops the post-roll after it. REC while playing
+        // without a punch range punches in on the fly.
+        let playing = self.playing();
+        let looping = loop_range.is_some();
+        let xf_ms = p
+            .click
+            .punch_xf
+            .clamp(crate::comp::XF_MIN_MS, crate::comp::XF_MAX_MS) as f64;
+        set.punch_h = ((xf_ms / 1000.0) * rate as f64 / 2.0).round() as i64;
+        set.punch = punch.map(|(a, b)| {
+            (
+                tm.beat_to_sample(a).round() as i64,
+                tm.beat_to_sample(b).round() as i64,
+            )
+        });
+        set.fly = playing && punch.is_none();
+        set.count = !playing;
+        let mut auto_stop = None;
+        if let (Some((a, b)), false, false) = (punch, playing, looping) {
+            let pre = p.click.punch_pre as f64;
+            let post = p.click.punch_post as f64;
+            if pre > 0.0 {
+                let from = if tm.free {
+                    a - pre * 4.0
+                } else {
+                    a - pre * tm.bar_len(a)
+                };
+                set.start = tm.beat_to_sample(from.max(0.0)).round() as i64;
+                // The pre-roll is the count-in.
+                set.count = false;
+            }
+            if pre > 0.0 || post > 0.0 {
+                let to = if tm.free {
+                    b + post * 4.0
+                } else {
+                    b + post * tm.bar_len(b)
+                };
+                auto_stop = Some(tm.beat_to_sample(to).round() as i64);
+            }
+        }
+        let fly = set.fly;
         let start = set.start;
         self.rec = Some(Recording {
             writers,
@@ -1776,7 +1829,13 @@ impl Engine {
             sent_peaks: Vec::new(),
             sent_events: 0,
             sent_pass: 0,
+            auto_stop,
+            fly,
+            punches: Vec::new(),
         });
+        if fly {
+            self.message("Punched in: REC punches out and in again, Stop ends", false);
+        }
         if !self.playing() {
             self.hops.clear();
         }
@@ -1786,6 +1845,24 @@ impl Engine {
     }
 
     fn stop_record(&mut self, retake: bool) {
+        // Punch on the fly: REC punches out, and in again.
+        if let Some(r) = self
+            .rec
+            .as_ref()
+            .filter(|r| r.fly && !r.stopping && !retake)
+        {
+            let out = r.punches.last().is_some_and(|p| p.1);
+            self.host.send(Cmd::FlyPunch);
+            self.message(
+                if out {
+                    "Punched out (REC punches in again)"
+                } else {
+                    "Punched in"
+                },
+                false,
+            );
+            return;
+        }
         if let Some(r) = self.rec.as_mut() {
             r.stopping = true;
             r.retake = retake;
@@ -1882,6 +1959,73 @@ impl Engine {
         }
     }
 
+    /// Auto punch's post-roll: the transport stops when it is over.
+    fn punch_tick(&mut self) {
+        let stop = self.rec.as_ref().is_some_and(|r| {
+            !r.stopping && r.started && r.auto_stop.is_some_and(|s| self.pos() >= s)
+        });
+        if stop {
+            self.stop();
+        }
+    }
+
+    /// The samples a track plays at timeline sample `s` now (mono, the
+    /// clip on top), for smart punch placement.
+    fn old_sample(&self, t: &Track, tm: &TempoMap, s: i64, media: &mut MediaCache) -> f32 {
+        let Some(c) = t
+            .clips
+            .iter()
+            .rev()
+            .filter(|c| !c.mute && matches!(&c.data, ClipData::Audio { looped: None, .. }))
+            .find(|c| {
+                let (a, b) = crate::punch::extent(c, tm);
+                a <= s && s < b
+            })
+        else {
+            return 0.0;
+        };
+        let (cs, _) = crate::punch::extent(c, tm);
+        let k = crate::comp::take_at(c, (s - cs) as f64);
+        let ClipData::Audio { takes, .. } = &c.data else {
+            return 0.0;
+        };
+        let Some(tk) = takes.get(k) else { return 0.0 };
+        media.mono(&self.dir, &tk.file, tk.src as i64 + (s - cs))
+    }
+
+    /// Smart punch placement: every range edge moved like `punch::place`
+    /// says, the same for all tracks of an edit group (their audio summed).
+    fn smart_ranges(&self, plans: &mut [PunchPlan], tm: &TempoMap, h: i64) {
+        if plans.is_empty() {
+            return;
+        }
+        let rate = tm.rate as u32;
+        let half = crate::punch::window_half(rate);
+        let mut media = MediaCache::default();
+        let key = |t: u32| -> i64 {
+            self.project
+                .track(t)
+                .and_then(|t| t.x.group)
+                .map(|g| g as i64)
+                .unwrap_or(-(t as i64) - 1)
+        };
+        let keys: Vec<i64> = plans.iter().map(|p| key(p.track)).collect();
+        let mut ranges: Vec<Vec<(i64, i64)>> = plans.iter().map(|p| p.ranges.clone()).collect();
+        crate::punch::place_ranges(&keys, &mut ranges, h, rate, |i, at| {
+            let pl = &plans[i];
+            let Some(t) = self.project.track(pl.track) else {
+                return (vec![0.0; 2 * half + 1], vec![0.0; 2 * half + 1]);
+            };
+            let fs = pl.passes.last().map(|p| p.fs).unwrap_or(0);
+            let o = crate::punch::window(at, half, |s| self.old_sample(t, tm, s, &mut media));
+            let n = crate::punch::window(at, half, |s| media.mono(&self.dir, &pl.rel, s - fs));
+            (o, n)
+        });
+        for (p, r) in plans.iter_mut().zip(ranges) {
+            p.ranges = r;
+        }
+    }
+
     fn make_clips(&mut self, mut r: Recording) {
         let serial = r.serial;
         let tm = self.tempo();
@@ -1890,6 +2034,13 @@ impl Engine {
         let take_each = self.project.click.loop_takes;
         let mut ops = Vec::new();
         let mut files = Vec::new();
+        let xf_ms = self
+            .project
+            .click
+            .punch_xf
+            .clamp(crate::comp::XF_MIN_MS, crate::comp::XF_MAX_MS);
+        let h = ((xf_ms as f64 / 1000.0) * tm.rate / 2.0).round() as i64;
+        let mut plans: Vec<PunchPlan> = Vec::new();
         for (track, w, rel) in std::mem::take(&mut r.writers) {
             let n = w.finish().unwrap_or(0);
             if r.retake || n == 0 || !r.started {
@@ -1897,8 +2048,39 @@ impl Engine {
                 continue;
             }
             files.push(rel.clone());
+            // Tape-style punch (and REPLACE recordings): takes on clips.
+            if let Some(pl) = self
+                .project
+                .track(track)
+                .and_then(|t| punch_plan(t, &r, &tm, &rel, n, d, take_each, h))
+            {
+                plans.push(pl);
+                continue;
+            }
             if let Some(c) = audio_clip(&tm, &rel, n, &r, d, take_each) {
                 ops.push(Op::AddClip { track, clip: c });
+            }
+        }
+        if self.project.click.smart {
+            self.smart_ranges(&mut plans, &tm, h);
+        }
+        let mut punched = Vec::new();
+        for pl in &plans {
+            if let Some(t) = self.project.track(pl.track) {
+                punched.extend(crate::punch::punch_ops(
+                    t, &tm, &pl.rel, &pl.passes, &pl.ranges, xf_ms,
+                ));
+            }
+        }
+        // MIDI on the fly: the span punched in.
+        if r.fly && r.punch.is_none() {
+            let ins: Vec<i64> = r.punches.iter().filter(|p| p.1).map(|p| p.0).collect();
+            let outs: Vec<i64> = r.punches.iter().filter(|p| !p.1).map(|p| p.0).collect();
+            if let Some(a) = ins.first() {
+                let b = outs.last().copied().filter(|b| b > a);
+                if let Some(b) = b {
+                    r.punch = Some((tm.sample_to_beat(*a as f64), tm.sample_to_beat(b as f64)));
+                }
             }
         }
         if !r.retake && r.started {
@@ -1916,9 +2098,18 @@ impl Engine {
                         .project
                         .track(*track)
                         .and_then(|t| crate::overdub::over(t, &c, over, range, &tm));
-                    match merged {
-                        Some(set) => ops.extend(set),
-                        None => ops.push(Op::AddClip {
+                    // A punch inside a MIDI clip: a new take on it, comped in.
+                    let take = (merged.is_none() && r.punch.is_some() && over == 0)
+                        .then(|| {
+                            self.project
+                                .track(*track)
+                                .and_then(|t| midi_punch_take(t, &c))
+                        })
+                        .flatten();
+                    match (merged, take) {
+                        (Some(set), _) => ops.extend(set),
+                        (None, Some(n)) => punched.push(Op::SetClip { clip: n }),
+                        (None, None) => ops.push(Op::AddClip {
                             track: *track,
                             clip: c,
                         }),
@@ -1958,6 +2149,8 @@ impl Engine {
             })
             .collect();
         let mut ops = ops;
+        // Punches are their own clips and takes: never stacked again.
+        ops.extend(punched);
         match ops.len() {
             0 => {}
             1 => {
@@ -2439,6 +2632,10 @@ impl Engine {
             master: None,
             start: 0,
             frames: 0,
+            punch: None,
+            punch_h: 0,
+            fly: false,
+            count: true,
         });
         let mut writers = Vec::new();
         for (i, t) in self.project.tracks.iter().enumerate() {
@@ -6134,6 +6331,12 @@ impl Engine {
                         r.looped.push(frames);
                     }
                 }
+                Event::Punch { sample, on } => {
+                    if let Some(r) = self.rec.as_mut() {
+                        let pass = r.looped.len();
+                        r.punches.push((sample, on, pass));
+                    }
+                }
                 Event::Part { .. } => {}
                 Event::Stopped { .. } => {
                     if let Some(r) = self.rec.as_mut() {
@@ -6217,6 +6420,7 @@ impl Engine {
         self.clock_map_tick();
         self.retro_tick();
         self.drain_events();
+        self.punch_tick();
         self.finish_records(false);
         self.measure_done();
         if let Some(rx) = &self.audition_rx {
@@ -6761,6 +6965,198 @@ pub fn unfreeze_ops(p: &Project, t: &Track, fz: &Frozen) -> Vec<Op> {
         field: TrackField::Frozen(None),
     });
     ops
+}
+
+/// A track's punch recording (`punch::punch_ops`): its file, passes and
+/// ranges (timeline samples).
+struct PunchPlan {
+    track: u32,
+    rel: String,
+    passes: Vec<crate::punch::Pass>,
+    ranges: Vec<(i64, i64)>,
+}
+
+/// Media files opened once for smart placement.
+#[derive(Default)]
+struct MediaCache {
+    open: HashMap<String, Option<Media>>,
+}
+
+impl MediaCache {
+    /// File `rel`'s frame `f` as mono (silence outside it).
+    fn mono(&mut self, dir: &Path, rel: &str, f: i64) -> f32 {
+        if f < 0 {
+            return 0.0;
+        }
+        let m = self
+            .open
+            .entry(rel.to_string())
+            .or_insert_with(|| Media::open(&dir.join(rel)).ok());
+        match m {
+            Some(m) if m.channels > 1 => (m.sample(f as u64, 0) + m.sample(f as u64, 1)) * 0.5,
+            Some(m) => m.sample(f as u64, 0),
+            None => 0.0,
+        }
+    }
+}
+
+/// How a recording of track `t` (file `rel`, `n` frames) punches in:
+/// the punch range, the punches on the fly, or for a plain recording all
+/// it recorded when that lies over audio clips (a new take on them, in
+/// TAKES and REPLACE alike). None: a plain recording over no clip (a
+/// clip of its own, as before).
+#[allow(clippy::too_many_arguments)]
+fn punch_plan(
+    t: &Track,
+    r: &Recording,
+    tm: &TempoMap,
+    rel: &str,
+    n: u64,
+    d: i64,
+    take_each: bool,
+    h: i64,
+) -> Option<PunchPlan> {
+    use crate::punch::Pass;
+    let auto = r.punch.map(|(a, b)| {
+        (
+            tm.beat_to_sample(a).round() as i64,
+            tm.beat_to_sample(b).round() as i64,
+        )
+    });
+    if auto.is_none() && !r.fly {
+        // A plain recording: takes only where it lies over audio clips.
+        let (fs, fe) = (r.start - d, r.start - d + n as i64);
+        let (fs, fe) = match r.loop_range.filter(|_| !r.looped.is_empty()) {
+            Some(l) => l,
+            None => (fs, fe),
+        };
+        let over = t.clips.iter().any(|c| {
+            let (a, b) = crate::punch::extent(c, tm);
+            !c.mute && matches!(&c.data, ClipData::Audio { looped: None, .. }) && a < fe && b > fs
+        });
+        if !over {
+            return None;
+        }
+    }
+    let looping = r.loop_range.filter(|_| !r.looped.is_empty());
+    // (pass number, pass).
+    let mut passes: Vec<(usize, Pass)> = vec![(0, Pass { fs: r.start - d, n })];
+    if let Some((ls, _)) = looping {
+        for (j, f) in r.looped.iter().enumerate() {
+            passes.push((
+                j + 1,
+                Pass {
+                    fs: ls - (*f as i64 + d),
+                    n,
+                },
+            ));
+        }
+    }
+    let end = r.start - d + n as i64;
+    let mut ranges: Vec<(i64, i64)> = Vec::new();
+    let mut from_pass = 0;
+    if let Some((a, b)) = auto {
+        ranges.push(match looping {
+            Some((ls, le)) => (a.max(ls), b.min(le)),
+            None => (a, b),
+        });
+    } else if r.fly {
+        let mut open: Option<(i64, usize)> = None;
+        for &(s, on, pass) in &r.punches {
+            match (on, open) {
+                (true, None) => open = Some((s, pass)),
+                (false, Some((a, p))) => {
+                    ranges.push((a, s));
+                    if ranges.len() == 1 {
+                        from_pass = p;
+                    }
+                    open = None;
+                }
+                _ => {}
+            }
+        }
+        if let Some((a, p)) = open {
+            let e = looping.map(|l| l.1).unwrap_or(end);
+            ranges.push((a, e));
+            if ranges.len() == 1 {
+                from_pass = p;
+            }
+        }
+        if looping.is_some() {
+            // In a loop the first punch is the range of every pass after.
+            ranges.truncate(1);
+        }
+    } else {
+        ranges.push(match looping {
+            Some((ls, le)) => (ls, le),
+            None => (r.start - d + h, end - h),
+        });
+    }
+    ranges.retain(|(a, b)| b > a);
+    if ranges.is_empty() {
+        return None;
+    }
+    let (ra, rb) = (ranges[0].0, ranges.iter().map(|x| x.1).max().unwrap_or(0));
+    let mut ps: Vec<Pass> = passes
+        .into_iter()
+        .filter(|(j, _)| *j >= from_pass)
+        .map(|(_, p)| p)
+        .filter(|p| looping.is_none() || (p.fs + h <= ra && p.fs + p.n as i64 >= rb + h))
+        .collect();
+    if !take_each && ps.len() > 1 {
+        ps = ps.split_off(ps.len() - 1);
+    }
+    if ps.is_empty() {
+        return None;
+    }
+    Some(PunchPlan {
+        track: t.id,
+        rel: rel.to_string(),
+        passes: ps,
+        ranges,
+    })
+}
+
+/// A MIDI punch (`c`, recorded over the punch range) inside one MIDI
+/// clip of `t`: that clip with the punch's takes added (lined up) and
+/// the newest comped in over the range. None when no clip holds it.
+fn midi_punch_take(t: &Track, c: &Clip) -> Option<Clip> {
+    let ClipData::Midi { len, takes, .. } = &c.data else {
+        return None;
+    };
+    let (a, b) = (c.start, c.start + len);
+    let host = t
+        .clips
+        .iter()
+        .rev()
+        .filter(|x| !x.mute && x.loop_len().is_none())
+        .find(|x| match &x.data {
+            ClipData::Midi { len: hl, .. } => x.start <= a + 1e-9 && x.start + hl >= b - 1e-9,
+            _ => false,
+        })?;
+    let mut n = (**host).clone();
+    let off = a - host.start;
+    let ClipData::Midi { takes: ht, .. } = &mut n.data else {
+        return None;
+    };
+    if ht.is_empty() {
+        return None;
+    }
+    for tk in takes {
+        let mut tk = tk.clone();
+        for q in tk.notes.iter_mut() {
+            q.0 += off;
+        }
+        for l in tk.cc.iter_mut() {
+            for p in l.points.iter_mut() {
+                p.0 += off;
+            }
+        }
+        ht.push(tk);
+    }
+    let k = n.takes() - 1;
+    crate::comp::swipe(&mut n, off, off + len, k);
+    Some(n)
 }
 
 fn stack_take(old: &Clip, new: &Clip) -> Option<Clip> {
@@ -7445,6 +7841,9 @@ mod tests {
             sent_peaks: Vec::new(),
             sent_events: 0,
             sent_pass: 0,
+            auto_stop: None,
+            fly: false,
+            punches: Vec::new(),
         }
     }
 
