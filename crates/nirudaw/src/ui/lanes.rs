@@ -175,6 +175,9 @@ pub enum StackAct {
     TempoNew(f64, bool),
     /// A new meter (signature) change at this bar: the field opens.
     MeterNew(f64),
+    // 1.5.0 parts
+    /// The parts this part can be linked with, as a menu.
+    PartLinks(u32),
 }
 
 #[cfg(test)]

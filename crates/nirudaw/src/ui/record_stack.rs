@@ -785,6 +785,8 @@ impl RecordView {
                 MenuAct::PartSnap(p.id),
             ),
         ];
+        // Linked parts (1.5.0).
+        self.link_items(p, ctx, &mut items);
         // A copied part goes in before, after or over this one.
         self.paste_at_part(p, ctx, &mut items);
         if scene.is_some_and(|s| s.snap.is_some()) {
@@ -1085,6 +1087,10 @@ impl RecordView {
             }
             StackAct::PartCopy(id) => self.part_copy(id, ctx, out),
             StackAct::FormRow => self.parts_ui.form_off = !self.parts_ui.form_off,
+            StackAct::PartLinks(id) => match self.link_menu(id, ctx) {
+                Ok(items) => self.open_menu(items, (at.0, at.1, 420.0), out),
+                Err(e) => out.push(Action::Say(e)),
+            },
         }
         out.push(Action::Redraw);
     }

@@ -641,6 +641,24 @@ items with their notes and controllers), tempo and meter, markers and
 regions (the parts), and each slot as the same nirux-audio CLAP plugin
 with its state, so the project opens in REAPER with the same plugins.
 
+**Exports on worker threads (1.5.0)**: `export::render` gives the
+offline `Rt` a `Pool` (`export_workers()`: `NIRUDAW_EXPORT_THREADS`, else
+the DSP threads setting) with `always` set, so every slice runs the
+tracks on the workers. The tracks are mixed into the busses and the
+master in track order on the rendering thread whichever thread processed
+them (the same rule as live), so the file is bit-identical to a
+single-threaded render (`export_threads_render_bit_identical`, 1/3/7
+workers and a stem). Plugins whose sound depends on when a thread of
+their own gets done (samples, responses, amp models or loops loaded off
+the audio thread) or on other instances (NIRUMIX Unmask) are listed in
+`plugins::LOADS_IN_BACKGROUND`; every plugin crate that starts such a
+thread must be on it. `export::workers_for` renders a project with any
+of them on one thread (as 1.4.1 did) and `Report::one_thread` names the
+plugin in the export message
+(`a_plugin_that_loads_in_the_background_exports_on_one_thread`). A
+wait-until-loaded hook for offline renders would let those use the
+workers too.
+
 ## 11. Live and mirroring
 
 Live plays the project's parts. A part with `hold` loops until a trigger
@@ -1003,3 +1021,47 @@ ops, so `groups::expand` passes the batch through as it is.
   (`prev_clip_mark`). CLEAR empties every `TakeInfo::clips` (one SetClip).
 * **Group tags**: COMPACT draws `w::group_tag` beside the BUS tag under the
   name, CONSOLE at the left of the scribble strip (the name shrinks).
+## 20. Linked parts (1.5.0)
+
+* **Model**: `Project.links: Vec<(part id, set)>` (serde default, left out
+  when empty, so older files read and write as before). The set is the
+  first part's id. `links::tidy` (run after part and time ops) drops
+  entries of parts that are gone and sets of one part.
+* **Ops**: `Op::LinkParts { from, starts }` (join `from`'s set; the parts'
+  music is replaced by `from`'s where it differs; `from` 0 unlinks) and
+  `Op::FillPart { start, end, remove, add, lanes }` (a part's clips wholly
+  inside and automation points in `start..end` replaced, ids given). Both
+  are plain ops the UI applies like the engine. `copy_time` links a copy
+  of a linked part and gives it its set's automation points
+  (`links::same_lanes`), so CHORUS 3 from Ctrl+D is linked at once; move
+  keeps ids and therefore links.
+* **The hook**: `Engine::apply` calls `link_hook` first whenever the
+  project has links. It applies the op to a copy (`ops::apply` on Arc'd
+  tracks is cheap), then `links::hook(pre, post, op, live)`:
+  - ops that change parts, time or tracks: the sets are checked
+    (`misfits`: length, tempo and meter shape, music, overlaps) and a
+    `LinkParts { from: 0 }` for the misfits is added, with a message;
+  - music ops (clips, lanes): each set's `Content` (clips wholly inside
+    with id 0 and start from the part, pieces of clips across the edges,
+    automation points in `start..end`) before and after. One part changed
+    (or several the same way): a `FillPart` per other part, ids of
+    untouched copies kept (paired by order, which is the same because the
+    contents were equal). Parts changed in different ways, or a piece
+    across an edge changed: refused. `live` (recording, captured phrases,
+    retro capture, written automation via `apply_live`): the changed
+    parts are unlinked, nothing is copied. A set that was not equal
+    before the edit is not copied into either (its changed parts leave).
+  - The op and its additions go out as one `Op::Batch` (one undo step;
+    `merge_key` of such a batch is the edit's, so a lane drag still merges).
+    A follower of a mirroring leader applies the leader's batch as it is
+    (`link_skip`).
+* **UI**: the part menu (`songform.rs` `link_items`/`link_menu`, through
+  `StackAct::PartLinks`) and a chain badge with the set's size on PARTS and
+  FORM tiles; the set's other parts are outlined while one is selected.
+* **Part clipboard on disk**: `part_copy` writes `part-clipboard.json`
+  (`ClipFile { dir, section }`, written to a temporary file and renamed)
+  in the settings folder; the first paste offer of a session reads it.
+  A copy read from disk pastes as a section (`ToEngine::PasteSection`) even
+  into its own project. `missing_media` (UI) and `copy_section_media`
+  (engine) refuse a section whose recordings are gone, naming the file.
+

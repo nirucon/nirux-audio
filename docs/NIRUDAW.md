@@ -1223,7 +1223,7 @@ edit is one undo step.
 | right-click a part | names, rename, colour, loop, hold, DUPLICATE, REPEAT x2 / x4, COPY, PASTE (a copied part before, after or over it), insert a bar before it, delete it with its bars (the gap closes), or delete only the part |
 | `Ctrl+D` on a selected part | duplicate it: CHORUS 2 right after it |
 | `Ctrl+C` on a selected part | copy it with every track's music |
-| `Ctrl+V` | put the copied part in at the bar of the play position; later bars move on. A part copied in another project (opened in the same window) comes in with its music: its clips go onto the tracks of the same name, a new track for the rest, its audio files are copied into this project |
+| `Ctrl+V` | put the copied part in at the bar of the play position; later bars move on. A part copied in another project (opened in the same window) comes in with its music: its clips go onto the tracks of the same name, a new track for the rest, its audio files are copied into this project. The copied part is kept in `part-clipboard.json` in the settings folder, so it can still be pasted after NIRUDAW is closed and opened again (in this project or another); when its recordings were deleted since, `Ctrl+V` says which one is gone and pastes nothing |
 | `Ctrl+Shift+V` | the copied part over what is there (from the bar of the play position); nothing moves |
 | `Ctrl+X` on a selected part | cut it: the next `Ctrl+V` moves its section to the bar of the play position and the gap closes (Escape keeps it where it is) |
 | `Delete` on a selected part | delete it with its bars; the gap closes |
@@ -1246,7 +1246,47 @@ and the same Live morph. Each is one undo step. A part is selected with a
 click on it (in PARTS or FORM) until you click elsewhere; while clips are
 selected the keys work on the clips. COPY remembers the part, so PASTE
 brings what the part holds when you paste. Parts stay independent after a
-copy: changing CHORUS 2 does not change CHORUS.
+copy: changing CHORUS 2 does not change CHORUS, unless you link them.
+
+**Linked parts (1.5.0).** Linked parts share their music: an edit inside
+one of them (new, moved, trimmed, split or deleted clips, notes, takes and
+comps, PROCESS results, automation points between the part's edges) is
+made in every part of its
+link set in the same undo step, and the status line says where it went
+("Linked: also CHORUS into CHORUS 2, CHORUS 3"). Linked parts carry a
+chain mark with the set's size (x3) on their PARTS and FORM tiles; while
+one is selected, the others are outlined.
+
+- **DUPLICATE ... LINKED** in a part's menu puts a linked copy right after
+  it. Duplicating, copying or pasting a part that is linked already makes
+  another linked copy; **DUPLICATE ... UNLINKED** makes a free one.
+- **LINK WITH ANOTHER PART...** lists the parts it can be linked with. A
+  part with the same music links as it is. A part with other music says
+  so: **LINK WITH VERSE: REPLACE ITS MUSIC WITH CHORUS'S** replaces it
+  (undo brings it back). Only parts of the same length, tempo and meter
+  can be linked; overlapping parts never are, and the pieces of clips that
+  run across a part's edges must be the same (split such a clip at the
+  part's edges first).
+- **UNLINK** takes a part out of its set; its music stays as it is. A set
+  left with one part is no longer a set.
+
+So that music is never overwritten without asking:
+
+- An edit that changes two linked parts in different ways, or changes a
+  clip that runs across a linked part's edge, is refused, with a message
+  saying why. Edit inside the part, or unlink first.
+- Recording, captured phrases and written automation are never copied: the
+  part you recorded into leaves its set (its new take stays), and the
+  status line says so.
+- Moving, inserting, deleting or copying bars, tempo and meter changes and
+  track edits are never copied either. A part that is no longer the same
+  as its set afterwards (cut shorter, another tempo, a part edge dragged
+  over another linked part) leaves the set, with a message.
+- A clip moved out of a linked part leaves every part of the set; a clip
+  moved in comes into all of them.
+- An automation point exactly on a part's first beat belongs to the edge
+  (copying and deleting bars put held values there) and is not shared;
+  put shared points after the first beat.
 
 
 ### Tempo and signature changes
@@ -1534,6 +1574,15 @@ is saved with the project and its changes are undo steps.
   MP3 tag carries the project name as the title (stems: "PROJECT: STEM")
   and the **ARTIST** typed under the MP3 buttons (remembered in
   `settings.json`).
+- **Speed (1.5.0)**: exports use the engine's worker threads for the
+  tracks (one per core but one, at most seven), and the file is the same
+  bit for bit as from one thread. `NIRUDAW_EXPORT_THREADS=0` (or DSP
+  threads set to 0 in Settings) exports on one thread. A project with a
+  plugin that loads or builds its sound on a thread of its own (NIRUSPACE,
+  NIRUSAMPLE, NIRUDRUMS, NIRUKEYS, NIRUBEAT, NIRUNAM and others) is
+  exported on one thread, as before 1.5.0, so the file never depends on
+  the threads; the export message then ends with "one thread: NIRUSPACE
+  loads in the background" (or the plugin it found).
 - **Loudness**: as it is, or normalized to an integrated loudness (for
   example -14 LUFS), never above -1 dB true peak.
 

@@ -461,6 +461,35 @@ registry!(
     niruomen::NiruOmen,
 );
 
+// 1.5.0 parts
+/// Plugins whose sound depends on when a thread of their own gets done
+/// (samples, responses, models or loops loaded or built off the audio
+/// thread), or on other instances (NIRUMIX Unmask reads the others'
+/// bands). A render with one of them is not the same bit for bit on
+/// worker threads, so exports with them run on one thread. Every plugin
+/// that starts such a thread belongs here
+/// (`background_list_matches_the_catalog`).
+pub const LOADS_IN_BACKGROUND: &[&str] = &[
+    "niru4tdarkness",
+    "nirubeat",
+    "nirudamb",
+    "nirudecay",
+    "nirudrums",
+    "nirukeys",
+    "nirumix",
+    "nirunam",
+    "nirupulse",
+    "niruref",
+    "nirusample",
+    "niruspace",
+    "nirutune",
+];
+
+/// Whether `slug` is in `LOADS_IN_BACKGROUND`.
+pub fn loads_in_background(slug: &str) -> bool {
+    LOADS_IN_BACKGROUND.contains(&slug)
+}
+
 /// Every plugin, instruments first (in the order of the list above).
 pub fn all() -> &'static [Entry] {
     static ALL: OnceLock<Vec<Entry>> = OnceLock::new();
@@ -535,6 +564,16 @@ mod tests {
         assert_eq!(slugs.len(), 37);
         assert!(instruments().count() >= 12);
         assert!(find("niruomen").unwrap().note_output);
+    }
+
+    #[test]
+    fn background_list_matches_the_catalog() {
+        for slug in LOADS_IN_BACKGROUND {
+            assert!(find(slug).is_some(), "{slug} is not a plugin");
+        }
+        assert!(loads_in_background("niruspace"));
+        assert!(!loads_in_background("niruverb"));
+        assert!(!loads_in_background("nirusynth"));
     }
 
     #[test]

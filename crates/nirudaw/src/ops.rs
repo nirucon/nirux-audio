@@ -288,6 +288,25 @@ pub enum Op {
         end: f64,
         to: f64,
     },
+    // 1.5.0 parts
+    /// The parts starting at `starts` join part `from`'s link set (their
+    /// music replaced by `from`'s where it differs, `links::apply_link`);
+    /// `from` 0: they leave their sets (their music stays).
+    LinkParts {
+        from: u32,
+        starts: Vec<f64>,
+    },
+    /// A linked part's music made the same as another's (the engine adds
+    /// it to an edit in a linked part, `links::hook`): the clips `remove`
+    /// go, `add` come in (ids given), the lanes' points in
+    /// `start..end` are replaced.
+    FillPart {
+        start: f64,
+        end: f64,
+        remove: Vec<u32>,
+        add: Vec<(u32, Clip)>,
+        lanes: Vec<crate::links::LanePiece>,
+    },
     /// Several Ops as one undo step.
     Batch {
         ops: Vec<Op>,
@@ -329,6 +348,15 @@ impl Op {
             } => Some("master:heat".into()),
             Op::SetLane { track, lane } => Some(format!("lane:{track}:{:?}", lane.target)),
             Op::Retime { step: true, .. } => Some("time:step".into()),
+            // An edit with its linked parts' copies merges like the edit.
+            Op::Batch { ops }
+                if ops.len() > 1
+                    && ops[1..]
+                        .iter()
+                        .all(|o| matches!(o, Op::FillPart { .. } | Op::LinkParts { .. })) =>
+            {
+                ops[0].merge_key()
+            }
             _ => None,
         }
     }
@@ -402,6 +430,9 @@ impl Op {
             Op::CopyTime { .. } => "Copy bars".into(),
             Op::PasteSection { section, .. } => format!("Paste {}", section.name),
             Op::MoveTime { .. } => "Move bars".into(),
+            Op::LinkParts { from: 0, .. } => "Unlink part".into(),
+            Op::LinkParts { .. } => "Link parts".into(),
+            Op::FillPart { .. } => "Linked part".into(),
             Op::Batch { ops } => ops.first().map(|o| o.describe()).unwrap_or_default(),
         }
     }
@@ -1157,6 +1188,7 @@ pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
             }
             parts.sort_by(|a, b| a.start.total_cmp(&b.start));
             p.parts = parts;
+            crate::links::tidy(p);
         }
         Op::SetSongs { songs } => {
             let mut songs = songs.clone();
@@ -1223,10 +1255,27 @@ pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
         Op::SetName { name } => p.name = name.clone(),
         Op::SetNotes { notes } => p.notes = notes.clone(),
         Op::InsertTime { at, len } => crate::arrange::insert_time(p, *at, *len),
-        Op::DeleteTime { start, end } => crate::arrange::delete_time(p, *start, *end),
-        Op::CopyTime { start, end, to } => crate::arrange::copy_time(p, *start, *end, *to),
+        Op::DeleteTime { start, end } => {
+            crate::arrange::delete_time(p, *start, *end);
+            crate::links::tidy(p);
+        }
+        Op::CopyTime { start, end, to } => {
+            crate::arrange::copy_time(p, *start, *end, *to);
+            crate::links::tidy(p);
+        }
         Op::PasteSection { section, to } => crate::arrange::paste_section(p, section, *to),
-        Op::MoveTime { start, end, to } => crate::arrange::move_time(p, *start, *end, *to),
+        Op::MoveTime { start, end, to } => {
+            crate::arrange::move_time(p, *start, *end, *to);
+            crate::links::tidy(p);
+        }
+        Op::LinkParts { from, starts } => crate::links::apply_link(p, *from, starts)?,
+        Op::FillPart {
+            start,
+            end,
+            remove,
+            add,
+            lanes,
+        } => crate::links::apply_fill(p, *start, *end, remove, add, lanes)?,
         Op::Batch { ops } => {
             for o in ops {
                 apply(p, o)?;

@@ -1497,6 +1497,10 @@ pub struct Project {
     /// at both edges (1.4.1; older projects sum the two as before).
     #[serde(default, skip_serializing_if = "is_false")]
     pub on_top: bool,
+    /// Linked parts (1.5.0, `links`): (part id, link set). Parts of a set
+    /// share their music; an edit in one is made in all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<(u32, u32)>,
 }
 
 impl Project {
@@ -1529,6 +1533,7 @@ impl Project {
             lyrics: Vec::new(),
             xfades: true,
             on_top: true,
+            links: Vec::new(),
         }
     }
 

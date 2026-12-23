@@ -16,6 +16,7 @@ pub mod generate;
 pub mod groove;
 pub mod groups;
 pub mod ipc;
+pub mod links;
 pub mod loopback;
 pub mod mediatools;
 pub mod midiedit;

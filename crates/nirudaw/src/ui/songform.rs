@@ -13,6 +13,80 @@ thread_local! {
     /// it can go into another project opened in the same window.
     static SECTION: std::cell::RefCell<Option<(std::path::PathBuf, crate::arrange::Section)>> =
         const { std::cell::RefCell::new(None) };
+    /// 1.5.0: the copy came from the clipboard file (copied before the app
+    /// started), so it pastes as a section even into its own project.
+    static FROM_DISK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The clipboard file was read (once, when a paste is first offered).
+    static LOADED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The part clipboard on disk (1.5.0): the last part copied, with its
+/// project folder, so it survives a restart of the app.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct ClipFile {
+    pub dir: std::path::PathBuf,
+    pub section: crate::arrange::Section,
+}
+
+/// Where the part clipboard is kept.
+pub(super) fn clip_path() -> std::path::PathBuf {
+    // Tests never touch the settings folder.
+    #[cfg(test)]
+    return std::env::temp_dir().join(format!(
+        "nirudaw-test-clip-{}-{:?}.json",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    #[cfg(not(test))]
+    crate::devices::config_dir().join("part-clipboard.json")
+}
+
+/// The copied part written to `path` (a temporary file renamed, so a
+/// crash never leaves half a file).
+pub(super) fn save_clip(
+    path: &std::path::Path,
+    dir: &std::path::Path,
+    s: &crate::arrange::Section,
+) {
+    let f = ClipFile {
+        dir: dir.to_path_buf(),
+        section: s.clone(),
+    };
+    let Ok(text) = serde_json::to_vec(&f) else {
+        return;
+    };
+    if let Some(d) = path.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, text).is_ok() {
+        let _ = std::fs::rename(&tmp, path);
+    }
+}
+
+pub(super) fn load_clip(path: &std::path::Path) -> Option<ClipFile> {
+    let b = std::fs::read(path).ok()?;
+    serde_json::from_slice(&b).ok()
+}
+
+/// The first recording of `s` that is gone from its project `dir` (a
+/// copied part whose takes were deleted since).
+pub(super) fn missing_media(dir: &std::path::Path, s: &crate::arrange::Section) -> Option<String> {
+    if !dir.is_dir() {
+        return Some(dir.display().to_string());
+    }
+    for t in &s.tracks {
+        for c in &t.clips {
+            if let ClipData::Audio { takes, .. } = &c.data {
+                for tk in takes {
+                    if !dir.join(&tk.file).is_file() {
+                        return Some(tk.file.clone());
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 /// The part selection, the copied part and the FORM row switch.
@@ -219,6 +293,8 @@ impl RecordView {
             );
             if self.parts_ui.sel == Some(p.id) {
                 c.rrect_stroke(*tr, 3.0, pal.text, 0.95, 1.5);
+            } else if self.parts_ui.sel.is_some_and(|s| linked_with(ctx, s, p.id)) {
+                c.rrect_stroke(*tr, 3.0, pal.text, 0.5, 1.0);
             }
             let ink = if col.luma() > 0.5 {
                 Rgb(24, 22, 20)
@@ -230,7 +306,15 @@ impl RecordView {
             let nw = c.text_width(Face::Sans, 8.0, &num, 0.0);
             let bars = bars_text(p, ctx);
             let bw = c.text_width(Face::Sans, 8.0, &bars, 0.0);
-            let room = tr.w - nw - 14.0;
+            // A linked part's chain mark (1.5.0) at the right end.
+            let links = link_count(ctx, p.id);
+            let link_w = if links >= 2 && tr.w > nw + 70.0 {
+                draw_link_badge(c, tr.right() - 4.0, tr.cy(), links, ink);
+                LINK_BADGE_W + 4.0
+            } else {
+                0.0
+            };
+            let room = tr.w - nw - 14.0 - link_w;
             let show_bars = room - bw - 8.0 > c.text_width(Face::Sans, 10.0, &p.name, 0.5);
             if tr.w > nw + 10.0 {
                 c.text(
@@ -266,7 +350,7 @@ impl RecordView {
                 c.text(
                     Face::Sans,
                     8.0,
-                    tr.right() - 5.0,
+                    tr.right() - 5.0 - link_w,
                     tr.cy() - 5.0,
                     Align::Right,
                     ink,
@@ -525,7 +609,10 @@ impl RecordView {
         self.parts_ui.cut = false;
         crate::ui::clipmenu::set_clipboard(Vec::new());
         let s = crate::arrange::take_section(ctx.project, p.start, p.end, &p.name, p.color);
+        save_clip(&clip_path(), ctx.dir, &s);
         SECTION.with(|c| *c.borrow_mut() = Some((ctx.dir.to_path_buf(), s)));
+        FROM_DISK.set(false);
+        LOADED.set(true);
         out.push(Action::Say(format!(
             "{} copied with every track: Ctrl+V puts it in at the play position, Ctrl+Shift+V over what is there",
             p.name
@@ -534,14 +621,34 @@ impl RecordView {
 
     /// A part copied in another project, to paste here (1.4.1).
     fn foreign(ctx: &Ctx) -> Option<(std::path::PathBuf, crate::arrange::Section)> {
+        if !LOADED.replace(true) && SECTION.with(|c| c.borrow().is_none()) {
+            if let Some(f) = load_clip(&clip_path()) {
+                SECTION.with(|c| *c.borrow_mut() = Some((f.dir, f.section)));
+                FROM_DISK.set(true);
+            }
+        }
+        let disk = FROM_DISK.get();
         SECTION
             .with(|c| c.borrow().clone())
-            .filter(|(d, _)| d != ctx.dir)
+            .filter(|(d, _)| d != ctx.dir || disk)
+    }
+
+    /// Where a pasted part comes from, for the menus.
+    fn foreign_from(ctx: &Ctx) -> &'static str {
+        match Self::foreign(ctx) {
+            Some((d, _)) if d == ctx.dir => "COPIED BEFORE",
+            _ => "FROM THE OTHER PROJECT",
+        }
     }
 
     /// The message that pastes a part from another project at `to`.
     fn paste_foreign(ctx: &Ctx, to: f64) -> Option<(String, ToEngine)> {
         let (from, s) = Self::foreign(ctx)?;
+        // Its recordings deleted since it was copied: no paste rows (the
+        // key says why, `stale_foreign`).
+        if missing_media(&from, &s).is_some() {
+            return None;
+        }
         Some((
             s.name.clone(),
             ToEngine::PasteSection {
@@ -571,7 +678,7 @@ impl RecordView {
                 items.insert(
                     0,
                     (
-                        format!("PASTE {name} (FROM THE OTHER PROJECT) AT BAR {n}"),
+                        format!("PASTE {name} ({}) AT BAR {n}", Self::foreign_from(ctx)),
                         MenuAct::Send(m),
                     ),
                 );
@@ -596,7 +703,11 @@ impl RecordView {
             for (label, to) in [("BEFORE", p.start), ("AFTER", p.end)] {
                 if let Some((name, m)) = Self::paste_foreign(ctx, to) {
                     items.push((
-                        format!("PASTE {name} (FROM THE OTHER PROJECT) {label} {}", p.name),
+                        format!(
+                            "PASTE {name} ({}) {label} {}",
+                            Self::foreign_from(ctx),
+                            p.name
+                        ),
                         MenuAct::Send(m),
                     ));
                 }
@@ -628,10 +739,21 @@ impl RecordView {
                 if let Some((name, m)) = Self::paste_foreign(ctx, to) {
                     let n = ctx.tm.bar_of(to).0 + 1;
                     out.push(Action::Say(format!(
-                        "{name} from the other project goes in at bar {n}"
+                        "{name} ({}) goes in at bar {n}",
+                        Self::foreign_from(ctx).to_lowercase()
                     )));
                     out.push(Action::Send(m));
                     return true;
+                }
+                if let Some((from, s)) = Self::foreign(ctx) {
+                    if let Some(f) = missing_media(&from, &s) {
+                        out.push(Action::Say(format!(
+                            "{} cannot be pasted: its recording {f} is gone from {}; copy the part again",
+                            s.name,
+                            from.display()
+                        )));
+                        return true;
+                    }
                 }
             }
             if let Some(c) = self.copied(ctx).cloned() {
@@ -722,6 +844,193 @@ impl RecordView {
             _ => return false,
         }
         true
+    }
+}
+
+// ---------------------------------------------------------------- 1.5.0 parts: linked parts
+
+/// The width of a linked part's badge (`draw_link_badge`).
+pub(super) const LINK_BADGE_W: f32 = 28.0;
+
+/// A linked part's mark: two chain links and the set's size ("x3"),
+/// right-aligned at `right`, centred on `cy`.
+pub(super) fn draw_link_badge(c: &mut Canvas, right: f32, cy: f32, n: usize, ink: Rgb) {
+    let x = (right - LINK_BADGE_W).round();
+    let y = (cy - 3.5).round();
+    c.rrect_stroke(R::new(x + 0.5, y + 0.5, 8.0, 6.0), 3.0, ink, 0.9, 1.2);
+    c.rrect_stroke(R::new(x + 5.5, y + 0.5, 8.0, 6.0), 3.0, ink, 0.9, 1.2);
+    c.text(
+        Face::Sans,
+        8.0,
+        x + 16.0,
+        cy - 5.0,
+        Align::Left,
+        ink,
+        0.85,
+        &format!("x{n}"),
+    );
+}
+
+/// Whether parts `a` and `b` are in one link set.
+pub(super) fn linked_with(ctx: &Ctx, a: u32, b: u32) -> bool {
+    let s = crate::links::set_of(ctx.project, a);
+    s != 0 && a != b && crate::links::set_of(ctx.project, b) == s
+}
+
+/// The size of part `id`'s link set (0: not linked).
+pub(super) fn link_count(ctx: &Ctx, id: u32) -> usize {
+    crate::links::members(ctx.project, id).len()
+}
+
+impl RecordView {
+    /// The link rows of a part's menu: what it is linked with, unlink,
+    /// duplicate linked or not, link with another part.
+    pub(super) fn link_items(&self, p: &Part, ctx: &Ctx, items: &mut Vec<(String, MenuAct)>) {
+        let name = &p.name;
+        let others: Vec<String> = crate::links::members(ctx.project, p.id)
+            .iter()
+            .filter(|q| q.id != p.id)
+            .map(|q| q.name.clone())
+            .collect();
+        let dup = items
+            .iter()
+            .position(|(l, _)| l.starts_with("DUPLICATE"))
+            .map(|i| i + 1)
+            .unwrap_or(items.len());
+        let mut rows: Vec<(String, MenuAct)> = Vec::new();
+        if others.is_empty() {
+            // Clips across the part's edges are split there first, so the
+            // part holds whole clips (an edit across a linked edge is
+            // refused).
+            let mut ops = crate::links::edge_splits(ctx.project, p);
+            let split = !ops.is_empty();
+            ops.push(Op::CopyTime {
+                start: p.start,
+                end: p.end,
+                to: p.end,
+            });
+            ops.push(Op::LinkParts {
+                from: p.id,
+                starts: vec![p.end],
+            });
+            rows.push((
+                if split {
+                    format!("DUPLICATE {name} LINKED (SPLITS THE CLIPS ACROSS ITS EDGES)")
+                } else {
+                    format!("DUPLICATE {name} LINKED (AN EDIT IN ONE IS MADE IN BOTH)")
+                },
+                MenuAct::Do(Op::Batch { ops }),
+            ));
+        } else {
+            if let Some((l, _)) = items.get_mut(dup.saturating_sub(1)) {
+                if l.starts_with("DUPLICATE") {
+                    *l = l.replacen("DUPLICATE", "DUPLICATE LINKED", 1);
+                }
+            }
+            rows.push((
+                format!("DUPLICATE {name} UNLINKED (ITS OWN MUSIC)"),
+                MenuAct::Do(Op::Batch {
+                    ops: vec![
+                        Op::CopyTime {
+                            start: p.start,
+                            end: p.end,
+                            to: p.end,
+                        },
+                        Op::LinkParts {
+                            from: 0,
+                            starts: vec![p.end],
+                        },
+                    ],
+                }),
+            ));
+            rows.push((
+                format!("UNLINK {name} (ITS MUSIC STAYS)"),
+                MenuAct::Do(Op::LinkParts {
+                    from: 0,
+                    starts: vec![p.start],
+                }),
+            ));
+        }
+        rows.push((
+            "LINK WITH ANOTHER PART...".to_string(),
+            MenuAct::Stack(StackAct::PartLinks(p.id)),
+        ));
+        for (k, r) in rows.into_iter().enumerate() {
+            items.insert((dup + k).min(items.len()), r);
+        }
+        if !others.is_empty() {
+            items.insert(
+                0,
+                (
+                    format!(
+                        "LINKED x{} WITH {}: AN EDIT HERE IS MADE IN ALL",
+                        others.len() + 1,
+                        others.join(", ")
+                    ),
+                    MenuAct::Stack(StackAct::PartLinks(p.id)),
+                ),
+            );
+        }
+    }
+
+    /// The parts part `id` can be linked with: the same music (just
+    /// linked), other music (linking replaces it, said so), or why not.
+    pub(super) fn link_menu(&self, id: u32, ctx: &Ctx) -> Result<Vec<(String, MenuAct)>, String> {
+        let p = ctx.project;
+        let Some(src) = p.parts.iter().find(|q| q.id == id) else {
+            return Err("The part is gone".into());
+        };
+        let set = crate::links::set_of(p, id);
+        let mut items = Vec::new();
+        let mut no = Vec::new();
+        for q in &p.parts {
+            if q.id == id {
+                continue;
+            }
+            if set != 0 && crate::links::set_of(p, q.id) == set {
+                items.push((
+                    format!("UNLINK {} (LINKED NOW, ITS MUSIC STAYS)", q.name),
+                    MenuAct::Do(Op::LinkParts {
+                        from: 0,
+                        starts: vec![q.start],
+                    }),
+                ));
+                continue;
+            }
+            match crate::links::link_ops(p, id, q.id) {
+                Ok((ops, same)) => {
+                    let split = ops.len() > 1;
+                    let op = MenuAct::Do(Op::Batch { ops });
+                    let mut tail = if split {
+                        ", SPLITS CLIPS AT THE EDGES".to_string()
+                    } else {
+                        String::new()
+                    };
+                    if crate::links::set_of(p, q.id) != 0 {
+                        tail.push_str(", LEAVES ITS LINK SET");
+                    }
+                    if same {
+                        items.push((format!("LINK WITH {} (THE SAME MUSIC{tail})", q.name), op));
+                    } else {
+                        items.push((
+                            format!(
+                                "LINK WITH {}: REPLACE ITS MUSIC WITH {}'S (UNDO BRINGS IT BACK{tail})",
+                                q.name, src.name
+                            ),
+                            op,
+                        ));
+                    }
+                }
+                Err(e) => no.push(e),
+            }
+        }
+        if items.is_empty() {
+            return Err(match no.first() {
+                Some(why) => format!("No part to link {} with: {why}", src.name),
+                None => "There is no other part to link with".into(),
+            });
+        }
+        Ok(items)
     }
 }
 
@@ -1014,5 +1323,134 @@ mod tests {
             .any(|a| matches!(a, Action::Send(ToEngine::PasteSection { .. }))));
         let _ = std::fs::remove_dir_all(dir);
         let _ = std::fs::remove_dir_all(dir2);
+    }
+
+    /// 1.5.0: the copied part outlives the app: it is read back from the
+    /// clipboard file (also into its own project), and one whose
+    /// recording is gone is refused with the file named.
+    #[test]
+    fn the_part_clipboard_survives_a_restart_and_refuses_lost_recordings() {
+        let dir = crate::ui::edit_tests::tmpdir("form-clip");
+        let fx = crate::ui::edit_tests::demo(&dir);
+        let ctx = fx.ctx();
+        let part = ctx.project.parts[1].clone();
+        let s = crate::arrange::take_section(ctx.project, part.start, part.end, &part.name, 3);
+        let path = dir.join("clip.json");
+        save_clip(&path, &dir, &s);
+        let back = load_clip(&path).expect("read back");
+        assert_eq!(back.dir, dir);
+        assert_eq!(back.section, s);
+        assert!(missing_media(&dir, &s).is_none());
+        // A section with an audio take whose file is gone.
+        let mut gone = s.clone();
+        if let Some(t) = gone.tracks.first_mut() {
+            let mut c = (*t.clips[0]).clone();
+            c.data = ClipData::Audio {
+                frames: 10,
+                takes: vec![AudioTake {
+                    file: "media/deleted.wav".into(),
+                    src: 0,
+                }],
+                fade_in: 0,
+                fade_out: 0,
+                gain_db: 0.0,
+                fade_curve: 0,
+                looped: None,
+                ext: Default::default(),
+            };
+            t.clips = vec![std::sync::Arc::new(c)];
+        }
+        assert_eq!(
+            missing_media(&dir, &gone).as_deref(),
+            Some("media/deleted.wav")
+        );
+        // "Restart": a new view in a new session reads the file, and
+        // Ctrl+V pastes it into its own project as a section.
+        save_clip(&clip_path(), &dir, &s);
+        SECTION.with(|c| *c.borrow_mut() = None);
+        LOADED.set(false);
+        let mut v = RecordView::new(Default::default(), Rc::new(RefCell::new(PeakCache::new())));
+        let mut out = Vec::new();
+        assert!(v.key(&key("v", true, false), &ctx, &mut out));
+        assert!(
+            out.iter()
+                .any(|a| matches!(a, Action::Send(ToEngine::PasteSection { .. }))),
+            "{out:?}"
+        );
+        // The same with the recording gone: a message, no paste.
+        save_clip(&clip_path(), &dir, &gone);
+        SECTION.with(|c| *c.borrow_mut() = None);
+        LOADED.set(false);
+        let mut out = Vec::new();
+        assert!(v.key(&key("v", true, false), &ctx, &mut out));
+        assert!(!out
+            .iter()
+            .any(|a| matches!(a, Action::Send(ToEngine::PasteSection { .. }))));
+        assert!(out
+            .iter()
+            .any(|a| matches!(a, Action::Say(t) if t.contains("media/deleted.wav"))));
+        let _ = std::fs::remove_file(clip_path());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 1.5.0: a part's menu offers linking; a linked part says so, offers
+    /// UNLINK and DUPLICATE UNLINKED; LINK WITH names a part with other
+    /// music as REPLACE ITS MUSIC.
+    #[test]
+    fn the_part_menu_links_and_unlinks() {
+        let dir = crate::ui::edit_tests::tmpdir("form-link");
+        let mut fx = crate::ui::edit_tests::demo(&dir);
+        fx.ui.view = ViewId::Record;
+        let v = RecordView::new(Default::default(), Rc::new(RefCell::new(PeakCache::new())));
+        let p0 = fx.p.parts[0].clone();
+        {
+            let ctx = fx.ctx();
+            let items = v.part_menu(&p0, &ctx);
+            let dup = items
+                .iter()
+                .find(|(l, _)| l.starts_with("DUPLICATE") && l.contains(" LINKED ("))
+                .expect("duplicate linked");
+            assert!(
+                matches!(&dup.1, MenuAct::Do(Op::Batch { ops }) if matches!(ops.last(), Some(Op::LinkParts { from, .. }) if *from == p0.id)),
+                "{dup:?}"
+            );
+            assert!(items
+                .iter()
+                .any(|(l, _)| l.starts_with("LINK WITH ANOTHER")));
+            assert!(!items.iter().any(|(l, _)| l.starts_with("UNLINK")));
+        }
+        // Linked with a copy.
+        let ops = match &v
+            .part_menu(&p0, &fx.ctx())
+            .into_iter()
+            .find(|(l, _)| l.starts_with("DUPLICATE") && l.contains(" LINKED ("))
+            .unwrap()
+            .1
+        {
+            MenuAct::Do(op) => op.clone(),
+            _ => unreachable!(),
+        };
+        crate::ops::apply(&mut fx.p, &ops).unwrap();
+        let p0 = fx.p.parts.iter().find(|q| q.id == p0.id).cloned().unwrap();
+        let ctx = fx.ctx();
+        assert_eq!(link_count(&ctx, p0.id), 2);
+        let items = v.part_menu(&p0, &ctx);
+        assert!(items[0].0.starts_with("LINKED x2"), "{}", items[0].0);
+        assert!(items.iter().any(|(l, _)| l.starts_with("UNLINK")));
+        assert!(items
+            .iter()
+            .any(|(l, _)| l.contains("UNLINKED (ITS OWN MUSIC)")));
+        // LINK WITH: another part of the same length with other music
+        // says it replaces it, a shorter one is not offered.
+        match v.link_menu(p0.id, &ctx) {
+            Ok(rows) => {
+                for (l, _) in &rows {
+                    assert!(l.starts_with("LINK WITH") || l.starts_with("UNLINK"), "{l}");
+                }
+                assert!(rows.iter().any(|(l, _)| l.starts_with("UNLINK")));
+            }
+            Err(e) => panic!("{e}"),
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
