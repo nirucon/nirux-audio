@@ -510,6 +510,8 @@ pub fn show_blocks(m: &ToEngine) -> Option<&'static str> {
         ToEngine::Undo | ToEngine::Redo | ToEngine::UndoSteps { .. } => "undo",
         ToEngine::RestoreVersion { .. } => "restoring a version",
         ToEngine::DeleteMedia { .. } => "deleting files",
+        ToEngine::Collect => "collecting files",
+        ToEngine::Archive => "archiving",
         ToEngine::Open { .. } | ToEngine::New { .. } => "opening another project",
         ToEngine::SaveAs { .. } => "save as",
         ToEngine::Import { .. } | ToEngine::PasteSection { .. } => "importing",
@@ -4498,7 +4500,15 @@ impl Engine {
             ToEngine::Normalize { clips } => self.normalize_clips(&clips),
             ToEngine::MediaUnused { files } => {
                 let report = self.media_report(&files);
-                if report.is_empty() {
+                if report.is_empty() && !report.saved.is_empty() {
+                    self.message(
+                        &format!(
+                            "The takes are gone; their files stay: your versions (Ctrl+S) keep {}",
+                            crate::taketools::size_text(crate::taketools::bytes(&report.saved))
+                        ),
+                        false,
+                    );
+                } else if report.is_empty() {
                     self.message("The takes are gone; their files are still used", false);
                 } else {
                     self.reply(client, &FromEngine::MediaUnused { report });
@@ -4508,7 +4518,14 @@ impl Engine {
                 files,
                 undo,
                 versions,
-            } => self.delete_media(&files, undo, versions),
+            } => {
+                self.delete_media(&files, undo, versions);
+                self.send_disk(None);
+            }
+            // 1.5.0 left
+            ToEngine::Disk => self.send_disk(Some(client)),
+            ToEngine::Collect => self.collect_media(),
+            ToEngine::Archive => self.archive_project(),
             ToEngine::RangeFx { clip, f0, f1, fx } => self.range_fx(clip, f0, f1, fx, None),
             ToEngine::RangeFxs { sels, fx } => self.range_fxs(&sels, fx),
             ToEngine::PasteSection { from, section, to } => self.paste_section(&from, *section, to),
@@ -4826,6 +4843,126 @@ impl Engine {
         crate::taketools::classify(&self.dir, &self.project, |f| h.count(f), files)
     }
 
+    // 1.5.0 left: the media tools.
+    /// The DISK report to `client` (None: to every client).
+    fn send_disk(&mut self, client: Option<u64>) {
+        self.flush_states();
+        let h = &self.history;
+        let report = crate::mediatools::disk_report(&self.dir, &self.project, |f| h.count(f));
+        let m = FromEngine::Disk { report };
+        match client {
+            Some(c) => self.reply(c, &m),
+            None => self.broadcast(&m),
+        }
+    }
+
+    /// COLLECT (`ToEngine::Collect`): copies in, plugins pointed at them,
+    /// one undo step.
+    fn collect_media(&mut self) {
+        use crate::taketools::size_text;
+        if self.rec.is_some() {
+            return self.message("Files are not collected while recording", true);
+        }
+        self.flush_states();
+        let c = match crate::mediatools::collect(&self.dir, &self.project) {
+            Ok(c) => c,
+            Err(e) => return self.message(&format!("Collect: {e}"), true),
+        };
+        if c.ops.is_empty() {
+            return self.message(
+                "Nothing to collect: the plugins use no files from outside the project folder",
+                false,
+            );
+        }
+        let n = c.ops.len();
+        let op = if n == 1 {
+            c.ops.into_iter().next().unwrap()
+        } else {
+            Op::Batch { ops: c.ops }
+        };
+        self.apply(op, None);
+        self.need_sync = true;
+        let mut text = format!(
+            "Collected {} {} ({}) into media/collected",
+            c.copied,
+            if c.copied == 1 { "file" } else { "files" },
+            size_text(c.bytes)
+        );
+        if c.relinked > 0 {
+            text.push_str(&format!(
+                "; {} {} pointed at their copies again",
+                c.relinked,
+                if c.relinked == 1 { "name" } else { "names" }
+            ));
+        }
+        text.push_str(" (Ctrl+Z undoes; the originals stay)");
+        self.message(&text, false);
+        self.send_disk(None);
+    }
+
+    /// ARCHIVE (`ToEngine::Archive`) on a worker thread: a new folder beside
+    /// the projects; the open project is not changed.
+    fn archive_project(&mut self) {
+        use crate::taketools::size_text;
+        if self.rec.is_some() {
+            return self.message("The project is not archived while recording", true);
+        }
+        self.flush_states();
+        let (p, dir) = (self.project.clone(), self.dir.clone());
+        let to = crate::mediatools::archive_dir(&p);
+        let (ptx, prx) = mpsc::channel();
+        let name = to
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let ok = std::thread::Builder::new()
+            .name("nirudaw-archive".into())
+            .spawn(move || {
+                let mut last = Instant::now();
+                let mut progress = |f: f32| {
+                    if last.elapsed() > Duration::from_millis(100) {
+                        last = Instant::now();
+                        let _ = ptx.send(FromEngine::Progress {
+                            what: "Archive".into(),
+                            done: f.min(0.999),
+                        });
+                    }
+                };
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    crate::mediatools::archive(&dir, &p, &to, &mut progress)
+                }))
+                .unwrap_or_else(|_| Err("the archive failed".into()));
+                let _ = ptx.send(FromEngine::Progress {
+                    what: "Archive".into(),
+                    done: 1.0,
+                });
+                let m = match r {
+                    Ok(i) => {
+                        let flac = i.files.iter().filter(|f| f.bits > 0).count();
+                        let wav = i.files.len() - flac;
+                        FromEngine::Message {
+                            text: format!(
+                                "Archived as \"{name}\": {} of audio in {} ({flac} FLAC, {wav} kept as WAV); no versions or undo history",
+                                size_text(i.wav_bytes),
+                                size_text(i.stored_bytes)
+                            ),
+                            error: false,
+                        }
+                    }
+                    Err(e) => FromEngine::Message {
+                        text: format!("Archive: {e}"),
+                        error: true,
+                    },
+                };
+                let _ = ptx.send(m);
+            })
+            .is_ok();
+        if ok {
+            self.workers.push(prx);
+            self.message("Archive: packing the project ...", false);
+        }
+    }
+
     /// DELETE UNUSED TAKES' files (`ToEngine::DeleteMedia`): checked
     /// again, then deleted; never while recording.
     fn delete_media(&mut self, files: &[String], undo: bool, versions: bool) {
@@ -4839,13 +4976,16 @@ impl Engine {
         if undo || versions {
             later.extend(r.undo.iter().map(|x| x.0.clone()));
         }
+        let mut autos = 0;
         if versions {
             later.extend(r.versions.iter().map(|x| x.0.clone()));
-            tt::forget_versions(&self.dir, &later);
+            // Only autosave versions (auto-*): saved ones never go.
+            autos = tt::forget_versions(&self.dir, &later);
         }
+        let mut steps = 0;
         if !later.is_empty() {
             let uses = |p: &Project| later.iter().any(|f| tt::project_uses(p, f));
-            self.history.forget(&uses);
+            steps = self.history.forget(&uses);
             // The project file and the autosave must not name them.
             self.save();
             if self.dir.join("autosave.json").exists() {
@@ -4862,14 +5002,30 @@ impl Engine {
             let m = self.project_msg();
             self.broadcast(&m);
         }
-        self.message(
-            &format!(
-                "Deleted {n} {} of unused takes: {} freed",
-                if n == 1 { "file" } else { "files" },
-                tt::size_text(b)
-            ),
-            false,
+        let mut text = format!(
+            "Deleted {n} {} of unused takes: {} freed",
+            if n == 1 { "file" } else { "files" },
+            tt::size_text(b)
         );
+        let plural =
+            |k: u32, one: &str, many: &str| format!("{k} {}", if k == 1 { one } else { many });
+        let mut forgot = Vec::new();
+        if steps > 0 {
+            forgot.push(plural(steps, "undo step", "undo steps"));
+        }
+        if autos > 0 {
+            forgot.push(plural(autos, "autosave version", "autosave versions"));
+        }
+        if !forgot.is_empty() {
+            text.push_str(&format!(", forgot {}", forgot.join(" and ")));
+        }
+        if !r.saved.is_empty() {
+            text.push_str(&format!(
+                "; {} kept by your versions (Ctrl+S)",
+                tt::size_text(tt::bytes(&r.saved))
+            ));
+        }
+        self.message(&text, false);
     }
 
     fn save(&mut self) {

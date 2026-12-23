@@ -81,6 +81,41 @@ the newest of each hour for a day, the newest of each day for two weeks,
 nothing older; the versions of a project use at most 200 MB, and the five
 newest always stay.
 
+### Disk and media: what takes the space, collect, archive
+
+DISK AND MEDIA in the projects panel (`Ctrl+O`) shows what the project
+folder holds and what can go:
+
+- **Tracks**: per track, the audio of the takes that play and of the other
+  takes (the biggest track first). DELETE n UNUSED TAKES... does DELETE
+  UNUSED TAKES IN ALL CLIPS (see Take tools).
+- **Audio the project does not use**: files nothing uses, files only undo
+  steps keep, files only autosave versions keep, and files versions you
+  saved with `Ctrl+S` keep (those always stay). CLEAN UP UNUSED AUDIO...
+  opens the same confirm as for deleted takes, in whichever view you are.
+- **Versions**: how many saved and autosave versions there are and their
+  size; the waveform overviews, Live recordings, retro capture and exports.
+- **Files from outside the folder**: samples and impulse responses that
+  plugins (NIRUSAMPLE, NIRUSPACE ...) load from elsewhere. **COLLECT INTO
+  THE PROJECT** copies each into `media/collected/` and points the plugin
+  at the copy, in one undo step; the originals are never moved or deleted.
+  After the project folder was moved, COLLECT points the plugins at the
+  copies in the new place again.
+- **ARCHIVE THE PROJECT** makes a copy beside your projects ("NAME archive
+  DATE") with only the audio the project uses (every take of its clips),
+  as FLAC where that is lossless, no versions, no autosave and no undo
+  history. NIRUDAW records and imports as 32-bit float; a file whose every
+  sample is exactly a 16 or 24-bit value (what an interface records,
+  imported 16 and 24-bit files) becomes FLAC and is checked by decoding it
+  again. Processed or rendered audio (true floats) stays WAV, because FLAC
+  cannot hold it without changing it. The archive is listed with
+  "(ARCHIVE)" in the projects panel; the first time it is opened it turns
+  the FLAC files back into the exact WAV files, and it plays and renders
+  bit for bit as the original. The open project is not changed.
+
+The same from a terminal: `nirudaw disk DIR`, `nirudaw collect DIR` and
+`nirudaw archive DIR [OUT]`.
+
 New projects start from a template:
 
 - **Empty**.
@@ -254,7 +289,8 @@ Tracks that belong together (a guitar's DI and its two mics, a drum kit's
 close mics and rooms) go in an **edit group** from the track menu: GROUP
 WITH THE NEXT TRACK, GROUP WITH THE ARMED TRACKS (arm the mics, then group
 them) or JOIN GROUP G1 (G2, ...). A grouped track shows a small coloured
-tag (G1) after its name in Record and Mix. LEAVE ITS EDIT GROUP takes one
+tag (G1) after its name in Record and Mix (in COMPACT under the name, on
+the CONSOLE at the left of the scribble strip). LEAVE ITS EDIT GROUP takes one
 track out (a group of one is no group); UNGROUP THE WHOLE GROUP ends it.
 
 An edit on a clip of a grouped track is made on the matching clip of every
@@ -584,7 +620,10 @@ the recording stops the same clean way and says why.
 scale shows `CLIP VOC 2` in red in the status line. The places are marked
 on the take (small red flags on the clip, at most four a second), and
 when the recording ends the status line says which tracks clipped.
-`Alt+K` jumps the play position to the next mark (round to the first).
+`Alt+K` jumps the play position to the next mark (round to the first),
+`Alt+Shift+K` to the previous one. The clip menu of a clip with marks has
+CLIP MARKS (n): NEXT and PREVIOUS CLIP MARK (in that clip), each mark by
+its bar and beat, and CLEAR THE CLIP MARKS (one undo step).
 
 **Tuner**: while the transport stands still, an armed audio track shows a
 tuner in its header (the left of the plugin line, or next to the name in
@@ -614,6 +653,11 @@ Select the track and press `Alt+T`: its clips open their takes as lanes
 - The badge reads `COMP`; clicking it turns the comp off (that take plays
   the whole clip, `Ctrl+Z` brings the comp back). Every swipe is one undo
   step. `Alt+T` again closes the lanes; the comp stays.
+- In the audio editor (Edit), a comped clip has a comp strip under its
+  wave: which take plays where, and every boundary's crossfade box. Drag
+  a box to move the boundary, drag its edges for its length and right
+  click it for the length and shape, as on the comp lanes. An edit group
+  follows (each mic gets the same boundary).
 - Audio and MIDI clips comp the same way (a MIDI comp takes the notes that
   start in each section from its take). Trimming, splitting and moving the
   clip keep the comp in place. The REAPER export (`.RPP`) carries the take
@@ -643,9 +687,14 @@ while it was recorded.
   - ... FORGET n UNDO STEPS: undo steps (or the saved project file) still
     have them. Those undo steps are forgotten and the project is saved
     first, so nothing points at a missing file.
-  - ... FORGET n VERSIONS: versions of the project (`Ctrl+Alt+O`) still
-    have them; those versions are deleted too.
+  - ... FORGET n AUTOSAVES: autosave versions of the project
+    (`Ctrl+Alt+O`) still have them; those autosave versions are deleted
+    too (and the undo steps that have them).
   - KEEP THE FILES.
+  Versions you saved with `Ctrl+S` are never deleted here: a file one of
+  them uses stays, and the menu says how much they keep. After deleting,
+  the status line says how much was freed and what was forgotten. The
+  same menu opens in Mix and Live (from DISK AND MEDIA).
   Deleted files cannot be brought back. Only files in the project's media
   folder are ever deleted, never while recording, and show mode refuses.
 
@@ -1688,7 +1737,7 @@ The defaults:
 | `Shift+E` | keep, record again | | `Ctrl+R` | record / stop recording |
 | `Shift+R` | capture the last phrase | | `R` | arm the selected track |
 | `Alt+R` | capture the audio just played (retro) | | `Ctrl+Alt+L` | low latency on or off |
-| `Alt+K` | jump to the next clip mark | | | |
+| `Alt+K` | jump to the next clip mark | | `Alt+Shift+K` | the previous clip mark |
 | `C`, `Shift+C` | click, count-in (0, 1, 2 bars) | | `Ctrl+Alt+C` | pre-roll |
 | `I` | input monitoring (auto, on, off) | | `L` | loop |
 | `Enter`, `F2` | edit the selected clip | | `Insert` | new MIDI clip |
@@ -1716,7 +1765,8 @@ Settings and on the `?` card.
 `nirudaw --help` lists the commands that work without a window:
 `nirudaw new NAME --template ensamverk`, `nirudaw render DIR OUT.wav`,
 `nirudaw export DIR --stems --flac --normalize -14` (or `--mp3`, `--mp3-v0`, `--artist NAME`; `--album [--gap SECS]` writes one file per song; `--midi` writes the project's MIDI as a `.mid`), `nirudaw rpp DIR`,
-`nirudaw info DIR`, `nirudaw devices`, and `nirudaw ctl ...`, which talks
+`nirudaw info DIR`, `nirudaw disk DIR`, `nirudaw collect DIR`,
+`nirudaw archive DIR [OUT]`, `nirudaw devices`, and `nirudaw ctl ...`, which talks
 to a running engine (`ctl play`, `ctl stop`, `ctl save`, `ctl status`).
 
 Settings live in `~/.config/nirudaw/` (`devices.json` for the device

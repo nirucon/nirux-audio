@@ -664,6 +664,16 @@ pub enum ToEngine {
         #[serde(default)]
         versions: bool,
     },
+    // 1.5.0 left: the media tools (`mediatools`).
+    /// What takes the project folder's space: `FromEngine::Disk`.
+    Disk,
+    /// COLLECT: the files plugins name from outside the project folder
+    /// copied into media/collected and the plugins pointed there (one
+    /// undo step; originals untouched).
+    Collect,
+    /// ARCHIVE: the project packed (FLAC where lossless, only what it
+    /// uses, no versions or undo history) into a new project folder.
+    Archive,
     /// An edit of frames `f0..f1` of audio clip `clip` that reads the
     /// audio (normalize, reverse): one undo step when it is done.
     RangeFx {
@@ -961,6 +971,12 @@ pub enum FromEngine {
     /// The answer to `ToEngine::MediaUnused`.
     MediaUnused {
         report: crate::taketools::MediaReport,
+    },
+    // 1.5.0 left
+    /// The answer to `ToEngine::Disk` (also after COLLECT and deleting
+    /// files).
+    Disk {
+        report: crate::mediatools::DiskReport,
     },
     Versions {
         list: Vec<VersionInfo>,

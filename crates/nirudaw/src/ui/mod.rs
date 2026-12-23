@@ -8,9 +8,11 @@ pub mod cliptools;
 pub mod config;
 pub mod conn;
 pub mod console;
+pub mod diskpanel;
 mod drum;
 pub mod edit;
 mod edit_audio;
+mod edit_comp;
 mod edit_draw;
 mod edit_env;
 #[cfg(test)]
@@ -41,6 +43,7 @@ pub mod trackmenu;
 pub mod view;
 pub mod widgets;
 pub mod win;
+pub mod xfbox;
 
 /// Run the UI: connect to the engine (starting it when it is not
 /// running), open the main window, return the exit code.

@@ -5046,3 +5046,210 @@ fn record_safety_disk_time_tuner_and_low_latency() {
     assert!(!c.status().recording);
     c.send(ToEngine::Bye { quit: true });
 }
+
+/// The media tools over IPC (1.5.0): COLLECT brings a sample from outside
+/// in (it still sounds with the original gone), DELETE UNUSED TAKES'
+/// files never deletes a version you saved, DISK counts it all, and an
+/// ARCHIVE renders bit for bit like the project.
+#[test]
+fn media_tools_collect_keep_saved_versions_and_archive_bit_for_bit() {
+    let e = Engine::start("media150", &[("NIRUIO_TEST_INPUT", "silence")]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "MEDIA".into(),
+        template: Template::Empty,
+    });
+    let (mut p, dir) = c.project();
+    let outside = e.root.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    let kick = outside.join("Big Kick.wav");
+    write_kick(&kick, 0.3);
+    c.send(ToEngine::SampleTrack {
+        path: kick.clone(),
+        index: None,
+    });
+    let op = c.applied();
+    follow(&mut p, &op);
+    let id = track(&p, "BIG KICK");
+    // DISK sees the outside file; COLLECT copies it in (one undo step).
+    c.send(ToEngine::Disk);
+    let r = c.wait(10.0, |m| match m {
+        FromEngine::Disk { report } => Some(report.clone()),
+        _ => None,
+    });
+    assert_eq!(r.outside.len(), 1, "{r:?}");
+    assert!(r.outside[0].path.ends_with("Big Kick.wav"));
+    c.send(ToEngine::Collect);
+    let op = c.applied();
+    follow(&mut p, &op);
+    let st = &p.track(id).unwrap().instrument.as_ref().unwrap().state;
+    let copy = dir.join("media/collected/Big Kick.wav");
+    assert!(st.contains(&copy.display().to_string()), "{st}");
+    assert!(
+        copy.is_file() && kick.is_file(),
+        "copied, the original stays"
+    );
+    // The original goes; the track still sounds (from the copy).
+    std::fs::remove_file(&kick).unwrap();
+    c.send(ToEngine::Select { track: Some(id) });
+    let peak = loudest(&mut c, id, 8.0, |c| {
+        c.send(ToEngine::Midi {
+            data: [0x90, 60, 110],
+            track: None,
+        });
+        std::thread::sleep(Duration::from_millis(60));
+        c.send(ToEngine::Midi {
+            data: [0x80, 60, 0],
+            track: None,
+        });
+    });
+    assert!(peak > 0.01, "the collected sample sounds: {peak}");
+
+    // An audio track with two takes, saved (a version you saved has both).
+    let take = outside.join("take.wav");
+    write_kick(&take, 1.0);
+    let op = c.op(Op::AddTrack {
+        kind: TrackKind::Audio,
+        name: "VOC".into(),
+        plugin: None,
+        index: None,
+    });
+    follow(&mut p, &op);
+    let voc = track(&p, "VOC");
+    c.send(ToEngine::Import {
+        path: take.clone(),
+        track: voc,
+        beat: 0.0,
+    });
+    let op = c.applied();
+    follow(&mut p, &op);
+    c.send(ToEngine::Import {
+        path: take.clone(),
+        track: voc,
+        beat: 8.0,
+    });
+    let op = c.applied();
+    follow(&mut p, &op);
+    let clips = p.track(voc).unwrap().clips.clone();
+    let (a, b) = (clips[0].clone(), clips[1].clone());
+    let old = b.audio().unwrap().file.clone();
+    // Take 2 of the first clip is the second clip's file.
+    let mut two = (*a).clone();
+    if let ClipData::Audio { takes, .. } = &mut two.data {
+        takes.push(AudioTake {
+            file: old.clone(),
+            src: 0,
+        });
+    }
+    follow(&mut p, &c.op(Op::RemoveClips { ids: vec![b.id] }));
+    follow(&mut p, &c.op(Op::SetClip { clip: two.clone() }));
+    c.send(ToEngine::Save);
+    c.wait(10.0, |m| match m {
+        FromEngine::Message { text, .. } if text.contains("Saved") => Some(()),
+        _ => None,
+    });
+    // DELETE UNUSED TAKES: the take goes; its file stays, a saved version
+    // keeps it, and even "forget versions" leaves saved versions alone.
+    let mut one = two.clone();
+    if let ClipData::Audio { takes, .. } = &mut one.data {
+        takes.truncate(1);
+    }
+    follow(&mut p, &c.op(Op::SetClip { clip: one }));
+    c.send(ToEngine::MediaUnused {
+        files: vec![old.clone()],
+    });
+    let msg = c.wait(10.0, |m| match m {
+        FromEngine::Message { text, .. } if text.contains("takes are gone") => Some(text.clone()),
+        FromEngine::MediaUnused { report } => Some(format!("{report:?}")),
+        _ => None,
+    });
+    assert!(msg.contains("your versions (Ctrl+S) keep"), "{msg}");
+    let saved_before = versions(&mut c).iter().filter(|v| v.saved).count();
+    assert!(saved_before >= 1);
+    c.send(ToEngine::DeleteMedia {
+        files: vec![old.clone()],
+        undo: true,
+        versions: true,
+    });
+    let msg = c.wait(10.0, |m| match m {
+        FromEngine::Message { text, .. } if text.starts_with("Deleted") => Some(text.clone()),
+        _ => None,
+    });
+    assert!(msg.starts_with("Deleted 0 files"), "{msg}");
+    assert!(msg.contains("kept by your versions (Ctrl+S)"), "{msg}");
+    assert!(
+        dir.join(&old).is_file(),
+        "the file a saved version uses stays"
+    );
+    assert!(versions(&mut c).iter().filter(|v| v.saved).count() >= saved_before);
+    // DISK: the track's audio and that file kept by the saved version.
+    c.send(ToEngine::Disk);
+    let r = c.wait(10.0, |m| match m {
+        FromEngine::Disk { report } => Some(report.clone()),
+        _ => None,
+    });
+    let t = r.tracks.iter().find(|t| t.id == voc).unwrap();
+    assert_eq!(t.idle_takes, 0);
+    assert!(t.playing > 0);
+    assert_eq!(r.unused.saved.len(), 1, "{:?}", r.unused);
+    assert!(r.outside.is_empty());
+
+    // ARCHIVE: a new folder; it renders bit for bit like the project.
+    c.send(ToEngine::Save);
+    c.send(ToEngine::Archive);
+    let msg = c.wait(60.0, |m| match m {
+        FromEngine::Message { text, .. }
+            if text.starts_with("Archive") && !text.contains("packing") =>
+        {
+            Some(text.clone())
+        }
+        _ => None,
+    });
+    assert!(msg.starts_with("Archived as"), "{msg}");
+    let arch = std::fs::read_dir(e.root.join("home"))
+        .unwrap()
+        .flatten()
+        .map(|d| d.path())
+        .find(|d| d.join("ARCHIVE.json").is_file())
+        .expect("an archive folder");
+    assert!(
+        !arch.join(&old).exists() && !arch.join(format!("{old}.flac")).exists(),
+        "no unused audio"
+    );
+    assert!(!arch.join("versions").exists());
+    let wavs = |d: &Path| -> Vec<u8> {
+        let out = d.join("render.wav");
+        let st = e
+            .command(&[
+                "render",
+                &d.display().to_string(),
+                &out.display().to_string(),
+                "--to",
+                "16",
+            ])
+            .status()
+            .unwrap();
+        assert!(st.success());
+        std::fs::read(out).unwrap()
+    };
+    // The first open unpacks it.
+    let _ = wavs(&arch);
+    assert!(!arch.join("ARCHIVE.json").exists(), "opened: unpacked");
+    // The sample track renders through NIRUSAMPLE's loader thread, which
+    // may not be bit for bit between two renders; the audio track is
+    // compared alone.
+    let solo = |d: &Path| {
+        let mut q: Project =
+            serde_json::from_str(&std::fs::read_to_string(d.join("project.json")).unwrap())
+                .unwrap();
+        q.tracks.retain(|t| t.id == voc);
+        std::fs::write(d.join("project.json"), serde_json::to_vec(&q).unwrap()).unwrap();
+        wavs(d)
+    };
+    let a1 = solo(&dir);
+    let a2 = solo(&arch);
+    assert_eq!(a1.len(), a2.len());
+    assert!(a1 == a2, "the archive's audio renders bit for bit");
+    c.send(ToEngine::Bye { quit: true });
+}

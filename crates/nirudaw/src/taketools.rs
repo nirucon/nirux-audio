@@ -150,13 +150,23 @@ pub struct MediaReport {
     pub undo: Vec<(String, u64)>,
     /// How many undo steps have them.
     pub undo_steps: u32,
-    /// Versions of the project (Ctrl+Alt+O) still have them.
+    /// Autosave versions of the project (versions/auto-*, Ctrl+Alt+O)
+    /// still have them (and maybe undo steps too).
     pub versions: Vec<(String, u64)>,
-    /// How many version files have them.
+    /// How many autosave version files have them.
     pub version_files: u32,
+    /// Versions you saved (versions/project-*, written by Ctrl+S) have
+    /// them: these files are never offered (1.5.0: a saved version is
+    /// never deleted to free space).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub saved: Vec<(String, u64)>,
+    /// How many saved version files have them.
+    #[serde(default)]
+    pub saved_files: u32,
 }
 
 impl MediaReport {
+    /// Nothing can go (files only saved versions keep are no choice).
     pub fn is_empty(&self) -> bool {
         self.free.is_empty() && self.undo.is_empty() && self.versions.is_empty()
     }
@@ -204,14 +214,21 @@ fn project_files(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The version files (Ctrl+Alt+O) of the project.
-fn version_files(dir: &Path) -> Vec<PathBuf> {
+/// The version files (Ctrl+Alt+O) of the project: the autosave versions
+/// (`auto-*`) when `saved` is false, the ones Ctrl+S wrote (`project-*`)
+/// when true.
+fn version_files(dir: &Path, saved: bool) -> Vec<PathBuf> {
+    let prefix = if saved { "project-" } else { "auto-" };
     let mut v: Vec<PathBuf> = std::fs::read_dir(dir.join("versions"))
         .into_iter()
         .flatten()
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .filter(|p| {
+            p.extension().is_some_and(|x| x == "json")
+                && p.file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with(prefix))
+        })
         .collect();
     v.sort();
     v
@@ -235,11 +252,13 @@ pub fn classify(
             .collect()
     };
     let disk = texts(&project_files(dir));
-    let versions = texts(&version_files(dir));
+    let versions = texts(&version_files(dir, false));
+    let saved = texts(&version_files(dir, true));
     let mut seen: HashSet<&str> = HashSet::new();
     let mut r = MediaReport::default();
     let mut undo_steps = 0;
     let mut vfiles: HashSet<usize> = HashSet::new();
+    let mut sfiles: HashSet<usize> = HashSet::new();
     for f in files {
         if !seen.insert(f.as_str()) {
             continue;
@@ -257,6 +276,18 @@ pub fn classify(
             .filter(|(_, t)| t.contains(f.as_str()))
             .map(|(i, _)| i)
             .collect();
+        let in_saved: Vec<usize> = saved
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.contains(f.as_str()))
+            .map(|(i, _)| i)
+            .collect();
+        if !in_saved.is_empty() {
+            // A saved version keeps it: it stays, whatever else holds it.
+            sfiles.extend(in_saved);
+            r.saved.push((f.clone(), size));
+            continue;
+        }
         let steps = history(&|q: &Project| project_uses(q, f));
         if !in_versions.is_empty() {
             vfiles.extend(in_versions);
@@ -271,13 +302,16 @@ pub fn classify(
     }
     r.undo_steps = undo_steps;
     r.version_files = vfiles.len() as u32;
+    r.saved_files = sfiles.len() as u32;
     r
 }
 
-/// Remove the version files that name any of `files`; how many went.
+/// Remove the autosave version files (`auto-*`) that name any of
+/// `files`; how many went. Saved versions (`project-*`) are never
+/// touched.
 pub fn forget_versions(dir: &Path, files: &[String]) -> u32 {
     let mut n = 0;
-    for v in version_files(dir) {
+    for v in version_files(dir, false) {
         let Ok(t) = std::fs::read_to_string(&v) else {
             continue;
         };
@@ -530,7 +564,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join("media")).unwrap();
         std::fs::create_dir_all(d.join("versions")).unwrap();
-        for f in ["a", "b", "c", "d", "e", "f"] {
+        for f in ["a", "b", "c", "d", "e", "f", "g"] {
             std::fs::write(d.join(format!("media/{f}.wav")), vec![0u8; 1000]).unwrap();
         }
         std::fs::write(d.join("outside.wav"), b"x").unwrap();
@@ -557,8 +591,15 @@ mod tests {
             serde_json::to_string(&proj_with(audio(&["media/f.wav"], 10))).unwrap(),
         )
         .unwrap();
+        // A version saved with Ctrl+S has g.wav (and c.wav is only in an
+        // autosave): g.wav is never offered, its version never goes.
+        std::fs::write(
+            d.join("versions/project-1.json"),
+            serde_json::to_string(&proj_with(audio(&["media/g.wav"], 10))).unwrap(),
+        )
+        .unwrap();
         let hist = |f: &dyn Fn(&Project) -> bool| u32::from(f(&old));
-        let all: Vec<String> = ["a", "b", "c", "d", "e", "f", "../outside"]
+        let all: Vec<String> = ["a", "b", "c", "d", "e", "f", "g", "../outside"]
             .iter()
             .map(|f| format!("media/{f}.wav"))
             .chain(["/etc/passwd".to_string(), "media/missing.wav".to_string()])
@@ -570,16 +611,23 @@ mod tests {
         assert_eq!(r.undo_steps, 1);
         assert_eq!(names(&r.versions), vec!["media/c.wav"]);
         assert_eq!(r.version_files, 1);
+        assert_eq!(names(&r.saved), vec!["media/g.wav"]);
+        assert_eq!(r.saved_files, 1);
         assert_eq!(bytes(&r.free), 1000);
+        // Forgetting versions never deletes a saved one, even one that
+        // names the files.
+        let both = ["media/c.wav".to_string(), "media/g.wav".to_string()];
+        assert_eq!(forget_versions(&d, &both), 1);
+        assert!(d.join("versions/project-1.json").exists());
+        assert!(!d.join("versions/auto-1.json").exists());
         // Deleting only touches the media folder.
         let (n, b) = delete_files(&d, &all);
         assert_eq!(
-            n, 6,
+            n, 7,
             "every media file it was told (the caller checks them first)"
         );
-        assert!(b >= 6000);
+        assert!(b >= 7000);
         assert!(d.join("outside.wav").exists(), "nothing outside media/");
-        assert_eq!(forget_versions(&d, &["media/c.wav".to_string()]), 1);
         let _ = std::fs::remove_dir_all(&d);
     }
 

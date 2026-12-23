@@ -67,8 +67,12 @@ pub fn create(name: &str, template: Template) -> Result<(PathBuf, Project), Stri
     Ok((dir, p))
 }
 
-/// The project in `dir` (its autosave when `autosave`).
+/// The project in `dir` (its autosave when `autosave`). An ARCHIVE
+/// (1.5.0) gets its WAV files back first (`mediatools::restore`).
 pub fn load(dir: &Path, autosave: bool) -> Result<Project, String> {
+    if crate::mediatools::is_archive(dir) {
+        crate::mediatools::restore(dir)?;
+    }
     let file = dir.join(if autosave {
         "autosave.json"
     } else {
@@ -118,6 +122,14 @@ pub fn save(dir: &Path, p: &Project) -> Result<(), String> {
     prune_policy(&vdir, now_secs(), VERSIONS_MAX_BYTES);
     let _ = std::fs::remove_file(dir.join("autosave.json"));
     Ok(())
+}
+
+// 1.5.0 left
+/// Write project.json only: no version copy, no autosave touched (an
+/// ARCHIVE's project, `mediatools::archive`).
+pub fn save_plain(dir: &Path, p: &Project) -> Result<(), String> {
+    let text = serde_json::to_vec_pretty(p).map_err(|e| e.to_string())?;
+    write_atomic(&dir.join("project.json"), &text)
 }
 
 // ---------------------------------------------------------------- versions
@@ -385,6 +397,12 @@ pub fn list() -> Vec<ProjectInfo> {
             .and_then(|t| serde_json::from_str::<Head>(&t).ok())
             .map(|h| h.name)
             .unwrap_or_else(|| e.file_name().to_string_lossy().into_owned());
+        // 1.5.0 left: an archive says so until it is opened.
+        let name = if crate::mediatools::is_archive(&dir) {
+            format!("{name} (ARCHIVE)")
+        } else {
+            name
+        };
         v.push(ProjectInfo {
             name,
             dir,

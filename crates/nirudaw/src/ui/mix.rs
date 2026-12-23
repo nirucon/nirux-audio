@@ -346,6 +346,10 @@ pub struct MixView {
     /// changed it since (a full draw then, not a button on every tick).
     ref_drawn: std::cell::Cell<u64>,
     ref_stale: std::cell::Cell<bool>,
+    // 1.5.0 left
+    /// The confirm for the files of deleted takes (DISK panel's DELETE
+    /// UNUSED TAKES, or an answer that came after leaving Record).
+    media: super::taketools::MediaConfirm,
 }
 
 impl MixView {
@@ -396,6 +400,7 @@ impl MixView {
             console: super::console::Console::new(reqs.clone()),
             ref_drawn: std::cell::Cell::new(0),
             ref_stale: std::cell::Cell::new(false),
+            media: Default::default(),
             macro_vals: RefCell::new(HashMap::new()),
             macro_over: RefCell::new(HashMap::new()),
             reqs,
@@ -714,8 +719,13 @@ impl MixView {
             1.0,
             &w::track_name(t),
         );
+        let mut tx = a.x + 4.0;
         if bus {
-            w::bus_tag(c, a.x + 4.0, a.y + 28.0, pal, false);
+            tx += w::bus_tag(c, tx, a.y + 28.0, pal, false) + 3.0;
+        }
+        // 1.5.0 left: the edit group's tag, beside BUS when both.
+        if let Some(gid) = t.x.group {
+            w::group_tag(c, tx, a.y + 28.0, gid, ctx.status.groups_off, pal);
         }
         let fh = matches!(&self.drag, Some(MixDrag::Fader { track, .. }) if *track == t.id);
         w::fader(c, g.fader, t.volume_db, pal, fh);
@@ -1615,6 +1625,12 @@ impl View for MixView {
         if let Some(tm) = &self.track_menu {
             tm.draw(c, ctx.pal);
         }
+        self.media.poll(r);
+        if self.media.is_open() {
+            self.track_menu = None;
+            self.menu = None;
+        }
+        self.media.draw(c, ctx.pal);
     }
 
     fn overlay(&mut self, c: &mut Canvas, r: R, ctx: &Ctx) -> Vec<R> {
@@ -1649,6 +1665,9 @@ impl View for MixView {
 
     fn mouse(&mut self, m: &Mouse, r: R, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
         let (hdr, body) = Self::split(r);
+        if self.media.mouse(m, out) {
+            return true;
+        }
         // The track menu takes the mouse while it is open.
         if let Some(mut tm) = self.track_menu.take() {
             match m.ev {
@@ -1728,6 +1747,9 @@ impl View for MixView {
     }
 
     fn key(&mut self, k: &KeyEvent, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
+        if self.media.key(k, out) {
+            return true;
+        }
         if let Some(mut tm) = self.track_menu.take() {
             let o = tm.key(k);
             self.track_menu_out(tm, o, ctx, out);

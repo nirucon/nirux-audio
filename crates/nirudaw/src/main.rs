@@ -16,6 +16,9 @@ const HELP: &str = "nirudaw: the lean DAW of the NIRUX audio suite
   nirudaw export DIR [--midi|--stems|--album [--gap SECS]] [--flac|--wav32|--mp3|--mp3-v0] [--artist NAME] [--normalize LUFS]
   nirudaw rpp DIR            REAPER project (DIR/NAME.RPP)
   nirudaw info DIR
+  nirudaw disk DIR           what takes the project folder's space
+  nirudaw collect DIR        copy files plugins use from outside into DIR/media/collected
+  nirudaw archive DIR [OUT]  pack the project (FLAC, only what it uses) into a new folder
   nirudaw devices
   nirudaw ctl CMD...         talk to the running engine: play, stop, toggle,
                              record, stoprecord, retake, locate BEAT, undo, redo,
@@ -46,6 +49,9 @@ fn main() {
         Some("export") => cmd_export(&rest),
         Some("rpp") => cmd_rpp(&rest),
         Some("info") => cmd_info(&rest),
+        Some("disk") => cmd_disk(&rest),
+        Some("collect") => cmd_collect(&rest),
+        Some("archive") => cmd_archive(&rest),
         Some("devices") => cmd_devices(),
         Some("ctl") => control::ctl(&rest),
         Some(a) if a.starts_with('-') => nirudaw::ui::run(&args),
@@ -229,6 +235,134 @@ fn cmd_rpp(args: &[String]) -> i32 {
     match load(dir).and_then(|(d, p)| nirudaw::rpp::write(&p, &d)) {
         Ok(f) => {
             println!("{}", f.display());
+            0
+        }
+        Err(e) => fail(e),
+    }
+}
+
+// 1.5.0 left: the media tools from the command line.
+fn cmd_disk(args: &[String]) -> i32 {
+    use nirudaw::taketools::{bytes, size_text};
+    let Some(dir) = positional(args).first().copied() else {
+        return fail("disk DIR");
+    };
+    let d = PathBuf::from(dir);
+    // Read as it is: an archive stays packed.
+    let p: nirudaw::model::Project = match std::fs::read_to_string(d.join("project.json"))
+        .map_err(|e| e.to_string())
+        .and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))
+    {
+        Ok(p) => p,
+        Err(e) => return fail(format!("{}: {e}", d.display())),
+    };
+    let r = nirudaw::mediatools::disk_report(&d, &p, |_| 0);
+    println!(
+        "{}: {} in all, {} of audio{}",
+        p.name,
+        size_text(r.total),
+        size_text(r.media),
+        if r.archive {
+            " (an archive, packed)"
+        } else {
+            ""
+        }
+    );
+    for t in &r.tracks {
+        println!(
+            "  {:<16} plays {:>10}  other takes {:>10} ({} of {} takes)",
+            t.name,
+            size_text(t.playing),
+            size_text(t.idle),
+            t.idle_takes,
+            t.takes
+        );
+    }
+    let u = &r.unused;
+    println!(
+        "  not used: free {}, only undo {}, only autosaves {}, your versions keep {}",
+        size_text(bytes(&u.free)),
+        size_text(bytes(&u.undo)),
+        size_text(bytes(&u.versions)),
+        size_text(bytes(&u.saved))
+    );
+    println!(
+        "  versions: {} saved ({}), {} autosave ({})",
+        r.saved_versions.0,
+        size_text(r.saved_versions.1),
+        r.auto_versions.0,
+        size_text(r.auto_versions.1)
+    );
+    for (what, b) in &r.other {
+        println!("  {what}: {}", size_text(*b));
+    }
+    for o in &r.outside {
+        println!(
+            "  outside: {} ({}, {} on {}){}",
+            o.path,
+            size_text(o.bytes),
+            o.plugin,
+            o.track,
+            if o.missing { " missing" } else { "" }
+        );
+    }
+    0
+}
+
+fn cmd_collect(args: &[String]) -> i32 {
+    let Some(dir) = positional(args).first().copied() else {
+        return fail("collect DIR");
+    };
+    let (dir, mut p) = match load(dir) {
+        Ok(x) => x,
+        Err(e) => return fail(e),
+    };
+    let c = match nirudaw::mediatools::collect(&dir, &p) {
+        Ok(c) => c,
+        Err(e) => return fail(e),
+    };
+    for op in &c.ops {
+        if let Err(e) = nirudaw::ops::apply(&mut p, op) {
+            return fail(e);
+        }
+    }
+    if !c.ops.is_empty() {
+        if let Err(e) = project::save(&dir, &p) {
+            return fail(e);
+        }
+    }
+    println!(
+        "collected {} files ({}), {} names pointed at their copies",
+        c.copied,
+        nirudaw::taketools::size_text(c.bytes),
+        c.relinked
+    );
+    0
+}
+
+fn cmd_archive(args: &[String]) -> i32 {
+    let pos = positional(args);
+    let Some(dir) = pos.first().copied() else {
+        return fail("archive DIR [OUT]");
+    };
+    let (dir, p) = match load(dir) {
+        Ok(x) => x,
+        Err(e) => return fail(e),
+    };
+    let to = pos
+        .get(1)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| nirudaw::mediatools::archive_dir(&p));
+    match nirudaw::mediatools::archive(&dir, &p, &to, &mut |_| {}) {
+        Ok(i) => {
+            println!("{}", to.display());
+            eprintln!(
+                "nirudaw: {} of audio in {} ({} FLAC, {} WAV)",
+                nirudaw::taketools::size_text(i.wav_bytes),
+                nirudaw::taketools::size_text(i.stored_bytes),
+                i.files.iter().filter(|f| f.bits > 0).count(),
+                i.files.iter().filter(|f| f.bits == 0).count()
+            );
             0
         }
         Err(e) => fail(e),

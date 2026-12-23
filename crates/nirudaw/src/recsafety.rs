@@ -135,6 +135,44 @@ pub fn next_mark(p: &Project, tm: &TempoMap, beat: f64) -> Option<(f64, u32, u32
     m.iter().find(|x| x.0 > beat + 1e-6).or(m.first()).copied()
 }
 
+// 1.5.0 left: the clip menu's CLIP MARKS row and Alt+Shift+K.
+/// The clip mark before `beat` (wrapping to the last).
+pub fn prev_mark(p: &Project, tm: &TempoMap, beat: f64) -> Option<(f64, u32, u32)> {
+    let m = timeline_marks(p, tm);
+    m.iter()
+        .rev()
+        .find(|x| x.0 < beat - 1e-6)
+        .or(m.last())
+        .copied()
+}
+
+/// The clip marks of clip `clip` (the take that plays) on the timeline
+/// (beats), in time order.
+pub fn clip_marks(p: &Project, tm: &TempoMap, clip: u32) -> Vec<f64> {
+    timeline_marks(p, tm)
+        .into_iter()
+        .filter(|m| m.2 == clip)
+        .map(|m| m.0)
+        .collect()
+}
+
+/// The mark of `marks` after (`forward`) or before `beat`, round to the
+/// first or the last: (its index, its beat).
+pub fn step_mark(marks: &[f64], beat: f64, forward: bool) -> Option<(usize, f64)> {
+    let found = if forward {
+        marks
+            .iter()
+            .position(|b| *b > beat + 1e-6)
+            .or(if marks.is_empty() { None } else { Some(0) })
+    } else {
+        marks
+            .iter()
+            .rposition(|b| *b < beat - 1e-6)
+            .or(marks.len().checked_sub(1))
+    };
+    found.map(|i| (i, marks[i]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

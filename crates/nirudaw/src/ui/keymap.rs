@@ -133,6 +133,14 @@ pub const ACTIONS: &[ActionDef] = &[
         &["Alt+K"],
         None,
     ),
+    // 1.5.0 left
+    a(
+        "prev_clip_mark",
+        G,
+        "Jump to the previous place a recording clipped",
+        &["Alt+Shift+K"],
+        None,
+    ),
     a(
         "arm",
         G,
