@@ -82,6 +82,9 @@ pub struct Report {
     pub normalized: Option<Normalized>,
     /// The length of the (first) file in seconds, tail included.
     pub seconds: f64,
+    /// Rendered on one thread because of this plugin (its name), which
+    /// loads in the background (1.5.0).
+    pub one_thread: Option<&'static str>,
 }
 
 impl Report {
@@ -94,7 +97,7 @@ impl Report {
                 .unwrap_or_default(),
             n => format!("{n} files"),
         };
-        match &self.normalized {
+        let line = match &self.normalized {
             Some(n) if n.peak_limited => format!(
                 "Exported {what}: {:.1} LUFS (target {:.1}, held back by the -1 dBTP peak limit)",
                 n.after, n.target
@@ -104,6 +107,10 @@ impl Report {
                 n.after, n.true_peak
             ),
             None => format!("Exported {what}"),
+        };
+        match self.one_thread {
+            Some(name) => format!("{line} (one thread: {name} loads in the background)"),
+            None => line,
         }
     }
 }
@@ -168,7 +175,10 @@ pub fn export_report_only(
         ..Default::default()
     };
     let mix_copy = offline_copy(p);
-    let mut report = Report::default();
+    let mut report = Report {
+        one_thread: one_thread_note(p),
+        ..Report::default()
+    };
     match spec.what {
         ExportWhat::Mix | ExportWhat::Region => {
             let (mut l, mut r) = render(&mix_copy, dir, None, from, frames, spec.tail, &mut |f| {
@@ -566,7 +576,10 @@ pub fn export_tracks(
         ExportFormat::Mp3Cbr320 | ExportFormat::Mp3V0 => "mp3",
         _ => "wav",
     };
-    let mut report = Report::default();
+    let mut report = Report {
+        one_thread: one_thread_note(p),
+        ..Report::default()
+    };
     let n = job.tracks.len();
     for (k, id) in job.tracks.iter().enumerate() {
         let t = p.track(*id).ok_or("no such track")?;
@@ -753,6 +766,39 @@ pub fn export_workers() -> usize {
     crate::devices::Settings::load().dsp_workers()
 }
 
+/// The first plugin in `p` that loads in the background
+/// (`plugins::LOADS_IN_BACKGROUND`), by its name: exports of `p` run on
+/// one thread so they stay the same bit for bit.
+pub fn background_plugin(p: &Project) -> Option<&'static str> {
+    p.tracks
+        .iter()
+        .flat_map(|t| t.instrument.iter().chain(t.fx.iter()))
+        .chain(p.master.fx.iter())
+        .filter(|s| crate::plugins::loads_in_background(&s.plugin))
+        .find_map(|s| crate::plugins::find(&s.plugin).map(|e| e.name))
+}
+
+/// Worker threads for exporting `p`: none when a plugin in it loads in
+/// the background, else `export_workers()`.
+pub fn workers_for(p: &Project) -> usize {
+    workers_with(p, export_workers())
+}
+
+/// `workers` threads for `p`, or none when a plugin in it loads in the
+/// background.
+fn workers_with(p: &Project, workers: usize) -> usize {
+    if background_plugin(p).is_some() {
+        0
+    } else {
+        workers
+    }
+}
+
+/// Why an export of `p` runs on one thread when it could use workers.
+fn one_thread_note(p: &Project) -> Option<&'static str> {
+    background_plugin(p).filter(|_| export_workers() > 0)
+}
+
 fn render(
     p: &Project,
     dir: &Path,
@@ -762,7 +808,7 @@ fn render(
     tail: bool,
     progress: &mut dyn FnMut(f32),
 ) -> (Vec<f32>, Vec<f32>) {
-    render_on(p, dir, only, from, frames, tail, progress, export_workers())
+    render_on(p, dir, only, from, frames, tail, progress, workers_for(p))
 }
 
 /// `render` with `workers` worker threads processing the tracks (0: this
@@ -1282,11 +1328,49 @@ pub(crate) mod tests {
     /// on a single thread (busses, sends, instruments, effects,
     /// automation), whatever the number of workers.
     #[test]
+    fn a_plugin_that_loads_in_the_background_exports_on_one_thread() {
+        let d = tmp("onethread");
+        let mut p = small_project(&d);
+        // NIRUVERB builds nothing off the audio thread: workers are used.
+        assert_eq!(background_plugin(&p), None);
+        assert_eq!(workers_with(&p, 3), 3);
+        let room = id_of(&p, "ROOM");
+        p.track_mut(room).unwrap().fx[0].plugin = "niruspace".into();
+        let name = crate::plugins::find("niruspace").unwrap().name;
+        assert_eq!(background_plugin(&p), Some(name));
+        assert_eq!(workers_with(&p, 3), 0);
+        // The same on the master.
+        let mut q = small_project(&d);
+        q.master.fx.push(crate::model::Slot {
+            id: 999,
+            plugin: "nirusample".into(),
+            state: String::new(),
+            bypass: false,
+        });
+        assert_eq!(workers_with(&q, 5), 0);
+        let r = Report {
+            files: vec![d.join("a.wav")],
+            one_thread: Some(name),
+            ..Report::default()
+        };
+        assert_eq!(
+            r.message(),
+            format!("Exported a.wav (one thread: {name} loads in the background)")
+        );
+        // The export itself says so whenever workers were possible.
+        let spec = spec(ExportWhat::Mix, ExportFormat::Wav24);
+        let rep = export_report(&p, &d, &spec, &mut |_| {}).unwrap();
+        assert_eq!(rep.one_thread, one_thread_note(&p));
+        assert_eq!(rep.one_thread.is_some(), export_workers() > 0);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn export_threads_render_bit_identical() {
         let d = tmp("threads");
         let mut p = small_project(&d);
-        // The plugins whose renders are deterministic (worker-thread
-        // loaders such as NIRUVERB's are not, even on one thread).
+        // Plugins with fixed DSP only (none from LOADS_IN_BACKGROUND),
+        // so the comparison is about the threads alone.
         let room = id_of(&p, "ROOM");
         let verb = p.track(room).unwrap().fx[0].id;
         op(&mut p, Op::RemoveSlot { id: verb });

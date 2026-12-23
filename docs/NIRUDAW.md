@@ -1314,10 +1314,12 @@ is saved with the project and its changes are undo steps.
 - **Speed (1.5.0)**: exports use the engine's worker threads for the
   tracks (one per core but one, at most seven), and the file is the same
   bit for bit as from one thread. `NIRUDAW_EXPORT_THREADS=0` (or DSP
-  threads set to 0 in Settings) exports on one thread. A plugin that
-  builds its sound on a thread of its own (a NIRUSPACE response being
-  loaded) can come out a little different from one export to the next,
-  with or without the workers.
+  threads set to 0 in Settings) exports on one thread. A project with a
+  plugin that loads or builds its sound on a thread of its own (NIRUSPACE,
+  NIRUSAMPLE, NIRUDRUMS, NIRUKEYS, NIRUBEAT, NIRUNAM and others) is
+  exported on one thread, as before 1.5.0, so the file never depends on
+  the threads; the export message then ends with "one thread: NIRUSPACE
+  loads in the background" (or the plugin it found).
 - **Loudness**: as it is, or normalized to an integrated loudness (for
   example -14 LUFS), never above -1 dB true peak.
 

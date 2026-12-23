@@ -561,9 +561,16 @@ tracks on the workers. The tracks are mixed into the busses and the
 master in track order on the rendering thread whichever thread processed
 them (the same rule as live), so the file is bit-identical to a
 single-threaded render (`export_threads_render_bit_identical`, 1/3/7
-workers and a stem). Plugins that load on a thread of their own
-(NIRUSPACE responses, NIRUVERB) are not deterministic in any offline
-render, single-threaded or not, so that test uses plugins that are.
+workers and a stem). Plugins whose sound depends on when a thread of
+their own gets done (samples, responses, amp models or loops loaded off
+the audio thread) or on other instances (NIRUMIX Unmask) are listed in
+`plugins::LOADS_IN_BACKGROUND`; every plugin crate that starts such a
+thread must be on it. `export::workers_for` renders a project with any
+of them on one thread (as 1.4.1 did) and `Report::one_thread` names the
+plugin in the export message
+(`a_plugin_that_loads_in_the_background_exports_on_one_thread`). A
+wait-until-loaded hook for offline renders would let those use the
+workers too.
 
 ## 11. Live and mirroring
 
