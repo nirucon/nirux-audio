@@ -27,7 +27,23 @@ pub fn choices() -> Vec<u8> {
     if !v.contains(&CC_PROGRAM) {
         v.push(CC_PROGRAM);
     }
+    v.push(crate::model::CC_POLY);
     v
+}
+
+/// `f` on lane `cc` of `t` (POLY AT: the lane of the chosen note's key;
+/// None when no key is chosen).
+fn lane_do<R>(
+    t: &mut crate::model::MidiTake,
+    cc: u8,
+    sel: &[usize],
+    f: impl FnOnce(&mut crate::model::MidiTake) -> R,
+) -> Option<R> {
+    if cc != crate::model::CC_POLY {
+        return Some(f(t));
+    }
+    let k = super::poly_focus(t, sel)?;
+    Some(t.with_poly(k, f))
 }
 
 impl EditView {
@@ -59,7 +75,13 @@ impl EditView {
         if cc != LANE_VEL {
             let has = self
                 .take(ctx)
-                .and_then(|t| t.lane(cc))
+                .and_then(|t| {
+                    if cc == crate::model::CC_POLY {
+                        super::poly_focus(t, &self.sel).and_then(|k| t.poly_lane(k))
+                    } else {
+                        t.lane(cc)
+                    }
+                })
                 .is_some_and(|l| !l.points.is_empty());
             rows.push(Row::Sep);
             rows.push(Row::item(
@@ -154,7 +176,9 @@ impl EditView {
                 let seed = (clip.id as u64) << 8 | cc as u64;
                 let pts = crate::ccshape::shape(cc, kind, (a, b), (from, to), period, seed);
                 if let Some(t) = clip.midi_mut() {
-                    crate::ccshape::write(t.lane_mut(cc), pts);
+                    lane_do(t, cc, &self.sel, |t| {
+                        crate::ccshape::write(t.lane_mut(cc), pts)
+                    });
                 }
                 self.commit(clip, ctx, out);
             }
@@ -164,7 +188,8 @@ impl EditView {
                 };
                 let mut n = 0;
                 if let Some(t) = clip.midi_mut() {
-                    n = crate::ccshape::thin(t.lane_mut(cc));
+                    n = lane_do(t, cc, &self.sel, |t| crate::ccshape::thin(t.lane_mut(cc)))
+                        .unwrap_or(0);
                 }
                 if n > 0 {
                     self.commit(clip, ctx, out);
@@ -176,7 +201,9 @@ impl EditView {
                     return;
                 };
                 if let Some(t) = clip.midi_mut() {
-                    t.cc.retain(|l| l.cc != cc);
+                    lane_do(t, cc, &self.sel, |t| {
+                        t.cc.retain(|l| l.cc != cc || l.key.is_some())
+                    });
                 }
                 self.commit(clip, ctx, out);
             }
@@ -270,6 +297,7 @@ mod tests {
         t.cc.retain(|l| l.cc != 1);
         t.cc.push(CcLane {
             cc: 1,
+            key: None,
             points: (0..500)
                 .map(|k| (k as f64 * 0.01, 0.5 + (k as f32 * 0.002).min(0.3)))
                 .collect(),

@@ -119,14 +119,30 @@ pub fn chance_seed(clip: u32, index: usize, start: f64) -> u32 {
     h
 }
 
+/// `chance_seed` after a REROLL (`ClipX::reroll`; 0 leaves it as it was).
+pub fn chance_seed_rolled(clip: u32, index: usize, start: f64, reroll: u32) -> u32 {
+    let h = chance_seed(clip, index, start);
+    if reroll == 0 {
+        return h;
+    }
+    let mut r = reroll.wrapping_mul(0x9e37_79b9) ^ h;
+    r ^= r >> 15;
+    r = r.wrapping_mul(0x2c1b_3c6d);
+    r ^ (r >> 12)
+}
+
 /// A controller lane of a MIDI clip: `cc` is 0..127, 128 pitch bend
-/// (values -1..1), 129 channel pressure, 130 program change. Points are (beat from the clip
+/// (values -1..1), 129 channel pressure, 130 program change, 131 poly
+/// aftertouch of key `key` (1.4.1). Points are (beat from the clip
 /// start, value 0..1) in time order; the value holds until the next point
 /// (MIDI controllers are steps; lines drawn in the editor become many
 /// points).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CcLane {
     pub cc: u8,
+    /// Poly aftertouch (`cc` is `CC_POLY`): the key it presses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<u8>,
     pub points: Vec<(f64, f32)>,
 }
 
@@ -134,12 +150,91 @@ pub const CC_PITCHBEND: u8 = 128;
 pub const CC_PRESSURE: u8 = 129;
 /// Program change: values are program / 127 (steps).
 pub const CC_PROGRAM: u8 = 130;
+/// Poly aftertouch (1.4.1): one lane per key (`CcLane::key`). In a
+/// project file the lanes are kept apart in `poly`, so NIRUDAW 1.4.0
+/// opens the project (without them).
+pub const CC_POLY: u8 = 131;
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// A MIDI take: its notes and controller lanes (poly aftertouch among
+/// them, keyed).
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(from = "TakeFile")]
 pub struct MidiTake {
     pub notes: Vec<Note>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cc: Vec<CcLane>,
+}
+
+/// A MIDI take as it is written: poly aftertouch on its own.
+#[derive(Deserialize)]
+struct TakeFile {
+    notes: Vec<Note>,
+    #[serde(default)]
+    cc: Vec<CcLane>,
+    #[serde(default)]
+    poly: Vec<PolyFile>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PolyFile {
+    key: u8,
+    points: Vec<(f64, f32)>,
+}
+
+impl From<TakeFile> for MidiTake {
+    fn from(f: TakeFile) -> MidiTake {
+        let mut cc = f.cc;
+        // A plain lane never carries a key; old files have none anyway.
+        cc.retain(|l| l.cc != CC_POLY);
+        cc.extend(f.poly.into_iter().map(|p| CcLane {
+            cc: CC_POLY,
+            key: Some(p.key & 127),
+            points: p.points,
+        }));
+        MidiTake { notes: f.notes, cc }
+    }
+}
+
+impl Serialize for MidiTake {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        struct Plain<'a>(&'a [CcLane]);
+        impl Serialize for Plain<'_> {
+            fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+                s.collect_seq(self.0.iter().filter(|l| l.key.is_none()))
+            }
+        }
+        struct Poly<'a>(&'a [CcLane]);
+        impl Serialize for Poly<'_> {
+            fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+                #[derive(Serialize)]
+                struct P<'b> {
+                    key: u8,
+                    points: &'b [(f64, f32)],
+                }
+                s.collect_seq(self.0.iter().filter_map(|l| {
+                    l.key.map(|key| P {
+                        key,
+                        points: &l.points,
+                    })
+                }))
+            }
+        }
+        let plain = self.cc.iter().any(|l| l.key.is_none());
+        let poly = self.cc.iter().any(|l| l.key.is_some());
+        let mut st = s.serialize_struct("MidiTake", 1 + plain as usize + poly as usize)?;
+        st.serialize_field("notes", &self.notes)?;
+        if plain {
+            st.serialize_field("cc", &Plain(&self.cc))?;
+        } else {
+            st.skip_field("cc")?;
+        }
+        if poly {
+            st.serialize_field("poly", &Poly(&self.cc))?;
+        } else {
+            st.skip_field("poly")?;
+        }
+        st.end()
+    }
 }
 
 impl MidiTake {
@@ -151,14 +246,60 @@ impl MidiTake {
         }
     }
     pub fn lane(&self, cc: u8) -> Option<&CcLane> {
-        self.cc.iter().find(|l| l.cc == cc)
+        self.cc.iter().find(|l| l.cc == cc && l.key.is_none())
+    }
+    /// Poly aftertouch of `key`.
+    pub fn poly_lane(&self, key: u8) -> Option<&CcLane> {
+        self.cc
+            .iter()
+            .find(|l| l.cc == CC_POLY && l.key == Some(key))
+    }
+    /// The lane like `l` (the same controller, the same key), made when
+    /// there is none: for copying lanes from take to take.
+    pub fn lane_like_mut(&mut self, l: &CcLane) -> &mut CcLane {
+        if let Some(i) = self.cc.iter().position(|x| x.cc == l.cc && x.key == l.key) {
+            &mut self.cc[i]
+        } else {
+            self.cc.push(CcLane {
+                cc: l.cc,
+                key: l.key,
+                points: Vec::new(),
+            });
+            self.cc.last_mut().unwrap()
+        }
+    }
+    /// Poly aftertouch of `key`, made when there is none.
+    pub fn poly_lane_mut(&mut self, key: u8) -> &mut CcLane {
+        self.lane_like_mut(&CcLane {
+            cc: CC_POLY,
+            key: Some(key & 127),
+            points: Vec::new(),
+        })
+    }
+    /// Run `f` with key `key`'s poly aftertouch as the plain `CC_POLY`
+    /// lane (`lane(CC_POLY)`), so the editor's lane tools work on it.
+    pub fn with_poly<R>(&mut self, key: u8, f: impl FnOnce(&mut MidiTake) -> R) -> R {
+        for l in self.cc.iter_mut() {
+            if l.cc == CC_POLY && l.key == Some(key) {
+                l.key = None;
+            }
+        }
+        let r = f(self);
+        for l in self.cc.iter_mut() {
+            if l.cc == CC_POLY && l.key.is_none() {
+                l.key = Some(key);
+            }
+        }
+        self.cc.retain(|l| l.cc != CC_POLY || !l.points.is_empty());
+        r
     }
     pub fn lane_mut(&mut self, cc: u8) -> &mut CcLane {
-        if let Some(i) = self.cc.iter().position(|l| l.cc == cc) {
+        if let Some(i) = self.cc.iter().position(|l| l.cc == cc && l.key.is_none()) {
             &mut self.cc[i]
         } else {
             self.cc.push(CcLane {
                 cc,
+                key: None,
                 points: Vec::new(),
             });
             self.cc.last_mut().unwrap()
@@ -408,6 +549,10 @@ pub struct ClipX {
     /// The comp boundaries' own crossfades (version 1), by offset.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub xf: Vec<Xf>,
+    /// REROLL CHANCE: mixed into the seed of its notes with a chance, so
+    /// they fall another way (0: the seed of 1.4.0).
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub reroll: u32,
 }
 
 /// One comp boundary's crossfade (`ClipX::xf`): at comp offset `at`
@@ -418,6 +563,10 @@ pub struct Xf {
     pub at: f64,
     pub ms: f32,
     pub curve: u8,
+}
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
 }
 
 impl ClipX {
@@ -529,7 +678,7 @@ pub fn loop_take(t: &MidiTake, src: f64, len: f64) -> MidiTake {
                 .map(|p| (p.0 + off, p.1))
                 .collect();
             if !pts.is_empty() {
-                out.lane_mut(l.cc).points.extend(pts);
+                out.lane_like_mut(l).points.extend(pts);
             }
         }
     }
@@ -1525,6 +1674,7 @@ mod tests {
             notes: vec![Note(0.0, 1.0, 60, 100, 0), Note(1.5, 1.0, 64, 90, 0)],
             cc: vec![CcLane {
                 cc: 1,
+                key: None,
                 points: vec![(0.0, 0.2), (1.0, 0.8)],
             }],
         };
@@ -1606,6 +1756,7 @@ mod tests {
                     notes: vec![Note(0.0, 1.0, 60, 100, 0)],
                     cc: vec![CcLane {
                         cc: 1,
+                        key: None,
                         points: vec![(0.0, 0.5)],
                     }],
                 }],

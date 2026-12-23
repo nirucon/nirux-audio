@@ -281,6 +281,18 @@ pub fn rows(clip: &Clip, ctx: &Ctx) -> Vec<Row<ClipAct>> {
 /// a selection inside the clip (`sel`): the selection's rows first, the
 /// clip's under CLIP.
 pub fn rows_at(clip: &Clip, ctx: &Ctx, here: Option<f64>, sel: Option<Sel>) -> Vec<Row<ClipAct>> {
+    rows_across(clip, ctx, here, sel, 0)
+}
+
+/// `rows_at` for a selection that reaches `others` more clips (1.4.1):
+/// its edits work on all of them.
+pub fn rows_across(
+    clip: &Clip,
+    ctx: &Ctx,
+    here: Option<f64>,
+    sel: Option<Sel>,
+    others: usize,
+) -> Vec<Row<ClipAct>> {
     let mut v = clip_rows(clip, ctx, here);
     if clip.is_midi() {
         return v;
@@ -300,7 +312,11 @@ pub fn rows_at(clip: &Clip, ctx: &Ctx, here: Option<f64>, sel: Option<Sel>) -> V
     };
     let secs = s.len() as f64 / ctx.project.sample_rate.max(1) as f64;
     let mut r = vec![
-        Row::off(format!("SELECTION {secs:.2} S")),
+        Row::off(if others > 0 {
+            format!("SELECTION {secs:.2} S ON {} CLIPS", others + 1)
+        } else {
+            format!("SELECTION {secs:.2} S")
+        }),
         Row::item("SPLIT AT ITS EDGES", ClipAct::Range(s, RangeEdit::Split)).key("S"),
         Row::item(
             "DELETE (CLOSE THE GAP)",
@@ -344,12 +360,23 @@ pub fn rows_at(clip: &Clip, ctx: &Ctx, here: Option<f64>, sel: Option<Sel>) -> V
         Tool::Slice,
         Tool::Breaths,
         Tool::Ride,
+        Tool::Tempo,
+        Tool::Pitch,
+        Tool::BestTake,
         Tool::Instrument,
     ]
     .into_iter()
+    .filter(|t| *t != Tool::BestTake || clip.takes() > 1)
     .map(|t| Row::item(format!("{}...", t.name()), ClipAct::ToolRange(s, t)))
     .collect();
-    r.push(Row::sub("PROCESS SELECTION", tools));
+    r.push(Row::sub(
+        if others > 0 {
+            "PROCESS SELECTION (THIS CLIP)"
+        } else {
+            "PROCESS SELECTION"
+        },
+        tools,
+    ));
     r.push(Row::Sep);
     r.push(Row::sub("CLIP", v));
     r
@@ -970,6 +997,140 @@ pub fn act(a: &ClipAct, clip: u32, ctx: &Ctx, out: &mut Vec<Action>) -> Local {
     }
     out.push(Action::Redraw);
     Local::None
+}
+
+/// A selection edit on every clip a selection reaches (1.4.1; `sels[0]`
+/// is the clip clicked): one undo step. DELETE closes the gap inside the
+/// clips, every piece after the range moving by the same amount, so
+/// tracks recorded together stay together. Other picks work as `act` on
+/// the first clip.
+pub fn act_across(a: &ClipAct, sels: &[Sel], ctx: &Ctx, out: &mut Vec<Action>) -> Local {
+    let Some(first) = sels.first() else {
+        return Local::None;
+    };
+    if sels.len() == 1 {
+        return act(a, first.clip, ctx, out);
+    }
+    let p = ctx.project;
+    let tm = ctx.tm;
+    // One beat range for every clip, so tracks recorded together stay
+    // sample-aligned: the union of the selections, its edges at zero
+    // crossings of the clip clicked only (where they are inside it).
+    let raw: Vec<(u32, &Clip, Sel)> = sels
+        .iter()
+        .filter_map(|s| {
+            let (t, c) = p.find_clip(s.clip)?;
+            Some((t.id, &**c, *s))
+        })
+        .collect();
+    let Some(&(_, c0, s0)) = raw.first() else {
+        return Local::None;
+    };
+    let mut b0 = raw
+        .iter()
+        .map(|(_, c, s)| crate::audioedit::beat_at(c, s.f0, tm))
+        .fold(f64::MAX, f64::min);
+    let mut b1 = raw
+        .iter()
+        .map(|(_, c, s)| crate::audioedit::beat_at(c, s.f1, tm))
+        .fold(f64::MIN, f64::max);
+    let z = zero_sel(c0, s0, ctx);
+    if s0.f0 > 0 && (crate::audioedit::beat_at(c0, s0.f0, tm) - b0).abs() < 1e-9 {
+        b0 = crate::audioedit::beat_at(c0, z.f0, tm);
+    }
+    if s0.f1 < frames_of(c0) && (crate::audioedit::beat_at(c0, s0.f1, tm) - b1).abs() < 1e-9 {
+        b1 = crate::audioedit::beat_at(c0, z.f1, tm);
+    }
+    let all: Vec<(u32, &Clip, Sel)> = raw
+        .iter()
+        .filter_map(|&(t, c, s)| {
+            let n = frames_of(c) as i64;
+            let fa = crate::audioedit::frame_at(c, b0, tm).clamp(0, n) as u64;
+            let fb = crate::audioedit::frame_at(c, b1, tm).clamp(0, n) as u64;
+            (fb > fa).then_some((t, c, Sel::new(s.clip, fa, fb)))
+        })
+        .collect();
+    let ops_of = |e: RangeEdit| -> Vec<Op> {
+        let mut ops = Vec::new();
+        for (t, c, s) in &all {
+            if e == RangeEdit::Delete {
+                // Silence first (the pieces where they were), then the
+                // piece after the range moves left by the whole range.
+                let end = crate::audioedit::beat_at(c, s.f1, tm);
+                let mut v = crate::audioedit::range_ops(*t, c, s.f0, s.f1, RangeEdit::Silence, tm);
+                for o in v.iter_mut() {
+                    if let Op::AddClip { clip, .. } | Op::SetClip { clip } = o {
+                        if (clip.start - end).abs() < 1e-9 && s.f1 < frames_of(c) {
+                            clip.start = (end - (b1 - b0)).max(0.0);
+                        }
+                    }
+                }
+                ops.extend(v);
+            } else {
+                ops.extend(crate::audioedit::range_ops(*t, c, s.f0, s.f1, e, tm));
+            }
+        }
+        ops
+    };
+    match a {
+        ClipAct::Range(_, e) => {
+            set_clips(ops_of(*e), out);
+            out.push(Action::Say(format!("{} clips edited", all.len())));
+            out.push(Action::Redraw);
+            if matches!(e, RangeEdit::Delete | RangeEdit::Silence | RangeEdit::Crop) {
+                return Local::ClearSel;
+            }
+            Local::None
+        }
+        ClipAct::RangeCopy(_, cut) => {
+            let pieces: Vec<(u32, Clip)> = all
+                .iter()
+                .filter_map(|(t, c, s)| {
+                    crate::audioedit::range_clip(c, s.f0, s.f1, tm).map(|x| (*t, x))
+                })
+                .collect();
+            if !pieces.is_empty() {
+                set_clipboard(pieces);
+            }
+            out.push(Action::Say(format!(
+                "{:.2} s of {} clips {}",
+                tm.beat_to_secs(b1) - tm.beat_to_secs(b0),
+                all.len(),
+                if *cut { "cut" } else { "copied" }
+            )));
+            if *cut {
+                set_clips(ops_of(RangeEdit::Delete), out);
+                out.push(Action::Redraw);
+                return Local::ClearSel;
+            }
+            Local::None
+        }
+        ClipAct::RangeFx(_, fx) => {
+            out.push(Action::Send(ToEngine::RangeFxs {
+                sels: all.iter().map(|(_, _, s)| (s.clip, s.f0, s.f1)).collect(),
+                fx: *fx,
+            }));
+            Local::None
+        }
+        ClipAct::RangeLoop(_) => {
+            out.push(Action::Op(Op::SetLoop {
+                range: Range {
+                    on: true,
+                    start: b0,
+                    end: b1,
+                },
+            }));
+            Local::None
+        }
+        _ => act(a, first.clip, ctx, out),
+    }
+}
+
+fn frames_of(c: &Clip) -> u64 {
+    match &c.data {
+        ClipData::Audio { frames, .. } => *frames,
+        _ => 0,
+    }
 }
 
 /// `b` moved to the nearest zero crossing of audio clip `clip` (when

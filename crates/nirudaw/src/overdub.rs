@@ -106,7 +106,7 @@ pub fn merge(into: &mut Clip, new: &Clip, tm: &TempoMap) {
             t.notes.push(n);
         }
         for l in &src.cc {
-            let lane = t.lane_mut(l.cc);
+            let lane = t.lane_like_mut(l);
             lane.points
                 .extend(l.points.iter().map(|p| (p.0 + off, p.1)));
         }
@@ -192,6 +192,7 @@ mod tests {
                     notes,
                     cc: vec![CcLane {
                         cc: 1,
+                        key: None,
                         points: vec![(0.5, 0.2), (2.5, 0.9)],
                     }],
                 }],

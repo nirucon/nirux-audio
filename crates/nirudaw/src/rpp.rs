@@ -424,11 +424,12 @@ pub fn midi_events(c: &Clip) -> Vec<String> {
         }
     }
     for lane in &take.cc {
+        let ch = crate::smf::lane_channel(take, lane);
         for &(b, v) in &lane.points {
             if b > *len {
                 continue;
             }
-            let msg = crate::smf::lane_message(lane.cc, v);
+            let msg = crate::smf::lane_msg(lane, v, ch);
             ev.push((tick(b).min(end), 1, msg));
         }
     }
@@ -689,10 +690,12 @@ mod tests {
                             cc: vec![
                                 CcLane {
                                     cc: 74,
+                                    key: None,
                                     points: vec![(0.0, 0.0), (1.0, 1.0)],
                                 },
                                 CcLane {
                                     cc: CC_PITCHBEND,
+                                    key: None,
                                     points: vec![(2.0, 0.0)],
                                 },
                             ],

@@ -30,6 +30,9 @@ pub enum ToolAct {
     Chance(u8),
     /// The selection's ratchet hits (1.4).
     Ratchet(u8),
+    /// REROLL CHANCE (1.4.1): the clip's notes with a chance fall
+    /// another way (a new seed, one undo step).
+    Reroll,
     SelVel(u8, u8),
     SelEvery(usize),
     /// From this beat (clip relative; None: the playhead) on.
@@ -278,6 +281,24 @@ impl EditView {
                     self.sel.len(),
                     if on { "muted" } else { "playing again" }
                 )));
+            }
+            ToolAct::Reroll => {
+                let Some(mut c) = self.clip(ctx).cloned() else {
+                    return;
+                };
+                let chancy = c
+                    .midi()
+                    .is_some_and(|t| t.notes.iter().any(|n| n.chance() < 100 && n.chance() > 0));
+                if !chancy {
+                    out.push(Action::Say("No notes with a chance in this clip".into()));
+                    return;
+                }
+                c.x.reroll = reroll_next(c.x.reroll, c.id);
+                self.commit(c, ctx, out);
+                out.push(Action::Say(
+                    "Chance rerolled: the notes fall another way (Ctrl+Z goes back)".into(),
+                ));
+                out.push(Action::Redraw);
             }
             ToolAct::Chance(p) => {
                 if !need_sel(self, out) {
@@ -606,42 +627,7 @@ impl EditView {
             ClipData::Midi { .. } => c
                 .midi()
                 .and_then(|t| Groove::from_take(&name, t, c.start, grid, bar)),
-            ClipData::Audio { frames, .. } => {
-                let take = c.audio();
-                let ons = take.and_then(|tk| {
-                    let m = crate::engine::media::Media::open(&ctx.dir.join(&tk.file)).ok()?;
-                    // Only the two bars a groove can use (and a grid step
-                    // more) are read: a long clip never stalls the UI.
-                    let secs =
-                        tm.beat_to_secs(c.start + bar * 2.0 + grid) - tm.beat_to_secs(c.start);
-                    let most = (secs.max(0.0) * m.rate as f64).ceil() as u64 + 1;
-                    let n = (*frames).min(m.frames.saturating_sub(tk.src)).min(most) as usize;
-                    let mut mono = Vec::with_capacity(n);
-                    for i in 0..n as u64 {
-                        let f = tk.src + i;
-                        let mut s = 0.0;
-                        for ch in 0..m.channels {
-                            s += m.sample(f, ch);
-                        }
-                        mono.push(s / m.channels as f32);
-                    }
-                    Some((nt::audio_onsets(&mono, m.rate as f32), m.rate))
-                });
-                ons.and_then(|(o, _)| {
-                    let t0 = tm.beat_to_secs(c.start);
-                    let beats: Vec<(f64, f32)> = o
-                        .iter()
-                        .map(|&(s, v)| (tm.secs_to_beat(t0 + s), v))
-                        .collect();
-                    let span = beats.last().map(|b| b.0 - c.start).unwrap_or(0.0);
-                    let len = if span >= bar * 2.0 - grid {
-                        bar * 2.0
-                    } else {
-                        bar
-                    };
-                    Groove::from_onsets(&name, &beats, grid, len)
-                })
-            }
+            ClipData::Audio { .. } => audio_groove(ctx.dir, c, tm, grid, &name),
         };
         match g {
             Some(g) => {
@@ -1324,6 +1310,7 @@ impl EditView {
                     .collect(),
                 ch_on,
             ),
+            Row::item("REROLL CHANCE", tool(ToolAct::Reroll)),
             Row::chips(
                 "RATCHET",
                 ratchets
@@ -1363,9 +1350,130 @@ impl EditView {
     }
 }
 
+/// The next REROLL value: never 0 (0 is the 1.4.0 seed) and never the
+/// same twice in a row.
+pub fn reroll_next(now: u32, clip: u32) -> u32 {
+    let t = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos() ^ d.as_secs() as u32)
+        .unwrap_or(1);
+    let mut r = (t ^ clip.wrapping_mul(0x85eb_ca6b)).wrapping_add(now.wrapping_mul(0x9e37_79b9));
+    if r == 0 || r == now {
+        r = now.wrapping_add(1).max(1);
+    }
+    r
+}
+
+/// At most this many bars of an audio clip make its groove (folded onto
+/// one or two bars, so a long loop averages its bars out).
+pub const GROOVE_BARS: f64 = 16.0;
+/// And at most this many seconds of it are read.
+pub const GROOVE_MAX_SECS: f64 = 90.0;
+
+/// The groove of an audio clip (a drum loop): its onsets over up to
+/// `GROOVE_BARS` bars folded onto a two-bar pattern (one bar when the
+/// clip is shorter than two).
+pub fn audio_groove(
+    dir: &std::path::Path,
+    c: &crate::model::Clip,
+    tm: &crate::tempo::TempoMap,
+    grid: f64,
+    name: &str,
+) -> Option<Groove> {
+    let ClipData::Audio { frames, .. } = &c.data else {
+        return None;
+    };
+    let bar = tm.bar_len(c.start);
+    let tk = c.audio()?;
+    let m = crate::engine::media::Media::open(&dir.join(&tk.file)).ok()?;
+    let secs = (tm.beat_to_secs(c.start + bar * GROOVE_BARS + grid) - tm.beat_to_secs(c.start))
+        .clamp(0.0, GROOVE_MAX_SECS);
+    let most = (secs * m.rate as f64).ceil() as u64 + 1;
+    let n = (*frames).min(m.frames.saturating_sub(tk.src)).min(most) as usize;
+    let mut mono = Vec::with_capacity(n);
+    let k = m.channels.max(1);
+    for i in 0..n as u64 {
+        let f = tk.src + i;
+        let mut s = 0.0;
+        for ch in 0..k {
+            s += m.sample(f, ch);
+        }
+        mono.push(s / k as f32);
+    }
+    let o = nt::audio_onsets(&mono, m.rate as f32);
+    let t0 = tm.beat_to_secs(c.start);
+    let beats: Vec<(f64, f32)> = o
+        .iter()
+        .map(|&(s, v)| (tm.secs_to_beat(t0 + s), v))
+        .collect();
+    let span = tm.secs_to_beat(t0 + n as f64 / m.rate.max(1) as f64) - c.start;
+    let len = if span >= bar * 2.0 - grid {
+        bar * 2.0
+    } else {
+        bar
+    };
+    Groove::from_onsets(name, &beats, grid, len)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A long drum loop: the groove reads past its first two bars (they
+    /// are silent here, so 1.4.0 found no groove at all).
+    #[test]
+    fn a_groove_from_long_audio_reads_more_than_two_bars() {
+        let dir = std::env::temp_dir().join(format!("nirudaw-groove-long-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("media")).unwrap();
+        let rate = 48000u32;
+        let tm = crate::tempo::TempoMap::new(&crate::model::Time::default(), rate);
+        let spb = tm.samples_per_beat(0.0);
+        let bars = 8.0;
+        let n = (spb * 4.0 * bars) as usize;
+        let mut x = vec![0.0f32; n];
+        // Clicks from bar 3 on: every eighth, the off eighths 0.06 beat late.
+        let mut b = 8.0;
+        let mut i = 0;
+        while b < 4.0 * bars - 0.5 {
+            let late = if i % 2 == 1 { 0.06 } else { 0.0 };
+            let at = ((b + late) * spb) as usize;
+            for k in 0..200.min(n - at) {
+                x[at + k] += (1.0 - k as f32 / 200.0) * if k % 2 == 0 { 0.8 } else { -0.8 };
+            }
+            b += 0.5;
+            i += 1;
+        }
+        crate::engine::media::write_wav_f32(&dir.join("media/loop.wav"), rate, &[&x]).unwrap();
+        let c = crate::model::Clip {
+            id: 5,
+            start: 0.0,
+            name: "LOOP".into(),
+            mute: false,
+            take: 0,
+            color: None,
+            comp: Vec::new(),
+            x: Default::default(),
+            data: ClipData::Audio {
+                frames: n as u64,
+                takes: vec![crate::model::AudioTake {
+                    file: "media/loop.wav".into(),
+                    src: 0,
+                }],
+                fade_in: 0,
+                fade_out: 0,
+                gain_db: 0.0,
+                fade_curve: 0,
+                looped: None,
+                ext: Default::default(),
+            },
+        };
+        let g = audio_groove(&dir, &c, &tm, 0.5, "LOOP").expect("a groove past bar 2");
+        assert_eq!(g.len, 8.0);
+        // The off eighths are late, the on eighths straight.
+        assert!((g.steps[1].0 - 0.06).abs() < 0.02, "{:?}", g.steps);
+        assert!(g.steps[0].0.abs() < 0.02, "{:?}", g.steps);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn typed_keys_lengths_and_positions_parse() {

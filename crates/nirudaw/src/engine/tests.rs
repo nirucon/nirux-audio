@@ -1223,6 +1223,7 @@ fn playing_from_the_middle_of_a_long_note_sounds_at_once() {
                 notes: vec![Note(0.0, 64.0, 57, 100, 0)],
                 cc: vec![CcLane {
                     cc: 1,
+                    key: None,
                     points: vec![(0.0, 0.5)],
                 }],
             }],
@@ -1233,6 +1234,80 @@ fn playing_from_the_middle_of_a_long_note_sounds_at_once() {
     let (l, r) = render(&p, &d, 48000.0, 16 * 24_000, 24_000, 512);
     let peak = l.iter().chain(r.iter()).fold(0.0f32, |m, x| m.max(x.abs()));
     assert!(peak > 1e-3, "silent from the middle of the note ({peak})");
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// A long note with a chance chases like any note when playing starts
+/// in its middle (when this pass plays it), and REROLL CHANCE changes
+/// whether it plays.
+#[test]
+fn a_chance_note_is_chased_mid_note_and_rerolls() {
+    let d = tmp("chase-chance");
+    let mut p = Project::new("chase");
+    op(
+        &mut p,
+        Op::AddTrack {
+            kind: TrackKind::Instrument,
+            name: "SYNTH".into(),
+            plugin: Some("nirusynth".into()),
+            index: None,
+        },
+    );
+    let t = last_track(&p);
+    let mut n = Note(0.0, 64.0, 57, 100, 0);
+    n.set_chance(50);
+    let clip = Clip {
+        color: None,
+        comp: Vec::new(),
+        x: Default::default(),
+        id: 0,
+        start: 0.0,
+        name: "maybe".into(),
+        mute: false,
+        take: 0,
+        data: ClipData::Midi {
+            looped: None,
+            len: 64.0,
+            takes: vec![MidiTake {
+                notes: vec![n],
+                cc: Vec::new(),
+            }],
+        },
+    };
+    op(&mut p, Op::AddClip { track: t, clip });
+    let c = p.tracks.last().unwrap().clips[0].clone();
+    let plays = |r: u32| {
+        crate::model::chance_plays(
+            50,
+            crate::model::chance_seed_rolled(c.id, 0, 0.0, r) & 0xff_ffff,
+            0,
+        )
+    };
+    // Rerolls where it plays on the first pass and where it does not.
+    let on = (0..200).find(|r| plays(*r)).unwrap();
+    let off = (0..200).find(|r| !plays(*r)).unwrap();
+    assert_eq!(
+        crate::model::chance_seed_rolled(c.id, 0, 0.0, 0),
+        crate::model::chance_seed(c.id, 0, 0.0),
+        "no reroll keeps the 1.4.0 seed"
+    );
+    let peak_with = |r: u32| {
+        let mut q = p.clone();
+        let mut nc = (*c).clone();
+        nc.x.reroll = r;
+        op(&mut q, Op::SetClip { clip: nc });
+        let (l, rr) = render(&q, &d, 48000.0, 16 * 24_000, 24_000, 512);
+        l.iter()
+            .chain(rr.iter())
+            .fold(0.0f32, |m, x| m.max(x.abs()))
+    };
+    let a = peak_with(on);
+    assert!(a > 1e-3, "a chance note that plays is chased ({a})");
+    let b = peak_with(off);
+    assert!(
+        b < 1e-5,
+        "a chance note that does not play stays silent ({b})"
+    );
     let _ = std::fs::remove_dir_all(d);
 }
 

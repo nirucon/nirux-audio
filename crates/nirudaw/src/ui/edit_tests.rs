@@ -205,13 +205,19 @@ pub(crate) fn demo(dir: &Path) -> Fx {
         vec![
             CcLane {
                 cc: 1,
+                key: None,
                 points: modw,
             },
             CcLane {
                 cc: CC_PITCHBEND,
+                key: None,
                 points: pb,
             },
-            CcLane { cc: 71, points: k2 },
+            CcLane {
+                cc: 71,
+                key: None,
+                points: k2,
+            },
         ],
     )));
     // BEAT: NIRUDRUMS (named keys).
@@ -1024,6 +1030,69 @@ fn lanes_draw_freehand_lines_and_erase() {
     let _ = std::fs::remove_dir_all(d);
 }
 
+/// POLY AT (1.4.1): drawing in the lane writes the pressure of the
+/// selected note's key only.
+#[test]
+fn the_poly_at_lane_draws_the_selected_notes_key() {
+    let d = tmpdir("poly");
+    let mut fx = demo(&d);
+    let mut v = view(&fx);
+    v.lanes = vec![crate::model::CC_POLY];
+    let mut out = Vec::new();
+    // Another size makes it lay out again (with the lane).
+    v.mouse(
+        &ms(MouseEv::Move, 2.0, 2.0),
+        R::new(0.0, 0.0, 1366.0, 701.0),
+        &fx.ctx(),
+        &mut out,
+    );
+    v.mouse(&ms(MouseEv::Move, 2.0, 2.0), VIEW, &fx.ctx(), &mut out);
+    let n0 = notes(&fx)[0];
+    v.sel = vec![0];
+    let (_, _, area) = v
+        .geo
+        .lanes
+        .iter()
+        .copied()
+        .find(|l| l.0 == crate::model::CC_POLY)
+        .unwrap();
+    let y = area.y + 4.0;
+    let sel = v.sel.clone();
+    gesture!(
+        v,
+        fx,
+        down(v.x_of(n0.0), y),
+        (v.x_of(n0.0 + 0.5), y),
+        Mods::default()
+    );
+    v.sel = sel;
+    let c = fx.clip(MELODY);
+    let t = c.midi().unwrap();
+    let l = t.poly_lane(n0.2).expect("the key's pressure");
+    assert!(!l.points.is_empty() && l.points.iter().all(|p| p.1 > 0.9));
+    assert_eq!(
+        t.cc.iter()
+            .filter(|l| l.cc == crate::model::CC_POLY)
+            .count(),
+        1,
+        "only that key"
+    );
+    assert!(
+        t.lane(crate::model::CC_POLY).is_none(),
+        "no plain lane left"
+    );
+    // It is written apart (1.4.0 opens the file) and reads back.
+    let json = serde_json::to_string(t).unwrap();
+    assert!(json.contains("\"poly\""), "{json}");
+    let back: crate::model::MidiTake = serde_json::from_str(&json).unwrap();
+    assert_eq!(back.cc.len(), t.cc.len());
+    assert_eq!(
+        back.poly_lane(n0.2).map(|l| l.points.len()),
+        Some(l.points.len())
+    );
+    let _ = std::fs::remove_dir_all(d);
+}
+
 #[test]
 fn lanes_are_added_and_removed() {
     let d = tmpdir("lanes2");
@@ -1748,7 +1817,11 @@ fn draw_time_with_2000_notes() {
         128.0,
         "many",
         notes,
-        vec![CcLane { cc: 1, points: cc }],
+        vec![CcLane {
+            cc: 1,
+            key: None,
+            points: cc,
+        }],
     )));
     fx.ui.edit_clip = Some(id);
     fx.st.beat = 40.0;

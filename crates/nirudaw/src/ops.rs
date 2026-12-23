@@ -261,6 +261,12 @@ pub enum Op {
         end: f64,
         to: f64,
     },
+    /// A part from another project put in at `to` (1.4.1,
+    /// `arrange::paste_section`).
+    PasteSection {
+        section: Box<crate::arrange::Section>,
+        to: f64,
+    },
     /// `start..end` moved to `to` (a bar line outside it) across the whole
     /// song: copied there, taken out where it was (`arrange::move_time`).
     MoveTime {
@@ -378,6 +384,7 @@ impl Op {
             Op::InsertTime { .. } => "Insert bars".into(),
             Op::DeleteTime { .. } => "Delete bars".into(),
             Op::CopyTime { .. } => "Copy bars".into(),
+            Op::PasteSection { section, .. } => format!("Paste {}", section.name),
             Op::MoveTime { .. } => "Move bars".into(),
             Op::Batch { ops } => ops.first().map(|o| o.describe()).unwrap_or_default(),
         }
@@ -1013,7 +1020,7 @@ pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
                         take.notes
                             .extend(m.notes.iter().map(|n| Note(n.0 + off, n.1, n.2, n.3, n.4)));
                         for l in &m.cc {
-                            let dst = take.lane_mut(l.cc);
+                            let dst = take.lane_like_mut(l);
                             dst.points
                                 .extend(l.points.iter().map(|&(b, v)| (b + off, v)));
                         }
@@ -1195,6 +1202,7 @@ pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
         Op::InsertTime { at, len } => crate::arrange::insert_time(p, *at, *len),
         Op::DeleteTime { start, end } => crate::arrange::delete_time(p, *start, *end),
         Op::CopyTime { start, end, to } => crate::arrange::copy_time(p, *start, *end, *to),
+        Op::PasteSection { section, to } => crate::arrange::paste_section(p, section, *to),
         Op::MoveTime { start, end, to } => crate::arrange::move_time(p, *start, *end, *to),
         Op::Batch { ops } => {
             for o in ops {
@@ -2088,6 +2096,7 @@ mod tests {
         );
         c.midi_mut().unwrap().cc.push(CcLane {
             cc: 1,
+            key: None,
             points: vec![(0.0, 0.1), (3.0, 0.5), (6.0, 0.9)],
         });
         let (l, r) = split_clip(&c, 5.0, 99, &tm);

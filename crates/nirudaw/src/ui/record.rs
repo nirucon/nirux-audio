@@ -118,6 +118,12 @@ enum Drag {
         clip: u32,
         f0: u64,
         f1: u64,
+        /// The beats and heights it spans (1.4.1: across clips and
+        /// tracks).
+        b0: f64,
+        b1: f64,
+        y0: f32,
+        y1: f32,
     },
     /// The contents of an audio clip slipped inside it (Ctrl+Alt+drag):
     /// where the drag began and the frames moved.
@@ -229,6 +235,24 @@ enum Drag {
     },
     /// The song overview: the view follows the mouse.
     Mini,
+    /// A gain envelope point of an audio clip dragged (1.4.1): the clip's
+    /// rectangle at the press, the point, the clip as it was and as it is.
+    Env {
+        cr: R,
+        i: usize,
+        base: Box<Clip>,
+        cur: Box<Clip>,
+    },
+    /// An overlap crossfade's length dragged (1.4.1): the later clip,
+    /// where its crossfade starts (x), pixels per frame, the whole
+    /// overlap (frames) and the length now (None: the whole overlap).
+    XFade {
+        clip: u32,
+        x0: f32,
+        ppf: f32,
+        max: u64,
+        len: Option<u64>,
+    },
     /// A tempo point (or meter tag) dragged: the map as it would be,
     /// what moves, where the drag began and its axis once known
     /// (0 none yet, 1 BPM, 2 place).
@@ -331,6 +355,8 @@ enum MenuAct {
     PartMorph(u32, u32),
     /// An arrangement edit (insert, delete or copy bars) or a part gone.
     Do(Op),
+    /// A message to the engine (a part pasted from another project).
+    Send(ToEngine),
     /// A row above the tracks (parts, tempo, meter: ui/lanes.rs).
     Stack(StackAct),
     /// The ruler in bars or in time.
@@ -447,6 +473,9 @@ pub struct RecordView {
     follow: Cell<bool>,
     /// A selection inside an audio clip (Ctrl+drag).
     sel: Option<super::clipmenu::Sel>,
+    /// The other clips the selection reaches (1.4.1): with `sel` the
+    /// range edits work on all of them.
+    sel_more: Vec<super::clipmenu::Sel>,
     /// The clip edge under the mouse (clip, left edge): drawn lit.
     edge_hot: Option<(u32, bool)>,
     last_r: Cell<R>,
@@ -794,6 +823,7 @@ impl RecordView {
             meters: RefCell::new(HashMap::new()),
             follow: Cell::new(false),
             sel: None,
+            sel_more: Vec::new(),
             edge_hot: None,
             last_r: Cell::new(R::default()),
             ruler_time: false,
@@ -1039,7 +1069,7 @@ impl RecordView {
     /// Shift+Delete leaves silence, Ctrl+C/X copy or cut it, S splits at
     /// its edges, Escape drops it.
     fn sel_key(&mut self, k: &KeyEvent, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
-        use super::clipmenu::{act, ClipAct, Local};
+        use super::clipmenu::{ClipAct, Local};
         use crate::audioedit::RangeEdit;
         let Some(s) = self.sel else {
             return false;
@@ -1069,7 +1099,7 @@ impl RecordView {
             (_, Some('s')) if !k.ctrl && !k.alt && !k.shift => ClipAct::Range(s, RangeEdit::Split),
             _ => return false,
         };
-        if act(&a, s.clip, ctx, out) == Local::ClearSel {
+        if super::clipmenu::act_across(&a, &self.sels(), ctx, out) == Local::ClearSel {
             self.sel = None;
         }
         true
@@ -1129,13 +1159,96 @@ impl RecordView {
     /// The selection inside an audio clip on this row (Ctrl+drag): lit,
     /// with its length.
     fn draw_range(&self, c: &mut Canvas, g: &Geo, row: &Row, t: &Track, tl: R, ctx: &Ctx) {
-        let s = match self.drag {
-            Some(Drag::Range { clip, f0, f1 }) => super::clipmenu::Sel::new(clip, f0, f1),
-            _ => match self.sel {
-                Some(s) => s,
-                None => return,
-            },
+        let sels: Vec<super::clipmenu::Sel> = match self.drag {
+            Some(Drag::Range {
+                clip,
+                f0,
+                f1,
+                b0,
+                b1,
+                y0,
+                y1,
+            }) => {
+                let mut v = vec![super::clipmenu::Sel::new(clip, f0, f1)];
+                v.extend(self.range_others(g, ctx, clip, (b0, b1), (y0, y1)));
+                v
+            }
+            _ => self.sels(),
         };
+        for s in sels {
+            if t.clip(s.clip).is_some() {
+                self.draw_one_range(c, g, row, t, tl, ctx, s);
+            }
+        }
+    }
+
+    /// The selection and the other clips it reaches (none without one).
+    fn sels(&self) -> Vec<super::clipmenu::Sel> {
+        match self.sel {
+            Some(s) => {
+                let mut v = vec![s];
+                v.extend(self.sel_more.iter().copied().filter(|o| o.clip != s.clip));
+                v
+            }
+            None => Vec::new(),
+        }
+    }
+
+    /// The other audio clips a range from clip `first` over beats `b`
+    /// and heights `y` reaches: clips on the tracks it spans and the
+    /// selected clips, where they overlap it.
+    fn range_others(
+        &self,
+        g: &Geo,
+        ctx: &Ctx,
+        first: u32,
+        (b0, b1): (f64, f64),
+        (y0, y1): (f32, f32),
+    ) -> Vec<super::clipmenu::Sel> {
+        let (lo, hi) = (b0.min(b1), b0.max(b1));
+        if hi - lo < 1e-6 {
+            return Vec::new();
+        }
+        let (ya, yb) = (y0.min(y1), y0.max(y1));
+        let mut v = Vec::new();
+        for row in &g.rows {
+            let RowKind::Track(ti) = row.kind else {
+                continue;
+            };
+            let spans = row.y < yb + 0.5 && row.y + row.h > ya - 0.5;
+            let t = &ctx.project.tracks[ti];
+            for c in &t.clips {
+                if c.id == first || c.is_midi() {
+                    continue;
+                }
+                if !spans && !ctx.ui.clips.contains(&c.id) {
+                    continue;
+                }
+                let n = match &c.data {
+                    ClipData::Audio { frames, .. } => *frames as i64,
+                    _ => 0,
+                };
+                let fa = crate::audioedit::frame_at(c, lo, ctx.tm).clamp(0, n) as u64;
+                let fb = crate::audioedit::frame_at(c, hi, ctx.tm).clamp(0, n) as u64;
+                if fb > fa + 32 {
+                    v.push(super::clipmenu::Sel::new(c.id, fa, fb));
+                }
+            }
+        }
+        v
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_one_range(
+        &self,
+        c: &mut Canvas,
+        g: &Geo,
+        row: &Row,
+        t: &Track,
+        tl: R,
+        ctx: &Ctx,
+        s: super::clipmenu::Sel,
+    ) {
         let Some(clip) = t.clip(s.clip) else {
             return;
         };
@@ -1190,6 +1303,42 @@ impl RecordView {
     }
 
     /// The clip under a point: (track index, clip).
+    /// The overlap crossfade whose end is under (x, y) on track row `row`.
+    fn xfade_hit(
+        &self,
+        g: &Geo,
+        row: &Row,
+        x: f32,
+        y: f32,
+        ctx: &Ctx,
+    ) -> Option<super::cliptools::XSpan> {
+        let RowKind::Track(ti) = row.kind else {
+            return None;
+        };
+        let t = ctx.project.tracks.get(ti)?;
+        super::cliptools::xfade_spans(t, |c| self.clip_rect(g, row, c, ctx.tm), ctx, None)
+            .into_iter()
+            .rev()
+            .find(|s| (x - s.r.right()).abs() <= 4.0 && y >= s.r.y && y < s.r.bottom())
+    }
+
+    /// Clip `clip`'s overlap crossfade at `len` frames (None: the whole
+    /// overlap), one undo step when it changes.
+    fn set_xfade(&self, clip: u32, len: Option<u64>, ctx: &Ctx, out: &mut Vec<Action>) {
+        let Some((_, c)) = ctx.project.find_clip(clip) else {
+            return;
+        };
+        let mut n = (**c).clone();
+        if let ClipData::Audio { ext, .. } = &mut n.data {
+            if ext.xfade == len {
+                return;
+            }
+            ext.xfade = len;
+        }
+        out.push(Action::Op(Op::SetClip { clip: n }));
+        out.push(Action::Redraw);
+    }
+
     fn clip_at<'a>(
         &self,
         g: &Geo,
@@ -3304,7 +3453,12 @@ impl RecordView {
                             }
                         }
                         self.draw_clip(c, cr, clip, &t, tl, ctx, false);
-                        super::cliptools::draw_env_on_clip(c, cr, clip, tl, ctx);
+                        // An envelope point being dragged: its line as it goes.
+                        let env_clip = match &self.drag {
+                            Some(Drag::Env { cur, .. }) if cur.id == clip.id => &**cur,
+                            _ => &**clip,
+                        };
+                        super::cliptools::draw_env_on_clip(c, cr, env_clip, tl, ctx);
                     }
                     self.draw_range(c, &g, row, &t, tl, ctx);
                     super::cliptools::draw_xfades(
@@ -3313,6 +3467,10 @@ impl RecordView {
                         |clip| self.clip_rect(&g, row, clip, ctx.tm),
                         tl,
                         ctx,
+                        match &self.drag {
+                            Some(Drag::XFade { clip, len, .. }) => Some((*clip, *len)),
+                            _ => None,
+                        },
                     );
                     self.draw_header(c, &g, row, &t, ctx);
                 }
@@ -4578,13 +4736,31 @@ impl RecordView {
     ) {
         self.menu = None;
         self.track_menu = None;
+        // A right click on another clip of a selection across clips opens
+        // the selection's menu (its first clip's).
+        let first = self
+            .sel
+            .filter(|s| s.clip != clip.id && self.sel_more.iter().any(|m| m.clip == clip.id))
+            .and_then(|s| {
+                ctx.project
+                    .tracks
+                    .iter()
+                    .flat_map(|t| t.clips.iter())
+                    .find(|c| c.id == s.clip)
+                    .map(|c| (**c).clone())
+            });
+        let clip = first.as_ref().unwrap_or(clip);
         // The rows see the selection as it will be after this click.
         let mut ui = ctx.ui.clone();
         if !ui.clips.contains(&clip.id) {
             ui.clips = vec![clip.id];
         }
         let c2 = Ctx { ui: &ui, ..*ctx };
-        let rows = super::clipmenu::rows_at(clip, &c2, here, self.sel);
+        let others = match self.sel {
+            Some(s) if s.clip == clip.id => self.sels().len().saturating_sub(1),
+            _ => 0,
+        };
+        let rows = super::clipmenu::rows_across(clip, &c2, here, self.sel, others);
         self.clip_menu = Some((
             clip.id,
             super::menu::Menu::open(rows, x + 2.0, y + 2.0, self.last_r.get()),
@@ -4629,7 +4805,17 @@ impl RecordView {
             ui.clips = vec![clip];
         }
         let c2 = Ctx { ui: &ui, ..*ctx };
-        match super::clipmenu::act(&a, clip, &c2, out) {
+        use super::clipmenu::ClipAct as CA;
+        let across = matches!(
+            a,
+            CA::Range(..) | CA::RangeCopy(..) | CA::RangeFx(..) | CA::RangeLoop(..)
+        ) && self.sels().len() > 1;
+        let local = if across {
+            super::clipmenu::act_across(&a, &self.sels(), &c2, out)
+        } else {
+            super::clipmenu::act(&a, clip, &c2, out)
+        };
+        match local {
             Local::None => {}
             Local::Rename(id) => {
                 if let Some((t, c)) = ctx.project.find_clip(id) {
@@ -4891,6 +5077,8 @@ impl RecordView {
                         ));
                     } else if let Some((_, MenuAct::Do(op))) = menu.items.get(i) {
                         out.push(Action::Op(op.clone()));
+                    } else if let Some((_, MenuAct::Send(m))) = menu.items.get(i) {
+                        out.push(Action::Send(m.clone()));
                     } else if let Some((_, MenuAct::Stack(act))) = menu.items.get(i) {
                         let act = act.clone();
                         self.stack_act(&act, (menu.at.x, menu.at.y), ctx, out);
@@ -5231,11 +5419,74 @@ impl RecordView {
             self.drag = Some(Drag::Scroll);
             return true;
         }
+        // The end of an overlap crossfade: drag it for the length
+        // (double-click: the whole overlap again).
+        if let (1, false, false, Some(row)) = (button, m.mods.ctrl, m.mods.alt, row) {
+            if let Some(hit) = self.xfade_hit(g, &row, x, y, ctx) {
+                if double {
+                    self.set_xfade(hit.clip, None, ctx, out);
+                    out.push(Action::Say("crossfade: the whole overlap".into()));
+                } else {
+                    self.drag = Some(Drag::XFade {
+                        clip: hit.clip,
+                        x0: hit.r.x,
+                        ppf: hit.ppf,
+                        max: hit.max,
+                        len: ctx
+                            .project
+                            .find_clip(hit.clip)
+                            .and_then(|(_, c)| match &c.data {
+                                ClipData::Audio { ext, .. } => ext.xfade,
+                                _ => None,
+                            }),
+                    });
+                    out.push(Action::Redraw);
+                }
+                return true;
+            }
+        }
         match self.clip_at(g, x, y, ctx) {
             Some((ti, clip, cr)) => {
                 let t = &ctx.project.tracks[ti];
                 if ctx.ui.track != Some(t.id) {
                     out.push(Action::SelectTrack(Some(t.id)));
+                }
+                // The gain envelope (1.4.1): drag a point, double-click
+                // takes it away, Shift+click on the line adds one.
+                if button == 1 && !m.mods.ctrl && !m.mods.alt {
+                    use super::cliptools::{env_point_added, rec_env_hit, EnvHit};
+                    match rec_env_hit(cr, clip, x, y) {
+                        Some(EnvHit::Point(i)) if double => {
+                            let mut n = (**clip).clone();
+                            if let ClipData::Audio { ext, .. } = &mut n.data {
+                                ext.env.remove(i);
+                            }
+                            out.push(Action::Op(Op::SetClip { clip: n }));
+                            out.push(Action::Say("envelope point taken away".into()));
+                            return true;
+                        }
+                        Some(EnvHit::Point(i)) => {
+                            self.drag = Some(Drag::Env {
+                                cr,
+                                i,
+                                base: Box::new((**clip).clone()),
+                                cur: Box::new((**clip).clone()),
+                            });
+                            return true;
+                        }
+                        Some(EnvHit::Line(f)) if m.mods.shift => {
+                            let (n, i) = env_point_added(clip, f);
+                            self.drag = Some(Drag::Env {
+                                cr,
+                                i,
+                                base: Box::new((**clip).clone()),
+                                cur: Box::new(n),
+                            });
+                            out.push(Action::Redraw);
+                            return true;
+                        }
+                        _ => {}
+                    }
                 }
                 if double {
                     out.push(Action::SelectClips(vec![clip.id]));
@@ -5322,10 +5573,15 @@ impl RecordView {
                         });
                     } else {
                         // Ctrl+drag: select a range of the audio.
+                        let b = self.beat_of(g, x);
                         self.drag = Some(Drag::Range {
                             clip: clip.id,
                             f0: f,
                             f1: f,
+                            b0: b,
+                            b1: b,
+                            y0: y,
+                            y1: y,
                         });
                     }
                     if !ctx.ui.clips.contains(&clip.id) {
@@ -5983,7 +6239,9 @@ impl RecordView {
                     beat: sb,
                 })
             }
-            Drag::Range { clip, f0, .. } => {
+            Drag::Range {
+                clip, f0, b0, y0, ..
+            } => {
                 if let Some((_, c)) = ctx.project.find_clip(clip) {
                     let n = match &c.data {
                         ClipData::Audio { frames, .. } => *frames as i64,
@@ -5991,7 +6249,15 @@ impl RecordView {
                     };
                     let b = if m.mods.shift { beat } else { sb };
                     let f1 = crate::audioedit::frame_at(c, b, ctx.tm).clamp(0, n) as u64;
-                    self.drag = Some(Drag::Range { clip, f0, f1 });
+                    self.drag = Some(Drag::Range {
+                        clip,
+                        f0,
+                        f1,
+                        b0,
+                        b1: b,
+                        y0,
+                        y1: m.y,
+                    });
                     let secs = f0.abs_diff(f1) as f64 / ctx.project.sample_rate.max(1) as f64;
                     out.push(Action::Say(format!("selection {secs:.3} s")));
                 }
@@ -6222,6 +6488,38 @@ impl RecordView {
             }
             Drag::Scroll => {}
             Drag::Mini => self.mini_scroll(g, ctx, m.x),
+            Drag::Env { cr, i, base, .. } => {
+                if let ClipData::Audio { frames, .. } = &base.data {
+                    let f = super::cliptools::rec_env_frame(cr, *frames, m.x);
+                    let db = super::cliptools::rec_env_db(cr, m.y);
+                    let cur = super::cliptools::env_point_moved(&base, i, f, db);
+                    out.push(Action::Say(format!("envelope {db:+.1} dB")));
+                    self.drag = Some(Drag::Env {
+                        cr,
+                        i,
+                        base,
+                        cur: Box::new(cur),
+                    });
+                }
+            }
+            Drag::XFade {
+                clip, x0, ppf, max, ..
+            } => {
+                let rate = ctx.project.sample_rate.max(1) as u64;
+                let f = (((m.x - x0) / ppf.max(1e-9)).max(0.0) as u64).max(rate / 1000);
+                let len = (f < max).then_some(f);
+                out.push(Action::Say(match len {
+                    Some(f) => format!("crossfade {:.0} ms", f as f64 * 1000.0 / rate as f64),
+                    None => "crossfade: the whole overlap".into(),
+                }));
+                self.drag = Some(Drag::XFade {
+                    clip,
+                    x0,
+                    ppf,
+                    max,
+                    len,
+                });
+            }
             Drag::Form { .. } => self.form_dragged(m, g, ctx),
             Drag::Tempo { .. } => self.tempo_dragged(m, g, ctx),
             Drag::Section { id, x0, .. } => {
@@ -6293,10 +6591,24 @@ impl RecordView {
                     }));
                 }
             }
-            Drag::Range { clip, f0, f1 } => {
+            Drag::Range {
+                clip,
+                f0,
+                f1,
+                b0,
+                b1,
+                y0,
+                y1,
+            } => {
                 let s = super::clipmenu::Sel::new(clip, f0, f1);
-                self.sel = (s.len() >= 32).then_some(s);
-                if self.sel.is_some() {
+                self.sel_more = self.range_others(g, ctx, clip, (b0, b1), (y0, y1));
+                self.sel = (s.len() >= 32 || !self.sel_more.is_empty()).then_some(s);
+                if self.sel.is_some() && !self.sel_more.is_empty() {
+                    out.push(Action::Say(format!(
+                        "a selection on {} clips: right-click it for its edits (Delete, Ctrl+C, S)",
+                        self.sel_more.len() + 1
+                    )));
+                } else if self.sel.is_some() {
                     out.push(Action::Say(
                         "right-click the selection for its edits (Delete, Ctrl+C, S)".into(),
                     ));
@@ -6562,6 +6874,12 @@ impl RecordView {
             }
             Drag::Point { .. } | Drag::TrackHeight { .. } | Drag::Locate | Drag::Scroll => {}
             Drag::Mini => {}
+            Drag::Env { base, cur, .. } => {
+                if cur != base {
+                    out.push(Action::Op(Op::SetClip { clip: *cur }));
+                }
+            }
+            Drag::XFade { clip, len, .. } => self.set_xfade(clip, len, ctx, out),
             Drag::Form {
                 id,
                 x0,
@@ -7423,6 +7741,203 @@ mod tests {
             &mut out,
         );
         out
+    }
+
+    /// Record (1.4.1): a Ctrl+drag from one audio clip down over another
+    /// track selects across both clips; Delete closes the gap in both by
+    /// the same amount as one undo step.
+    #[test]
+    fn a_range_across_clips_edits_them_all_at_once() {
+        use crate::ui::edit_tests::AUDIO;
+        let dir = crate::ui::edit_tests::tmpdir("rec-across");
+        let mut fx = crate::ui::edit_tests::demo(&dir);
+        let ti =
+            fx.p.tracks
+                .iter()
+                .position(|t| t.clips.iter().any(|c| c.id == AUDIO))
+                .unwrap();
+        // A second mic: the same clip on a copy of the track, a beat later.
+        let mut t2 = (*fx.p.tracks[ti]).clone();
+        t2.id = 77;
+        t2.name = "ROOM".into();
+        let mut c2 = (*t2.clips[0]).clone();
+        c2.id = 99;
+        c2.start += 1.0;
+        t2.clips = vec![Arc::new(c2.clone())];
+        fx.p.tracks.push(Arc::new(t2));
+        fx.ui.view = ViewId::Record;
+        let ctx = fx.ctx();
+        let mut v = RecordView::new(Default::default(), Rc::new(RefCell::new(PeakCache::new())));
+        let r = R::new(0.0, 0.0, 1366.0, 700.0);
+        let g = v.geo(r, &ctx);
+        let row_of = |ti: usize| {
+            *g.rows
+                .iter()
+                .find(|row| row.kind == RowKind::Track(ti))
+                .unwrap()
+        };
+        let (ra, rb) = (row_of(ti), row_of(ctx.project.tracks.len() - 1));
+        let a = ctx.project.find_clip(AUDIO).unwrap().1.clone();
+        let (b0, b1) = (a.start + 3.0, a.start + 5.0);
+        let (x0, x1) = (v.x_of(&g, b0), v.x_of(&g, b1));
+        let ctrl = |ev, x, y| Mouse {
+            ev,
+            x,
+            y,
+            mods: Mods {
+                shift: true,
+                ctrl: true,
+                alt: false,
+            },
+        };
+        let mut out = Vec::new();
+        let ya = ra.y + ra.h * 0.7;
+        let yb = rb.y + rb.h * 0.7;
+        v.mouse(
+            &ctrl(
+                MouseEv::Down {
+                    button: 1,
+                    double: false,
+                },
+                x0,
+                ya,
+            ),
+            r,
+            &ctx,
+            &mut out,
+        );
+        v.mouse(&ctrl(MouseEv::Drag, x1, yb), r, &ctx, &mut out);
+        v.mouse(&ctrl(MouseEv::Up { button: 1 }, x1, yb), r, &ctx, &mut out);
+        let sels = v.sels();
+        assert_eq!(sels.len(), 2, "{sels:?}");
+        assert_eq!(sels[1].clip, 99);
+        let mut out = Vec::new();
+        v.key(&KeyEvent::key(Key::Delete), &ctx, &mut out);
+        let ops: Vec<&Op> = out
+            .iter()
+            .filter_map(|x| match x {
+                Action::Op(o) => Some(o),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ops.len(), 1, "one undo step: {ops:?}");
+        let Op::Batch { ops } = ops[0] else {
+            panic!("{ops:?}")
+        };
+        // The pieces after the range start where it began, on both tracks.
+        let starts: Vec<f64> = ops
+            .iter()
+            .filter_map(|o| match o {
+                Op::AddClip { clip, .. } | Op::SetClip { clip } => Some(clip.start),
+                _ => None,
+            })
+            .collect();
+        // (At the zero crossing of the clip clicked, the same on both.)
+        let moved: Vec<f64> = starts
+            .iter()
+            .copied()
+            .filter(|s| (*s - b0).abs() < 0.02)
+            .collect();
+        assert_eq!(moved.len(), 2, "{starts:?}");
+        assert_eq!(moved[0], moved[1], "sample-aligned: {starts:?}");
+        assert!(v.sels().is_empty(), "the selection is gone");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Record (1.4.1): a gain envelope point drags and a double-click
+    /// takes it away; the end of an overlap crossfade drags its length.
+    #[test]
+    fn record_drags_envelope_points_and_crossfades() {
+        use crate::ui::edit_tests::AUDIO;
+        let dir = crate::ui::edit_tests::tmpdir("rec-env");
+        let mut fx = crate::ui::edit_tests::demo(&dir);
+        fx.p.xfades = true;
+        let rate = fx.p.sample_rate as u64;
+        // The voice clip with an envelope, and a copy starting over it.
+        let ti =
+            fx.p.tracks
+                .iter()
+                .position(|t| t.clips.iter().any(|c| c.id == AUDIO))
+                .unwrap();
+        let mut t = (*fx.p.tracks[ti]).clone();
+        let mut a = (*t.clips[0]).clone();
+        if let ClipData::Audio { ext, .. } = &mut a.data {
+            ext.env = vec![(rate, 0.0), (rate * 2, -6.0)];
+        }
+        let mut b = a.clone();
+        b.id = 99;
+        b.start = a.start + 2.0;
+        if let ClipData::Audio { ext, .. } = &mut b.data {
+            ext.env.clear();
+        }
+        t.clips = vec![Arc::new(a.clone()), Arc::new(b.clone())];
+        fx.p.tracks[ti] = Arc::new(t);
+        fx.ui.view = ViewId::Record;
+        let ctx = fx.ctx();
+        let mut v = RecordView::new(Default::default(), Rc::new(RefCell::new(PeakCache::new())));
+        let r = R::new(0.0, 0.0, 1366.0, 700.0);
+        let g = v.geo(r, &ctx);
+        let row = *g
+            .rows
+            .iter()
+            .find(|row| row.kind == RowKind::Track(ti))
+            .unwrap();
+        let cr = v.clip_rect(&g, &row, &a, ctx.tm);
+        let ClipData::Audio { frames, .. } = &a.data else {
+            panic!()
+        };
+        let ppf = cr.w / *frames as f32;
+        let (px, py) = (
+            cr.x + rate as f32 * ppf,
+            super::super::cliptools::rec_env_y(cr, 0.0),
+        );
+        let out = gesture(&mut v, &ctx, &[(px, py), (px + 6.0, py - 12.0)], false);
+        let moved = out
+            .iter()
+            .find_map(|x| match x {
+                Action::Op(Op::SetClip { clip }) if clip.id == AUDIO => Some(clip.clone()),
+                _ => None,
+            })
+            .expect("the point moved");
+        let ClipData::Audio { ext, .. } = &moved.data else {
+            panic!()
+        };
+        assert_eq!(ext.env.len(), 2);
+        assert!(ext.env[0].1 > 1.0, "louder: {:?}", ext.env);
+        assert!(ext.env[0].0 > rate, "later: {:?}", ext.env);
+        // A double-click takes it away.
+        let out = gesture(&mut v, &ctx, &[(px, py)], true);
+        assert!(out.iter().any(|x| matches!(
+            x,
+            Action::Op(Op::SetClip { clip }) if clip.id == AUDIO
+                && matches!(&clip.data, ClipData::Audio { ext, .. } if ext.env.len() == 1)
+        )));
+        // The crossfade where the copy starts: drag its end in.
+        let hit = super::super::cliptools::xfade_spans(
+            &ctx.project.tracks[ti],
+            |c| v.clip_rect(&g, &row, c, ctx.tm),
+            &ctx,
+            None,
+        );
+        assert_eq!(hit.len(), 1);
+        let h = hit[0];
+        assert_eq!(h.clip, 99);
+        let y = h.r.cy();
+        let out = gesture(&mut v, &ctx, &[(h.r.right(), y), (h.r.x + 40.0, y)], false);
+        let n = out
+            .iter()
+            .find_map(|x| match x {
+                Action::Op(Op::SetClip { clip }) if clip.id == 99 => Some(clip.clone()),
+                _ => None,
+            })
+            .expect("a crossfade length");
+        let ClipData::Audio { ext, .. } = &n.data else {
+            panic!()
+        };
+        let want = (40.0 / h.ppf) as u64;
+        let got = ext.xfade.expect("a length");
+        assert!(got.abs_diff(want) < rate / 100, "{got} vs {want}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

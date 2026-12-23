@@ -8,6 +8,13 @@
 //! (`Op::MoveTime`, `Op::CopyTime`, `Op::DeleteTime`): one undo step each.
 use super::*;
 
+thread_local! {
+    /// The last part copied (1.4.1): its project folder and its music, so
+    /// it can go into another project opened in the same window.
+    static SECTION: std::cell::RefCell<Option<(std::path::PathBuf, crate::arrange::Section)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// The part selection, the copied part and the FORM row switch.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct PartsUi {
@@ -30,23 +37,101 @@ const CLICK_PX: f32 = 4.0;
 
 /// The tiles of the FORM row: one per part (in song order), the same
 /// width, at most `TILE_MAX`.
+#[cfg(test)]
 pub(super) fn tiles(r: R, n: usize) -> Vec<R> {
-    if n == 0 {
+    layout(r, &vec![false; n])
+}
+
+/// The width of a gap's mark in the FORM row.
+const GAP_W: f32 = 24.0;
+
+/// Tiles in a row for `items` (true: a gap, a narrow mark; false: a
+/// part, all parts the same width, at most `TILE_MAX`).
+fn layout(r: R, items: &[bool]) -> Vec<R> {
+    let n = items.iter().filter(|g| !**g).count();
+    if items.is_empty() {
         return Vec::new();
     }
     let gap = 3.0;
-    let avail = r.w - 8.0;
-    let w = ((avail + gap) / n as f32 - gap).min(TILE_MAX).floor();
-    (0..n)
-        .map(|i| {
-            R::new(
-                r.x + 4.0 + i as f32 * (w + gap),
-                r.y + 2.0,
-                w.max(2.0),
-                r.h - 4.0,
-            )
+    let ng = items.len() - n;
+    let avail = r.w - 8.0 - ng as f32 * (GAP_W + gap);
+    let w = if n == 0 {
+        0.0
+    } else {
+        ((avail + gap) / n as f32 - gap)
+            .min(TILE_MAX)
+            .floor()
+            .max(2.0)
+    };
+    let mut x = r.x + 4.0;
+    items
+        .iter()
+        .map(|&g| {
+            let tw = if g { GAP_W } else { w };
+            let t = R::new(x, r.y + 2.0, tw, r.h - 4.0);
+            x += tw + gap;
+            t
         })
         .collect()
+}
+
+/// The stretches of the song no part covers, in order: (before the
+/// part at this place in `order`, from, to). A gap after the last part
+/// is not shown (the song just ends there).
+fn gaps(order: &[usize], ctx: &Ctx) -> Vec<(usize, f64, f64)> {
+    let parts = &ctx.project.parts;
+    let mut v = Vec::new();
+    let mut end = 0.0f64;
+    for (k, &i) in order.iter().enumerate() {
+        let p = &parts[i];
+        // Under a bar's sixteenth is no gap (rounding from edits).
+        if p.start - end > 0.25 {
+            v.push((k, end, p.start));
+        }
+        end = end.max(p.end);
+    }
+    v
+}
+
+/// The FORM row's tiles: the parts' (in song order) and the gaps' (with
+/// their spans in beats).
+pub(super) fn form_tiles(r: R, ctx: &Ctx, order: &[usize]) -> (Vec<R>, Vec<(R, f64, f64)>) {
+    let gs = gaps(order, ctx);
+    let mut items = Vec::with_capacity(order.len() + gs.len());
+    let mut gi = 0;
+    for k in 0..order.len() {
+        while gi < gs.len() && gs[gi].0 == k {
+            items.push(true);
+            gi += 1;
+        }
+        items.push(false);
+    }
+    let all = layout(r, &items);
+    let (mut parts, mut gr) = (Vec::new(), Vec::new());
+    let mut gi = 0;
+    for (t, g) in all.into_iter().zip(items) {
+        if g {
+            gr.push((t, gs[gi].1, gs[gi].2));
+            gi += 1;
+        } else {
+            parts.push(t);
+        }
+    }
+    (parts, gr)
+}
+
+/// A gap's length as text ("2 BARS", "1 BAR", seconds in free time).
+fn gap_text(a: f64, b: f64, ctx: &Ctx) -> String {
+    let tm = ctx.tm;
+    if tm.free || ctx.project.free_time() {
+        return format!("{:.0} S", b - a);
+    }
+    let n = ((b - a) / tm.bar_len(a).max(1e-6)).round().max(1.0);
+    if n == 1.0 {
+        "1 BAR".into()
+    } else {
+        format!("{n:.0} BARS")
+    }
 }
 
 /// Whole bars of a span ("8 BARS"), or seconds in free time.
@@ -88,7 +173,23 @@ impl RecordView {
         c.rect(r, pal.inset, 1.0);
         c.rect(R::new(r.x, r.bottom() - 1.0, r.w, 1.0), Rgb::BLACK, 0.4);
         let order = Self::form_order(ctx);
-        let tiles = tiles(r, order.len());
+        let (tiles, gap_tiles) = form_tiles(r, ctx, &order);
+        // Song time no part covers: a dim mark with its length.
+        for (gr, a, b) in &gap_tiles {
+            c.rrect_stroke(gr.shrink(0.5), 3.0, pal.label, 0.55, 1.0);
+            let txt = gap_text(*a, *b, ctx);
+            let n: String = txt.chars().take_while(|ch| ch.is_ascii_digit()).collect();
+            c.text(
+                Face::Sans,
+                8.0,
+                gr.cx(),
+                gr.cy() - 5.0,
+                Align::Center,
+                pal.label,
+                0.8,
+                if n.is_empty() { "-" } else { &n },
+            );
+        }
         let drag = match &self.drag {
             Some(Drag::Form {
                 id,
@@ -237,17 +338,32 @@ impl RecordView {
             return None;
         }
         let order = Self::form_order(ctx);
-        tiles(g.form, order.len())
+        form_tiles(g.form, ctx, &order)
+            .0
             .iter()
             .position(|t| x >= t.x - 1.5 && x < t.right() + 1.5)
             .map(|k| order[k])
+    }
+
+    /// The gap mark under x: (from, to) in beats.
+    fn form_gap_hit(&self, g: &Geo, ctx: &Ctx, x: f32, y: f32) -> Option<(f64, f64)> {
+        if !g.form.contains(x, y) {
+            return None;
+        }
+        let order = Self::form_order(ctx);
+        form_tiles(g.form, ctx, &order)
+            .1
+            .into_iter()
+            .rev()
+            .find(|t| x >= t.0.x && x < t.0.right())
+            .map(|t| (t.1, t.2))
     }
 
     /// Where a dragged tile goes in: before tile `slot` (the count of
     /// tiles left of the mouse); None where it is now (a move).
     fn form_slot(g: &Geo, ctx: &Ctx, id: u32, x: f32, copy: bool) -> Option<usize> {
         let order = Self::form_order(ctx);
-        let tiles = tiles(g.form, order.len());
+        let (tiles, _) = form_tiles(g.form, ctx, &order);
         let slot = tiles.iter().filter(|t| t.cx() < x).count();
         let k0 = order.iter().position(|&i| ctx.project.parts[i].id == id)?;
         (copy || (slot != k0 && slot != k0 + 1)).then_some(slot)
@@ -264,6 +380,14 @@ impl RecordView {
         out: &mut Vec<Action>,
     ) -> bool {
         let (x, y) = (m.x, m.y);
+        if let (Some((a, _)), 1) = (self.form_gap_hit(g, ctx, x, y), button) {
+            // A gap: the playhead goes there.
+            out.push(Action::Send(ToEngine::Transport {
+                cmd: TransportCmd::Locate { beat: a },
+            }));
+            out.push(Action::Redraw);
+            return true;
+        }
         let Some(i) = self.form_hit(g, ctx, x, y) else {
             if button == 3 {
                 self.form_row_menu(x, y, out);
@@ -366,6 +490,15 @@ impl RecordView {
 
     pub(super) fn form_tip(&self, g: &Geo, ctx: &Ctx, x: f32, y: f32) -> Option<(String, R)> {
         let at = R::new(x - 4.0, y - 4.0, 8.0, 8.0);
+        if let Some((a, b)) = self.form_gap_hit(g, ctx, x, y) {
+            return Some((
+                format!(
+                    "A gap: {} of the song in no part (click to go there)",
+                    gap_text(a, b, ctx).to_lowercase()
+                ),
+                at,
+            ));
+        }
         let t = match self.form_hit(g, ctx, x, y) {
             Some(_) => "The song's form: drag a part to reorder the song (all tracks come along), Alt+drag copies it; click selects (Ctrl+C, Ctrl+V, Ctrl+D, Delete); double-click renames; right-click: duplicate, repeat, delete",
             None => "FORM: the parts in song order; right-click to hide the row",
@@ -382,7 +515,8 @@ impl RecordView {
         }
     }
 
-    /// Copy a part: its section (every track) goes in again with Ctrl+V.
+    /// Copy a part: its section (every track) goes in again with Ctrl+V,
+    /// here or (1.4.1) in another project opened in the same window.
     pub(super) fn part_copy(&mut self, id: u32, ctx: &Ctx, out: &mut Vec<Action>) {
         let Some(p) = ctx.project.parts.iter().find(|q| q.id == id) else {
             return;
@@ -390,10 +524,32 @@ impl RecordView {
         self.parts_ui.clip = Some(id);
         self.parts_ui.cut = false;
         crate::ui::clipmenu::set_clipboard(Vec::new());
+        let s = crate::arrange::take_section(ctx.project, p.start, p.end, &p.name, p.color);
+        SECTION.with(|c| *c.borrow_mut() = Some((ctx.dir.to_path_buf(), s)));
         out.push(Action::Say(format!(
             "{} copied with every track: Ctrl+V puts it in at the play position, Ctrl+Shift+V over what is there",
             p.name
         )));
+    }
+
+    /// A part copied in another project, to paste here (1.4.1).
+    fn foreign(ctx: &Ctx) -> Option<(std::path::PathBuf, crate::arrange::Section)> {
+        SECTION
+            .with(|c| c.borrow().clone())
+            .filter(|(d, _)| d != ctx.dir)
+    }
+
+    /// The message that pastes a part from another project at `to`.
+    fn paste_foreign(ctx: &Ctx, to: f64) -> Option<(String, ToEngine)> {
+        let (from, s) = Self::foreign(ctx)?;
+        Some((
+            s.name.clone(),
+            ToEngine::PasteSection {
+                from,
+                section: Box::new(s),
+                to,
+            },
+        ))
     }
 
     /// The copied part, while it is still in the song.
@@ -409,10 +565,19 @@ impl RecordView {
 
     /// Paste rows for the empty PARTS row's menu (at bar `bar`).
     pub(super) fn paste_items(&self, bar: f64, ctx: &Ctx, items: &mut Vec<(String, MenuAct)>) {
+        let n = ctx.tm.bar_of(bar).0 + 1;
         let Some(c) = self.copied(ctx) else {
+            if let Some((name, m)) = Self::paste_foreign(ctx, bar) {
+                items.insert(
+                    0,
+                    (
+                        format!("PASTE {name} (FROM THE OTHER PROJECT) AT BAR {n}"),
+                        MenuAct::Send(m),
+                    ),
+                );
+            }
             return;
         };
-        let n = ctx.tm.bar_of(bar).0 + 1;
         items.insert(
             0,
             (
@@ -428,6 +593,14 @@ impl RecordView {
     /// over it.
     pub(super) fn paste_at_part(&self, p: &Part, ctx: &Ctx, items: &mut Vec<(String, MenuAct)>) {
         let Some(c) = self.copied(ctx) else {
+            for (label, to) in [("BEFORE", p.start), ("AFTER", p.end)] {
+                if let Some((name, m)) = Self::paste_foreign(ctx, to) {
+                    items.push((
+                        format!("PASTE {name} (FROM THE OTHER PROJECT) {label} {}", p.name),
+                        MenuAct::Send(m),
+                    ));
+                }
+            }
             return;
         };
         let (cn, pn) = (&c.name, &p.name);
@@ -450,6 +623,17 @@ impl RecordView {
     pub(super) fn part_key(&mut self, k: &KeyEvent, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
         let ch = k.ch().map(|c| c.to_ascii_lowercase());
         if k.ctrl && !k.alt && ch == Some('v') && crate::ui::clipmenu::clipboard().is_empty() {
+            if self.copied(ctx).is_none() {
+                let to = Self::paste_at(ctx);
+                if let Some((name, m)) = Self::paste_foreign(ctx, to) {
+                    let n = ctx.tm.bar_of(to).0 + 1;
+                    out.push(Action::Say(format!(
+                        "{name} from the other project goes in at bar {n}"
+                    )));
+                    out.push(Action::Send(m));
+                    return true;
+                }
+            }
             if let Some(c) = self.copied(ctx).cloned() {
                 let to = Self::paste_at(ctx);
                 let n = ctx.tm.bar_of(to).0 + 1;
@@ -604,6 +788,59 @@ mod tests {
         assert!(tiles(r, 0).is_empty());
     }
 
+    /// Song time in no part shows as a gap mark between the tiles, and a
+    /// click on it goes there.
+    #[test]
+    fn a_gap_between_parts_shows_in_the_form_row() {
+        let dir = crate::ui::edit_tests::tmpdir("form-gap");
+        let mut fx = crate::ui::edit_tests::demo(&dir);
+        fx.ui.view = ViewId::Record;
+        fx.p.parts[1].start = 20.0;
+        let r = R::new(0.0, 0.0, 1366.0, 700.0);
+        let mut v = RecordView::new(Default::default(), Rc::new(RefCell::new(PeakCache::new())));
+        let ctx = fx.ctx();
+        let g = v.geo(r, &ctx);
+        let order = RecordView::form_order(&ctx);
+        let (t, gaps) = form_tiles(g.form, &ctx, &order);
+        assert_eq!(t.len(), 4);
+        assert_eq!(gaps.len(), 1);
+        let (gr, a, b) = gaps[0];
+        assert_eq!((a, b), (16.0, 20.0));
+        assert!(gr.x > t[0].right() && gr.right() < t[1].x, "{gr:?} {t:?}");
+        assert_eq!(gap_text(a, b, &ctx), "1 BAR");
+        assert!(t.last().unwrap().right() <= g.form.right());
+        // Contiguous parts have none.
+        let mut fx2 = crate::ui::edit_tests::demo(&dir);
+        fx2.ui.view = ViewId::Record;
+        let c2 = fx2.ctx();
+        assert!(form_tiles(g.form, &c2, &RecordView::form_order(&c2))
+            .1
+            .is_empty());
+        // A click on the gap locates there.
+        let mut out = Vec::new();
+        let m = Mouse {
+            x: gr.cx(),
+            y: gr.cy(),
+            ev: MouseEv::Down {
+                button: 1,
+                double: false,
+            },
+            mods: Mods {
+                shift: false,
+                ctrl: false,
+                alt: false,
+            },
+        };
+        v.mouse(&m, r, &ctx, &mut out);
+        assert!(out.iter().any(|a| matches!(
+            a,
+            Action::Send(ToEngine::Transport {
+                cmd: TransportCmd::Locate { beat }
+            }) if *beat == 16.0
+        )));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn the_form_row_reorders_copies_and_the_part_keys_work() {
         let dir = crate::ui::edit_tests::tmpdir("form");
@@ -736,5 +973,46 @@ mod tests {
         // The overview's right-click hides the row.
         v.stack_act(&StackAct::FormRow, (0.0, 0.0), &ctx, &mut Vec::new());
         assert_eq!(v.geo(r, &ctx).form.h, 0.0);
+    }
+
+    /// 1.4.1: a part copied in one project pastes into another opened in
+    /// the same window (the engine copies its media).
+    #[test]
+    fn a_copied_part_pastes_into_another_project() {
+        let dir = crate::ui::edit_tests::tmpdir("form-a");
+        let fx = crate::ui::edit_tests::demo(&dir);
+        let mut v = RecordView::new(Default::default(), Rc::new(RefCell::new(PeakCache::new())));
+        let ctx = fx.ctx();
+        let part = ctx.project.parts[1].clone();
+        v.part_copy(part.id, &ctx, &mut Vec::new());
+        // The other project: no such part in it.
+        let dir2 = crate::ui::edit_tests::tmpdir("form-b");
+        let mut fx2 = crate::ui::edit_tests::demo(&dir2);
+        fx2.p.parts.clear();
+        let mut v2 = RecordView::new(Default::default(), Rc::new(RefCell::new(PeakCache::new())));
+        v2.parts_ui.clip = v.parts_ui.clip;
+        let ctx2 = fx2.ctx();
+        let mut out = Vec::new();
+        assert!(v2.key(&key("v", true, false), &ctx2, &mut out));
+        let sent = out.iter().find_map(|a| match a {
+            Action::Send(ToEngine::PasteSection { from, section, to }) => {
+                Some((from.clone(), section.clone(), *to))
+            }
+            _ => None,
+        });
+        let (from, section, to) = sent.expect("a paste message");
+        assert_eq!(from, dir);
+        assert_eq!(section.name, part.name);
+        assert!((section.len - (part.end - part.start)).abs() < 1e-9);
+        assert!(!section.tracks.is_empty());
+        assert_eq!(to, 0.0);
+        // In its own project Ctrl+V stays the old paste.
+        let mut out = Vec::new();
+        assert!(v.key(&key("v", true, false), &ctx, &mut out));
+        assert!(!out
+            .iter()
+            .any(|a| matches!(a, Action::Send(ToEngine::PasteSection { .. }))));
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(dir2);
     }
 }

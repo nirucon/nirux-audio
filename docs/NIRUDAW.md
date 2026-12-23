@@ -337,6 +337,20 @@ a gain change is one undo step and the recording stays as it was.
   TO SELECTION, GAIN DB -6 to +6, NORMALIZE (its peak to -1 dBFS), FADE IN
   or OUT over the range, REVERSE (a new take of that piece) and LOOP
   SELECTION (the transport loop over it). `Escape` drops the selection.
+  PROCESS SELECTION also has STRETCH TO TEMPO and PITCH for the range
+  only (the rest of the clip stays as it was; a stretched range moves
+  what comes after it in the clip), and BEST TAKE PER PHRASE on a clip
+  with stacked takes swipes the comp only inside the range.
+- **Select across clips.** In Record, `Ctrl+drag` from one audio clip
+  over others, up or down over other tracks: every clip the range
+  touches is selected over the same stretch of time (the menu says
+  SELECTION ON 3 CLIPS). DELETE, SILENCE, CUT, COPY, CROP, GAIN, the
+  FADES, NORMALIZE, REVERSE, STRETCH and PITCH then work on all of them
+  as one undo step, so a cut in a multitrack drum recording stays in
+  phase (the edges snap to zero crossings on the clip you started on,
+  and the same time is used on every other track). The PROCESS dialogs
+  that need settings (strip silence and the like) work on the clip you
+  clicked; the menu says so.
 - **Split at the mouse.** `S` with the mouse over a clip splits it there
   (on the grid when SNAP is on); away from the clips it splits at the
   play position as before. `Alt+click` splits where you click, in Record
@@ -729,14 +743,19 @@ step), for rolls and stutters. A note with a chance has a dotted top and
 a fainter body; a ratchet shows a tick where each repeat starts. A MIDI
 file or a REAPER project gets the ratchet's hits and every note with a
 chance (chance is NIRUDAW's own). Projects with chance or ratchet notes
-need NIRUDAW 1.4 or newer.
+need NIRUDAW 1.4 or newer. A note with a chance that plays on this turn
+also sounds when you start the song in the middle of it. **REROLL
+CHANCE** (the note menu's PLAY in Edit) gives the clip a new roll of the dice:
+other notes play on other turns, as reproducible as before (one undo
+step; 1.4.0 opens such a project and plays the old roll).
 
 **The quantize strip** (`Shift+Q`): STRENGTH; what moves (STARTS,
 STARTS+ENDS, ENDS, or LENGTHS to whole grid steps); SWING (every second
 grid step later, 54 to 75 %; 66 % is a triplet feel); GROOVE (take the
 timing and accents of another clip: a MIDI clip's notes or the hits found
-in an audio drum loop, one or two bars, on the current grid; Q then pulls
-the notes toward that feel); and REC Q, record quantize: recorded MIDI
+in an audio drum loop, on the current grid; Q then pulls the notes
+toward that feel; a long audio clip is read for up to 16 bars or 90
+seconds, from its first hit, and folded onto a one or two bar pattern); and REC Q, record quantize: recorded MIDI
 lands on the grid (the setting is the project's; also in Settings >
 TIME, RECORD QUANTIZE OFF, 1/16 or 1/8). The grid is the song's,
 so a clip that starts off the grid still lands on it.
@@ -766,6 +785,14 @@ name for the lane menu**:
   thinned to the ones that change the value by more than one and a half
   steps; what plays stays within that.
 - **CLEAR LANE** and **CLOSE LANE**.
+
+**POLY AT** (in SHOW) is polyphonic aftertouch: the pressure of each
+key on its own. The lane shows and draws the key of the first selected
+note (POLY AT D4); with nothing selected, the one key that has any.
+A keyboard that sends it records it, it plays to the instrument on the
+key's channel, and MIDI files carry it both ways. It moves with the
+notes when they are transposed. Projects with it open in 1.4.0 without
+it.
 
 Each is one undo step. **PROGRAM** sends program changes (the value is
 the program number 0 to 127): NIRU 4T DARKNESS and NIRUDAMB answer them,
@@ -911,7 +938,10 @@ The rest of PROCESS works at once:
   of this clip's crossfade (SMOOTH by default: equal power, right for two
   different sounds; LINEAR keeps the level for the same sound cut in two)
   and LENGTH limits it (ALL, 10, 50 or 200 ms). A clip that lies wholly
-  inside another plays together with it, as before. New projects have
+  inside another plays together with it, as before. In Record drag the
+  small handle at the end of a crossfade to make it shorter or longer
+  (up to the whole overlap); double-click it for the whole overlap.
+  New projects have
   AUTO CROSSFADES on; projects from before 1.4 keep their sound until it
   is turned on.
 
@@ -922,7 +952,9 @@ line, before the track's effects. In the Edit view (F2) it is the light
 blue line over the gain line: **Shift+click** the gain line to put the
 first point, click the blue line for more, drag a point (Shift: fine),
 double-click it to take it away. The waveform follows it. In Record the
-envelope shows as a thin line over the clip. Splits, trims and the tools
+envelope shows as a thin line over the clip with its points when the
+clip is tall enough: drag a point there too (Shift: fine), double-click
+it to take it away, **Shift+click** the line to add one. Splits, trims and the tools
 keep it on the sound it was drawn on.
 
 ## Arranging the song
@@ -943,7 +975,8 @@ Above the tracks Record has these rows, top to bottom:
   Alt+drag to copy it there, click it to go there and select it,
   double-click to rename it, right-click for the part menu. This is the
   quickest way to build INTRO VERSE CHORUS VERSE CHORUS BRIDGE CHORUS
-  OUTRO from a few written parts.
+  OUTRO from a few written parts. Bars between two parts that no part
+  covers show as a narrow mark with their length; click it to go there.
 - The **ruler**: bars (or time), loop and punch, markers.
 - **TEMPO**: the tempo map as a line, with a point at each change and the
   meter changes as small tags (3/4, 7/8) on their bar lines.
@@ -984,7 +1017,7 @@ edit is one undo step.
 | right-click a part | names, rename, colour, loop, hold, DUPLICATE, REPEAT x2 / x4, COPY, PASTE (a copied part before, after or over it), insert a bar before it, delete it with its bars (the gap closes), or delete only the part |
 | `Ctrl+D` on a selected part | duplicate it: CHORUS 2 right after it |
 | `Ctrl+C` on a selected part | copy it with every track's music |
-| `Ctrl+V` | put the copied part in at the bar of the play position; later bars move on |
+| `Ctrl+V` | put the copied part in at the bar of the play position; later bars move on. A part copied in another project (opened in the same window) comes in with its music: its clips go onto the tracks of the same name, a new track for the rest, its audio files are copied into this project |
 | `Ctrl+Shift+V` | the copied part over what is there (from the bar of the play position); nothing moves |
 | `Ctrl+X` on a selected part | cut it: the next `Ctrl+V` moves its section to the bar of the play position and the gap closes (Escape keeps it where it is) |
 | `Delete` on a selected part | delete it with its bars; the gap closes |

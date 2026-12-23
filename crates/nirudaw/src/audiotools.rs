@@ -624,11 +624,85 @@ pub fn comp_of(phrases: &[Phrase]) -> Vec<(f64, usize)> {
     v
 }
 
+/// Clip `c` with the phrases' picks (frames from `a`, as `best_takes`
+/// finds them in frames `a..b` of the takes) comped in between `a` and
+/// `b` only: the switches fall halfway between phrases as in `comp_of`,
+/// outside the range the clip plays what it played. Shared by BEST TAKE
+/// on a selection; a whole-clip suggestion is `a = 0, b = frames`.
+pub fn comp_in_range(
+    c: &crate::model::Clip,
+    phrases: &[Phrase],
+    a: u64,
+    b: u64,
+) -> crate::model::Clip {
+    let mut n = c.clone();
+    let comp = comp_of(phrases);
+    for (i, &(at, take)) in comp.iter().enumerate() {
+        let from = a as f64 + at;
+        let to = comp
+            .get(i + 1)
+            .map(|x| a as f64 + x.0)
+            .unwrap_or(b as f64)
+            .min(b as f64);
+        if to > from {
+            crate::comp::swipe(&mut n, from, to, take);
+        }
+    }
+    n
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const RATE: u32 = 48000;
+
+    /// BEST TAKE on a selection comps only inside it.
+    #[test]
+    fn a_best_take_comp_in_a_range_leaves_the_rest() {
+        use crate::model::{AudioTake, Clip, ClipData};
+        let take = |src| AudioTake {
+            file: "a.wav".into(),
+            src,
+        };
+        let c = Clip {
+            id: 1,
+            start: 0.0,
+            name: String::new(),
+            mute: false,
+            take: 0,
+            color: None,
+            comp: Vec::new(),
+            x: Default::default(),
+            data: ClipData::Audio {
+                frames: 100_000,
+                takes: vec![take(0), take(1), take(2)],
+                fade_in: 0,
+                fade_out: 0,
+                gain_db: 0.0,
+                fade_curve: 0,
+                looped: None,
+                ext: Default::default(),
+            },
+        };
+        let ph = |start, end, pick| Phrase {
+            start,
+            end,
+            scores: vec![0.0; 3],
+            pick,
+        };
+        // Phrases at 0..10k (take 2) and 20k..30k (take 1) of 40k..80k.
+        let n = comp_in_range(
+            &c,
+            &[ph(0, 10_000, 2), ph(20_000, 30_000, 1)],
+            40_000,
+            80_000,
+        );
+        assert_eq!(crate::comp::take_at(&n, 10_000.0), 0, "before the range");
+        assert_eq!(crate::comp::take_at(&n, 45_000.0), 2);
+        assert_eq!(crate::comp::take_at(&n, 65_000.0), 1);
+        assert_eq!(crate::comp::take_at(&n, 90_000.0), 0, "after the range");
+    }
 
     fn tone(hz: f32, secs: f32, amp: f32) -> Vec<f32> {
         (0..(secs * RATE as f32) as usize)

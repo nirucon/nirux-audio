@@ -643,6 +643,118 @@ pub fn copy_time(p: &mut Project, start: f64, end: f64, to: f64) {
     tidy_time(&mut p.time);
 }
 
+/// A part of a song taken with its music to put into another project
+/// (1.4.1): the tracks that play in it (their settings, and their clips
+/// cut to the range, from 0), its length in beats, the part's name and
+/// colour.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Section {
+    pub name: String,
+    #[serde(default)]
+    pub color: u8,
+    pub len: f64,
+    pub tracks: Vec<Track>,
+}
+
+/// The section `start..end` of `p` (every track with clips in it; their
+/// automation, sends and routing stay behind: they name things of `p`).
+pub fn take_section(p: &Project, start: f64, end: f64, name: &str, color: u8) -> Section {
+    let tm = TempoMap::new(&p.time, p.sample_rate);
+    let mut tracks = Vec::new();
+    for t in &p.tracks {
+        let mut clips = Vec::new();
+        for c in &t.clips {
+            let (cs, ce) = (c.start, clip_end(c, &tm));
+            if ce <= start + EPS || cs >= end - EPS {
+                continue;
+            }
+            let mut k = (**c).clone();
+            if cs < start - EPS {
+                k = split_clip(&k, start, 0, &tm).1;
+            }
+            if clip_end(&k, &tm) > end + EPS {
+                k = split_clip(&k, end, 0, &tm).0;
+            }
+            k.start -= start;
+            clips.push(Arc::new(k));
+        }
+        if clips.is_empty() {
+            continue;
+        }
+        let mut n = (**t).clone();
+        n.clips = clips;
+        n.automation.clear();
+        n.sends.clear();
+        n.output = None;
+        n.frozen = None;
+        n.arm = false;
+        n.solo = false;
+        n.x.group = None;
+        tracks.push(n);
+    }
+    Section {
+        name: name.to_string(),
+        color,
+        len: (end - start).max(0.0),
+        tracks,
+    }
+}
+
+/// Section `s` (from another project) put in at `to` (a bar line): new
+/// time is made for it, its clips go on the tracks of the same name and
+/// kind, a copy of its track where there is none, and a part names it.
+/// The media files must be in this project already (the engine copies
+/// them before).
+pub fn paste_section(p: &mut Project, s: &Section, to: f64) {
+    if s.len <= EPS || !to.is_finite() {
+        return;
+    }
+    let to = to.max(0.0);
+    insert_time(p, to, s.len);
+    for st in &s.tracks {
+        let here = p
+            .tracks
+            .iter()
+            .position(|t| t.kind == st.kind && t.name.eq_ignore_ascii_case(&st.name));
+        let mut clips: Vec<Clip> = st.clips.iter().map(|c| (**c).clone()).collect();
+        for c in clips.iter_mut() {
+            c.id = p.new_id();
+            c.start += to;
+        }
+        match here {
+            Some(i) => {
+                let t = Arc::make_mut(&mut p.tracks[i]);
+                for c in clips {
+                    let at = t.clips.partition_point(|x| x.start <= c.start);
+                    t.clips.insert(at, Arc::new(c));
+                }
+            }
+            None => {
+                let mut t = st.clone();
+                t.id = p.new_id();
+                for sl in t.slots_mut() {
+                    sl.id = p.new_id();
+                }
+                t.clips = clips.into_iter().map(Arc::new).collect();
+                p.tracks.push(Arc::new(t));
+            }
+        }
+    }
+    let id = p.new_id();
+    let name = free_name(&p.parts, &s.name);
+    p.parts.push(Part {
+        id,
+        name,
+        start: to,
+        end: to + s.len,
+        hold: true,
+        change: Change::Bar,
+        fade_ms: 0,
+        color: s.color,
+    });
+    p.parts.sort_by(|a, b| a.start.total_cmp(&b.start));
+}
+
 /// Move `start..end` (a section, on bar lines) to `to` (a bar line of the
 /// song as it is, outside the section): the section is copied there and
 /// taken out where it was, so later things close up. Its parts keep their
@@ -1161,6 +1273,97 @@ mod tests {
             value_at(&p.tracks[0].automation[0].points, 10.0),
             value_at(&p0.tracks[0].automation[0].points, 10.0)
         );
+    }
+
+    /// A part copied in one project goes into another (1.4.1): onto the
+    /// track of the same name, a new track where there is none, its audio
+    /// file copied (renamed when the name is taken), a part around it,
+    /// later music moved on; one undo step.
+    #[test]
+    fn a_part_pastes_into_another_project_with_its_audio() {
+        let base = std::env::temp_dir().join(format!("nirudaw-sec-{}", std::process::id()));
+        let (da, db) = (base.join("a"), base.join("b"));
+        for d in [&da, &db] {
+            std::fs::create_dir_all(d.join("media")).unwrap();
+        }
+        std::fs::write(da.join("media/vox.wav"), b"AAAA").unwrap();
+        std::fs::write(db.join("media/vox.wav"), b"BBBB").unwrap();
+        let (mut a, s_id) = song();
+        apply(
+            &mut a,
+            &Op::AddTrack {
+                kind: TrackKind::Audio,
+                name: "VOX".into(),
+                plugin: None,
+                index: None,
+            },
+        )
+        .unwrap();
+        let vox = a.tracks[1].id;
+        let mut ac = midi(0.0, 4.0, Vec::new());
+        ac.data = ClipData::Audio {
+            frames: 48000,
+            takes: vec![AudioTake {
+                file: "media/vox.wav".into(),
+                src: 0,
+            }],
+            fade_in: 0,
+            fade_out: 0,
+            gain_db: 0.0,
+            fade_curve: 0,
+            looped: None,
+            ext: Default::default(),
+        };
+        apply(
+            &mut a,
+            &Op::AddClip {
+                track: vox,
+                clip: ac,
+            },
+        )
+        .unwrap();
+        let _ = s_id;
+        let mut sec = take_section(&a, 0.0, 8.0, "VERSE", 3);
+        assert_eq!(sec.tracks.len(), 2);
+        assert!(sec.tracks.iter().all(|t| t.automation.is_empty()));
+        // B has a track S with a clip at bar 1 and no VOX.
+        let (mut b, bs) = song();
+        let before = b.track(bs).unwrap().clips.len();
+        let later = b.track(bs).unwrap().clips[1].start;
+        crate::control::copy_section_media(&da, &db, &mut sec).unwrap();
+        let file = match &sec.tracks[1].clips[0].data {
+            ClipData::Audio { takes, .. } => takes[0].file.clone(),
+            _ => unreachable!(),
+        };
+        assert_eq!(file, "media/vox-2.wav");
+        assert_eq!(std::fs::read(db.join(&file)).unwrap(), b"AAAA");
+        assert_eq!(std::fs::read(db.join("media/vox.wav")).unwrap(), b"BBBB");
+        let old = b.clone();
+        let op = Op::PasteSection {
+            section: Box::new(sec),
+            to: 8.0,
+        };
+        apply(&mut b, &op).unwrap();
+        let t = b.track(bs).unwrap();
+        assert_eq!(t.clips.len(), before + 1);
+        assert!(t.clips.iter().any(|c| (c.start - 8.0).abs() < 1e-9));
+        assert!((t.clips.last().unwrap().start - (later + 8.0)).abs() < 1e-9);
+        let v = b
+            .tracks
+            .iter()
+            .find(|t| t.name == "VOX")
+            .expect("new track");
+        assert_eq!(v.clips.len(), 1);
+        assert!((v.clips[0].start - 8.0).abs() < 1e-9);
+        let part = b
+            .parts
+            .iter()
+            .find(|q| q.name.starts_with("VERSE") && q.start > 1.0)
+            .unwrap();
+        assert_eq!((part.start, part.end, part.color), (8.0, 16.0, 3));
+        assert_eq!(op.describe(), "Paste VERSE");
+        assert_ne!(b, old);
+        let _ = std::fs::remove_dir_all(base);
     }
 
     #[test]

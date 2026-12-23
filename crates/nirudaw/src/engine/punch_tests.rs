@@ -426,3 +426,146 @@ fn auto_punch_monitors_like_tape() {
     assert!(plain[10_000] < 0.0 && plain[60_000] < 0.0, "input only");
     let _ = std::fs::remove_dir_all(d);
 }
+
+/// Two grouped tracks (DI and MIC) punched together: the smart placement
+/// picks one boundary for the group, both clips get the same comp and
+/// crossfades (frame for frame), and each track sounds exactly like the
+/// same punch made on that track alone (no phase smearing between them).
+#[test]
+fn a_grouped_punch_lands_on_the_same_frames_on_both_tracks() {
+    let d = tmp("gpunch");
+    let n = 192_000;
+    let names = ["di", "mic"];
+    for (i, nm) in names.iter().enumerate() {
+        let old = noise(n, 10 + i as u32, 0.3);
+        // The new pass: quiet, then a strong note 30 ms after the punch in
+        // on the MIC only, so the smart placement has something to find.
+        let mut new = noise(n, 20 + i as u32, 0.05);
+        if i == 1 {
+            for (k, v) in new.iter_mut().enumerate().skip(72_000 + 1_440) {
+                *v = 0.5 * ((k as f32) * 0.07).sin();
+            }
+        }
+        write_wav_f32(&d.join(format!("media/{nm}-old.wav")), RATE, &[&old, &old]).unwrap();
+        write_wav_f32(
+            &d.join(format!("media/{nm}-new.wav")),
+            RATE,
+            &[&new[24_000..], &new[24_000..]],
+        )
+        .unwrap();
+    }
+    let (mut p, a) = project("gpunch");
+    op(
+        &mut p,
+        Op::AddTrack {
+            kind: TrackKind::Audio,
+            name: "MIC".into(),
+            plugin: None,
+            index: None,
+        },
+    );
+    let b = p.tracks.last().unwrap().id;
+    op(
+        &mut p,
+        Op::SetTrack {
+            id: b,
+            field: TrackField::Input(Input { audio: vec![0, 1] }),
+        },
+    );
+    for (t, nm) in [(a, "di"), (b, "mic")] {
+        op(
+            &mut p,
+            Op::AddClip {
+                track: t,
+                clip: aclip(&format!("media/{nm}-old.wav"), 0, n as u64, 0),
+            },
+        );
+        op(
+            &mut p,
+            Op::SetTrack {
+                id: t,
+                field: TrackField::Group(Some(1)),
+            },
+        );
+    }
+    let tm = TempoMap::new(&p.time, RATE);
+    let pass = [Pass {
+        fs: 24_000,
+        n: (n - 24_000) as u64,
+    }];
+    // The boundary placement as control.rs does it: one key per group.
+    let h = 480i64;
+    let half = crate::punch::window_half(RATE);
+    let read = |f: &str| -> Vec<f32> {
+        let m = super::media::Media::open(&d.join(f)).unwrap();
+        (0..m.frames).map(|k| m.sample(k, 0)).collect()
+    };
+    let olds = [read("media/di-old.wav"), read("media/mic-old.wav")];
+    let news = [read("media/di-new.wav"), read("media/mic-new.wav")];
+    let mut ranges = vec![vec![(72_000i64, 120_000i64)]; 2];
+    crate::punch::place_ranges(&[1, 1], &mut ranges, h, RATE, |i, at| {
+        let get = |x: &[f32], s: i64| -> f32 {
+            if s >= 0 && (s as usize) < x.len() {
+                x[s as usize]
+            } else {
+                0.0
+            }
+        };
+        (
+            crate::punch::window(at, half, |s| get(&olds[i], s)),
+            crate::punch::window(at, half, |s| get(&news[i], s - 24_000)),
+        )
+    });
+    assert_eq!(ranges[0], ranges[1], "one boundary for the group");
+    let mut q = p.clone();
+    let mut all = Vec::new();
+    for (t, nm, r) in [(a, "di", &ranges[0]), (b, "mic", &ranges[1])] {
+        let tr = p.track(t).unwrap().clone();
+        all.extend(punch_ops(
+            &tr,
+            &tm,
+            &format!("media/{nm}-new.wav"),
+            &pass,
+            r,
+            20.0,
+        ));
+    }
+    op(&mut q, Op::Batch { ops: all });
+    crate::groups::testkit::same_boundaries(&q, a, b);
+    // Each track alone, punched by hand with the same range, renders the
+    // same as in the group.
+    for (t, mute) in [(a, b), (b, a)] {
+        let mut solo = q.clone();
+        op(
+            &mut solo,
+            Op::SetTrack {
+                id: mute,
+                field: TrackField::Mute(true),
+            },
+        );
+        let (mut one, x) = project("one");
+        let src = if t == a { "di" } else { "mic" };
+        op(
+            &mut one,
+            Op::AddClip {
+                track: x,
+                clip: aclip(&format!("media/{src}-old.wav"), 0, n as u64, 0),
+            },
+        );
+        let tr = one.track(x).unwrap().clone();
+        let ops = punch_ops(
+            &tr,
+            &tm,
+            &format!("media/{src}-new.wav"),
+            &pass,
+            &ranges[0],
+            20.0,
+        );
+        op(&mut one, Op::Batch { ops });
+        let ra = render(&solo, &d, RATE as f32, 0, n, 256).0;
+        let rb = render(&one, &d, RATE as f32, 0, n, 256).0;
+        assert!(ra.iter().any(|v| v.abs() > 0.01));
+        assert_eq!(ra, rb, "track {src} in the group vs alone");
+    }
+    let _ = std::fs::remove_dir_all(d);
+}
