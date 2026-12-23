@@ -339,6 +339,8 @@ enum MenuAct {
     PartMorph(u32, u32),
     /// An arrangement edit (insert, delete or copy bars) or a part gone.
     Do(Op),
+    /// A message to the engine (a part pasted from another project).
+    Send(ToEngine),
     /// A row above the tracks (parts, tempo, meter: ui/lanes.rs).
     Stack(StackAct),
     /// The ruler in bars or in time.
@@ -4701,6 +4703,8 @@ impl RecordView {
                         ));
                     } else if let Some((_, MenuAct::Do(op))) = menu.items.get(i) {
                         out.push(Action::Op(op.clone()));
+                    } else if let Some((_, MenuAct::Send(m))) = menu.items.get(i) {
+                        out.push(Action::Send(m.clone()));
                     } else if let Some((_, MenuAct::Stack(act))) = menu.items.get(i) {
                         let act = act.clone();
                         self.stack_act(&act, (menu.at.x, menu.at.y), ctx, out);

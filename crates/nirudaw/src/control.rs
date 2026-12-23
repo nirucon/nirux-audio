@@ -489,6 +489,7 @@ pub fn show_locked(op: &Op) -> bool {
         | Op::InsertTime { .. }
         | Op::DeleteTime { .. }
         | Op::CopyTime { .. }
+        | Op::PasteSection { .. }
         | Op::MoveTime { .. } => true,
         Op::Batch { ops } => ops.iter().any(show_locked),
         _ => false,
@@ -503,7 +504,7 @@ pub fn show_blocks(m: &ToEngine) -> Option<&'static str> {
         ToEngine::RestoreVersion { .. } => "restoring a version",
         ToEngine::Open { .. } | ToEngine::New { .. } => "opening another project",
         ToEngine::SaveAs { .. } => "save as",
-        ToEngine::Import { .. } => "importing",
+        ToEngine::Import { .. } | ToEngine::PasteSection { .. } => "importing",
         ToEngine::AddFromTemplate { .. }
         | ToEngine::SampleTrack { .. }
         | ToEngine::MakeInstrument { .. } => "a new track",
@@ -4023,6 +4024,7 @@ impl Engine {
             ToEngine::Normalize { clips } => self.normalize_clips(&clips),
             ToEngine::RangeFx { clip, f0, f1, fx } => self.range_fx(clip, f0, f1, fx, None),
             ToEngine::RangeFxs { sels, fx } => self.range_fxs(&sels, fx),
+            ToEngine::PasteSection { from, section, to } => self.paste_section(&from, *section, to),
             ToEngine::ClipFx { clip, fx } => self.clip_fx(clip, fx),
             ToEngine::MakeInstrument { clip, from, to } => self.make_instrument(clip, from, to),
             ToEngine::VaryPreset { slot, amount, seed } => self.vary_preset(slot, amount, seed),
@@ -5745,6 +5747,27 @@ impl Engine {
 
     /// A standard MIDI file in: one undo step (new tracks, clips and,
     /// on a project with no clips yet, the file's tempo and meters).
+    /// A part from another project (1.4.1): its audio files are copied
+    /// into this project's media folder (a new name where one is taken by
+    /// another file), then it goes in as one undo step.
+    fn paste_section(&mut self, from: &std::path::Path, mut s: crate::arrange::Section, to: f64) {
+        match copy_section_media(from, &self.dir, &mut s) {
+            Ok(()) => {
+                let name = s.name.clone();
+                if self.apply(
+                    Op::PasteSection {
+                        section: Box::new(s),
+                        to,
+                    },
+                    None,
+                ) {
+                    self.message(&format!("{name} pasted from the other project"), false);
+                }
+            }
+            Err(e) => self.message(&format!("Paste {}: {e}", s.name), true),
+        }
+    }
+
     fn import_midi(&mut self, path: &Path, track: Option<u32>, beat: f64) {
         let smf = match std::fs::read(path)
             .map_err(|e| e.to_string())
@@ -7862,4 +7885,65 @@ mod tool_tests {
         assert!((zc(100000, 140000) - 330.0).abs() < 4.0);
         let _ = std::fs::remove_dir_all(d);
     }
+}
+
+/// The audio files section `s` plays, copied from project folder `from`
+/// into `dir`'s media folder; the takes are pointed at the copies. A file
+/// already there with the same bytes is used as it is.
+pub fn copy_section_media(
+    from: &std::path::Path,
+    dir: &std::path::Path,
+    s: &mut crate::arrange::Section,
+) -> Result<(), String> {
+    if from == dir {
+        return Ok(());
+    }
+    let media = dir.join("media");
+    std::fs::create_dir_all(&media).map_err(|e| format!("{}: {e}", media.display()))?;
+    let mut done: HashMap<String, String> = HashMap::new();
+    for t in s.tracks.iter_mut() {
+        for c in t.clips.iter_mut() {
+            let c = std::sync::Arc::make_mut(c);
+            let ClipData::Audio { takes, .. } = &mut c.data else {
+                continue;
+            };
+            for tk in takes.iter_mut() {
+                if let Some(n) = done.get(&tk.file) {
+                    tk.file = n.clone();
+                    continue;
+                }
+                let src = from.join(&tk.file);
+                let base = std::path::Path::new(&tk.file)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "paste.wav".into());
+                let (stem, ext) = match base.rsplit_once('.') {
+                    Some((a, b)) => (a.to_string(), format!(".{b}")),
+                    None => (base.clone(), String::new()),
+                };
+                let bytes = std::fs::read(&src).map_err(|e| format!("{}: {e}", src.display()))?;
+                let mut name = base.clone();
+                let mut i = 2;
+                loop {
+                    let dst = media.join(&name);
+                    match std::fs::read(&dst) {
+                        Ok(b) if b == bytes => break,
+                        Ok(_) => {
+                            name = format!("{stem}-{i}{ext}");
+                            i += 1;
+                        }
+                        Err(_) => {
+                            std::fs::write(&dst, &bytes)
+                                .map_err(|e| format!("{}: {e}", dst.display()))?;
+                            break;
+                        }
+                    }
+                }
+                let rel = format!("media/{name}");
+                done.insert(tk.file.clone(), rel.clone());
+                tk.file = rel;
+            }
+        }
+    }
+    Ok(())
 }

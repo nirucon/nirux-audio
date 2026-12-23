@@ -8,6 +8,13 @@
 //! (`Op::MoveTime`, `Op::CopyTime`, `Op::DeleteTime`): one undo step each.
 use super::*;
 
+thread_local! {
+    /// The last part copied (1.4.1): its project folder and its music, so
+    /// it can go into another project opened in the same window.
+    static SECTION: std::cell::RefCell<Option<(std::path::PathBuf, crate::arrange::Section)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// The part selection, the copied part and the FORM row switch.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct PartsUi {
@@ -508,7 +515,8 @@ impl RecordView {
         }
     }
 
-    /// Copy a part: its section (every track) goes in again with Ctrl+V.
+    /// Copy a part: its section (every track) goes in again with Ctrl+V,
+    /// here or (1.4.1) in another project opened in the same window.
     pub(super) fn part_copy(&mut self, id: u32, ctx: &Ctx, out: &mut Vec<Action>) {
         let Some(p) = ctx.project.parts.iter().find(|q| q.id == id) else {
             return;
@@ -516,10 +524,32 @@ impl RecordView {
         self.parts_ui.clip = Some(id);
         self.parts_ui.cut = false;
         crate::ui::clipmenu::set_clipboard(Vec::new());
+        let s = crate::arrange::take_section(ctx.project, p.start, p.end, &p.name, p.color);
+        SECTION.with(|c| *c.borrow_mut() = Some((ctx.dir.to_path_buf(), s)));
         out.push(Action::Say(format!(
             "{} copied with every track: Ctrl+V puts it in at the play position, Ctrl+Shift+V over what is there",
             p.name
         )));
+    }
+
+    /// A part copied in another project, to paste here (1.4.1).
+    fn foreign(ctx: &Ctx) -> Option<(std::path::PathBuf, crate::arrange::Section)> {
+        SECTION
+            .with(|c| c.borrow().clone())
+            .filter(|(d, _)| d != ctx.dir)
+    }
+
+    /// The message that pastes a part from another project at `to`.
+    fn paste_foreign(ctx: &Ctx, to: f64) -> Option<(String, ToEngine)> {
+        let (from, s) = Self::foreign(ctx)?;
+        Some((
+            s.name.clone(),
+            ToEngine::PasteSection {
+                from,
+                section: Box::new(s),
+                to,
+            },
+        ))
     }
 
     /// The copied part, while it is still in the song.
@@ -535,10 +565,19 @@ impl RecordView {
 
     /// Paste rows for the empty PARTS row's menu (at bar `bar`).
     pub(super) fn paste_items(&self, bar: f64, ctx: &Ctx, items: &mut Vec<(String, MenuAct)>) {
+        let n = ctx.tm.bar_of(bar).0 + 1;
         let Some(c) = self.copied(ctx) else {
+            if let Some((name, m)) = Self::paste_foreign(ctx, bar) {
+                items.insert(
+                    0,
+                    (
+                        format!("PASTE {name} (FROM THE OTHER PROJECT) AT BAR {n}"),
+                        MenuAct::Send(m),
+                    ),
+                );
+            }
             return;
         };
-        let n = ctx.tm.bar_of(bar).0 + 1;
         items.insert(
             0,
             (
@@ -554,6 +593,14 @@ impl RecordView {
     /// over it.
     pub(super) fn paste_at_part(&self, p: &Part, ctx: &Ctx, items: &mut Vec<(String, MenuAct)>) {
         let Some(c) = self.copied(ctx) else {
+            for (label, to) in [("BEFORE", p.start), ("AFTER", p.end)] {
+                if let Some((name, m)) = Self::paste_foreign(ctx, to) {
+                    items.push((
+                        format!("PASTE {name} (FROM THE OTHER PROJECT) {label} {}", p.name),
+                        MenuAct::Send(m),
+                    ));
+                }
+            }
             return;
         };
         let (cn, pn) = (&c.name, &p.name);
@@ -576,6 +623,17 @@ impl RecordView {
     pub(super) fn part_key(&mut self, k: &KeyEvent, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
         let ch = k.ch().map(|c| c.to_ascii_lowercase());
         if k.ctrl && !k.alt && ch == Some('v') && crate::ui::clipmenu::clipboard().is_empty() {
+            if self.copied(ctx).is_none() {
+                let to = Self::paste_at(ctx);
+                if let Some((name, m)) = Self::paste_foreign(ctx, to) {
+                    let n = ctx.tm.bar_of(to).0 + 1;
+                    out.push(Action::Say(format!(
+                        "{name} from the other project goes in at bar {n}"
+                    )));
+                    out.push(Action::Send(m));
+                    return true;
+                }
+            }
             if let Some(c) = self.copied(ctx).cloned() {
                 let to = Self::paste_at(ctx);
                 let n = ctx.tm.bar_of(to).0 + 1;
@@ -915,5 +973,46 @@ mod tests {
         // The overview's right-click hides the row.
         v.stack_act(&StackAct::FormRow, (0.0, 0.0), &ctx, &mut Vec::new());
         assert_eq!(v.geo(r, &ctx).form.h, 0.0);
+    }
+
+    /// 1.4.1: a part copied in one project pastes into another opened in
+    /// the same window (the engine copies its media).
+    #[test]
+    fn a_copied_part_pastes_into_another_project() {
+        let dir = crate::ui::edit_tests::tmpdir("form-a");
+        let fx = crate::ui::edit_tests::demo(&dir);
+        let mut v = RecordView::new(Default::default(), Rc::new(RefCell::new(PeakCache::new())));
+        let ctx = fx.ctx();
+        let part = ctx.project.parts[1].clone();
+        v.part_copy(part.id, &ctx, &mut Vec::new());
+        // The other project: no such part in it.
+        let dir2 = crate::ui::edit_tests::tmpdir("form-b");
+        let mut fx2 = crate::ui::edit_tests::demo(&dir2);
+        fx2.p.parts.clear();
+        let mut v2 = RecordView::new(Default::default(), Rc::new(RefCell::new(PeakCache::new())));
+        v2.parts_ui.clip = v.parts_ui.clip;
+        let ctx2 = fx2.ctx();
+        let mut out = Vec::new();
+        assert!(v2.key(&key("v", true, false), &ctx2, &mut out));
+        let sent = out.iter().find_map(|a| match a {
+            Action::Send(ToEngine::PasteSection { from, section, to }) => {
+                Some((from.clone(), section.clone(), *to))
+            }
+            _ => None,
+        });
+        let (from, section, to) = sent.expect("a paste message");
+        assert_eq!(from, dir);
+        assert_eq!(section.name, part.name);
+        assert!((section.len - (part.end - part.start)).abs() < 1e-9);
+        assert!(!section.tracks.is_empty());
+        assert_eq!(to, 0.0);
+        // In its own project Ctrl+V stays the old paste.
+        let mut out = Vec::new();
+        assert!(v.key(&key("v", true, false), &ctx, &mut out));
+        assert!(!out
+            .iter()
+            .any(|a| matches!(a, Action::Send(ToEngine::PasteSection { .. }))));
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(dir2);
     }
 }
