@@ -342,7 +342,8 @@ fn clip_midi(
             continue;
         }
         let gate = (chance < 100).then(|| {
-            (u32::from(chance) << 24) | (crate::model::chance_seed(c.id, i, n.0) & 0xff_ffff)
+            (u32::from(chance) << 24)
+                | (crate::model::chance_seed_rolled(c.id, i, n.0, c.x.reroll) & 0xff_ffff)
         });
         // A ratchet plays its hits (expanded here, off the audio thread).
         for (at, l) in n.hits() {

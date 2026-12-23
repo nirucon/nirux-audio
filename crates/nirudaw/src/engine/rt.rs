@@ -2032,9 +2032,17 @@ fn morph_events(
 /// The notes and controllers the clip events before `pos` leave on, as
 /// events at offset 0 into `notes` (controllers first); `held` learns the
 /// keys. Allocation-free (state on the stack).
-fn chase(midi: &[(i64, [u8; 3])], pos: i64, held: &mut [u128; 16], notes: &mut Vec<Note>) {
+fn chase(
+    midi: &[(i64, [u8; 3])],
+    gated: &[(i64, [u8; 3], u32)],
+    pass: u32,
+    pos: i64,
+    held: &mut [u128; 16],
+    notes: &mut Vec<Note>,
+) {
     let upto = midi.partition_point(|e| e.0 < pos);
-    if upto == 0 {
+    let gupto = gated.partition_point(|e| e.0 < pos);
+    if upto == 0 && gupto == 0 {
         return;
     }
     let mut on = [0u128; 16];
@@ -2042,7 +2050,21 @@ fn chase(midi: &[(i64, [u8; 3])], pos: i64, held: &mut [u128; 16], notes: &mut V
     let mut cc = [0u128; 16];
     let mut cc_val = [[0u8; 128]; 16];
     let mut bend = [None::<[u8; 2]>; 16];
-    for &(_, d) in &midi[..upto] {
+    // Both lists in time order: notes with a chance count when they play
+    // on this pass (the same decision the loop below makes).
+    let (mut i, mut j) = (0, 0);
+    while i < upto || j < gupto {
+        let d = if j >= gupto || (i < upto && midi[i].0 <= gated[j].0) {
+            i += 1;
+            midi[i - 1].1
+        } else {
+            j += 1;
+            let (_, d, g) = gated[j - 1];
+            if !crate::model::chance_plays((g >> 24) as u8, g & 0xff_ffff, pass) {
+                continue;
+            }
+            d
+        };
         let ch = (d[0] & 15) as usize;
         let k = (d[1] & 127) as usize;
         match d[0] & 0xf0 {
@@ -2356,7 +2378,7 @@ unsafe fn process_track_timed(c: &Ctx, i: usize) {
         }
         if rolling && trt.chase {
             trt.chase = false;
-            chase(&t.midi, pos, &mut trt.held, notes);
+            chase(&t.midi, &t.gated, c.pass, pos, &mut trt.held, notes);
         }
         if rolling {
             let mut take = |s: i64, d: [u8; 3]| {

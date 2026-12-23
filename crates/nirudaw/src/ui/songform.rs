@@ -31,22 +31,99 @@ const CLICK_PX: f32 = 4.0;
 /// The tiles of the FORM row: one per part (in song order), the same
 /// width, at most `TILE_MAX`.
 pub(super) fn tiles(r: R, n: usize) -> Vec<R> {
-    if n == 0 {
+    layout(r, &vec![false; n])
+}
+
+/// The width of a gap's mark in the FORM row.
+const GAP_W: f32 = 24.0;
+
+/// Tiles in a row for `items` (true: a gap, a narrow mark; false: a
+/// part, all parts the same width, at most `TILE_MAX`).
+fn layout(r: R, items: &[bool]) -> Vec<R> {
+    let n = items.iter().filter(|g| !**g).count();
+    if items.is_empty() {
         return Vec::new();
     }
     let gap = 3.0;
-    let avail = r.w - 8.0;
-    let w = ((avail + gap) / n as f32 - gap).min(TILE_MAX).floor();
-    (0..n)
-        .map(|i| {
-            R::new(
-                r.x + 4.0 + i as f32 * (w + gap),
-                r.y + 2.0,
-                w.max(2.0),
-                r.h - 4.0,
-            )
+    let ng = items.len() - n;
+    let avail = r.w - 8.0 - ng as f32 * (GAP_W + gap);
+    let w = if n == 0 {
+        0.0
+    } else {
+        ((avail + gap) / n as f32 - gap)
+            .min(TILE_MAX)
+            .floor()
+            .max(2.0)
+    };
+    let mut x = r.x + 4.0;
+    items
+        .iter()
+        .map(|&g| {
+            let tw = if g { GAP_W } else { w };
+            let t = R::new(x, r.y + 2.0, tw, r.h - 4.0);
+            x += tw + gap;
+            t
         })
         .collect()
+}
+
+/// The stretches of the song no part covers, in order: (before the
+/// part at this place in `order`, from, to). A gap after the last part
+/// is not shown (the song just ends there).
+fn gaps(order: &[usize], ctx: &Ctx) -> Vec<(usize, f64, f64)> {
+    let parts = &ctx.project.parts;
+    let mut v = Vec::new();
+    let mut end = 0.0f64;
+    for (k, &i) in order.iter().enumerate() {
+        let p = &parts[i];
+        // Under a bar's sixteenth is no gap (rounding from edits).
+        if p.start - end > 0.25 {
+            v.push((k, end, p.start));
+        }
+        end = end.max(p.end);
+    }
+    v
+}
+
+/// The FORM row's tiles: the parts' (in song order) and the gaps' (with
+/// their spans in beats).
+pub(super) fn form_tiles(r: R, ctx: &Ctx, order: &[usize]) -> (Vec<R>, Vec<(R, f64, f64)>) {
+    let gs = gaps(order, ctx);
+    let mut items = Vec::with_capacity(order.len() + gs.len());
+    let mut gi = 0;
+    for k in 0..order.len() {
+        while gi < gs.len() && gs[gi].0 == k {
+            items.push(true);
+            gi += 1;
+        }
+        items.push(false);
+    }
+    let all = layout(r, &items);
+    let (mut parts, mut gr) = (Vec::new(), Vec::new());
+    let mut gi = 0;
+    for (t, g) in all.into_iter().zip(items) {
+        if g {
+            gr.push((t, gs[gi].1, gs[gi].2));
+            gi += 1;
+        } else {
+            parts.push(t);
+        }
+    }
+    (parts, gr)
+}
+
+/// A gap's length as text ("2 BARS", "1 BAR", seconds in free time).
+fn gap_text(a: f64, b: f64, ctx: &Ctx) -> String {
+    let tm = ctx.tm;
+    if tm.free || ctx.project.free_time() {
+        return format!("{:.0} S", b - a);
+    }
+    let n = ((b - a) / tm.bar_len(a).max(1e-6)).round().max(1.0);
+    if n == 1.0 {
+        "1 BAR".into()
+    } else {
+        format!("{n:.0} BARS")
+    }
 }
 
 /// Whole bars of a span ("8 BARS"), or seconds in free time.
@@ -88,7 +165,23 @@ impl RecordView {
         c.rect(r, pal.inset, 1.0);
         c.rect(R::new(r.x, r.bottom() - 1.0, r.w, 1.0), Rgb::BLACK, 0.4);
         let order = Self::form_order(ctx);
-        let tiles = tiles(r, order.len());
+        let (tiles, gap_tiles) = form_tiles(r, ctx, &order);
+        // Song time no part covers: a dim mark with its length.
+        for (gr, a, b) in &gap_tiles {
+            c.rrect_stroke(gr.shrink(0.5), 3.0, pal.label, 0.55, 1.0);
+            let txt = gap_text(*a, *b, ctx);
+            let n: String = txt.chars().take_while(|ch| ch.is_ascii_digit()).collect();
+            c.text(
+                Face::Sans,
+                8.0,
+                gr.cx(),
+                gr.cy() - 5.0,
+                Align::Center,
+                pal.label,
+                0.8,
+                if n.is_empty() { "-" } else { &n },
+            );
+        }
         let drag = match &self.drag {
             Some(Drag::Form {
                 id,
@@ -237,17 +330,32 @@ impl RecordView {
             return None;
         }
         let order = Self::form_order(ctx);
-        tiles(g.form, order.len())
+        form_tiles(g.form, ctx, &order)
+            .0
             .iter()
             .position(|t| x >= t.x - 1.5 && x < t.right() + 1.5)
             .map(|k| order[k])
+    }
+
+    /// The gap mark under x: (from, to) in beats.
+    fn form_gap_hit(&self, g: &Geo, ctx: &Ctx, x: f32, y: f32) -> Option<(f64, f64)> {
+        if !g.form.contains(x, y) {
+            return None;
+        }
+        let order = Self::form_order(ctx);
+        form_tiles(g.form, ctx, &order)
+            .1
+            .into_iter()
+            .rev()
+            .find(|t| x >= t.0.x && x < t.0.right())
+            .map(|t| (t.1, t.2))
     }
 
     /// Where a dragged tile goes in: before tile `slot` (the count of
     /// tiles left of the mouse); None where it is now (a move).
     fn form_slot(g: &Geo, ctx: &Ctx, id: u32, x: f32, copy: bool) -> Option<usize> {
         let order = Self::form_order(ctx);
-        let tiles = tiles(g.form, order.len());
+        let (tiles, _) = form_tiles(g.form, ctx, &order);
         let slot = tiles.iter().filter(|t| t.cx() < x).count();
         let k0 = order.iter().position(|&i| ctx.project.parts[i].id == id)?;
         (copy || (slot != k0 && slot != k0 + 1)).then_some(slot)
@@ -264,6 +372,14 @@ impl RecordView {
         out: &mut Vec<Action>,
     ) -> bool {
         let (x, y) = (m.x, m.y);
+        if let (Some((a, _)), 1) = (self.form_gap_hit(g, ctx, x, y), button) {
+            // A gap: the playhead goes there.
+            out.push(Action::Send(ToEngine::Transport {
+                cmd: TransportCmd::Locate { beat: a },
+            }));
+            out.push(Action::Redraw);
+            return true;
+        }
         let Some(i) = self.form_hit(g, ctx, x, y) else {
             if button == 3 {
                 self.form_row_menu(x, y, out);
@@ -366,6 +482,15 @@ impl RecordView {
 
     pub(super) fn form_tip(&self, g: &Geo, ctx: &Ctx, x: f32, y: f32) -> Option<(String, R)> {
         let at = R::new(x - 4.0, y - 4.0, 8.0, 8.0);
+        if let Some((a, b)) = self.form_gap_hit(g, ctx, x, y) {
+            return Some((
+                format!(
+                    "A gap: {} of the song in no part (click to go there)",
+                    gap_text(a, b, ctx).to_lowercase()
+                ),
+                at,
+            ));
+        }
         let t = match self.form_hit(g, ctx, x, y) {
             Some(_) => "The song's form: drag a part to reorder the song (all tracks come along), Alt+drag copies it; click selects (Ctrl+C, Ctrl+V, Ctrl+D, Delete); double-click renames; right-click: duplicate, repeat, delete",
             None => "FORM: the parts in song order; right-click to hide the row",
@@ -602,6 +727,59 @@ mod tests {
         let many = tiles(r, 40);
         assert!(many.last().unwrap().right() <= r.right());
         assert!(tiles(r, 0).is_empty());
+    }
+
+    /// Song time in no part shows as a gap mark between the tiles, and a
+    /// click on it goes there.
+    #[test]
+    fn a_gap_between_parts_shows_in_the_form_row() {
+        let dir = crate::ui::edit_tests::tmpdir("form-gap");
+        let mut fx = crate::ui::edit_tests::demo(&dir);
+        fx.ui.view = ViewId::Record;
+        fx.p.parts[1].start = 20.0;
+        let r = R::new(0.0, 0.0, 1366.0, 700.0);
+        let mut v = RecordView::new(Default::default(), Rc::new(RefCell::new(PeakCache::new())));
+        let ctx = fx.ctx();
+        let g = v.geo(r, &ctx);
+        let order = RecordView::form_order(&ctx);
+        let (t, gaps) = form_tiles(g.form, &ctx, &order);
+        assert_eq!(t.len(), 4);
+        assert_eq!(gaps.len(), 1);
+        let (gr, a, b) = gaps[0];
+        assert_eq!((a, b), (16.0, 20.0));
+        assert!(gr.x > t[0].right() && gr.right() < t[1].x, "{gr:?} {t:?}");
+        assert_eq!(gap_text(a, b, &ctx), "1 BAR");
+        assert!(t.last().unwrap().right() <= g.form.right());
+        // Contiguous parts have none.
+        let mut fx2 = crate::ui::edit_tests::demo(&dir);
+        fx2.ui.view = ViewId::Record;
+        let c2 = fx2.ctx();
+        assert!(form_tiles(g.form, &c2, &RecordView::form_order(&c2))
+            .1
+            .is_empty());
+        // A click on the gap locates there.
+        let mut out = Vec::new();
+        let m = Mouse {
+            x: gr.cx(),
+            y: gr.cy(),
+            ev: MouseEv::Down {
+                button: 1,
+                double: false,
+            },
+            mods: Mods {
+                shift: false,
+                ctrl: false,
+                alt: false,
+            },
+        };
+        v.mouse(&m, r, &ctx, &mut out);
+        assert!(out.iter().any(|a| matches!(
+            a,
+            Action::Send(ToEngine::Transport {
+                cmd: TransportCmd::Locate { beat }
+            }) if *beat == 16.0
+        )));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

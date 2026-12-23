@@ -119,6 +119,18 @@ pub fn chance_seed(clip: u32, index: usize, start: f64) -> u32 {
     h
 }
 
+/// `chance_seed` after a REROLL (`ClipX::reroll`; 0 leaves it as it was).
+pub fn chance_seed_rolled(clip: u32, index: usize, start: f64, reroll: u32) -> u32 {
+    let h = chance_seed(clip, index, start);
+    if reroll == 0 {
+        return h;
+    }
+    let mut r = reroll.wrapping_mul(0x9e37_79b9) ^ h;
+    r ^= r >> 15;
+    r = r.wrapping_mul(0x2c1b_3c6d);
+    r ^ (r >> 12)
+}
+
 /// A controller lane of a MIDI clip: `cc` is 0..127, 128 pitch bend
 /// (values -1..1), 129 channel pressure, 130 program change. Points are (beat from the clip
 /// start, value 0..1) in time order; the value holds until the next point
@@ -400,6 +412,14 @@ pub struct ClipX {
     /// colour, clip marks.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub info: Vec<TakeInfo>,
+    /// REROLL CHANCE: mixed into the seed of its notes with a chance, so
+    /// they fall another way (0: the seed of 1.4.0).
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub reroll: u32,
+}
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
 }
 
 impl ClipX {
