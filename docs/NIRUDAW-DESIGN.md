@@ -1179,3 +1179,50 @@ ends the audition and removes the files when it closes.
   marked inside a phrase, at most `TUNE_MAX` (4.5).
 - Not grouped: tuning is per take (a DI and its amp mic would get the same
   marks, which says nothing new).
+## 23. Align tools: VOCAL ALIGN, TIGHTEN DOUBLES, ALIGN PHASE (1.5.1)
+
+`align.rs` holds the method, `ui/aligntools.rs` the dialogs inside the
+PROCESS dialog of `ui/cliptools.rs`, and `ToEngine::AlignTakes` the
+render (`control.rs`, `render_align`).
+
+- Matching (VOCAL ALIGN, TIGHTEN DOUBLES): both sounds become 16 log
+  band energies every 5 ms (`bands`), normalised per frame, plus their
+  spectral flux. A dynamic time warp in a band of +-150 ms (`dtw`, a
+  side step costs 0.15) gives the path, smoothed over +-4 frames.
+  Anchors are the moving sound's attacks (`onsets`: `audiotools`
+  transients refined by `groove::hits`) and its phrase ends; an attack
+  that has an attack of the guide within 25 ms of where the path puts
+  it takes that attack's place exactly (sure, green), else the path's
+  place (warning colour). An anchor that disagrees with both neighbours by more
+  than 40 ms is dropped.
+- The warp (`warp_plan`): every attack is an island from 20 ms before
+  to 50 ms after it (less when attacks are close) that moves by a whole
+  number of samples and is copied verbatim. Between islands the sound
+  is stretched, at most 0.5x to 2x; a move that would need more is made
+  smaller, sweeping forward and back four times. The moves fade to
+  nothing at the edges of the range, so PROCESS SELECTION changes only
+  the range. `render_warp` copies constant-offset stretches sample for
+  sample, runs the phase vocoder of STRETCH TO TEMPO
+  (`clipfx::vocoder_map_win`, 2048 window, identity phase locking) only
+  where the sound is stretched, and joins them with 2 ms crossfades.
+  The vocoder's frame `j` reads the input from `map(j * win / 4) - win
+  / 4`, so the map is offset by half a window to centre each output
+  frame on its input.
+- ALIGN PHASE (`find_lag`): a generalised cross correlation with a
+  partial PHAT weight (magnitude^-0.75, robust for both broad and
+  tonal sources) over up to 2^19 samples where the reference is
+  loudest. The peak must stand 8 times out of the rest of the lag
+  window, else the track is left alone. It is refined to a fraction of
+  a sample by a golden section search on the band-limited correlation
+  evaluated from the spectrum at fractional lags (exact, no parabola
+  bias). The polarity is the sign of the peak. The move is
+  `frac_delay`: a 128 tap Kaiser (beta 9) windowed sinc normalised to
+  unity at DC; a whole sample move is an exact copy.
+- Why a new take and no fractional clip offset: the clip already has a
+  take per file with its own first frame, so a whole sample move is a
+  take on the same file (lossless, no new audio), and a fractional one
+  or a flip is rendered once at high quality. The real-time engine and
+  the project format stay as they were, so old projects load and play
+  bit for bit, and the moved sound is the same in every render, freeze
+  and bounce. Each new take keeps a second of handle on both sides.
+- Pitch alignment of harmonies is not part of VOCAL ALIGN (deferred).

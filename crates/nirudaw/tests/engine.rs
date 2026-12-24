@@ -6403,3 +6403,170 @@ fn soundcheck_advises_the_gain_from_the_input() {
     assert!(text.contains("SOUNDCHECK: arm an audio track"), "{text}");
     c.send(ToEngine::Bye { quit: true });
 }
+
+// 1.5.1 align
+/// ALIGN PHASE and VOCAL ALIGN in the engine: each plan becomes a new
+/// take (the old one kept), every clip in one undo step; a whole sample
+/// move is the same file from another frame; a fractional move and a
+/// flip are rendered, and the moved take sums in phase with the other.
+#[test]
+fn align_takes_render_new_takes_in_one_undo_step() {
+    use nirudaw::align::{find_lag, Plan};
+    use nirudaw::engine::media::{write_wav_f32, Media};
+    let mut e = Engine::start("align", &[]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "AL".into(),
+        template: Template::Empty,
+    });
+    let (mut p, dir) = c.project();
+    // A drum-like reference and a copy 12.7 samples later, flipped.
+    let n = 96_000usize;
+    let mut s = 1u64;
+    let mut rnd = || {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        (s >> 11) as f32 / (1u64 << 53) as f32 * 2.0 - 1.0
+    };
+    let mut r = vec![0.0f32; n];
+    let mut t = 2000;
+    while t + 6000 < n {
+        for i in 0..6000 {
+            let env = (-(i as f32) / 900.0).exp();
+            r[t + i] += 0.5 * env * rnd()
+                + 0.3 * env * (std::f32::consts::TAU * 90.0 * i as f32 / 48_000.0).sin();
+        }
+        t += 11_000;
+    }
+    let x: Vec<f32> = nirudaw::align::frac_delay(&r, 12.7)
+        .into_iter()
+        .map(|v| -0.8 * v)
+        .collect();
+    std::fs::create_dir_all(dir.join("media")).unwrap();
+    write_wav_f32(&dir.join("media/top.wav"), 48_000, &[&r]).unwrap();
+    write_wav_f32(&dir.join("media/oh.wav"), 48_000, &[&x]).unwrap();
+    let mut ids = Vec::new();
+    for (name, file) in [("TOP", "media/top.wav"), ("OH", "media/oh.wav")] {
+        let op = c.op(Op::AddTrack {
+            kind: TrackKind::Audio,
+            name: name.into(),
+            plugin: None,
+            index: None,
+        });
+        follow(&mut p, &op);
+        let tr = track(&p, name);
+        let op = c.op(Op::AddClip {
+            track: tr,
+            clip: Clip {
+                comp: Vec::new(),
+                x: Default::default(),
+                id: 0,
+                start: 0.0,
+                name: name.into(),
+                mute: false,
+                take: 0,
+                color: None,
+                data: ClipData::Audio {
+                    frames: n as u64 - 4800,
+                    takes: vec![AudioTake {
+                        file: file.into(),
+                        src: 2400,
+                    }],
+                    fade_in: 0,
+                    fade_out: 0,
+                    gain_db: 0.0,
+                    fade_curve: 0,
+                    looped: None,
+                    ext: Default::default(),
+                },
+            },
+        });
+        follow(&mut p, &op);
+        ids.push(p.track(tr).unwrap().clips[0].id);
+    }
+    let wait_batch = |c: &mut Conn| {
+        c.wait(60.0, |m| match m {
+            FromEngine::Applied {
+                op: Op::Batch { ops },
+                ..
+            } => Some(
+                ops.iter()
+                    .filter_map(|o| match o {
+                        Op::SetClip { clip } => Some(clip.clone()),
+                        _ => None,
+                    })
+                    .collect::<Vec<Clip>>(),
+            ),
+            FromEngine::Message { text, error: true } => panic!("engine: {text}"),
+            _ => None,
+        })
+    };
+    // The OH 12.7 samples earlier and flipped, the TOP a whole 3 samples.
+    c.send(ToEngine::AlignTakes {
+        what: "ALIGN PHASE".into(),
+        items: vec![
+            (
+                ids[1],
+                Plan::Shift {
+                    delay: -12.7,
+                    flip: true,
+                },
+            ),
+            (
+                ids[0],
+                Plan::Shift {
+                    delay: 3.0,
+                    flip: false,
+                },
+            ),
+        ],
+    });
+    let clips = wait_batch(&mut c);
+    assert_eq!(clips.len(), 2, "both clips in one step");
+    let take = |cl: &Clip| match &cl.data {
+        ClipData::Audio { takes, .. } => (takes.len(), cl.take, takes.last().unwrap().clone()),
+        _ => panic!("audio"),
+    };
+    let (k, on, oh) = take(clips.iter().find(|c| c.id == ids[1]).unwrap());
+    assert_eq!((k, on), (2, 1), "a new take that plays, the old kept");
+    let (k, _, top) = take(clips.iter().find(|c| c.id == ids[0]).unwrap());
+    assert_eq!(k, 2);
+    assert_eq!(
+        top.file, "media/top.wav",
+        "a whole sample move: the same file"
+    );
+    assert_eq!(top.src, 2397);
+    // The new OH take against the reference: in phase, within 0.05 sample.
+    let m = Media::open(&dir.join(&oh.file)).unwrap();
+    let y: Vec<f32> = (0..n as u64 - 4800)
+        .map(|f| m.sample(oh.src + f, 0))
+        .collect();
+    let rr: Vec<f32> = r[2400..n - 2400].to_vec();
+    let l = find_lag(&rr, &y, 1200).expect("a lag");
+    assert!(l.lag.abs() < 0.05 && !l.flip, "{l:?}");
+    // One undo step takes both back.
+    c.send(ToEngine::Undo);
+    let (u, _) = c.project();
+    for id in &ids {
+        let cl = u.find_clip(*id).unwrap().1;
+        assert_eq!(cl.takes(), 1, "undone");
+    }
+    // VOCAL ALIGN's warp renders too (a new file).
+    c.send(ToEngine::AlignTakes {
+        what: "VOCAL ALIGN".into(),
+        items: vec![(
+            ids[1],
+            Plan::Warp {
+                pts: vec![(0.0, 0.0), (30_000.0, 29_520.0), (91_200.0, 91_200.0)],
+            },
+        )],
+    });
+    let clips = wait_batch(&mut c);
+    let (k, _, w) = take(&clips[0]);
+    assert_eq!(k, 2);
+    assert!(w.file.contains("align"), "{}", w.file);
+    c.send(ToEngine::Bye { quit: true });
+    assert_eq!(e.wait_exit(10), Some(0));
+}

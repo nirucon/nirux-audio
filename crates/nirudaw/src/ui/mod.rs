@@ -4,6 +4,8 @@
 pub mod app;
 pub mod checklist;
 pub mod clipmenu;
+// 1.5.1 align
+pub mod aligntools;
 pub mod cliptools;
 pub mod clock;
 pub mod config;

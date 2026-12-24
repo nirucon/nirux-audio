@@ -545,6 +545,10 @@ pub fn rows_across(
         Tool::Ride,
         Tool::Tempo,
         Tool::Pitch,
+        // 1.5.1 align
+        Tool::Align,
+        Tool::Tighten,
+        Tool::Phase,
         Tool::BestTake,
         Tool::Instrument,
     ]

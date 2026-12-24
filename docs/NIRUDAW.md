@@ -334,7 +334,7 @@ the key that does the same, where there is one:
   MIDI clips get velocities scaled so the loudest note is 127.
 - REVERSE and CLIP FX: the clip effects (a new take, see Clip effects).
 - PROCESS (audio): the audio tools (STRIP SILENCE, SLICE AT TRANSIENTS,
-  QUANTIZE AUDIO, STRETCH TO TEMPO, TEMPO FROM PLAYING, PITCH, LOWER BREATHS, EVEN OUT VOCALS, MAKE AN
+  QUANTIZE AUDIO, STRETCH TO TEMPO, TEMPO FROM PLAYING, PITCH, VOCAL ALIGN, TIGHTEN DOUBLES, ALIGN PHASE, LOWER BREATHS, EVEN OUT VOCALS, MAKE AN
   INSTRUMENT, TUNING CHECK, BEST TAKE PER PHRASE), the CHANNELS, POLARITY and the
   crossfades (see Audio tools).
 - TAKES: every take has its own row (play it, give it stars and a
@@ -378,7 +378,8 @@ a gain change is one undo step and the recording stays as it was.
   PROCESS SELECTION also has QUANTIZE AUDIO and TEMPO FROM PLAYING for
   the hits or beats inside the range, and STRETCH TO TEMPO and PITCH for the range
   only (the rest of the clip stays as it was; a stretched range moves
-  what comes after it in the clip), and BEST TAKE PER PHRASE on a clip
+  what comes after it in the clip), VOCAL ALIGN, TIGHTEN DOUBLES and
+  ALIGN PHASE for the range only, and BEST TAKE PER PHRASE on a clip
   with stacked takes swipes the comp only inside the range.
 - **Select across clips.** In Record, `Ctrl+drag` from one audio clip
   over others, up or down over other tracks: every clip the range
@@ -1193,6 +1194,46 @@ step.
   it. One undo step. A project in minutes and seconds turns to bars and
   beats.
 - PITCH: semitones and cents, the length kept: a new take.
+- VOCAL ALIGN: a double or a harmony locked in time to the lead vocal,
+  syllable by syllable. Open it on the double. GUIDE is the track to
+  follow (NIRUDAW offers the audio tracks playing at the same time, a
+  track called LEAD first), STRENGTH how far each syllable moves toward
+  the guide (80 %: tight but still two voices; 100 %: on the guide),
+  MAX MOVE the most a syllable may move (a syllable further off than
+  that is left alone, as it is probably sung on purpose). NIRUDAW
+  compares the two voices' sound every 5 ms and finds how they line
+  up, then takes each attack of the double and the end of each phrase
+  to where the guide has it. The preview shows the guide above (its
+  attacks as ticks), the double below, and a line from each attack to
+  where it goes: green where the guide has an attack there, in the warning colour where
+  only the comparison placed it. The consonants stay as sharp as they
+  were: each attack (from 20 ms before to 50 ms after it) is moved
+  whole, never stretched, and only the vowels between are stretched or
+  squeezed (at most to half or twice their length), with 2 ms joins.
+  A new take; the old one stays under TAKES. In an edit group the
+  double's other mics get the very same moves.
+- TIGHTEN DOUBLES: the same for two rhythm guitars (or any two parts
+  played together). WITH is the other guitar; MOVE is THIS ONE (this
+  clip follows the other) or BOTH TO THE MIDDLE (each moves half way,
+  so neither is the master; both get a new take); STRENGTH (100 %) and
+  MAX MOVE (60 ms). The preview shows where they drift apart: each hit
+  with how many ms it is off (shown from 10 ms), and the summary says
+  how far off they are on average and at most.
+- ALIGN PHASE: other mics of the same sound moved into phase with this
+  clip (the reference): snare top and the overheads, the cab mic and the
+  DI, kick in and kick out. Open it on the reference. ALIGN is the
+  track to move, or the whole edit group (or ALL tracks playing then);
+  POLARITY FIX IT also flips a track that sounds best upside down, KEEP
+  IT only moves it. NIRUDAW finds the delay to a twentieth of a sample
+  where the reference is loudest (up to 25 ms either way) and says
+  what it did and why, for example "OH: was 1.37 ms (65.76 samples)
+  later, moved, polarity flipped: +31 % low end, +12 % energy in the
+  sum". A track that has no clear common sound with the reference is
+  left alone ("no common sound found"). The move is rendered into a
+  new take with a high quality fractional delay (flat within 0.1 dB to
+  18 kHz); a move by whole samples without a flip needs no new file at
+  all, the take just starts at another sample. A new take per clip,
+  all in one undo step.
 - LOWER BREATHS: finds the breaths in a vocal (noisy, unpitched, quieter
   than the singing) and lowers them by LOWER BY dB, with RAMP to get
   there; SENSITIVITY finds more or fewer. It writes gain envelope points (below), so every breath can be

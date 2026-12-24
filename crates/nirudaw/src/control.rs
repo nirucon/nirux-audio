@@ -615,6 +615,9 @@ pub struct Engine {
     need_sync: bool,
     /// Clip effects rendering on worker threads.
     clipfx_rx: Vec<mpsc::Receiver<ClipFxDone>>,
+    // 1.5.1 align
+    /// New takes of VOCAL ALIGN, TIGHTEN DOUBLES, ALIGN PHASE rendering.
+    align_rx: Vec<mpsc::Receiver<AlignDone>>,
     /// Range edits across clips waiting for their renders (1.4.1): by
     /// group, the count still out and the ops so far.
     fx_groups: HashMap<u32, (usize, Vec<Op>)>,
@@ -722,6 +725,13 @@ struct ClipFxDone {
     group: Option<(u32, usize)>,
 }
 
+// 1.5.1 align
+/// The new takes of an align tool rendered: per clip, the take.
+struct AlignDone {
+    what: String,
+    results: Vec<(u32, Result<crate::model::AudioTake, String>)>,
+}
+
 /// A reference song decoded at the engine's rate, with its loudness.
 struct RefLoaded {
     clip: Box<crate::engine::rt::RefClip>,
@@ -823,6 +833,7 @@ impl Engine {
             need_sync: false,
             audition_rx: None,
             clipfx_rx: Vec::new(),
+            align_rx: Vec::new(),
             fx_groups: HashMap::new(),
             fx_group: 0,
             inst_rx: Vec::new(),
@@ -5024,6 +5035,7 @@ impl Engine {
             ToEngine::RangeFxs { sels, fx } => self.range_fxs(&sels, fx),
             ToEngine::PasteSection { from, section, to } => self.paste_section(&from, *section, to),
             ToEngine::ClipFx { clip, fx } => self.clip_fx(clip, fx),
+            ToEngine::AlignTakes { what, items } => self.align_takes(what, items),
             ToEngine::MakeInstrument { clip, from, to } => self.make_instrument(clip, from, to),
             ToEngine::VaryPreset { slot, amount, seed } => self.vary_preset(slot, amount, seed),
             ToEngine::Reference { path } => self.load_reference(path),
@@ -6703,6 +6715,144 @@ impl Engine {
         }
     }
 
+    // ------------------------------------------------------------ align (1.5.1)
+
+    /// Render the plans of an align tool into new takes on a worker
+    /// thread (`align_tick` applies them, one undo step).
+    fn align_takes(&mut self, what: String, items: Vec<(u32, crate::align::Plan)>) {
+        let mut jobs = Vec::new();
+        for (id, plan) in items {
+            let Some(c) = self
+                .project
+                .tracks
+                .iter()
+                .find_map(|t| t.clip(id).map(|c| (**c).clone()))
+            else {
+                continue;
+            };
+            let ClipData::Audio { frames, looped, .. } = &c.data else {
+                continue;
+            };
+            if !c.comp.is_empty() || looped.is_some() {
+                return self.message(
+                    &format!("{what}: flatten the comp or unloop the clip first"),
+                    true,
+                );
+            }
+            let Some(take) = c.audio().cloned() else {
+                continue;
+            };
+            jobs.push((id, take, *frames, plan));
+        }
+        if jobs.is_empty() {
+            return self.message(&format!("{what}: nothing to move"), false);
+        }
+        let dir = self.dir.clone();
+        let (tx, rx) = mpsc::channel();
+        let (ptx, prx) = mpsc::channel();
+        let w2 = what.clone();
+        let w3 = what.clone();
+        std::thread::Builder::new()
+            .name("nirudaw-align".into())
+            .spawn(move || {
+                let n = jobs.len().max(1) as f32;
+                let mut results = Vec::new();
+                let mut last = Instant::now();
+                for (k, (id, take, frames, plan)) in jobs.into_iter().enumerate() {
+                    let mut progress = |f: f32| {
+                        if last.elapsed() > Duration::from_millis(100) {
+                            last = Instant::now();
+                            let _ = ptx.send(FromEngine::Progress {
+                                what: w2.clone(),
+                                done: ((k as f32 + f) / n).min(0.999),
+                            });
+                        }
+                    };
+                    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        render_align(&dir, &take, frames, &plan, &mut progress)
+                    }))
+                    .unwrap_or_else(|_| Err("the render failed".into()));
+                    results.push((id, r));
+                }
+                let _ = ptx.send(FromEngine::Progress {
+                    what: w2,
+                    done: 1.0,
+                });
+                let _ = tx.send(AlignDone { what: w3, results });
+            })
+            .ok();
+        self.workers.push(prx);
+        self.align_rx.push(rx);
+        self.message(&format!("{what} ..."), false);
+    }
+
+    fn align_tick(&mut self) {
+        let mut done = Vec::new();
+        self.align_rx.retain(|rx| match rx.try_recv() {
+            Ok(r) => {
+                done.push(r);
+                false
+            }
+            Err(mpsc::TryRecvError::Empty) => true,
+            Err(mpsc::TryRecvError::Disconnected) => false,
+        });
+        for r in done {
+            let mut ops = Vec::new();
+            let mut failed = None;
+            for (id, res) in r.results {
+                let take = match res {
+                    Ok(t) => t,
+                    Err(e) => {
+                        failed = Some(e);
+                        continue;
+                    }
+                };
+                let Some(c) = self
+                    .project
+                    .tracks
+                    .iter()
+                    .find_map(|t| t.clip(id).map(|c| (**c).clone()))
+                else {
+                    continue;
+                };
+                if !c.comp.is_empty() {
+                    continue;
+                }
+                if let Some(l) = &self.mirror.leader {
+                    l.media(&take.file);
+                }
+                self.broadcast(&FromEngine::Media {
+                    file: take.file.clone(),
+                });
+                let mut n = c;
+                if let ClipData::Audio { takes, .. } = &mut n.data {
+                    takes.push(take);
+                    n.take = takes.len() - 1;
+                    ops.push(Op::SetClip { clip: n });
+                }
+            }
+            if let Some(e) = failed {
+                self.message(&format!("{}: {e}", r.what), true);
+                continue;
+            }
+            let k = ops.len();
+            if k > 0 && self.apply(Op::Batch { ops }, None) {
+                self.message(
+                    &format!(
+                        "{}: {} (the old take stays a take; Ctrl+Z undoes)",
+                        r.what,
+                        if k == 1 {
+                            "a new take".to_string()
+                        } else {
+                            format!("new takes on {k} clips")
+                        }
+                    ),
+                    false,
+                );
+            }
+        }
+    }
+
     // ------------------------------------------------------------ preset variation
 
     /// Nudge the sound parameters of slot `slot` (one undo step).
@@ -7542,6 +7692,7 @@ impl Engine {
         self.editors_tick();
         self.renders_tick();
         self.clipfx_tick();
+        self.align_tick();
         self.inst_tick();
         self.ref_tick();
         self.test_tick();
@@ -8843,7 +8994,7 @@ fn render_clip_fx(
     fit: Option<TempoFit>,
     progress: &mut dyn FnMut(f32),
 ) -> Result<(String, u64), String> {
-    use crate::engine::media::{write_wav_f32, Media, Peaks};
+    use crate::engine::media::Media;
     let m = Media::open(&dir.join(&take.file))?;
     let n = frames.min(m.frames.saturating_sub(take.src));
     if n == 0 {
@@ -8871,14 +9022,26 @@ fn render_clip_fx(
         }
         None => crate::clipfx::process(fx, &chans, m.rate, progress)?,
     };
+    write_take(dir, &take.file, &fx.tag(), m.rate, &out)
+}
+
+/// Write rendered channels as a new file next to `from`'s, named after
+/// it and `tag` ("rec-001-x8.wav"): the project-relative path and frames.
+fn write_take(
+    dir: &Path,
+    from: &str,
+    tag: &str,
+    rate: u32,
+    out: &[Vec<f32>],
+) -> Result<(String, u64), String> {
+    use crate::engine::media::{write_wav_f32, Peaks};
     let media = dir.join("media");
     std::fs::create_dir_all(&media).map_err(|e| format!("{}: {e}", media.display()))?;
-    let stem = Path::new(&take.file)
+    let stem = Path::new(from)
         .file_stem()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| "take".into());
-    let tag: String = fx
-        .tag()
+    let tag: String = tag
         .to_lowercase()
         .chars()
         .map(|c| {
@@ -8909,7 +9072,7 @@ fn render_clip_fx(
         }
     }
     let refs: Vec<&[f32]> = out.iter().map(|c| c.as_slice()).collect();
-    if let Err(e) = write_wav_f32(&media.join(&name), m.rate, &refs) {
+    if let Err(e) = write_wav_f32(&media.join(&name), rate, &refs) {
         let _ = std::fs::remove_file(media.join(&name));
         return Err(e);
     }
@@ -8917,6 +9080,57 @@ fn render_clip_fx(
     // The waveform overview, ready before the clip shows it.
     let _ = Peaks::for_file(&media.join(&name));
     Ok((format!("media/{name}"), len))
+}
+
+// 1.5.1 align
+/// The handles a new align take keeps on each side (seconds).
+const ALIGN_HANDLE_S: f64 = 1.0;
+
+/// Render `plan` for `take` (`frames` of a clip) into a new take: the
+/// clip with up to a second of handle on each side. A move by whole
+/// samples (no flip) needs no new file: the same file from another frame.
+fn render_align(
+    dir: &Path,
+    take: &crate::model::AudioTake,
+    frames: u64,
+    plan: &crate::align::Plan,
+    progress: &mut dyn FnMut(f32),
+) -> Result<crate::model::AudioTake, String> {
+    use crate::align::Plan;
+    use crate::engine::media::Media;
+    let m = Media::open(&dir.join(&take.file))?;
+    if let Plan::Shift { delay, flip: false } = plan {
+        let k = delay.round();
+        if (delay - k).abs() < 1e-6 && (k as i64) <= take.src as i64 {
+            return Ok(crate::model::AudioTake {
+                file: take.file.clone(),
+                src: (take.src as i64 - k as i64) as u64,
+            });
+        }
+    }
+    let hand = (ALIGN_HANDLE_S * m.rate as f64) as u64;
+    let h0 = take.src.min(hand);
+    let a = take.src - h0;
+    let b = (take.src + frames + hand).min(m.frames.max(take.src + frames));
+    if b <= a {
+        return Err("the take has no audio here".into());
+    }
+    let chans: Vec<Vec<f32>> = (0..m.channels.clamp(1, 2))
+        .map(|ch| {
+            (a..b)
+                .map(|f| if f < m.frames { m.sample(f, ch) } else { 0.0 })
+                .collect()
+        })
+        .collect();
+    let (out, tag) = match plan {
+        Plan::Warp { pts } => (
+            crate::align::render_warp(&chans, h0 as usize, pts, m.rate, progress),
+            "align",
+        ),
+        Plan::Shift { delay, flip } => (crate::align::render_shift(&chans, *delay, *flip), "phase"),
+    };
+    let (file, _) = write_take(dir, &take.file, tag, m.rate, &out)?;
+    Ok(crate::model::AudioTake { file, src: h0 })
 }
 
 /// Decode a reference song at `rate` (the first 20 minutes) and measure
