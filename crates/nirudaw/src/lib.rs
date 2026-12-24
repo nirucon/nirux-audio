@@ -13,6 +13,7 @@ pub mod cleanmic;
 pub mod comp;
 pub mod control;
 pub mod controllers;
+pub mod cues; // 1.6.1 outs
 pub mod devices;
 pub mod drumsmidi; // 1.5.2 drums
 pub mod engine;
@@ -34,6 +35,7 @@ pub mod model;
 pub mod mp3;
 pub mod notetools;
 pub mod ops;
+pub mod outs; // 1.6.1 outs
 pub mod overdub;
 pub mod plugins;
 pub mod project;

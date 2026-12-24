@@ -80,6 +80,17 @@ pub struct Profile {
     pub latency: Option<u32>,
     #[serde(default)]
     pub bluetooth: bool,
+    // 1.6.1 outs
+    /// CUE 2 to 4 and the speaker sets.
+    #[serde(default, skip_serializing_if = "crate::outs::DeviceOuts::is_default")]
+    pub outs: crate::outs::DeviceOuts,
+}
+
+impl Profile {
+    /// The aux pairs to open the device with.
+    pub fn aux(&self) -> [Option<(u32, u32)>; niruio::multi::AUX_PAIRS] {
+        self.outs.aux()
+    }
 }
 
 /// 1.5.2 perf-ui: a LIGHT machine starts a new device at 512 or more
@@ -143,6 +154,7 @@ impl Profile {
             cue: None,
             latency: None,
             bluetooth: d.bluetooth,
+            outs: Default::default(),
         }
     }
 }

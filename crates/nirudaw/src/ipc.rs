@@ -778,6 +778,17 @@ pub enum ToEngine {
     Soundcheck {
         tracks: Option<Vec<u32>>,
     },
+    // 1.6.1 outs
+    /// The monitor controls (MONO, DIM, MUTE, PHONE, the speaker set).
+    SetMonitor {
+        state: crate::outs::MonitorState,
+    },
+    /// Where a cue mix or a speaker set plays on this device.
+    SetOutputs {
+        change: crate::outs::OutputsChange,
+    },
+    /// Ask for `FromEngine::Outputs`.
+    Outputs,
     /// The cue (headphone) outputs: a pair of device output channels.
     SetCue {
         channels: Option<(u32, u32)>,
@@ -1013,6 +1024,13 @@ pub struct Status {
     /// AUTO REVIEW is playing the punch just recorded.
     #[serde(default, skip_serializing_if = "is_false")]
     pub reviewing: bool,
+    // 1.6.1 outs
+    /// The monitor controls as the engine has them.
+    #[serde(default, skip_serializing_if = "crate::outs::MonitorState::neutral")]
+    pub monitor: crate::outs::MonitorState,
+    /// The master's stereo correlation (None: too quiet to tell).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub correlation: Option<f32>,
 }
 
 fn is_false(v: &bool) -> bool {
@@ -1044,6 +1062,11 @@ pub enum FromEngine {
     /// The setlist changed (or was asked for).
     Setlist {
         list: SetlistInfo,
+    },
+    // 1.6.1 outs
+    /// The device's places for the cue mixes and speaker sets.
+    Outputs {
+        info: crate::outs::OutputsInfo,
     },
     Devices {
         list: Vec<DeviceInfo>,

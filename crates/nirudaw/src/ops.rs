@@ -251,6 +251,12 @@ pub enum Op {
     SetClick {
         click: Click,
     },
+    // 1.6.1 outs
+    /// A cue (headphone) mix's setting (`cue` 0 is CUE 1).
+    SetCueMix {
+        cue: u8,
+        field: crate::cues::CueField,
+    },
     SetMaster {
         field: MasterField,
     },
@@ -351,6 +357,7 @@ impl Op {
                 }
             )),
             Op::SetSend { track, index, .. } => Some(format!("send:{track}:{index}")),
+            Op::SetCueMix { cue, field } => field.merge_key(*cue),
             Op::SetSlotState { id, .. } => Some(format!("slot:{id}")),
             Op::SetMaster {
                 field: MasterField::Volume(_),
@@ -431,6 +438,7 @@ impl Op {
             Op::SetOnTop { .. } => "Clip on top".into(),
             Op::SetPunch { .. } => "Punch".into(),
             Op::SetClick { .. } => "Click".into(),
+            Op::SetCueMix { cue, field } => field.describe(*cue),
             Op::SetMaster {
                 field: MasterField::Heat(_),
             } => "HEAT".into(),
@@ -748,6 +756,7 @@ pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
         Op::RemoveTrack { id } => {
             let i = p.track_index(*id).ok_or("no such track")?;
             p.tracks.remove(i);
+            crate::cues::tidy(p);
             // Nothing may send or play into a bus that is gone.
             for t in p.tracks.iter_mut() {
                 if t.sends.iter().any(|s| s.to == *id) || t.output == Some(*id) {
@@ -1271,6 +1280,7 @@ pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
         Op::SetOnTop { on } => p.on_top = *on,
         Op::SetPunch { range } => p.punch = *range,
         Op::SetClick { click } => p.click = click.clone(),
+        Op::SetCueMix { cue, field } => crate::cues::apply(p, *cue, field)?,
         Op::SetMaster { field } => match field {
             MasterField::Volume(v) => p.master.volume_db = v.clamp(-144.0, 12.0),
             MasterField::Limiter(v) => p.master.limiter = *v,
