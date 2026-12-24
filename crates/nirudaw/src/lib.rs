@@ -43,6 +43,8 @@ pub mod strip;
 pub mod taketools;
 pub mod templates;
 pub mod tempo;
+// 1.5.1 tune
+pub mod tuning;
 pub mod ui;
 pub mod variation;
 pub mod vault;

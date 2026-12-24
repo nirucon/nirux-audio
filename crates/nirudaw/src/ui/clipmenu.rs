@@ -172,6 +172,13 @@ pub enum MarkAct {
     Go(usize, f64),
     /// The marks of every take of the clip forgotten.
     Clear,
+    // 1.5.1 tune
+    /// The clip's next (true) or previous tuning mark.
+    TuneStep(bool),
+    /// Tuning mark `k` (0-based) at a beat.
+    TuneGo(usize, f64),
+    /// The tuning marks of every take of the clip forgotten.
+    TuneClear,
 }
 
 /// The most marks the CLIP MARKS submenu lists one by one.
@@ -181,8 +188,14 @@ const MARK_ROWS: usize = 12;
 /// it was recorded (none without marks).
 fn mark_rows(clip: &Clip, ctx: &Ctx) -> Option<Row<ClipAct>> {
     let marks = crate::recsafety::clip_marks(ctx.project, ctx.tm, clip.id);
-    if marks.is_empty() {
+    // 1.5.1 tune: TUNING CHECK's marks have their part of the row.
+    let tunes = crate::tuning::timeline(ctx.project, ctx.tm, clip.id);
+    if marks.is_empty() && tunes.is_empty() {
         return None;
+    }
+    if marks.is_empty() {
+        let v = tune_rows(&tunes, ctx);
+        return Some(Row::sub(format!("CLIP MARKS ({} TUNING)", tunes.len()), v));
     }
     let mut v = vec![
         Row::item("NEXT CLIP MARK", ClipAct::Mark(MarkAct::Step(true)))
@@ -206,7 +219,51 @@ fn mark_rows(clip: &Clip, ctx: &Ctx) -> Option<Row<ClipAct>> {
         "CLEAR THE CLIP MARKS",
         ClipAct::Mark(MarkAct::Clear),
     ));
-    Some(Row::sub(format!("CLIP MARKS ({})", marks.len()), v))
+    if tunes.is_empty() {
+        return Some(Row::sub(format!("CLIP MARKS ({})", marks.len()), v));
+    }
+    v.push(Row::Sep);
+    v.extend(tune_rows(&tunes, ctx));
+    Some(Row::sub(
+        format!("CLIP MARKS ({} + {} TUNING)", marks.len(), tunes.len()),
+        v,
+    ))
+}
+
+// 1.5.1 tune
+/// The tuning part of the CLIP MARKS row: next, previous, each mark with
+/// its note and cents, clear.
+fn tune_rows(tunes: &[(f64, f64, crate::model::TuneMark)], ctx: &Ctx) -> Vec<Row<ClipAct>> {
+    let mut v = vec![
+        Row::item("NEXT TUNING MARK", ClipAct::Mark(MarkAct::TuneStep(true))),
+        Row::item(
+            "PREVIOUS TUNING MARK",
+            ClipAct::Mark(MarkAct::TuneStep(false)),
+        ),
+        Row::Sep,
+    ];
+    for (k, (b, _, m)) in tunes.iter().enumerate().take(MARK_ROWS) {
+        let (bar, count, _) = ctx.tm.bar_of(*b);
+        v.push(Row::item(
+            format!(
+                "{} {:+.0} CENTS  AT {}.{}",
+                nirutuner::tunings::note_name(m.note),
+                m.cents,
+                bar + 1,
+                count + 1
+            ),
+            ClipAct::Mark(MarkAct::TuneGo(k, *b)),
+        ));
+    }
+    if tunes.len() > MARK_ROWS {
+        v.push(Row::off(format!("{} MORE", tunes.len() - MARK_ROWS)));
+    }
+    v.push(Row::Sep);
+    v.push(Row::item(
+        "CLEAR THE TUNING MARKS",
+        ClipAct::Mark(MarkAct::TuneClear),
+    ));
+    v
 }
 
 /// A CLIP MARKS choice for clip `clip`.
@@ -222,7 +279,45 @@ fn mark_act(m: MarkAct, clip: u32, ctx: &Ctx, out: &mut Vec<Action>) {
             marks.len()
         )));
     };
+    // 1.5.1 tune
+    let tunes: Vec<f64> = crate::tuning::timeline(ctx.project, ctx.tm, clip)
+        .iter()
+        .map(|t| t.0)
+        .collect();
+    let tune_go = |k: usize, b: f64, out: &mut Vec<Action>| {
+        out.push(Action::Send(ToEngine::Transport {
+            cmd: crate::ipc::TransportCmd::Locate { beat: b },
+        }));
+        out.push(Action::Say(format!(
+            "tuning mark {} of {} in this clip",
+            k + 1,
+            tunes.len()
+        )));
+    };
     match m {
+        MarkAct::TuneStep(fwd) => match crate::recsafety::step_mark(&tunes, ctx.status.beat, fwd) {
+            Some((k, b)) => tune_go(k, b, out),
+            None => out.push(Action::Say("no tuning marks in this clip".into())),
+        },
+        MarkAct::TuneGo(k, b) => tune_go(k, b, out),
+        MarkAct::TuneClear => {
+            let Some((_, c)) = ctx.project.find_clip(clip) else {
+                return;
+            };
+            let mut n = (**c).clone();
+            for i in n.x.info.iter_mut() {
+                i.tune.clear();
+            }
+            while n.x.info.last().is_some_and(|i| *i == Default::default()) {
+                n.x.info.pop();
+            }
+            if n != **c {
+                out.push(Action::Op(Op::SetClip { clip: n }));
+                out.push(Action::Say(
+                    "tuning marks cleared (Ctrl+Z brings them back)".into(),
+                ));
+            }
+        }
         MarkAct::Step(fwd) => match crate::recsafety::step_mark(&marks, ctx.status.beat, fwd) {
             Some((k, b)) => go(k, b, out),
             None => out.push(Action::Say("no clip marks in this clip".into())),
@@ -1261,6 +1356,65 @@ pub fn zero_sel(c: &Clip, s: Sel, ctx: &Ctx) -> Sel {
 mod tests {
     use super::*;
     use crate::ui::edit_tests::{demo, tmpdir, AUDIO, MELODY};
+
+    /// 1.5.1 tune: TUNING CHECK's marks are listed in the CLIP MARKS row,
+    /// stepped through and cleared in one step.
+    #[test]
+    fn tuning_marks_are_listed_stepped_and_cleared() {
+        let dir = tmpdir("tune-marks");
+        let mut fx = demo(&dir);
+        let mut c = fx.clip(AUDIO);
+        let src = c.audio().map(|t| t.src).unwrap_or(0) as f64;
+        let take = c.take;
+        crate::taketools::set_info(&mut c, take, |i| {
+            i.tune = vec![
+                crate::model::TuneMark {
+                    a: src + 1000.0,
+                    b: src + 20000.0,
+                    note: 57,
+                    cents: 35.0,
+                },
+                crate::model::TuneMark {
+                    a: src + 40000.0,
+                    b: src + 60000.0,
+                    note: 59,
+                    cents: -28.0,
+                },
+            ]
+        });
+        crate::ops::apply(&mut fx.p, &Op::SetClip { clip: c.clone() }).unwrap();
+        let ctx = fx.ctx();
+        let row = mark_rows(&c, &ctx).expect("a CLIP MARKS row");
+        let Row::Sub { label, rows } = row else {
+            panic!("a submenu")
+        };
+        assert_eq!(label, "CLIP MARKS (2 TUNING)");
+        let names: Vec<String> = rows
+            .iter()
+            .filter_map(|r| match r {
+                Row::Item { label, .. } => Some(label.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            names.iter().any(|n| n.starts_with("A3 +35 CENTS  AT")),
+            "{names:?}"
+        );
+        assert!(
+            names.iter().any(|n| n.starts_with("B3 -28 CENTS  AT")),
+            "{names:?}"
+        );
+        let mut out = Vec::new();
+        mark_act(MarkAct::TuneStep(true), AUDIO, &ctx, &mut out);
+        assert!(out
+            .iter()
+            .any(|a| matches!(a, Action::Send(ToEngine::Transport { .. }))));
+        let mut out = Vec::new();
+        mark_act(MarkAct::TuneClear, AUDIO, &ctx, &mut out);
+        assert_eq!(ops(&out).len(), 1);
+        fx.apply(&out);
+        assert!(fx.clip(AUDIO).x.info.iter().all(|i| i.tune.is_empty()));
+    }
 
     fn ops(out: &[Action]) -> Vec<&Op> {
         out.iter()

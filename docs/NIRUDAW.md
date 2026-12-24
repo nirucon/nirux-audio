@@ -335,7 +335,7 @@ the key that does the same, where there is one:
 - REVERSE and CLIP FX: the clip effects (a new take, see Clip effects).
 - PROCESS (audio): the audio tools (STRIP SILENCE, SLICE AT TRANSIENTS,
   QUANTIZE AUDIO, STRETCH TO TEMPO, TEMPO FROM PLAYING, PITCH, LOWER BREATHS, EVEN OUT VOCALS, MAKE AN
-  INSTRUMENT, BEST TAKE PER PHRASE), the CHANNELS, POLARITY and the
+  INSTRUMENT, TUNING CHECK, BEST TAKE PER PHRASE), the CHANNELS, POLARITY and the
   crossfades (see Audio tools).
 - TAKES: every take has its own row (play it, give it stars and a
   colour), then COMP LANES (`Alt+T`), SUGGEST A COMP..., TAKES TO TRACKS
@@ -812,7 +812,8 @@ when the recording ends the status line says which tracks clipped.
 `Alt+K` jumps the play position to the next mark (round to the first),
 `Alt+Shift+K` to the previous one. The clip menu of a clip with marks has
 CLIP MARKS (n): NEXT and PREVIOUS CLIP MARK (in that clip), each mark by
-its bar and beat, and CLEAR THE CLIP MARKS (one undo step).
+its bar and beat, and CLEAR THE CLIP MARKS (one undo step). The marks
+TUNING CHECK leaves are in the same row (see Audio tools).
 
 **Tuner**: while the transport stands still, an armed audio track shows a
 tuner in its header (the left of the plugin line, or next to the name in
@@ -1205,6 +1206,27 @@ step.
   its root key and, when the sound is long enough and has a steady part,
   a loop with a seamless crossfade, so a held key sustains without a
   click.
+- TUNING CHECK: finds where a take sings or plays out of tune and marks
+  it. The window shows the take's pitch as a line around the nearest
+  note (the dotted lines are the tolerance) and each stretch that stays
+  out of tune as an amber band with its note and cents, for example
+  `A3 +33`. Choose the SOURCE and the rest follows: VOICE allows 25 cents
+  for at least 150 ms (a singer's vibrato swinging around the note is in
+  tune; holding the note sharp is not), GUITAR and BASS allow 12 cents
+  for at least 120 or 150 ms. TOLERANCE and MIN LENGTH change that, and
+  A4 sets the reference (440 Hz, or 432 for a band tuned there). The
+  notes are the equal-tempered ones; the song's key is not used. On a
+  clip with takes, TAKES chooses THE ONE THAT PLAYS or EVERY TAKE (each
+  take its own lane). APPLY puts the marks on the take, one undo step:
+  an amber strip along the clip's bottom in Record with the note and
+  cents, a tooltip on it (`Out of tune: A3 +33 cents, 1.1 s`), and a
+  TUNING part in the clip menu's CLIP MARKS row (NEXT, PREVIOUS, each
+  mark, CLEAR THE TUNING MARKS). On a selection (PROCESS SELECTION) only
+  the marks inside it are replaced. BEST TAKE PER PHRASE counts the time
+  out of tune against a phrase. Chords and noise give no single pitch:
+  those parts are not checked, and the line under the window says how
+  long they were. A take is read once (about 1.5 s for 3 minutes on
+  othala); changing a setting shows the result at once.
 - BEST TAKE PER PHRASE (a clip with stacked takes): the takes are split
   into phrases and each phrase gets the take that is most complete, most
   in tune, not clipped and at a level like the others. The window shows
@@ -1213,8 +1235,9 @@ step.
   change every phrase in the comp lanes. The stars you gave the takes
   count (each star is worth a little, never more than a clipped or
   missing phrase), a take with more noise between the phrases counts
-  less, and a phrase where the input clipped while it was recorded goes
-  to another take. On a selection (PROCESS SELECTION) only the comp
+  less, a phrase where the input clipped while it was recorded goes
+  to another take, and so does a phrase with stretches TUNING CHECK
+  marked (1.5 points a second, at most 4.5). On a selection (PROCESS SELECTION) only the comp
   inside the selection changes. TAKES > SUGGEST A COMP... opens the same
   window.
 

@@ -352,6 +352,14 @@ pub fn delete_files(dir: &Path, files: &[String]) -> (u32, u64) {
 pub const STAR_POINTS: f32 = 0.8;
 /// Points per input clip mark inside a phrase (at most 3 counted).
 pub const CLIP_POINTS: f32 = 3.0;
+// 1.5.1 tune
+/// Points per second a TUNING CHECK flagged inside a phrase (at most
+/// `TUNE_MAX` taken): a second out of tune weighs about as much as two
+/// stars, and on top of the mean cents `audiotools::best_takes` already
+/// weighs, so a take with a held sour note loses that phrase to a take
+/// sung in tune.
+pub const TUNE_POINTS: f32 = 1.5;
+pub const TUNE_MAX: f32 = 4.5;
 
 /// Take `k`'s info with its clip marks moved from frames of its file
 /// (as the recorder stores them) to frames of the clip.
@@ -364,6 +372,17 @@ pub fn clip_info(c: &Clip, k: usize) -> TakeInfo {
             .iter()
             .map(|f| f - src)
             .filter(|f| *f >= 0.0)
+            .collect();
+        // 1.5.1 tune: the tuning marks too.
+        i.tune = i
+            .tune
+            .iter()
+            .map(|m| TuneMark {
+                a: m.a - src,
+                b: m.b - src,
+                ..*m
+            })
+            .filter(|m| m.b > 0.0)
             .collect();
     }
     i
@@ -396,6 +415,12 @@ pub fn suggest(feats: &[at::Feat], info: &[TakeInfo], range: (u64, u64)) -> Vec<
                 .count()
                 .min(3);
             *s -= marks as f32 * CLIP_POINTS;
+            // 1.5.1 tune: the time a TUNING CHECK flagged.
+            if !ti.tune.is_empty() {
+                let rate = feats.get(k).map(|f| f.rate).unwrap_or(48000).max(1) as f64;
+                let off = crate::tuning::frames_in(&ti.tune, a as f64, b as f64) / rate;
+                *s -= (off as f32 * TUNE_POINTS).min(TUNE_MAX);
+            }
         }
         p.pick = p
             .scores
@@ -691,6 +716,60 @@ mod tests {
         marks[0].clips = vec![10_000.0, 12_000.0];
         let ph4 = suggest(&f2, &marks, (0, c0.len() as u64));
         assert_eq!(ph4[0].pick, 1);
+    }
+
+    /// 1.5.1 tune: a stretch TUNING CHECK flagged costs its phrase.
+    #[test]
+    fn best_take_prefers_the_take_in_tune() {
+        let c0 = take(None, 3);
+        let c1 = take(None, 5);
+        let f2 = vec![feat_of(&c0), feat_of(&c1)];
+        let len = (0, c0.len() as u64);
+        let plain = suggest(&f2, &[], len);
+        let w = plain[0].pick;
+        // Half a second out of tune in the winner's first phrase.
+        let mut info = vec![TakeInfo::default(), TakeInfo::default()];
+        info[w].tune = vec![TuneMark {
+            a: 9_600.0,
+            b: 33_600.0,
+            note: 57,
+            cents: 35.0,
+        }];
+        let ph = suggest(&f2, &info, len);
+        assert_eq!(ph[0].pick, 1 - w, "{ph:?}");
+        // The second phrase is untouched.
+        assert_eq!(ph[1].pick, plain[1].pick);
+        // A mark outside every phrase costs nothing.
+        info[w].tune[0].a = 50_000.0;
+        info[w].tune[0].b = 51_000.0;
+        assert_eq!(suggest(&f2, &info, len)[0].pick, w);
+    }
+
+    #[test]
+    fn clip_info_moves_tuning_marks_to_clip_frames() {
+        let mut c = audio(&["media/a.wav"], 10_000);
+        if let ClipData::Audio { takes, .. } = &mut c.data {
+            takes[0].src = 1000;
+        }
+        set_info(&mut c, 0, |i| {
+            i.tune = vec![
+                TuneMark {
+                    a: 1500.0,
+                    b: 2500.0,
+                    note: 60,
+                    cents: -30.0,
+                },
+                TuneMark {
+                    a: 0.0,
+                    b: 500.0,
+                    note: 60,
+                    cents: -30.0,
+                },
+            ]
+        });
+        let i = clip_info(&c, 0);
+        assert_eq!(i.tune.len(), 1);
+        assert_eq!((i.tune[0].a, i.tune[0].b), (500.0, 1500.0));
     }
 
     #[test]

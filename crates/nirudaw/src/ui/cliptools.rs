@@ -40,6 +40,9 @@ pub enum Tool {
     Quantize,
     /// TEMPO FROM PLAYING: a tempo map built from the performance.
     Beats,
+    // 1.5.1 tune
+    /// TUNING CHECK: marks where a take is out of tune.
+    Tuning,
 }
 
 impl Tool {
@@ -55,6 +58,7 @@ impl Tool {
             Tool::BestTake => "BEST TAKE PER PHRASE",
             Tool::Quantize => "QUANTIZE AUDIO",
             Tool::Beats => "TEMPO FROM PLAYING",
+            Tool::Tuning => "TUNING CHECK",
         }
     }
 }
@@ -133,6 +137,8 @@ pub fn rows<A>(clip: &Clip, ctx: &Ctx, wrap: impl Fn(ToolAct) -> A) -> Vec<Row<A
             Tool::Instrument.name(),
             wrap(ToolAct::Open(Tool::Instrument)),
         ),
+        // 1.5.1 tune
+        o(Tool::Tuning),
         Row::when(
             format!("{}...", Tool::BestTake.name()),
             clip.takes() >= 2,
@@ -338,6 +344,9 @@ struct Loaded {
     tempo: Option<(f32, u32)>,
     /// TEMPO FROM PLAYING: the beats found first (frames of the range).
     beats: Option<crate::groove::Beats>,
+    // 1.5.1 tune
+    /// TUNING CHECK: the pitch of each take read (as `feats`).
+    pitch: Vec<std::sync::Arc<crate::tuning::Pitch>>,
 }
 
 /// The result of the settings, shown and applied.
@@ -363,7 +372,14 @@ enum Preview {
     /// TEMPO FROM PLAYING: the beats (frames of the range), the user's
     /// corrections included.
     Beats(Vec<u64>),
+    // 1.5.1 tune
+    /// TUNING CHECK: what each take read holds (frames of the range).
+    Tune(Vec<crate::tuning::Found>),
 }
+
+// 1.5.1 tune
+/// TUNING CHECK's TAKES choice (a clip with takes).
+const TUNE_TAKES: [&str; 2] = ["THE ONE THAT PLAYS", "EVERY TAKE"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Hit {
@@ -418,6 +434,9 @@ pub struct Dialog {
     /// Messages for the engine while the dialog stays open
     /// (`take_sends`).
     sends: Vec<Action>,
+    // 1.5.1 tune
+    /// TUNING CHECK: the SOURCE the tolerance and length were set for.
+    source: usize,
 }
 
 /// The settings each tool has.
@@ -453,6 +472,16 @@ fn params_of(t: Tool, ctx: &Ctx) -> Vec<Param> {
             Param::new("CENTS", "", -50.0, 50.0, 0.0),
         ],
         Tool::Instrument | Tool::BestTake => Vec::new(),
+        // 1.5.1 tune
+        Tool::Tuning => {
+            let d = crate::tuning::Source::Voice.check();
+            vec![
+                Param::choice("SOURCE", &crate::tuning::SOURCES, 0),
+                Param::new("TOLERANCE", "cents", 5.0, 50.0, d.cents),
+                Param::new("MIN LENGTH", "ms", 50.0, 1000.0, d.min_ms).steps(10.0, 1.0, 0),
+                Param::new("A4", "Hz", 415.0, 466.0, d.a4).steps(1.0, 0.1, 1),
+            ]
+        }
         Tool::Quantize => {
             let g = crate::groove::GRIDS
                 .iter()
@@ -533,13 +562,14 @@ impl Dialog {
             }));
             return None;
         }
-        let files: Vec<(String, u64)> = if r.tool == Tool::BestTake {
-            takes.iter().map(|k| (k.file.clone(), k.src)).collect()
-        } else {
-            c.audio()
-                .map(|k| vec![(k.file.clone(), k.src)])
-                .unwrap_or_default()
-        };
+        let files: Vec<(String, u64)> =
+            if r.tool == Tool::BestTake || (r.tool == Tool::Tuning && takes.len() >= 2) {
+                takes.iter().map(|k| (k.file.clone(), k.src)).collect()
+            } else {
+                c.audio()
+                    .map(|k| vec![(k.file.clone(), k.src)])
+                    .unwrap_or_default()
+            };
         if files.is_empty() {
             return None;
         }
@@ -600,6 +630,11 @@ impl Dialog {
         } else {
             c.name.clone()
         };
+        let mut params = params_of(tool, ctx);
+        // 1.5.1 tune: the takes it marks.
+        if tool == Tool::Tuning && takes.len() >= 2 {
+            params.push(Param::choice("TAKES", &TUNE_TAKES, 0));
+        }
         Some(Dialog {
             tool,
             clip: r.clip,
@@ -609,7 +644,7 @@ impl Dialog {
             prog,
             data: None,
             err: None,
-            params: params_of(tool, ctx),
+            params,
             sel: 0,
             hover: None,
             drag: None,
@@ -621,6 +656,7 @@ impl Dialog {
             partners,
             listen: None,
             sends: Vec::new(),
+            source: 0,
         })
     }
 
@@ -696,6 +732,16 @@ impl Dialog {
 
     /// The preview from the settings.
     fn update(&mut self, ctx: &Ctx) {
+        // 1.5.1 tune: a new SOURCE brings its tolerance and length.
+        if self.tool == Tool::Tuning {
+            let src = self.params[0].value.round().max(0.0) as usize;
+            if src != self.source {
+                self.source = src;
+                let def = crate::tuning::Source::of(src).check();
+                self.params[1].set(def.cents);
+                self.params[2].set(def.min_ms);
+            }
+        }
         let Some(d) = &self.data else {
             return;
         };
@@ -820,6 +866,21 @@ impl Dialog {
                     }
                 }
             }
+            Tool::Tuning => {
+                let def = crate::tuning::Source::of(v(0).round().max(0.0) as usize).check();
+                let c = crate::tuning::Check {
+                    cents: self.params[1].value,
+                    min_ms: self.params[2].value,
+                    smooth_ms: def.smooth_ms,
+                    a4: self.params[3].value,
+                };
+                Preview::Tune(
+                    d.pitch
+                        .iter()
+                        .map(|p| crate::tuning::check(p, &c))
+                        .collect(),
+                )
+            }
             Tool::Tempo | Tool::Pitch | Tool::Instrument => Preview::None,
         };
         if self.listen.is_some() {
@@ -900,6 +961,22 @@ impl Dialog {
         if crate::engine::media::write_wav_f32(&path, rate, &[&x]).is_ok() {
             self.sends
                 .push(Action::Send(ToEngine::Audition { path: Some(path) }));
+        }
+    }
+
+    // 1.5.1 tune
+    /// TUNING CHECK: the takes APPLY marks (indexes of the clip's takes)
+    /// with the index of each in `Preview::Tune`.
+    fn tune_takes(&self, c: &Clip) -> Vec<(usize, usize)> {
+        let all = self.params.get(4).is_some_and(|p| p.value >= 0.5);
+        let read = self.data.as_ref().map(|d| d.pitch.len()).unwrap_or(0);
+        if read <= 1 {
+            return vec![(c.take, 0)];
+        }
+        if all {
+            (0..read).map(|k| (k, k)).collect()
+        } else {
+            vec![(c.take, c.take.min(read - 1))]
         }
     }
 
@@ -1051,6 +1128,57 @@ impl Dialog {
                     )
                 }
             }
+            (Preview::Tune(f), _) => {
+                let Some((_, c)) = ctx.project.find_clip(self.clip) else {
+                    return String::new();
+                };
+                let ks = self.tune_takes(c);
+                let n: usize = ks.iter().filter_map(|(_, i)| f.get(*i)).map(|x| x.stretches.len()).sum();
+                let off: f64 = ks
+                    .iter()
+                    .filter_map(|(_, i)| f.get(*i))
+                    .flat_map(|x| &x.stretches)
+                    .map(|s| secs(s.b - s.a))
+                    .sum();
+                let un: f64 = ks
+                    .iter()
+                    .filter_map(|(_, i)| f.get(*i))
+                    .map(|x| x.unchecked)
+                    .sum();
+                let checked: f64 = ks
+                    .iter()
+                    .filter_map(|(_, i)| f.get(*i))
+                    .map(|x| x.checked)
+                    .sum();
+                let whose = if ks.len() > 1 {
+                    format!(" in {} takes", ks.len())
+                } else {
+                    String::new()
+                };
+                let skipped = if un >= 0.5 {
+                    format!("; {un:.1} s not checked (chords or noise)")
+                } else {
+                    String::new()
+                };
+                if checked < 0.2 {
+                    format!("No clear pitch to check{whose}{skipped}")
+                } else if n == 0 {
+                    format!("In tune{whose}: {checked:.1} s checked, nothing beyond the tolerance{skipped}")
+                } else {
+                    let first = ks
+                        .iter()
+                        .filter_map(|(_, i)| f.get(*i))
+                        .flat_map(|x| &x.stretches)
+                        .next()
+                        .map(|s| crate::tuning::label(&s.mark(0.0), ctx.project.sample_rate))
+                        .unwrap_or_default();
+                    format!(
+                        "{n} {} out of tune{whose} ({off:.1} s; first {first}){skipped}: APPLY marks {}",
+                        if n == 1 { "stretch" } else { "stretches" },
+                        if n == 1 { "it" } else { "them" }
+                    )
+                }
+            }
             (Preview::Beats(b), _) => match self.beats_bpm(ctx, b) {
                 None => "Too few beats found (set TEMPO NEAR, or double-click to add beats)".into(),
                 Some((a, z)) => format!(
@@ -1095,13 +1223,14 @@ impl Dialog {
     fn layout(&self, area: R) -> Layout {
         let w = (area.w - 40.0).clamp(300.0, 820.0);
         let rows = self.params.len() as f32;
-        let prev_h = if self.tool == Tool::BestTake {
-            (self.takes() as f32 * 46.0).clamp(120.0, 300.0)
-        } else if matches!(self.tool, Tool::Tempo | Tool::Pitch) {
-            110.0
-        } else {
-            190.0
-        };
+        let prev_h =
+            if self.tool == Tool::BestTake || (self.tool == Tool::Tuning && self.takes() > 1) {
+                (self.takes() as f32 * 46.0).clamp(120.0, 300.0)
+            } else if matches!(self.tool, Tool::Tempo | Tool::Pitch) {
+                110.0
+            } else {
+                190.0
+            };
         let h = (36.0 + prev_h + 26.0 + rows * 30.0 + 48.0).min(area.h - 20.0);
         let b = R::new(
             (area.x + (area.w - w) / 2.0).round(),
@@ -1567,6 +1696,48 @@ impl Dialog {
                     self.tool.name()
                 )));
             }
+            // 1.5.1 tune
+            Preview::Tune(found) => {
+                let mut n = c.clone();
+                let ks = self.tune_takes(&c);
+                let mut count = 0;
+                for (take, i) in &ks {
+                    let Some(f) = found.get(*i) else { continue };
+                    let src = match &c.data {
+                        ClipData::Audio { takes, .. } => {
+                            takes.get(*take).map(|t| t.src).unwrap_or(0)
+                        }
+                        _ => 0,
+                    } as f64;
+                    // The range's old marks go; the rest of the take keeps its.
+                    let (lo, hi) = (src + self.range.0 as f64, src + self.range.1 as f64);
+                    let fresh: Vec<crate::model::TuneMark> =
+                        f.stretches.iter().map(|s| s.mark(lo)).collect();
+                    count += fresh.len();
+                    crate::taketools::set_info(&mut n, *take, |info| {
+                        info.tune.retain(|m| m.b <= lo || m.a >= hi);
+                        info.tune.extend(fresh);
+                        info.tune.sort_by(|x, y| x.a.total_cmp(&y.a));
+                    });
+                }
+                if n == c {
+                    out.push(Action::Say(if count == 0 {
+                        "Tuning check: in tune, nothing to mark".into()
+                    } else {
+                        "Tuning check: the marks are already there".into()
+                    }));
+                    return Some(out);
+                }
+                out.push(Action::Op(Op::SetClip { clip: n }));
+                out.push(Action::Say(if count == 0 {
+                    "Tuning check: in tune, the old marks cleared (Ctrl+Z undoes)".into()
+                } else {
+                    format!(
+                        "Tuning check: {count} {} (the clip menu's CLIP MARKS lists them; Ctrl+Z undoes)",
+                        if count == 1 { "mark" } else { "marks" }
+                    )
+                }));
+            }
             Preview::Phrases(ph) => {
                 if ph.is_empty() {
                     out.push(Action::Say("No phrases found".into()));
@@ -1763,7 +1934,7 @@ impl Dialog {
         let _ = len;
         let xf = |f: u64| self.x_of(pr, f);
         let col = pal.accent;
-        let lanes = if self.tool == Tool::BestTake {
+        let lanes = if self.tool == Tool::BestTake || self.tool == Tool::Tuning {
             d.feats.len().max(1)
         } else {
             1
@@ -1846,6 +2017,103 @@ impl Dialog {
                     })
                     .collect();
                 c.polyline(&pts, pal.text, 0.95, 1.5);
+            }
+            // 1.5.1 tune
+            Preview::Tune(found) => {
+                let plays = ctx
+                    .project
+                    .find_clip(self.clip)
+                    .map(|x| x.1.take)
+                    .unwrap_or(0);
+                let marked: Vec<usize> = ctx
+                    .project
+                    .find_clip(self.clip)
+                    .map(|x| self.tune_takes(x.1).iter().map(|t| t.1).collect())
+                    .unwrap_or_default();
+                let amber = Rgb(240, 160, 40);
+                for (k, f) in found.iter().enumerate().take(lanes) {
+                    let lr = R::new(pr.x, pr.y + k as f32 * lh, pr.w, lh);
+                    let on = marked.contains(&k);
+                    // The pitch around the nearest note: a thin trace,
+                    // the tolerance as dotted lines (50 cents at the edges).
+                    if let Some(p) = d.pitch.get(k) {
+                        let tol = self.params[1].value;
+                        let y_of =
+                            |c: f32| lr.cy() - (c / 50.0).clamp(-1.0, 1.0) * (lr.h / 2.0 - 4.0);
+                        for cy in [y_of(tol), y_of(-tol)] {
+                            let mut x = lr.x;
+                            while x < lr.right() {
+                                c.line(x, cy, (x + 3.0).min(lr.right()), cy, pal.text, 0.45, 1.0);
+                                x += 7.0;
+                            }
+                        }
+                        let a4 = self.params[3].value;
+                        let mut seg: Vec<(f32, f32)> = Vec::new();
+                        let flush = |seg: &mut Vec<(f32, f32)>, c: &mut Canvas| {
+                            if seg.len() > 1 {
+                                c.polyline(seg, pal.text, if on { 0.8 } else { 0.4 }, 1.0);
+                            }
+                            seg.clear();
+                        };
+                        let mut last = 0u64;
+                        for r in &p.fwd {
+                            if r.at < self.view.0 || r.at > self.view.1 {
+                                continue;
+                            }
+                            if r.hz <= 0.0 || r.at > last + 3 * p.hop {
+                                flush(&mut seg, c);
+                            }
+                            if r.hz > 0.0 {
+                                let m = nirutuner::tunings::midi_of(r.hz, a4);
+                                seg.push((xf(r.at), y_of((m - m.round()) * 100.0)));
+                                last = r.at;
+                            }
+                        }
+                        flush(&mut seg, c);
+                    }
+                    for st in &f.stretches {
+                        let (xa, xb) = (xf(st.a), xf(st.b));
+                        if xb < lr.x || xa > lr.right() {
+                            continue;
+                        }
+                        let band = R::new(xa, lr.y + 2.0, (xb - xa).max(2.0), lr.h - 4.0);
+                        c.rect(band, amber, if on { 0.2 } else { 0.08 });
+                        c.rect(
+                            R::new(xa, lr.bottom() - 5.0, (xb - xa).max(2.0), 3.0),
+                            amber,
+                            if on { 0.95 } else { 0.4 },
+                        );
+                        let text = format!(
+                            "{} {:+.0}",
+                            nirutuner::tunings::note_name(st.note),
+                            st.cents
+                        );
+                        if xb - xa > 34.0 {
+                            c.text(
+                                Face::Sans,
+                                8.5,
+                                xa + 3.0,
+                                lr.y + 4.0,
+                                Align::Left,
+                                pal.text,
+                                if on { 1.0 } else { 0.5 },
+                                &text,
+                            );
+                        }
+                    }
+                    if lanes > 1 && k == plays {
+                        c.text(
+                            Face::Sans,
+                            8.5,
+                            lr.x + 26.0,
+                            lr.y + 4.0,
+                            Align::Left,
+                            pal.accent,
+                            1.0,
+                            "PLAYS",
+                        );
+                    }
+                }
             }
             Preview::Phrases(ph) => {
                 for (i, p) in ph.iter().enumerate() {
@@ -2060,9 +2328,11 @@ fn load(
             mono: sum,
             tempo: None,
             beats,
+            pitch: Vec::new(),
         });
     }
     let n = files.len().max(1) as f32;
+    let mut pitch = Vec::new();
     for (i, (file, src)) in files.iter().enumerate() {
         let m = Media::open(&dir.join(file))?;
         let s = (src + a).min(m.frames);
@@ -2070,13 +2340,39 @@ fn load(
         let chans: Vec<Vec<f32>> = (0..m.channels.clamp(1, 2))
             .map(|ch| (s..e).map(|f| m.sample(f, ch)).collect())
             .collect();
+        // 1.5.1 tune: the pitch read takes most of the time.
+        let share = if tool == Tool::Tuning { 0.3 } else { 1.0 };
         let mut p = |f: f32| {
             prog.store(
-                (((i as f32 + f) / n) * 1000.0) as u32,
+                (((i as f32 + f * share) / n) * 1000.0) as u32,
                 std::sync::atomic::Ordering::Relaxed,
             )
         };
         feats.push(at::analyze(&chans, m.rate, &mut p));
+        if tool == Tool::Tuning {
+            let mut p = |f: f32| {
+                prog.store(
+                    (((i as f32 + share + f * (1.0 - share)) / n) * 1000.0) as u32,
+                    std::sync::atomic::Ordering::Relaxed,
+                )
+            };
+            let k = chans.len().max(1) as f32;
+            let rate = m.rate;
+            pitch.push(crate::tuning::pitch_of(
+                &dir.join(file),
+                s,
+                e,
+                || {
+                    Ok((
+                        (0..chans[0].len())
+                            .map(|j| chans.iter().map(|c| c[j]).sum::<f32>() / k)
+                            .collect(),
+                        rate,
+                    ))
+                },
+                &mut p,
+            )?);
+        }
         if i == 0 {
             if tool == Tool::Slice {
                 let k = chans.len().max(1) as f32;
@@ -2095,6 +2391,7 @@ fn load(
         mono,
         tempo,
         beats: None,
+        pitch,
     })
 }
 
@@ -2770,6 +3067,167 @@ mod tests {
         let (_, count, _) = fx.tm.bar_of(b0.round() + 1e-6);
         assert_eq!(count, 0, "the first beat is on a bar line");
         assert!((fx.tm.bpm_at(b0 + 4.0) - 100.0).abs() < 0.5);
+    }
+
+    /// A sung-like A3 (220 Hz with falling partials) with a little
+    /// vibrato, 35 cents sharp from 1.5 s to 2.6 s (1.5.1 tune).
+    pub(crate) fn sour_note(rate: u32, secs: f64) -> Vec<f32> {
+        let mut ph = 0.0f64;
+        (0..(secs * rate as f64) as usize)
+            .map(|i| {
+                let t = i as f64 / rate as f64;
+                let v = 8.0 * (std::f64::consts::TAU * 5.0 * t).sin();
+                let cents = if (1.5..2.6).contains(&t) { 35.0 + v } else { v };
+                ph += std::f64::consts::TAU * 220.0 * 2f64.powf(cents / 1200.0) / rate as f64;
+                ((1..=6)
+                    .map(|h| (ph * h as f64).sin() / (h * h) as f64)
+                    .sum::<f64>()
+                    * 0.3) as f32
+            })
+            .collect()
+    }
+
+    /// TUNING CHECK (1.5.1): the sour stretch is found, its marks land on
+    /// the take in one step, a selection keeps the marks outside it, and
+    /// a new SOURCE brings its own tolerance.
+    #[test]
+    fn tuning_check_marks_the_sour_stretch_in_one_step() {
+        let dir = tmpdir("tuning-check");
+        let mut fx = demo(&dir);
+        let rate = fx.p.sample_rate;
+        with_sound(&mut fx, &sour_note(rate, 4.0));
+        let mut d = ready(&fx, Tool::Tuning);
+        let Preview::Tune(f) = d.preview.clone() else {
+            panic!("{:?}", d.preview)
+        };
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].stretches.len(), 1, "{:?}", f[0].stretches);
+        let sum = d.summary(&fx.ctx());
+        assert!(sum.starts_with("1 stretch out of tune"), "{sum}");
+        assert!(sum.contains("A3 +3"), "{sum}");
+        // GUITAR: 12 cents, 120 ms.
+        d.params[0].set(1.0);
+        d.update(&fx.ctx());
+        assert_eq!((d.params[1].value, d.params[2].value), (12.0, 120.0));
+        d.params[0].set(0.0);
+        d.update(&fx.ctx());
+        assert_eq!(d.params[1].value, 25.0);
+        let enter = KeyEvent {
+            key: Some(Key::Enter),
+            ..Default::default()
+        };
+        let out = d.key(&enter, &fx.ctx()).expect("applied");
+        assert_eq!(ops(&out).len(), 1);
+        assert!(matches!(ops(&out)[0], Op::SetClip { .. }));
+        fx.apply(&out);
+        let c = fx.clip(AUDIO);
+        let m = &c.x.info[0].tune;
+        assert_eq!(m.len(), 1, "{m:?}");
+        let (a, b) = (m[0].a / rate as f64, m[0].b / rate as f64);
+        assert!((a - 1.5).abs() < 0.02 && (b - 2.6).abs() < 0.02, "{a} {b}");
+        assert_eq!(m[0].note, 57);
+        let tl =
+            crate::tuning::timeline(&fx.p, &crate::tempo::TempoMap::new(&fx.p.time, rate), AUDIO);
+        assert_eq!(tl.len(), 1);
+        assert!(tl[0].1 > tl[0].0);
+        // A selection in tune (the first second) leaves the mark alone.
+        let ctx = fx.ctx();
+        let mut out = Vec::new();
+        let mut d = Dialog::new(
+            Req {
+                clip: AUDIO,
+                tool: Tool::Tuning,
+                range: Some((0, rate as u64)),
+            },
+            &ctx,
+            &mut out,
+        )
+        .expect("a dialog");
+        while d.busy() {
+            d.poll(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(
+            d.summary(&ctx).starts_with("In tune"),
+            "{}",
+            d.summary(&ctx)
+        );
+        let out = d.key(&enter, &ctx).expect("closes");
+        assert!(ops(&out).is_empty(), "nothing changes");
+        // The second look at the same take is read from the cache.
+        let t = std::time::Instant::now();
+        let d = ready(&fx, Tool::Tuning);
+        assert!(matches!(d.preview, Preview::Tune(_)));
+        eprintln!("cached tuning check: {:?}", t.elapsed());
+    }
+
+    /// TUNING CHECK's pictures (1.5.1): NIRUDAW_SHOTS=DIR writes them.
+    #[test]
+    fn tuning_check_pictures() {
+        use crate::ui::peaks::PeakCache;
+        use crate::ui::record::RecordView;
+        use crate::ui::view::View;
+        use niruaudio::gui::canvas::Fonts;
+        let Some(dir_out) = std::env::var_os("NIRUDAW_SHOTS") else {
+            return;
+        };
+        let outd = std::path::PathBuf::from(dir_out);
+        std::fs::create_dir_all(&outd).unwrap();
+        let dir = tmpdir("tuning-shots");
+        let mut fx = demo(&dir);
+        let rate = fx.p.sample_rate;
+        with_sound(&mut fx, &sour_note(rate, 4.0));
+        let shot = |fx: &Fx, d: Option<&Dialog>, w: f32, h: f32, name: &str| {
+            let mut pm = tiny_skia::Pixmap::new(w as u32, h as u32).unwrap();
+            let mut fonts = Fonts::new();
+            let mut c = Canvas::new(&mut pm, 1.0, &mut fonts);
+            c.rect(R::new(0.0, 0.0, w, h), fx.pal.chassis, 1.0);
+            let r = R::new(0.0, 41.0, w, h - 65.0);
+            let pc = std::rc::Rc::new(RefCell::new(PeakCache::new()));
+            let mut rv = RecordView::new(Default::default(), pc.clone());
+            let ctx = fx.ctx();
+            // Draw once to ask for the overviews, wait for them, draw again.
+            rv.draw(&mut c, r, &ctx);
+            for _ in 0..200 {
+                if pc.borrow_mut().collect() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            c.rect(R::new(0.0, 0.0, w, h), fx.pal.chassis, 1.0);
+            rv.draw(&mut c, r, &ctx);
+            if let Some(d) = d {
+                d.draw(&mut c, r, &ctx);
+            }
+            pm.save_png(outd.join(name)).unwrap();
+        };
+        for theme in ["niru-noir", "niru-carl-larsson"] {
+            fx.theme(theme);
+            let d = ready(&fx, Tool::Tuning);
+            shot(
+                &fx,
+                Some(&d),
+                1920.0,
+                1080.0,
+                &format!("tuning-check-1920-{theme}.png"),
+            );
+            shot(
+                &fx,
+                Some(&d),
+                1280.0,
+                720.0,
+                &format!("tuning-check-1280-{theme}.png"),
+            );
+        }
+        fx.theme("niru-noir");
+        let mut d = ready(&fx, Tool::Tuning);
+        let enter = KeyEvent {
+            key: Some(Key::Enter),
+            ..Default::default()
+        };
+        let out = d.key(&enter, &fx.ctx()).unwrap();
+        fx.apply(&out);
+        shot(&fx, None, 1920.0, 1080.0, "tuning-marks-record-1920.png");
     }
 
     #[test]

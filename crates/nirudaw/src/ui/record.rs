@@ -1380,6 +1380,32 @@ impl RecordView {
         out.push(Action::Redraw);
     }
 
+    // 1.5.1 tune
+    /// The tooltip of a TUNING CHECK mark under a point (its amber strip
+    /// along a clip's bottom).
+    fn tune_tip(&self, g: &Geo, ctx: &Ctx, x: f32, y: f32) -> Option<(String, R)> {
+        let (_, c, cr) = self.clip_at(g, x, y, ctx)?;
+        if y < cr.bottom() - 10.0 {
+            return None;
+        }
+        let tk = c.audio()?;
+        let info = c.x.info.get(c.take)?;
+        for m in &info.tune {
+            let a = (m.a - tk.src as f64).max(0.0) as u64;
+            let b = (m.b - tk.src as f64).max(0.0) as u64;
+            let xa = self.x_of_clip_frame(cr, c, a, ctx);
+            let xb = self.x_of_clip_frame(cr, c, b, ctx).max(xa + 2.0);
+            if x >= xa - 1.0 && x <= xb + 1.0 {
+                let text = format!(
+                    "Out of tune: {} (TUNING CHECK; CLIP MARKS in the clip menu)",
+                    crate::tuning::label(m, ctx.project.sample_rate)
+                );
+                return Some((text, R::new(xa, cr.bottom() - 6.0, xb - xa, 6.0)));
+            }
+        }
+        None
+    }
+
     fn clip_at<'a>(
         &self,
         g: &Geo,
@@ -2901,6 +2927,48 @@ impl RecordView {
                             );
                         }
                     }
+                    // 1.5.1 tune: where TUNING CHECK found the take out of
+                    // tune, an amber strip along the bottom.
+                    if let Some(info) = clip.x.info.get(clip.take) {
+                        let amber = Rgb(240, 160, 40);
+                        for m in &info.tune {
+                            let (a, b) = (m.a - tk.src as f64, m.b - tk.src as f64);
+                            if b <= 0.0 || a >= *frames as f64 {
+                                continue;
+                            }
+                            let xa = self
+                                .x_of_clip_frame(cr, clip, a.max(0.0) as u64, ctx)
+                                .max(vx0);
+                            let xb = self
+                                .x_of_clip_frame(cr, clip, (b as u64).min(*frames), ctx)
+                                .min(vx1);
+                            if xb <= xa {
+                                continue;
+                            }
+                            c.rect(R::new(xa, inner.y, xb - xa, inner.h), amber, 0.10);
+                            c.rect(
+                                R::new(xa, inner.bottom() - 4.0, (xb - xa).max(2.0), 3.0),
+                                amber,
+                                0.95,
+                            );
+                            if xb - xa > 44.0 && inner.h > 24.0 {
+                                c.text(
+                                    Face::Sans,
+                                    8.0,
+                                    xa + 2.0,
+                                    inner.bottom() - 15.0,
+                                    Align::Left,
+                                    amber,
+                                    1.0,
+                                    &format!(
+                                        "{} {:+.0}",
+                                        nirutuner::tunings::note_name(m.note),
+                                        m.cents
+                                    ),
+                                );
+                            }
+                        }
+                    }
                     // Where each repeat of a loop begins.
                     if let Some((l, ph)) = lp {
                         let mut f = l - ph;
@@ -4166,6 +4234,7 @@ impl RecordView {
                     self.header_tip(&g, ctx, m.x, m.y)
                         .or_else(|| self.stack_tip(&g, ctx, m.x, m.y))
                         .or_else(|| self.handle_tip(&g, ctx, m.x, m.y))
+                        .or_else(|| self.tune_tip(&g, ctx, m.x, m.y))
                 } else {
                     None
                 };
