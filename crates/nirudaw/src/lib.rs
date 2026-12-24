@@ -11,6 +11,7 @@ pub mod comp;
 pub mod control;
 pub mod controllers;
 pub mod devices;
+pub mod drumsmidi; // 1.5.2 drums
 pub mod engine;
 pub mod export;
 pub mod flac;

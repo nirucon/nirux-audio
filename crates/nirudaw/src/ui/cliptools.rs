@@ -24,6 +24,9 @@ use niruaudio::gui::theme::Rgb;
 use std::cell::RefCell;
 use std::sync::mpsc;
 
+// 1.5.2 drums
+mod drums;
+
 /// A tool with a dialog (or, for MAKE AN INSTRUMENT, none).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
@@ -62,6 +65,9 @@ pub enum Tool {
     // 1.5.2 lyrics
     /// SYNC LYRICS: the lyric lines and words laid onto the take.
     Lyrics,
+    // 1.5.2 drums
+    /// DRUMS TO MIDI: a kick, snare or tom track's hits as NIRUDRUMS notes.
+    Drums,
 }
 
 // 1.5.1 align
@@ -100,6 +106,7 @@ impl Tool {
             Tool::CleanVocal => "CLEAN VOCAL",
             // 1.5.2 lyrics
             Tool::Lyrics => "SYNC LYRICS",
+            Tool::Drums => "DRUMS TO MIDI", // 1.5.2 drums
         }
     }
 }
@@ -190,6 +197,8 @@ pub fn rows<A>(clip: &Clip, ctx: &Ctx, wrap: impl Fn(ToolAct) -> A) -> Vec<Row<A
             Tool::Instrument.name(),
             wrap(ToolAct::Open(Tool::Instrument)),
         ),
+        // 1.5.2 drums
+        o(Tool::Drums),
         // 1.5.1 tune
         o(Tool::Tuning),
         Row::when(
@@ -427,6 +436,9 @@ struct Loaded {
     /// SYNC LYRICS: what the speech model heard, phrase by phrase, and
     /// the model.
     heard: Option<(crate::lyricsync::Heard, String)>,
+    // 1.5.2 drums
+    /// DRUMS TO MIDI: the mic and the other close mics, measured.
+    drums: Option<std::sync::Arc<crate::drumsmidi::Prep>>,
 }
 
 /// The result of the settings, shown and applied.
@@ -462,6 +474,9 @@ enum Preview {
     /// SYNC LYRICS: the lines as they would land (frames of the range)
     /// and the lane's lines they replace (ids).
     Lyrics(Vec<crate::lyricsync::Line>, Vec<u32>),
+    // 1.5.2 drums
+    /// DRUMS TO MIDI: the hits (frames of the range), kept or not.
+    Drums(Vec<crate::drumsmidi::Hit>),
 }
 
 // 1.5.1 tune
@@ -490,6 +505,7 @@ enum Hit {
     /// QUANTIZE AUDIO: PREVIEW (play or stop) and A/B.
     Listen,
     Ab,
+    // (1.5.2 drums uses Mark too: a hit's mark in DRUMS TO MIDI's preview.)
 }
 
 pub struct Dialog {
@@ -538,6 +554,8 @@ pub struct Dialog {
     /// SYNC LYRICS: the project folder, the files read and the language
     /// they were heard in (a new LANGUAGE hears them again).
     relisten: Option<Relisten>,
+    // 1.5.2 drums
+    drum: Option<drums::State>,
 }
 
 /// The settings each tool has.
@@ -597,6 +615,7 @@ fn params_of(t: Tool, ctx: &Ctx) -> Vec<Param> {
                 Param::choice("LINES", &LYRIC_LINES, usize::from(!lane)),
             ]
         }
+        Tool::Drums => drums::params(), // 1.5.2 drums
         // 1.5.1 tune
         Tool::Tuning => {
             let d = crate::tuning::Source::Voice.check();
@@ -786,6 +805,21 @@ impl Dialog {
                 }
             }
         }
+        // 1.5.2 drums: the other close mics are read with it.
+        let mut drum = None;
+        let mut drum_files = Vec::new();
+        if r.tool == Tool::Drums {
+            match drums::setup(ctx, t, c) {
+                Ok((f, st)) => {
+                    drum_files = f;
+                    drum = Some(st);
+                }
+                Err(e) => {
+                    out.push(Action::Say(e));
+                    return None;
+                }
+            }
+        }
         let dir = ctx.dir.to_path_buf();
         let tool = r.tool;
         let prog = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
@@ -804,6 +838,7 @@ impl Dialog {
             prog.clone(),
             LYRIC_CODES[lang.min(1)],
             al.clone(),
+            drum_files,
         )?;
         let name = if c.name.trim().is_empty() {
             t.name.clone()
@@ -814,6 +849,14 @@ impl Dialog {
         // 1.5.1 tune: the takes it marks.
         if tool == Tool::Tuning && takes.len() >= 2 {
             params.push(Param::choice("TAKES", &TUNE_TAKES, 0));
+        }
+        // 1.5.2 drums: the project's NIRUDRUMS track, or a new one.
+        if let Some(st) = &drum {
+            params[0].set(st.piece as f32);
+            params[3].set(crate::drumsmidi::Piece::of(st.piece).gap_ms());
+            if st.target.is_some() {
+                params.push(Param::choice("TO", &drums::TARGETS, 1));
+            }
         }
         Some(Dialog {
             tool,
@@ -840,6 +883,7 @@ impl Dialog {
             al,
             voc: None,
             relisten,
+            drum,
         })
     }
 
@@ -898,6 +942,7 @@ impl Dialog {
                     self.params[0].set(bpm);
                 }
             }
+            Tool::Drums => self.drums_tune(), // 1.5.2 drums
             Tool::Beats => {
                 if let Some(b) = &d.beats {
                     self.params[0].set(b.bpm as f32);
@@ -951,10 +996,16 @@ impl Dialog {
                         self.prog.clone(),
                         LYRIC_CODES[lang.min(1)],
                         None,
+                        Vec::new(),
                     );
                     return;
                 }
             }
+        }
+        // 1.5.2 drums
+        if self.tool == Tool::Drums {
+            self.preview = self.drums_preview();
+            return;
         }
         let Some(d) = &self.data else {
             return;
@@ -1100,7 +1151,9 @@ impl Dialog {
                         .collect(),
                 )
             }
-            Tool::Tempo | Tool::Pitch | Tool::Instrument | Tool::Lyrics => Preview::None,
+            Tool::Tempo | Tool::Pitch | Tool::Instrument | Tool::Lyrics | Tool::Drums => {
+                Preview::None
+            }
             // 1.5.1 align
             Tool::Align | Tool::Tighten | Tool::Phase => match (&self.al, &d.align) {
                 (Some(s), Some(fd)) => {
@@ -1402,6 +1455,7 @@ impl Dialog {
             };
         }
         match (&self.preview, self.tool) {
+            (Preview::Drums(h), _) => self.drums_summary(h), // 1.5.2 drums
             (Preview::Keep(k), _) => {
                 let kept: u64 = k.iter().map(|(a, b)| b - a).sum();
                 if k.is_empty() {
@@ -1734,6 +1788,12 @@ impl Dialog {
                 });
             }
         }
+        // 1.5.2 drums
+        if self.tool == Tool::Drums && l.preview.contains(x, y) {
+            if let Some(i) = self.drums_mark_at(l.preview, x) {
+                return Some(Hit::Mark(i));
+            }
+        }
         if l.preview.contains(x, y) {
             return Some(Hit::Preview);
         }
@@ -1904,7 +1964,7 @@ impl Dialog {
                     }
                     Some(Hit::Row(i)) => self.sel = i,
                     // 1.5.1 vocal
-                    Some(Hit::Mark(i)) => self.vocal_toggle(i),
+                    Some(Hit::Mark(i)) if self.tool.is_vocal() => self.vocal_toggle(i),
                     Some(Hit::Play) => self.vocal_play(),
                     Some(Hit::Cell(i, k)) => {
                         if let Preview::Phrases(ph) = &mut self.preview {
@@ -1924,6 +1984,16 @@ impl Dialog {
                         } else if button == 1 {
                             self.beat_drag = Some(i);
                         }
+                    }
+                    // 1.5.2 drums: a mark skips or keeps, a click between adds.
+                    Some(Hit::Mark(i)) => {
+                        if button == 1 || button == 3 {
+                            self.drums_toggle(i, ctx);
+                        }
+                    }
+                    Some(Hit::Preview) if button == 1 && self.tool == Tool::Drums => {
+                        let f = self.frame_at(l.preview, m.x);
+                        self.drums_add(f, ctx);
                     }
                     Some(Hit::Preview) if double && button == 1 && self.tool == Tool::Beats => {
                         let f = self.frame_at(l.preview, m.x);
@@ -2208,6 +2278,17 @@ impl Dialog {
             }
             // 1.5.2 lyrics: handled first.
             Preview::Lyrics(..) => {}
+            // 1.5.2 drums
+            Preview::Drums(h) => match self.drums_ops(ctx, t.id, &c, h) {
+                Ok((op, say)) => {
+                    out.push(Action::Op(op));
+                    out.push(Action::Say(say));
+                }
+                Err(why) => {
+                    out.push(Action::Say(why));
+                    return Some(out);
+                }
+            },
             Preview::None => {}
         }
         out.push(Action::Redraw);
@@ -2735,6 +2816,7 @@ impl Dialog {
                     }
                 }
             }
+            Preview::Drums(h) => self.drums_draw(c, pr, ctx, h), // 1.5.2 drums
             Preview::None | Preview::Align(_) => {
                 if self.tool == Tool::Tempo || self.tool == Tool::Pitch {
                     // The waveform is all there is to show.
@@ -2844,6 +2926,7 @@ fn load(
             align: None,
             vocal: None,
             heard: None,
+            drums: None,
         });
     }
     let n = files.len().max(1) as f32;
@@ -2914,11 +2997,14 @@ fn load(
         align: None,
         vocal,
         heard: None,
+        drums: None,
     })
 }
 
 // 1.5.2 lyrics
-/// The worker that reads (and for SYNC LYRICS hears) the clip.
+/// The worker that reads (and for SYNC LYRICS hears) the clip; the
+/// align tools and DRUMS TO MIDI read their other tracks too.
+#[allow(clippy::too_many_arguments)]
 fn spawn_load(
     dir: std::path::PathBuf,
     files: Vec<(String, u64)>,
@@ -2927,6 +3013,7 @@ fn spawn_load(
     prog: std::sync::Arc<std::sync::atomic::AtomicU32>,
     lang: &'static str,
     al: Option<super::aligntools::Spec>,
+    drum_files: Vec<(String, i64)>,
 ) -> Option<mpsc::Receiver<Result<Loaded, String>>> {
     let (tx, rx) = mpsc::channel();
     let (a, b) = range;
@@ -2935,6 +3022,8 @@ fn spawn_load(
         .spawn(move || {
             let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &al {
                 Some(s) => load_align(&dir, s, &prog),
+                // 1.5.2 drums
+                None if tool == Tool::Drums => drums::load(&dir, &drum_files, a, b, &prog),
                 None => load(&dir, &files, a, b, tool, &prog, lang),
             }))
             .unwrap_or_else(|_| Err("the analysis failed".into()));
@@ -2988,6 +3077,7 @@ fn load_lyrics(
         heard: Some((heard, model.label)),
         align: None,
         vocal: None,
+        drums: None,
     })
 }
 
@@ -3031,6 +3121,7 @@ fn load_align(
         pitch: Vec::new(),
         vocal: None,
         heard: None,
+        drums: None,
     })
 }
 

@@ -614,6 +614,7 @@ pub fn rows_across(
         Tool::TamePlosives,
         Tool::RemoveClicks,
         Tool::CleanVocal,
+        Tool::Drums, // 1.5.2 drums
     ]
     .into_iter()
     .filter(|t| *t != Tool::BestTake || clip.takes() > 1)
