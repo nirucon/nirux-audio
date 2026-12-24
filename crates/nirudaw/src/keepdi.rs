@@ -27,8 +27,10 @@ pub fn colours(s: &Slot) -> bool {
 }
 
 /// Whether an audio track plays its input through effects that change it.
+/// A reamp track (1.5.0) records an amp's return, never a DI: it has none
+/// to keep (1.5.1 integ).
 pub fn through_effects(t: &Track) -> bool {
-    t.kind == TrackKind::Audio && t.fx.iter().any(colours)
+    t.kind == TrackKind::Audio && t.x.reamp.is_none() && t.fx.iter().any(colours)
 }
 
 /// Whether a Live recording writes `t`'s dry input next to its output: an
@@ -120,6 +122,14 @@ mod tests {
         i.fx = track(&[("nirunam", false)]).fx;
         i.input.audio = vec![0];
         assert!(!keeps_di(&i));
+    }
+
+    // 1.5.1 integ
+    #[test]
+    fn a_reamp_track_has_no_di_to_keep() {
+        let mut t = track(&[("nirunam", false)]);
+        t.x.reamp = Some(crate::model::Reamp { source: 1, out: 2 });
+        assert!(!through_effects(&t) && !keeps_di(&t));
     }
 
     #[test]

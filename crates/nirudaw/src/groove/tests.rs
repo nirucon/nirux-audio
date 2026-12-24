@@ -743,3 +743,66 @@ fn apply_add_audio(p: &mut Project, start: f64, frames: u64) {
     };
     crate::ops::apply(p, &Op::AddClip { track, clip }).unwrap();
 }
+
+/// 1.5.1 integ: the TIME row and GO TO over a map that TEMPO FROM PLAYING
+/// changed over a take only. Every tick sits at its second in the new
+/// map; before the origin and after the take's end bar the row reads as
+/// before (the same seconds, after the take `delta` beats later), and GO
+/// TO a time lands where the music is.
+#[test]
+fn the_time_row_follows_a_tempo_from_playing_span() {
+    use crate::ui::clock::{parse_goto, time_ticks};
+    let mut p = Project::new("span-time");
+    p.time.tempo = vec![tp(0.0, 100.0), tp(8.0, 96.0), tp(64.0, 140.0)];
+    p.markers = vec![marker(70.0)];
+    let truth = beat_times(8.0, 28.0, |t| 108.0 + (t - 8.0) * 0.2);
+    let m = span::span_map(&p, &truth, 4, 1.0, 0, 0.002).unwrap();
+    let (e_old, delta) = m.after.expect("the old map goes on");
+    let ot = TempoMap::new(&p.time, RATE);
+    let nt = TempoMap::new(&m.time, RATE);
+    let end = 120.0 + delta.max(0.0);
+    let new = time_ticks(&nt, 0.0, end, 1920.0, 48.0);
+    let old = time_ticks(&ot, 0.0, end, 1920.0, 48.0);
+    assert!(new.len() > 10, "{}", new.len());
+    for w in new.windows(2) {
+        assert!(w[1].beat > w[0].beat && w[1].secs > w[0].secs);
+    }
+    for t in &new {
+        assert!(
+            (nt.beat_to_secs(t.beat) - t.secs).abs() < 1e-6,
+            "{}",
+            t.secs
+        );
+    }
+    // The same labelled seconds: before the origin at the same beat,
+    // after the end bar `delta` beats later.
+    let o_secs = ot.beat_to_secs(m.origin);
+    let e_secs = ot.beat_to_secs(e_old);
+    assert!((nt.beat_to_secs(e_old + delta) - e_secs).abs() < 1e-6);
+    let mut checked = (0, 0);
+    for t in new.iter().filter(|t| t.label.is_some()) {
+        let Some(o) = old.iter().find(|o| (o.secs - t.secs).abs() < 1e-9) else {
+            continue;
+        };
+        assert_eq!(o.label, t.label);
+        if t.secs < o_secs - 1e-9 {
+            assert!((o.beat - t.beat).abs() < 1e-9, "before: {}", t.secs);
+            checked.0 += 1;
+        } else if t.secs > e_secs + 1e-9 {
+            assert!((o.beat + delta - t.beat).abs() < 1e-6, "after: {}", t.secs);
+            checked.1 += 1;
+        }
+    }
+    assert!(checked.0 > 0 && checked.1 > 0, "{checked:?}");
+    // GO TO a time before the take and after it.
+    let before = format!("{:.3}s", o_secs * 0.5);
+    let b_old = parse_goto(&before, &ot).unwrap();
+    assert!((parse_goto(&before, &nt).unwrap() - b_old).abs() < 1e-9);
+    let after = format!("{:.3}s", e_secs + 2.0);
+    let a_old = parse_goto(&after, &ot).unwrap();
+    assert!((parse_goto(&after, &nt).unwrap() - (a_old + delta)).abs() < 1e-6);
+    // Inside the take a time is where the playing was.
+    let mid = truth[truth.len() / 2];
+    let b = parse_goto(&format!("{mid:.4}s"), &nt).unwrap();
+    assert!((nt.beat_to_secs(b) - mid).abs() < 1e-3);
+}

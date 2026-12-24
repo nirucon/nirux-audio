@@ -6728,3 +6728,207 @@ fn vocal_tools_render_new_takes() {
     // A comped clip is refused, nothing changes.
     let _ = &mut e;
 }
+
+// 1.5.1 integ: the PROCESS tools on a linked part. A vocal tool on one
+// copy is mirrored into the other (one undo step), a selection too, and
+// align plans that would make the copies differ are refused, said out
+// loud, the music untouched.
+#[test]
+fn vocal_and_align_tools_on_a_linked_part() {
+    use nirudaw::align::Plan;
+    use nirudaw::engine::media::write_wav_f32;
+    use nirudaw::vocal::{Esses, VocalFx};
+    let e = Engine::start("linkvocal", &[]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "LV".into(),
+        template: Template::Empty,
+    });
+    let (mut p, dir) = c.project();
+    let op = c.op(Op::AddTrack {
+        kind: TrackKind::Audio,
+        name: "LEAD".into(),
+        plugin: None,
+        index: None,
+    });
+    follow(&mut p, &op);
+    let lead = track(&p, "LEAD");
+    let n = 48_000usize;
+    let mut s = 7u32;
+    let mut prev = 0.0f32;
+    let x: Vec<f32> = (0..n)
+        .map(|i| {
+            s ^= s << 13;
+            s ^= s >> 17;
+            s ^= s << 5;
+            let w = (s as f32 / u32::MAX as f32) * 2.0 - 1.0;
+            let hiss = 0.5 * (w - prev);
+            prev = w;
+            let on = (i % 24_000) > 12_000 && (i % 24_000) < 16_000;
+            0.178 * (std::f32::consts::TAU * 220.0 * i as f32 / 48_000.0).sin()
+                + if on { 0.4 * hiss } else { 0.0 }
+        })
+        .collect();
+    std::fs::create_dir_all(dir.join("media")).unwrap();
+    write_wav_f32(&dir.join("media/lv.wav"), 48_000, &[&x, &x]).unwrap();
+    for op in [
+        Op::SetParts {
+            parts: vec![Part {
+                id: 0,
+                name: "VERSE".into(),
+                start: 0.0,
+                end: 16.0,
+                hold: false,
+                change: Change::Bar,
+                fade_ms: 0,
+                color: 0,
+            }],
+        },
+        Op::AddClip {
+            track: lead,
+            clip: Clip {
+                comp: Vec::new(),
+                x: Default::default(),
+                id: 0,
+                start: 0.0,
+                name: "LV".into(),
+                mute: false,
+                take: 0,
+                color: None,
+                data: ClipData::Audio {
+                    frames: n as u64,
+                    takes: vec![AudioTake {
+                        file: "media/lv.wav".into(),
+                        src: 0,
+                    }],
+                    fade_in: 0,
+                    fade_out: 0,
+                    gain_db: 0.0,
+                    fade_curve: 0,
+                    looped: None,
+                    ext: Default::default(),
+                },
+            },
+        },
+    ] {
+        let op = c.op(op);
+        follow(&mut p, &op);
+    }
+    let part = p.parts[0].id;
+    let op = c.op(Op::Batch {
+        ops: vec![
+            Op::CopyTime {
+                start: 0.0,
+                end: 16.0,
+                to: 16.0,
+            },
+            Op::LinkParts {
+                from: part,
+                starts: vec![16.0],
+            },
+        ],
+    });
+    follow(&mut p, &op);
+    assert_eq!(nirudaw::links::members(&p, part).len(), 2);
+    let clips = |p: &Project| -> Vec<Clip> {
+        p.track(lead)
+            .unwrap()
+            .clips
+            .iter()
+            .map(|c| (**c).clone())
+            .collect()
+    };
+    let playing = |c: &Clip| match &c.data {
+        ClipData::Audio { takes, .. } => takes[c.take].clone(),
+        _ => panic!("audio"),
+    };
+    let before = clips(&p);
+    assert_eq!(before.len(), 2);
+    let batch = |c: &mut Conn| {
+        c.wait(60.0, |m| match m {
+            FromEngine::Applied {
+                op: op @ Op::Batch { .. },
+                ..
+            } => Some(op.clone()),
+            FromEngine::Message { text, error: true } => panic!("engine: {text}"),
+            _ => None,
+        })
+    };
+    let fx = VocalFx {
+        esses: Some(Esses::default()),
+        ..Default::default()
+    };
+    // TAME ESSES on the first copy: the second plays the same new take.
+    c.send(ToEngine::VocalFx {
+        clip: before[0].id,
+        f0: 0,
+        f1: n as u64,
+        fx: Box::new(fx.clone()),
+    });
+    let op = batch(&mut c);
+    follow(&mut p, &op);
+    let now = clips(&p);
+    assert_eq!(now.len(), 2);
+    let (a, b) = (playing(&now[0]), playing(&now[1]));
+    assert!(a.file.contains("deess"), "{}", a.file);
+    assert_eq!(a, b, "the linked copy follows");
+    assert_eq!(now[1].start, 16.0);
+    // One undo: both copies back on the original, which was never touched.
+    c.send(ToEngine::Undo);
+    let (q, _) = c.project();
+    p = q;
+    let now = clips(&p);
+    for cl in &now {
+        assert_eq!(playing(cl).file, "media/lv.wav");
+    }
+    // ALIGN PHASE moving the two copies differently: refused, nothing changes.
+    c.send(ToEngine::AlignTakes {
+        what: "ALIGN PHASE".into(),
+        items: vec![
+            (
+                now[0].id,
+                Plan::Shift {
+                    delay: 5.0,
+                    flip: false,
+                },
+            ),
+            (
+                now[1].id,
+                Plan::Shift {
+                    delay: -9.0,
+                    flip: true,
+                },
+            ),
+        ],
+    });
+    let text = c.wait(60.0, |m| match m {
+        FromEngine::Message { text, error: true } => Some(text.clone()),
+        FromEngine::Applied { .. } => panic!("linked copies were aligned apart"),
+        _ => None,
+    });
+    assert!(text.contains("different ways"), "{text}");
+    let (q, _) = c.hello();
+    assert_eq!(clips(&q), now, "the music untouched");
+    // TAME ESSES on a selection inside the second copy (PROCESS SELECTION):
+    // the first copy is cut and processed the same way.
+    c.send(ToEngine::VocalFx {
+        clip: now[1].id,
+        f0: 12_000,
+        f1: 24_000,
+        fx: Box::new(fx),
+    });
+    let op = batch(&mut c);
+    follow(&mut p, &op);
+    let all = clips(&p);
+    let (first, second): (Vec<&Clip>, Vec<&Clip>) = all.iter().partition(|c| c.start < 16.0);
+    assert_eq!(first.len(), second.len(), "{all:?}");
+    assert!(first.len() >= 2, "the selection is its own piece: {all:?}");
+    for (a, b) in first.iter().zip(&second) {
+        assert!((b.start - a.start - 16.0).abs() < 1e-9);
+        assert_eq!(playing(a), playing(b));
+    }
+    assert!(second.iter().any(|c| playing(c).file.contains("deess")));
+    let (q, _) = c.hello();
+    assert_eq!(q, p, "the UI's copy follows the engine");
+}

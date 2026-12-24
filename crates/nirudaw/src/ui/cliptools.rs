@@ -3767,6 +3767,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// The size of the dialog pictures: `NIRUDAW_SHOTS_SIZE=1366x768`,
+    /// else 1280x720 (1.5.1 integ).
+    fn shot_size() -> (f32, f32) {
+        std::env::var("NIRUDAW_SHOTS_SIZE")
+            .ok()
+            .and_then(|v| {
+                let (w, h) = v.split_once('x')?;
+                Some((w.parse().ok()?, h.parse().ok()?))
+            })
+            .unwrap_or((1280.0, 720.0))
+    }
+
     #[test]
     fn align_pictures() {
         use crate::ui::peaks::PeakCache;
@@ -3803,7 +3815,7 @@ mod tests {
             }
             for theme in ["niru-noir", "niru-carl-larsson"] {
                 fx.theme(theme);
-                let (w, h) = (1280.0f32, 720.0f32);
+                let (w, h) = shot_size();
                 let mut d = ready(&fx, t);
                 d.update(&fx.ctx());
                 let mut pm = tiny_skia::Pixmap::new(w as u32, h as u32).unwrap();
@@ -4159,9 +4171,9 @@ mod tests {
             shot(
                 &fx,
                 Some(&d),
-                1280.0,
-                720.0,
-                &format!("tuning-check-1280-{theme}.png"),
+                1366.0,
+                768.0,
+                &format!("tuning-check-1366-{theme}.png"),
             );
         }
         fx.theme("niru-noir");
@@ -4363,7 +4375,7 @@ mod tests {
         })]);
         for theme in ["niru-noir", "niru-carl-larsson"] {
             fx.theme(theme);
-            let (w, h) = (1280.0f32, 720.0f32);
+            let (w, h) = shot_size();
             let mut pm = tiny_skia::Pixmap::new(w as u32, h as u32).unwrap();
             let mut fonts = Fonts::new();
             let mut cv = Canvas::new(&mut pm, 1.0, &mut fonts);
@@ -4570,7 +4582,7 @@ mod tests {
                     d.poll(&ctx);
                     std::thread::sleep(std::time::Duration::from_millis(5));
                 }
-                let (w, h) = (1280.0f32, 720.0f32);
+                let (w, h) = shot_size();
                 let mut pm = tiny_skia::Pixmap::new(w as u32, h as u32).unwrap();
                 let mut fonts = Fonts::new();
                 let mut c = Canvas::new(&mut pm, 1.0, &mut fonts);
