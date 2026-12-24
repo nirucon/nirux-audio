@@ -1013,6 +1013,10 @@ pub struct Status {
     /// AUTO REVIEW is playing the punch just recorded.
     #[serde(default, skip_serializing_if = "is_false")]
     pub reviewing: bool,
+    // 1.6.1 mod
+    /// The modulators' values now: (modulator id, -1..1 or 0..1).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mods: Vec<(u32, f32)>,
 }
 
 fn is_false(v: &bool) -> bool {

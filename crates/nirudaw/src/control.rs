@@ -4414,6 +4414,23 @@ impl Engine {
                 .unwrap_or_default(),
             tuner: self.tuners.as_ref().map(|t| t.reads()).unwrap_or_default(),
             rehearsing: s.rehearsing.load(Ordering::Relaxed),
+            // 1.6.1 mod
+            mods: if self.project.mods.is_empty() {
+                Vec::new()
+            } else {
+                let n = s.mod_count.load(Ordering::Relaxed) as usize;
+                (0..n.min(s.mod_id.len()))
+                    .map(|j| {
+                        let v = s.mod_now[j].get();
+                        // A tenth of a percent is enough for the screen
+                        // (fewer status messages for the same picture).
+                        (
+                            s.mod_id[j].load(Ordering::Relaxed),
+                            (v * 500.0).round() / 500.0,
+                        )
+                    })
+                    .collect()
+            },
             reviewing: self.review_stop.is_some(),
         }
     }

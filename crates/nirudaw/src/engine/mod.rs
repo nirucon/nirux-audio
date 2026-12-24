@@ -4,6 +4,7 @@ pub mod dsp;
 pub mod heat;
 pub mod host;
 pub mod media;
+pub mod modrt; // 1.6.1 mod
 pub mod pool;
 pub mod program;
 pub mod queue;
@@ -14,6 +15,9 @@ pub mod voice;
 
 #[cfg(test)]
 mod tests;
+// 1.6.1 mod
+#[cfg(test)]
+mod mod_tests;
 // 1.5.2 perf-dsp
 #[cfg(test)]
 mod simd_tests;

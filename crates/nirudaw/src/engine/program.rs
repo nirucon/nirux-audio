@@ -205,7 +205,13 @@ pub struct PTrack {
     /// A bus: how many tracks (in order) must be mixed before it may run
     /// (one past the last earlier track that plays or sends into it), so
     /// a worker thread reads the same bus input the single thread does.
+    /// A track a follower moves also waits for the followed track.
     pub wait: usize,
+    // 1.6.1 mod
+    /// What modulators move on this track.
+    pub mods: Vec<super::modrt::PModT>,
+    /// The followers this track drives (its level after its effects).
+    pub follows: Vec<super::modrt::PFollow>,
 }
 
 /// What part morphing moves.
@@ -303,6 +309,9 @@ pub struct Program {
     /// look-ahead. Recordings played against the mix are moved earlier
     /// by this as well as by the device's round trip.
     pub mix_delay: usize,
+    // 1.6.1 mod
+    /// The modulators (empty: none, nothing of them runs).
+    pub mods: Vec<super::modrt::PMod>,
 }
 
 /// What the compiler needs from the control thread: where tracks and
@@ -436,6 +445,10 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
         placed.push(left.remove(k));
     }
     order.extend(placed.iter().copied());
+    // 1.6.1 mod: a followed track before the tracks its follower moves.
+    if crate::modulate::has_followers(p) {
+        order = crate::modulate::reorder(p, &order);
+    }
     let bus_of = |id: u32| busses.iter().position(|&b| p.tracks[b].id == id);
 
     let mut tracks = Vec::with_capacity(order.len());
@@ -691,6 +704,8 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
             morph_sends: Vec::new(),
             morph_params: Vec::new(),
             wait: 0,
+            mods: Vec::new(),
+            follows: Vec::new(),
         });
     }
     let most = lat.iter().copied().max().unwrap_or(0);
@@ -709,6 +724,7 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
             .map(|j| j + 1)
             .unwrap_or(0);
     }
+    let mods = compile_mods(p, rate, &mut tracks, r);
     let heavy = tracks
         .iter()
         .filter(|t| t.instrument.is_some() || !t.fx.is_empty() || !t.gens.is_empty())
@@ -792,7 +808,119 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
         tempo: tm,
         only: None,
         mix_delay,
+        mods,
     }
+}
+
+/// 1.6.1 mod: the modulators that are on, with their targets put on the
+/// tracks they move and their followers on the tracks they follow.
+fn compile_mods(
+    p: &Project,
+    rate: f32,
+    tracks: &mut [PTrack],
+    r: &mut dyn Resolve,
+) -> Vec<super::modrt::PMod> {
+    use super::modrt::{PFollow, PKind, PMod, PModT};
+    use crate::modulate::{ModKind, Rate, MAX_MODS, MAX_STEPS};
+    let mut out = Vec::new();
+    for m in p.mods.iter().filter(|m| m.on && !m.targets.is_empty()) {
+        if out.len() >= MAX_MODS {
+            break;
+        }
+        let j = out.len();
+        let kind = match &m.kind {
+            ModKind::Lfo {
+                shape,
+                rate: rt,
+                phase,
+                seed,
+            } => {
+                let (hz, beats) = match rt {
+                    Rate::Hz(h) => (Some(h.max(0.0) as f64), 1.0),
+                    Rate::Beats(b) => (None, b.max(1e-3)),
+                };
+                PKind::Lfo {
+                    shape: *shape,
+                    hz,
+                    beats,
+                    phase: *phase as f64,
+                    seed: *seed,
+                }
+            }
+            ModKind::Drift { secs, seed } => PKind::Drift {
+                secs: *secs,
+                seed: *seed,
+            },
+            ModKind::Steps {
+                steps,
+                beats,
+                glide,
+            } => {
+                let mut values = [0.0f32; MAX_STEPS];
+                let n = steps.len().clamp(1, MAX_STEPS);
+                for (k, v) in steps.iter().take(n).enumerate() {
+                    values[k] = v.clamp(-1.0, 1.0);
+                }
+                PKind::Steps {
+                    values,
+                    n,
+                    beats: beats.max(1e-3),
+                    glide: *glide,
+                }
+            }
+            ModKind::Follower {
+                source,
+                attack_ms,
+                release_ms,
+                gain_db,
+                invert,
+            } => {
+                let Some(s) = tracks.iter().position(|t| t.id == *source) else {
+                    continue;
+                };
+                let (att, rel) = crate::modulate::follower_coefs(*attack_ms, *release_ms, rate);
+                tracks[s].follows.push(PFollow {
+                    m: j,
+                    att,
+                    rel,
+                    gain_db: *gain_db,
+                    invert: *invert,
+                });
+                // Every track it moves waits for the followed one.
+                for t in &m.targets {
+                    if let Some(k) = tracks.iter().position(|x| x.id == t.track) {
+                        if k > s {
+                            tracks[k].wait = tracks[k].wait.max(s + 1);
+                        }
+                    }
+                }
+                PKind::Follow
+            }
+        };
+        for t in &m.targets {
+            let Some(k) = tracks.iter().position(|x| x.id == t.track) else {
+                continue;
+            };
+            let target = match &t.target {
+                Target::Volume => PTarget::Volume,
+                Target::Pan => PTarget::Pan,
+                Target::Send(i) => PTarget::Send(*i),
+                Target::Param(slot, key) => {
+                    let (Some(s), Some(i)) = (r.slot_rt(*slot), r.param(*slot, key)) else {
+                        continue;
+                    };
+                    PTarget::Param(s, i)
+                }
+            };
+            tracks[k].mods.push(PModT {
+                m: j,
+                target,
+                depth: t.depth.clamp(-1.0, 1.0),
+            });
+        }
+        out.push(PMod { id: m.id, kind });
+    }
+    out
 }
 
 /// Part morphing: the targets the snapshots name (faders, pans, sends

@@ -1530,6 +1530,10 @@ pub struct Project {
     /// share their music; an edit in one is made in all.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<(u32, u32)>,
+    // 1.6.1 mod
+    /// Modulators (LFO, DRIFT, FOLLOWER, STEPS) and what they move.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mods: Vec<crate::modulate::Modulator>,
 }
 
 impl Project {
@@ -1563,6 +1567,7 @@ impl Project {
             xfades: true,
             on_top: true,
             links: Vec::new(),
+            mods: Vec::new(),
         }
     }
 

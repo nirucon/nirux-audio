@@ -319,6 +319,21 @@ pub enum Op {
         clip: u32,
         env: Vec<(u64, f32)>,
     },
+    // 1.6.1 mod
+    /// A new modulator (`modulate::ModKind::new_of` words: lfo, drift,
+    /// follower, steps), named "LFO 1" ..., with these targets.
+    AddMod {
+        kind: crate::modulate::ModKind,
+        #[serde(default)]
+        targets: Vec<crate::modulate::ModTarget>,
+    },
+    /// Modulator `m.id` becomes `m`.
+    SetMod {
+        m: crate::modulate::Modulator,
+    },
+    RemoveMod {
+        id: u32,
+    },
     /// Several Ops as one undo step.
     Batch {
         ops: Vec<Op>,
@@ -359,6 +374,7 @@ impl Op {
                 field: MasterField::Heat(_),
             } => Some("master:heat".into()),
             Op::SetLane { track, lane } => Some(format!("lane:{track}:{:?}", lane.target)),
+            Op::SetMod { m } => Some(format!("mod:{}", m.id)),
             Op::Retime { step: true, .. } => Some("time:step".into()),
             // An edit with its linked parts' copies merges like the edit.
             Op::Batch { ops }
@@ -448,6 +464,9 @@ impl Op {
             Op::LinkParts { from: 0, .. } => "Unlink part".into(),
             Op::LinkParts { .. } => "Link parts".into(),
             Op::FillPart { .. } => "Linked part".into(),
+            Op::AddMod { kind, .. } => format!("Add {}", kind.word()),
+            Op::SetMod { m } => format!("Modulator {}", m.name),
+            Op::RemoveMod { .. } => "Delete modulator".into(),
             Op::Batch { ops } => ops.first().map(|o| o.describe()).unwrap_or_default(),
         }
     }
@@ -709,6 +728,16 @@ fn duplicate_track(p: &mut Project, i: usize, clips: bool, states: &[(u32, Strin
 }
 
 pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
+    apply_op(p, op)?;
+    // 1.6.1 mod: no circle through the followers (a send or an output
+    // can make one too).
+    if !p.mods.is_empty() && !matches!(op, Op::Batch { .. }) {
+        crate::modulate::check(p)?;
+    }
+    Ok(())
+}
+
+fn apply_op(p: &mut Project, op: &Op) -> Result<(), String> {
     match op {
         Op::AddTrack {
             kind,
@@ -748,6 +777,13 @@ pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
         Op::RemoveTrack { id } => {
             let i = p.track_index(*id).ok_or("no such track")?;
             p.tracks.remove(i);
+            // 1.6.1 mod: what moved it goes, and followers of it.
+            p.mods.retain(|m| {
+                !matches!(m.kind, crate::modulate::ModKind::Follower { source, .. } if source == *id)
+            });
+            for m in p.mods.iter_mut() {
+                m.targets.retain(|t| t.track != *id);
+            }
             // Nothing may send or play into a bus that is gone.
             for t in p.tracks.iter_mut() {
                 if t.sends.iter().any(|s| s.to == *id) || t.output == Some(*id) {
@@ -1310,9 +1346,39 @@ pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
             add,
             lanes,
         } => crate::links::apply_fill(p, *start, *end, remove, add, lanes)?,
+        Op::AddMod { kind, targets } => {
+            let id = p.new_id();
+            let name = crate::modulate::new_name(p, kind);
+            p.mods.push(crate::modulate::Modulator {
+                id,
+                name,
+                on: true,
+                kind: kind.clone(),
+                targets: targets.clone(),
+            });
+        }
+        Op::SetMod { m } => {
+            let k = p
+                .mods
+                .iter()
+                .position(|x| x.id == m.id)
+                .ok_or("no such modulator")?;
+            p.mods[k] = m.clone();
+        }
+        Op::RemoveMod { id } => {
+            let k = p
+                .mods
+                .iter()
+                .position(|x| x.id == *id)
+                .ok_or("no such modulator")?;
+            p.mods.remove(k);
+        }
         Op::Batch { ops } => {
             for o in ops {
                 apply(p, o)?;
+            }
+            if !p.mods.is_empty() {
+                crate::modulate::check(p)?;
             }
         }
     }
