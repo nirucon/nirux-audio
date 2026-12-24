@@ -22,3 +22,6 @@ mod tempo_tests;
 // 1.5.0 groove
 #[cfg(test)]
 mod groove_tests;
+// 1.5.2 perf-ahead
+#[cfg(test)]
+mod ahead_tests;
