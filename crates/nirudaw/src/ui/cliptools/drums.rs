@@ -165,6 +165,7 @@ pub(super) fn load(
         align: None,
         vocal: None,
         heard: None,
+        refs: Vec::new(),
     })
 }
 

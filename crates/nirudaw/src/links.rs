@@ -505,6 +505,8 @@ fn edits_music(op: &Op) -> bool {
         | Op::RemoveClips { .. }
         | Op::MoveClips { .. }
         | Op::SetClip { .. }
+        // 1.5.2 toms
+        | Op::SetGainEnv { .. }
         | Op::SplitClips { .. }
         | Op::JoinClips { .. }
         | Op::DuplicateClips { .. }

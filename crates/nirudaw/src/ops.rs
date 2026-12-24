@@ -311,6 +311,14 @@ pub enum Op {
         add: Vec<(u32, Clip)>,
         lanes: Vec<crate::links::LanePiece>,
     },
+    // 1.5.2 toms
+    /// One audio clip's gain envelope set (CLEAN TOMS): unlike `SetClip`
+    /// it is never copied to the edit group, because every close mic gets
+    /// its own envelope from its own hits.
+    SetGainEnv {
+        clip: u32,
+        env: Vec<(u64, f32)>,
+    },
     /// Several Ops as one undo step.
     Batch {
         ops: Vec<Op>,
@@ -406,6 +414,7 @@ impl Op {
             Op::RemoveClips { .. } => "Delete clips".into(),
             Op::MoveClips { .. } => "Move clips".into(),
             Op::SetClip { .. } => "Edit clip".into(),
+            Op::SetGainEnv { .. } => "Gain envelope".into(),
             Op::SplitClips { .. } => "Split".into(),
             Op::JoinClips { .. } => "Join".into(),
             Op::DuplicateClips { .. } => "Duplicate".into(),
@@ -1017,6 +1026,24 @@ pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
                     ti
                 };
                 insert_sorted(Arc::make_mut(&mut p.tracks[to]), c);
+            }
+        }
+        Op::SetGainEnv { clip, env } => {
+            let tid = p.find_clip(*clip).ok_or("no such clip")?.0.id;
+            let t = track_mut(p, tid)?;
+            let c = t
+                .clips
+                .iter_mut()
+                .find(|c| c.id == *clip)
+                .ok_or("no such clip")?;
+            match &mut Arc::make_mut(c).data {
+                ClipData::Audio { ext, .. } => {
+                    let mut e = env.clone();
+                    e.sort_by_key(|q| q.0);
+                    e.dedup_by(|a, b| a.0 == b.0);
+                    ext.env = e;
+                }
+                _ => return Err("not an audio clip".into()),
             }
         }
         Op::SetClip { clip } => {

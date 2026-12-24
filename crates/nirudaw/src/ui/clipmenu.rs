@@ -601,6 +601,8 @@ pub fn rows_across(
         Tool::Beats,
         Tool::Breaths,
         Tool::Ride,
+        // 1.5.2 toms
+        Tool::Toms,
         Tool::Tempo,
         Tool::Pitch,
         // 1.5.1 align
