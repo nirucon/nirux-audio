@@ -11,7 +11,14 @@ pub const SPEAKERS: usize = 3;
 
 /// Names a speaker set can have (a click goes to the next).
 pub const SPEAKER_NAMES: [&str; 8] = [
-    "MONITORS", "SMALL", "LAPTOP", "MONO CUBE", "CAR", "HI-FI", "SUB", "OTHER",
+    "MONITORS",
+    "SMALL",
+    "LAPTOP",
+    "MONO CUBE",
+    "CAR",
+    "HI-FI",
+    "SUB",
+    "OTHER",
 ];
 
 /// DIM's level unless one was chosen.
@@ -137,11 +144,23 @@ pub struct OutputsInfo {
 #[serde(rename_all = "snake_case")]
 pub enum OutputsChange {
     /// CUE `cue` (1..=3 for CUE 2 to 4) to a pair (None: nowhere).
-    Cue { cue: u8, pair: Option<(u32, u32)> },
+    Cue {
+        cue: u8,
+        pair: Option<(u32, u32)>,
+    },
     /// Speaker set `index` (1 or 2) to a pair.
-    SpeakerPair { index: u8, pair: Option<(u32, u32)> },
-    SpeakerName { index: u8, name: String },
-    SpeakerTrim { index: u8, db: f32 },
+    SpeakerPair {
+        index: u8,
+        pair: Option<(u32, u32)>,
+    },
+    SpeakerName {
+        index: u8,
+        name: String,
+    },
+    SpeakerTrim {
+        index: u8,
+        db: f32,
+    },
     DimLevel(f32),
 }
 
@@ -236,7 +255,10 @@ mod tests {
             None
         );
         assert_eq!(d.aux(), [None, Some((4, 5)), None, None, Some((6, 7))]);
-        d.change(&OutputsChange::SpeakerTrim { index: 1, db: -40.0 });
+        d.change(&OutputsChange::SpeakerTrim {
+            index: 1,
+            db: -40.0,
+        });
         assert_eq!(d.speaker(1).trim_db, -24.0);
         d.change(&OutputsChange::SpeakerName {
             index: 2,

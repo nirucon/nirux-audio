@@ -19,8 +19,9 @@ use std::time::{Duration, Instant};
 
 // 1.5.0 loop
 mod loopback_page;
-mod soundcheck_page;
-// 1.6.0 ui
+mod outs_page;
+mod soundcheck_page; // 1.6.1 outs
+                     // 1.6.0 ui
 mod assist_page;
 pub use assist_page::{assist_outs, AHit};
 
@@ -73,6 +74,9 @@ enum Hit {
     Rate(u32),
     Buffer(u32),
     Cue(Option<(u32, u32)>),
+    // 1.6.1 outs
+    OutsPage,
+    Outs(crate::outs::OutputsChange),
     Latency,
     LatOut,
     // 1.5.0 loop
@@ -274,6 +278,9 @@ pub struct Panels {
     /// Settings > Device: the test page, the tone's level, and when each
     /// MIDI port was last heard (name, messages, when it changed).
     test_page: bool,
+    // 1.6.1 outs
+    /// Settings > Device > OUTPUTS.
+    outs_page: bool,
     /// The hardware checklist (from the test page), what is ticked, and
     /// whether every device's list shows.
     check_page: bool,
@@ -496,6 +503,7 @@ impl Panels {
             fav: Default::default(),
             recent: Default::default(),
             test_page: false,
+            outs_page: false,
             check_page: false,
             checks: super::checklist::load(),
             checks_all: false,
@@ -629,7 +637,7 @@ impl Panels {
             ],
             PanelKind::NewTrack => vec![ToEngine::Templates],
             PanelKind::Devices => vec![ToEngine::Devices],
-            PanelKind::Settings => vec![ToEngine::Devices, ToEngine::ClockPorts],
+            PanelKind::Settings => vec![ToEngine::Devices, ToEngine::ClockPorts, ToEngine::Outputs],
             PanelKind::Reamp { .. } => Self::reamp_asks(),
             PanelKind::Soundcheck { track } => soundcheck_page::soundcheck_asks(track),
             _ => Vec::new(),
@@ -1845,6 +1853,7 @@ impl Panels {
         match self.tab {
             0 if self.check_page => self.draw_checks(c, b, y, st, pal),
             0 if self.test_page => self.draw_test(c, b, y, st, pal),
+            0 if self.outs_page => self.draw_outs(c, b, y, st, pal),
             0 if self.latency_page => self.draw_loopback(c, b, y, st, pal),
             0 => {
                 Self::section(c, b.x, y, pal, "Device");
@@ -1908,12 +1917,14 @@ impl Panels {
                 );
                 let outs = cur.as_ref().map(|d| d.outputs).unwrap_or(2);
                 let mut x = b.x + 70.0;
+                // 1.6.1 outs: the pair in use is lit.
+                let cue_now = st.outputs.as_ref().map(|o| o.cue);
                 self.btn(
                     c,
                     R::new(x, y, 62.0, 22.0),
                     pal,
                     "OFF",
-                    false,
+                    cue_now == Some(None),
                     Hit::Cue(None),
                 );
                 x += 66.0;
@@ -1924,7 +1935,7 @@ impl Panels {
                         R::new(x, y, 62.0, 22.0),
                         pal,
                         &format!("{}-{}", ch + 1, ch + 2),
-                        false,
+                        cue_now == Some(Some((ch, ch + 1))),
                         Hit::Cue(Some((ch, ch + 1))),
                     );
                     x += 66.0;
@@ -1946,6 +1957,16 @@ impl Panels {
                     "LOOPBACK TEST >",
                     false,
                     Hit::Latency,
+                );
+                // 1.6.1 outs
+                y += 30.0;
+                self.btn(
+                    c,
+                    R::new(b.x, y, 378.0, 24.0),
+                    pal,
+                    "OUTPUTS: CUE MIXES, SPEAKERS, DIM >",
+                    false,
+                    Hit::OutsPage,
                 );
                 y += 36.0;
                 // Audio retro capture: what the armed inputs played, kept.
@@ -4572,10 +4593,18 @@ impl Panels {
                     );
                 }
             }
-            Hit::Cue(ch) => send(out, ToEngine::SetCue { channels: ch }),
+            Hit::Cue(ch) => {
+                send(out, ToEngine::SetCue { channels: ch });
+                // The engine says nothing back: ask for the outputs again.
+                send(out, ToEngine::Outputs);
+            }
+            Hit::OutsPage => self.outs_page = true,
+            Hit::Outs(change) => send(out, ToEngine::SetOutputs { change }),
             Hit::Latency => self.open_loopback(out),
             Hit::Back => {
-                if self.check_page {
+                if self.outs_page {
+                    self.outs_page = false;
+                } else if self.check_page {
                     self.check_page = false;
                 } else if self.latency_page {
                     self.close_loopback();

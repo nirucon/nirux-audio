@@ -653,6 +653,44 @@ The files are called `<TRACK>-RETRO-<time>.wav`. How much is kept (off,
 reserved when a track is armed, about 46 MB per stereo input for two
 minutes at 48 kHz.
 
+### Cue mixes: a headphone mix for each player
+
+Up to four cue (headphone) mixes, CUE 1 to CUE 4, each with its own level
+and pan for every track, taken before the track's fader: the main mix and
+the cue mixes do not move each other. A singer can have more voice and
+less guitar while you mix on the speakers as you like. Cue mixes are what
+the players hear only: an export, a render or a freeze never has them.
+
+In Mix, the header has `MIX` and `CUE 1` to `CUE 4` (`Alt+Shift+C` steps
+through them). With a cue shown, the strips' faders and pans set that cue
+(a lit dot on the button means the cue plays), the master fader is the
+cue's own level, and a row of buttons comes under the header:
+
+- **CUE n ON / OFF**: the cue plays or not. Off, CUE 1's outputs carry
+  the main mix as before.
+- **COPY MAIN MIX**: the cue starts from the faders and pans as they
+  stand, and turns on. Tracks that go to a bus are heard through the bus.
+- **CLICK**: the click (and the voice cues) in this cue, at its level.
+- **MORE ME +3**: the armed tracks 3 dB louder in this cue (a track not
+  in it yet comes in at its fader level first).
+- **-** and **+**: the whole cue a dB down or up.
+- **CLEAR**: every track out of the cue.
+
+A track that is not in a cue is silent in it (its fader at the bottom,
+`-inf`), so a track added later is not in the cues until you raise it or
+COPY MAIN MIX again. A muted track is out of every cue too.
+
+Where the cues play is per device, in Settings > Device > OUTPUTS: CUE 1
+on the device's cue outputs (the same pair as the CUE row on the Device
+page), CUE 2 to 4 on any other pair. On a UMC1820, for example: speakers
+on 1-2, CUE 1 on 3-4 (the front headphone jack), CUE 2 on 5-6 and CUE 3
+on 7-8 into a headphone amplifier. CUE 2 to 4 need JACK (PipeWire's JACK
+is fine); on ALSA only the main outputs and CUE 1 play. On a device with
+two outputs a cue can share them with the speakers.
+
+The cue mixes are saved with the project; every change is one undo step
+(a fader drag is one step).
+
 ### Loopback test: check the interface with a cable
 
 Settings, DEVICE, **LOOPBACK TEST >** (also from the TEST page) checks
@@ -1769,6 +1807,35 @@ controller lanes of the instrument track's MIDI clip, where the Edit view
 shows them, and a new clip is made where there is none). Everything
 written in one play is one undo step.
 
+### The monitor section: MONO, DIM, speakers, PHONE
+
+The right end of the Mix header (in every look) changes what you hear
+on the speakers, never the mix and never an export:
+
+- **MONO** (`Alt+M`): both sides summed, to check that the mix holds
+  together in mono.
+- **DIM** (`Alt+Shift+M`): the speakers 20 dB down, to talk (the level is
+  set in Settings > Device > OUTPUTS).
+- **MUTE** (`Ctrl+Alt+0`): the speakers off.
+- **PHONE** (`Alt+Shift+P`): a small speaker in mono, about 300 Hz to
+  3.4 kHz with the honk such speakers have: does the song still read on a
+  phone or a laptop?
+- **A**, **B**, **C** (`Ctrl+Alt+1` to `3`): the speaker set. A plays on
+  the main outputs; B and C on the pairs chosen in Settings > Device >
+  OUTPUTS, each with a name (a click on it gives the next: MONITORS,
+  SMALL, LAPTOP, MONO CUBE, CAR ...) and a trim, so the same mix plays
+  equally loud on each. The change fades out and in.
+- The **correlation** meter: right of the middle the two sides agree
+  (all the way right is mono), around the middle they are wide, left of
+  it they are out of phase and will cancel in mono.
+
+The headphones (the cue outputs) are never dimmed, muted or summed by
+these. The status line says MONO, DIM, SPEAKERS MUTED, PHONE CHECK or the
+speaker set while one is on, so a dimmed speaker is never a mystery. The
+device remembers the speaker set; the rest starts off each time. Each of
+them is a key in Settings > KEYS, so a controller button (a nanoKONTROL2
+button, for example) can be learned for MONO or DIM.
+
 ### Reference A/B
 
 Drop a finished song (WAV, FLAC, MP3, Ogg) on the Mix view to compare
@@ -2600,6 +2667,9 @@ The defaults:
 | `Ctrl+Alt+D` | duplicate the selected track | | `Shift+Delete` | silence the audio range |
 | `Ctrl+Alt+G` | group editing off for a while, on again | | `Ctrl+Alt+A` | ASSIST (when it is on) |
 | `Left`, `Right` | nudge the selected clips by the grid | | `Shift+Left`, `Shift+Right` | nudge 10 ms (`Alt+Shift`: 1 ms) |
+| `Alt+M` | monitor: MONO | | `Alt+Shift+M` | monitor: DIM |
+| `Alt+Shift+P` | monitor: PHONE check | | `Ctrl+Alt+0` | monitor: speakers off |
+| `Ctrl+Alt+1` to `3` | speakers A, B, C | | `Alt+Shift+C` | Mix: the next cue mix |
 
 The version you run shows quietly at the right end of the status line, in
 Settings and on the `?` card.

@@ -1464,8 +1464,12 @@ impl Rt {
         }
         if !self.offline && !self.studio.at_rest() {
             let [_, _, _, b, c] = aux;
-            self.studio
-                .monitor(o0, o1, b.as_mut().map(|(x, y)| (&mut **x, &mut **y)), c.as_mut().map(|(x, y)| (&mut **x, &mut **y)));
+            self.studio.monitor(
+                o0,
+                o1,
+                b.as_mut().map(|(x, y)| (&mut **x, &mut **y)),
+                c.as_mut().map(|(x, y)| (&mut **x, &mut **y)),
+            );
         }
         if self.out_gain != 1.0 || self.out_to != 1.0 {
             let g0 = self.out_gain;
@@ -1925,7 +1929,11 @@ impl Rt {
             transport,
             mcur,
             mdirty,
-            cue_mix: if cues_on { cue_mix } else { std::ptr::null_mut() },
+            cue_mix: if cues_on {
+                cue_mix
+            } else {
+                std::ptr::null_mut()
+            },
             mixed: AtomicUsize::new(0),
             work_ns: AtomicU64::new(0),
         };
@@ -2052,9 +2060,7 @@ impl Rt {
             // 1.6.1 outs: the correlation readout (not offline).
             if !self.offline {
                 let c = self.studio.corr.push(mlb, mrb, self.rate);
-                self.status
-                    .correlation
-                    .set(c.unwrap_or(NO_CORRELATION));
+                self.status.correlation.set(c.unwrap_or(NO_CORRELATION));
             }
         } else if !self.offline {
             self.status.correlation.set(NO_CORRELATION);
@@ -3184,14 +3190,16 @@ unsafe fn mix_track(
     if t.cue_any && !c.cue_mix.is_null() {
         let cm = &mut *c.cue_mix;
         for (q, &(a, b)) in t.cue.iter().enumerate() {
-            if a == 0.0 && b == 0.0 {
-                continue;
-            }
             let (sa, sb) = if trt.cue_g[q].0 < 0.0 {
                 (a, b)
             } else {
                 trt.cue_g[q]
             };
+            // Out of this cue and already faded out: nothing to add.
+            if a == 0.0 && b == 0.0 && sa == 0.0 && sb == 0.0 {
+                trt.cue_g[q] = (0.0, 0.0);
+                continue;
+            }
             let inv = 1.0 / len as f32;
             let [ol, or] = &mut cm[q];
             for i in 0..len {
@@ -3207,6 +3215,9 @@ unsafe fn mix_track(
             }
             trt.cue_g[q] = (a, b);
         }
+    } else if t.cue_any {
+        // No cue plays: the next one fades in from silence.
+        trt.cue_g = [(0.0, 0.0); crate::cues::MAX_CUES];
     }
     let (l, r) = (&trt.l[..len], &trt.r[..len]);
     for (k, &(b, g, pre)) in t.sends.iter().enumerate() {

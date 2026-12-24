@@ -739,7 +739,12 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
                 .collect(),
             out: t.output.and_then(bus_of),
             cue: cue_gains(p, t),
-            cue_any: false,
+            // In a cue that plays (muted too, so a mute fades it out).
+            cue_any: p
+                .cues
+                .iter()
+                .take(crate::cues::MAX_CUES)
+                .any(|c| c.on && c.level(t.id).is_some()),
             lanes,
             delay: 0,
             morph_vol: None,
@@ -817,13 +822,6 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
     let end = s(p.end_beat(&tm));
     let morph = compile_morph(p, &tm, &mut tracks, r);
     let cues = cue_program(p);
-    for t in tracks.iter_mut() {
-        t.cue_any = t
-            .cue
-            .iter()
-            .zip(cues.iter())
-            .any(|(g, c)| c.on && (g.0 != 0.0 || g.1 != 0.0));
-    }
     let voice = super::voice::compile(p, &tm, rate);
     let buf = || [vec![0.0f32; BLOCK], vec![0.0f32; BLOCK]];
     Program {

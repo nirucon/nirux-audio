@@ -4865,6 +4865,9 @@ impl Engine {
                     list: self.setlist_info(),
                 };
                 self.reply(client, &m);
+                // 1.6.1 outs
+                let info = self.outputs_info();
+                self.reply(client, &FromEngine::Outputs { info });
                 self.send_status(Some(client));
             }
             ToEngine::Setlist { cmd } => self.setlist_cmd(client, cmd),

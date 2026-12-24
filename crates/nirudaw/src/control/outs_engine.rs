@@ -35,6 +35,8 @@ impl Engine {
     pub(super) fn monitor_opened(&mut self) {
         self.monitor.speaker = self.device_outs().speaker.min(2);
         self.send_monitor();
+        let info = self.outputs_info();
+        self.broadcast(&FromEngine::Outputs { info });
     }
 
     pub(super) fn set_monitor(&mut self, s: MonitorState) {
@@ -48,7 +50,11 @@ impl Engine {
             }
             self.remember_profile();
             let has = s.speaker == 0
-                || self.device_outs().speaker(s.speaker as usize).pair.is_some();
+                || self
+                    .device_outs()
+                    .speaker(s.speaker as usize)
+                    .pair
+                    .is_some();
             if !has {
                 let n = self.device_outs().speaker(s.speaker as usize).name;
                 self.message(

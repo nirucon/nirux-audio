@@ -1570,6 +1570,38 @@ impl App {
         }
     }
 
+    // 1.6.1 outs
+    /// Show cue mix `k` in the Mix view (None: the main mix).
+    fn set_cue_view(&mut self, k: Option<u8>) {
+        self.views.mix.cue = k;
+        if k.is_some()
+            && self.detached(ViewId::Mix).is_none()
+            && self.main_view != Some(ViewId::Mix)
+        {
+            self.show(ViewId::Mix);
+        }
+        let text = match k {
+            None => "Mix: the main mix".to_string(),
+            Some(k) => format!(
+                "Mix: CUE {} (the faders and pans set this headphone mix; COPY MAIN MIX starts it)",
+                k + 1
+            ),
+        };
+        self.say(&text, false);
+        self.all_full();
+    }
+
+    /// A monitor button from a key (or a learned controller).
+    fn monitor_key(&mut self, h: super::outs_ui::HdrHit) {
+        let st = super::outs_ui::toggled(self.conn.st.status.monitor, h);
+        self.conn.st.status.monitor = st;
+        self.conn.send(&ToEngine::SetMonitor { state: st });
+        let names = super::outs_ui::speaker_names(&self.conn.st);
+        let text = super::outs_ui::say(&st, &names);
+        self.say(&text, false);
+        self.all_full();
+    }
+
     fn say(&mut self, text: &str, error: bool) {
         self.conn.st.message = Some((text.to_string(), error));
         self.msg_at = Some(Instant::now());
@@ -1868,6 +1900,30 @@ impl App {
                 self.conn.send(&ToEngine::LowLatency {
                     on: !st.low_latency,
                 });
+            }
+            // 1.6.1 outs: the monitor section and the cue view.
+            (_, Some('m')) if k.alt && !k.ctrl && !k.shift => {
+                self.monitor_key(super::outs_ui::HdrHit::Mono)
+            }
+            (_, Some('m')) if k.alt && !k.ctrl && k.shift => {
+                self.monitor_key(super::outs_ui::HdrHit::Dim)
+            }
+            (_, Some('p')) if k.alt && !k.ctrl && k.shift => {
+                self.monitor_key(super::outs_ui::HdrHit::Phone)
+            }
+            (_, Some('0')) if k.ctrl && k.alt && !k.shift => {
+                self.monitor_key(super::outs_ui::HdrHit::Mute)
+            }
+            (_, Some(d @ '1'..='3')) if k.ctrl && k.alt && !k.shift => {
+                self.monitor_key(super::outs_ui::HdrHit::Speaker(d as u8 - b'1'))
+            }
+            (_, Some('c')) if k.alt && k.shift && !k.ctrl => {
+                let next = match self.views.mix.cue {
+                    None => Some(0),
+                    Some(k) if (k as usize) + 1 < crate::cues::MAX_CUES => Some(k + 1),
+                    Some(_) => None,
+                };
+                self.set_cue_view(next);
             }
             (_, Some('k')) if k.alt && !k.ctrl && !k.shift => self.next_clip_mark(true),
             (_, Some('k')) if k.alt && !k.ctrl && k.shift => self.next_clip_mark(false),
@@ -2589,6 +2645,8 @@ impl App {
                         // 1.5.1 clock
                         UiChange::TimeRow(on) => self.set_time_row(on),
                         UiChange::Follow(on) => self.set_follow(on),
+                        // 1.6.1 outs
+                        UiChange::CueView(k) => self.set_cue_view(k),
                         UiChange::MixMode(m) => {
                             self.views.mix.mode = m;
                             if m == Default::default() {
@@ -4140,6 +4198,42 @@ fn status_chips(conn: &Conn, pal: &Palette, ui: &UiState) -> Vec<Chip> {
         }
         if m.punches() {
             chips.push((m.rec_label().into(), Rgb(236, 64, 48), st.recording));
+        }
+    }
+    // 1.6.1 outs: what only the listener hears differs from the mix.
+    {
+        let m = st.monitor;
+        if m.mute {
+            chips.push(("SPEAKERS MUTED".into(), Rgb(222, 44, 36), true));
+        } else if m.dim {
+            chips.push(("DIM".into(), pal.warn, true));
+        }
+        if m.phone {
+            chips.push(("PHONE CHECK".into(), pal.accent, true));
+        } else if m.mono {
+            chips.push(("MONO".into(), pal.accent, true));
+        }
+        if m.speaker > 0 {
+            let names = super::outs_ui::speaker_names(&conn.st);
+            chips.push((
+                format!(
+                    "SPEAKERS {} {}",
+                    ["A", "B", "C"][m.speaker.min(2) as usize],
+                    names[m.speaker.min(2) as usize]
+                ),
+                pal.accent,
+                false,
+            ));
+        }
+        let on: Vec<String> = p
+            .cues
+            .iter()
+            .enumerate()
+            .filter(|(_, q)| q.on)
+            .map(|(k, _)| (k + 1).to_string())
+            .collect();
+        if !on.is_empty() {
+            chips.push((format!("CUE {}", on.join(" ")), pal.text, false));
         }
     }
     if !st.learning.is_empty() {

@@ -59,7 +59,8 @@ fn play(rt: &mut Rt, host: &mut Host, blocks: usize) -> Run {
         aux: vec![Vec::new(); 5],
     };
     let (mut l, mut r, mut c, mut e) = (vec![0.0; n], vec![0.0; n], vec![0.0; n], vec![0.0; n]);
-    let mut bufs: Vec<(Vec<f32>, Vec<f32>)> = (0..5).map(|_| (vec![0.0; n], vec![0.0; n])).collect();
+    let mut bufs: Vec<(Vec<f32>, Vec<f32>)> =
+        (0..5).map(|_| (vec![0.0; n], vec![0.0; n])).collect();
     for _ in 0..blocks {
         for b in bufs.iter_mut() {
             b.0.fill(0.0);
@@ -67,9 +68,8 @@ fn play(rt: &mut Rt, host: &mut Host, blocks: usize) -> Run {
         }
         {
             let mut it = bufs.iter_mut();
-            let mut aux: niruio::multi::Aux = std::array::from_fn(|_| {
-                it.next().map(|(a, b)| (&mut a[..], &mut b[..]))
-            });
+            let mut aux: niruio::multi::Aux =
+                std::array::from_fn(|_| it.next().map(|(a, b)| (&mut a[..], &mut b[..])));
             rt.process_aux(&[], [&mut l, &mut r, &mut c, &mut e], &mut aux);
         }
         out.main.extend_from_slice(&l);
@@ -217,10 +217,7 @@ fn the_correlation_is_measured_while_playing() {
     let (p, _) = project(&d);
     let (mut host, mut rt) = pair(48000.0, None);
     host.sync(&p, &d);
-    assert_eq!(
-        host.status.correlation.get(),
-        super::rt::NO_CORRELATION
-    );
+    assert_eq!(host.status.correlation.get(), super::rt::NO_CORRELATION);
     host.send(Cmd::Play);
     let _ = play(&mut rt, &mut host, 100);
     // One mono clip panned centre: fully correlated.
@@ -242,7 +239,8 @@ fn cue_mixes_and_the_monitor_never_allocate() {
     let _ = play(&mut rt, &mut host, 5);
     let n = 256;
     let (mut l, mut r, mut c, mut e) = (vec![0.0; n], vec![0.0; n], vec![0.0; n], vec![0.0; n]);
-    let mut bufs: Vec<(Vec<f32>, Vec<f32>)> = (0..5).map(|_| (vec![0.0; n], vec![0.0; n])).collect();
+    let mut bufs: Vec<(Vec<f32>, Vec<f32>)> =
+        (0..5).map(|_| (vec![0.0; n], vec![0.0; n])).collect();
     host.send(Cmd::Monitor(MonitorCmd {
         mono: true,
         phone: true,
@@ -261,4 +259,45 @@ fn cue_mixes_and_the_monitor_never_allocate() {
     assert_eq!(after - before, 0);
     host.collect();
     let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn a_muted_track_fades_out_of_a_cue_and_back_in() {
+    let d = tmp("cuemute");
+    let (mut p, a) = project(&d);
+    cue(&mut p, 0, CueField::Track { id: a, db: 0.0 });
+    cue(&mut p, 0, CueField::On(true));
+    let (mut host, mut rt) = pair(48000.0, None);
+    host.sync(&p, &d);
+    host.send(Cmd::Play);
+    let o = play(&mut rt, &mut host, 40);
+    let full = last(&o.cue1);
+    assert!(full > 0.1);
+    op(
+        &mut p,
+        Op::SetTrack {
+            id: a,
+            field: TrackField::Mute(true),
+        },
+    );
+    host.sync(&p, &d);
+    let o = play(&mut rt, &mut host, 20);
+    // No jump: each step is a small part of the level, then silence.
+    let mut prev = full;
+    for x in &o.cue1 {
+        assert!((x - prev).abs() < full * 0.05, "{prev} to {x}");
+        prev = *x;
+    }
+    assert_eq!(last(&o.cue1), 0.0);
+    op(
+        &mut p,
+        Op::SetTrack {
+            id: a,
+            field: TrackField::Mute(false),
+        },
+    );
+    host.sync(&p, &d);
+    let o = play(&mut rt, &mut host, 20);
+    assert!(o.cue1[0].abs() < full * 0.05);
+    assert!((last(&o.cue1) - full).abs() < 1e-6);
 }

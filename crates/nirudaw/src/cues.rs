@@ -91,9 +91,15 @@ pub enum CueField {
     Level(f32),
     Click(bool),
     /// A track's level, dB (`CUE_OFF_DB` or less: out of the cue).
-    Track { id: u32, db: f32 },
+    Track {
+        id: u32,
+        db: f32,
+    },
     /// A track's pan (-1..1).
-    Pan { id: u32, pan: f32 },
+    Pan {
+        id: u32,
+        pan: f32,
+    },
     /// The faders and pans as they stand (and the cue on).
     CopyMain,
     /// The armed tracks `db` louder (they come in at their fader level
@@ -227,7 +233,11 @@ mod tests {
 
     fn project() -> Project {
         let mut p = Project::new("cues");
-        for (id, kind) in [(1, TrackKind::Audio), (2, TrackKind::Audio), (3, TrackKind::Bus)] {
+        for (id, kind) in [
+            (1, TrackKind::Audio),
+            (2, TrackKind::Audio),
+            (3, TrackKind::Bus),
+        ] {
             let mut t = Track::new(id, &format!("T{id}"), kind);
             t.volume_db = -(id as f32);
             t.pan = 0.1 * id as f32;
