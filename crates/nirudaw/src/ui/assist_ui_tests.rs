@@ -258,12 +258,9 @@ fn cards_are_the_engines_apply_skip_undo_and_user_mix_go_to_it() {
     ib.cards[0].version = Some("ai-mix-1-20261224-150000.json".into());
     ib.cards[1].state = CardState::Applied;
     ib.cards[1].version = Some("ai-mix-1-20261224-150100.json".into());
-    assert_eq!(
-        a.ai_mix(&ib),
-        vec![Out::Send(ToEngine::RestoreVersion {
-            file: "ai-mix-1-20261224-150100.json".into()
-        })]
-    );
+    assert!(a.ai_mix(&ib).is_empty(), "no AI version yet");
+    ib.ai_mix = Some(1);
+    assert_eq!(a.ai_mix(&ib), vec![cmd(AssistCmd::AiMix)]);
     assert!(!a.on_user_mix);
     // An applied card is not heard as B again.
     assert!(a.ab(c1, &ib, &fx.p).is_empty());

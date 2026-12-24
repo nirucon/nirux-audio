@@ -34,6 +34,9 @@ pub struct AssistState {
     pub dir: PathBuf,
     /// The version file kept before the first card was applied.
     pub user_mix: Option<String>,
+    /// USER MIX is what plays now (its step is in the undo list): the
+    /// applied cards show as pending until it is undone or AI MIX.
+    pub on_user_mix: bool,
     tx: mpsc::Sender<Done>,
     rx: mpsc::Receiver<Done>,
 }
@@ -45,11 +48,15 @@ impl AssistState {
             cards: Cards::default(),
             dir: dir.to_path_buf(),
             user_mix: None,
+            on_user_mix: false,
             tx,
             rx,
         }
     }
 }
+
+/// The undo step's name of USER MIX.
+pub const USER_MIX_STEP: &str = "ASSIST user mix";
 
 /// ASSIST's settings as saved now (the panel writes settings.json).
 fn settings_now() -> AssistSettings {
@@ -158,9 +165,42 @@ impl Engine {
                 }
             }
             AssistCmd::UserMix => match self.assist_state().user_mix.clone() {
-                Some(f) => self.restore_version(client, &f),
+                Some(f) => {
+                    let before = self.history.names(1).0.pop();
+                    self.restore_version(client, &f);
+                    if self.history.names(1).0.pop() != before {
+                        // One step of its own, named, so AI MIX and
+                        // undo can find it.
+                        self.history.rename_last(USER_MIX_STEP);
+                        let st = self.assist_state();
+                        st.on_user_mix = true;
+                        for c in st.cards.list.iter_mut() {
+                            if c.state == CardState::Applied {
+                                c.state = CardState::Pending;
+                            }
+                        }
+                        self.assist_broadcast_cards();
+                    }
+                }
                 None => self.message("ASSIST: no AI version yet, this is your mix", false),
             },
+            AssistCmd::AiMix => {
+                let newest = self.history.names(1).0.pop();
+                if newest.as_deref() == Some(USER_MIX_STEP) {
+                    // Back over USER MIX: the cards follow.
+                    self.undo_steps(client, -1);
+                } else {
+                    let st = self.assist_state();
+                    let file = st
+                        .cards
+                        .ai_mix
+                        .and_then(|n| cards::ai_version_file(&st.dir, n));
+                    match file {
+                        Some(f) => self.restore_version(client, &f),
+                        None => self.message("ASSIST: no AI version yet", false),
+                    }
+                }
+            }
         }
     }
 
@@ -366,6 +406,13 @@ impl Engine {
             return;
         };
         let h = &self.history;
+        if st.on_user_mix {
+            if h.in_undo(USER_MIX_STEP) {
+                // The user's mix still plays: the cards stay pending.
+                return;
+            }
+            st.on_user_mix = false;
+        }
         if cards::follow_history(&mut st.cards, &|w| h.in_undo(w)) {
             self.assist_broadcast_cards();
         }

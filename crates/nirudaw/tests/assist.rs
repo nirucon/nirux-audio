@@ -584,6 +584,107 @@ fn step_cards_wait_for_apply_and_can_be_turned_down() {
     assert_eq!(m["master"]["target"], "CD");
 }
 
+/// The panel's own requests (source "assist") wait as cards also on
+/// FULL; APPLY ALL applies them in order, UNDO on a card works only for
+/// the newest, USER MIX and AI MIX switch with the cards following, and
+/// `nirudaw assist cards` lists them.
+#[test]
+fn panel_proposals_wait_on_full_and_undo_only_the_newest() {
+    let e = Engine::start("panel", Some(json!({"enabled": true, "level": "full"})));
+    let dir = e.root.join("home").join("ASSIST E2E");
+    let p = song(&dir);
+    let lead = p.tracks.iter().find(|t| t.name == "LEAD").unwrap().id;
+    let mut c = e.connect();
+    c.open(&dir);
+    let script = format!(
+        r#"{{"schema_version": 1, "replies": [
+        {{"text": "", "tool_calls": [
+          {{"id": "a", "name": "read_project", "arguments": {{}}}},
+          {{"id": "b", "name": "propose_ops", "arguments": {{"schema_version": 1, "reason": "Lead down.", "ops": [{{"op": "change_volume", "track": {lead}, "delta_db": -3.0}}]}}}},
+          {{"id": "c", "name": "propose_ops", "arguments": {{"schema_version": 1, "reason": "Lead down again.", "ops": [{{"op": "change_volume", "track": {lead}, "delta_db": -1.0}}]}}}}]}},
+        {{"text": "Two cards."}}]}}"#
+    );
+    let mock = niruai::MockProvider::new(
+        "Mock",
+        niruai::Caps {
+            text: true,
+            tools: true,
+            ..Default::default()
+        },
+        niruai::Fixture::parse(&script).unwrap(),
+    );
+    let mut ex = niruai::Exchange::new("mix", "panel").user("Mix it.");
+    ex.tools = nirudaw::assist::tools::specs();
+    let (reply, steps) = {
+        let mut tool = |name: &str, args: &Value| -> Result<Value, String> {
+            let (ok, v) = c.tool(name, args, "assist");
+            if ok {
+                Ok(v)
+            } else {
+                Err(v.as_str().unwrap_or("error").to_string())
+            }
+        };
+        run::drive(&mock, ex, &mut tool, 8).unwrap()
+    };
+    assert_eq!(reply.text, "Two cards.");
+    assert!(steps.iter().all(|s| s.ok), "{steps:?}");
+    let (list, ai_mix, _) = c.cards();
+    assert_eq!(list.len(), 2);
+    assert!(
+        list.iter().all(|x| x.state == CardState::Pending),
+        "FULL waits for the panel"
+    );
+    assert_eq!(ai_mix, None);
+    assert_eq!(c.project().track(lead).unwrap().volume_db, 0.0);
+    let (a, b) = (list[0].id, list[1].id);
+    let state = |c: &mut Conn, id: u32| c.cards().0.iter().find(|x| x.id == id).unwrap().state;
+    let until = |c: &mut Conn, id: u32, s: CardState| {
+        let t = Instant::now();
+        while state(c, id) != s {
+            assert!(t.elapsed() < Duration::from_secs(20), "card {id} not {s:?}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    c.send(ToEngine::Assist {
+        cmd: AssistCmd::ApplyAll,
+    });
+    until(&mut c, b, CardState::Applied);
+    until(&mut c, a, CardState::Applied);
+    assert!((c.project().track(lead).unwrap().volume_db + 4.0).abs() < 1e-4);
+    // The older card is refused: the newer one would go with it.
+    c.send(ToEngine::Assist {
+        cmd: AssistCmd::Undo { card: a },
+    });
+    c.wait(10.0, |m| match m {
+        FromEngine::Message { text, error: true } if text.contains("not the newest") => Some(()),
+        _ => None,
+    });
+    assert!((c.project().track(lead).unwrap().volume_db + 4.0).abs() < 1e-4);
+    c.send(ToEngine::Assist {
+        cmd: AssistCmd::Undo { card: b },
+    });
+    until(&mut c, b, CardState::Pending);
+    assert!((c.project().track(lead).unwrap().volume_db + 3.0).abs() < 1e-4);
+    // USER MIX: the user's mix plays and the applied card shows pending;
+    // AI MIX goes back over it and the card is applied again.
+    c.send(ToEngine::Assist {
+        cmd: AssistCmd::UserMix,
+    });
+    until(&mut c, a, CardState::Pending);
+    assert_eq!(c.project().track(lead).unwrap().volume_db, 0.0);
+    c.send(ToEngine::Assist {
+        cmd: AssistCmd::AiMix,
+    });
+    until(&mut c, a, CardState::Applied);
+    assert!((c.project().track(lead).unwrap().volume_db + 3.0).abs() < 1e-4);
+    let out = e.command(&["assist", "cards"]).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{text}");
+    assert!(text.contains(&format!("card {a} [Applied]")), "{text}");
+    assert!(text.contains(&format!("card {b} [Pending]")), "{text}");
+    assert!(text.contains("LEAD: volume -1.0 dB"), "{text}");
+}
+
 #[test]
 fn assist_off_refuses_and_starts_nothing() {
     let e = Engine::start("off", None);

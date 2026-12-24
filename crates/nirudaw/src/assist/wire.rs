@@ -36,6 +36,9 @@ pub enum AssistCmd {
     /// Undo an applied card: only while its step is the newest in the
     /// undo list (an older card would take newer changes with it).
     Undo { card: u32 },
+    /// Back to the AI version: over USER MIX when that is the newest
+    /// step (the cards follow), else the newest AI version file.
+    AiMix,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

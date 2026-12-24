@@ -1063,21 +1063,14 @@ impl AssistUi {
         v
     }
 
-    /// AI MIX: back to the newest file of the AI version after USER MIX.
+    /// AI MIX: back to the AI version after USER MIX (the engine undoes
+    /// USER MIX when it is the newest step, so the cards follow).
     pub fn ai_mix(&mut self, inbox: &Inbox) -> Vec<Out> {
-        let file = inbox
-            .cards
-            .iter()
-            .filter(|c| c.state == CardState::Applied)
-            .filter_map(|c| c.version.clone())
-            .max();
-        match file {
-            Some(f) => {
-                self.on_user_mix = false;
-                vec![Out::Send(ToEngine::RestoreVersion { file: f })]
-            }
-            None => Vec::new(),
+        if inbox.ai_mix.is_none() {
+            return Vec::new();
         }
+        self.on_user_mix = false;
+        vec![cmd(AssistCmd::AiMix)]
     }
 
     /// The panel closes (or another card is heard): a card heard as B
