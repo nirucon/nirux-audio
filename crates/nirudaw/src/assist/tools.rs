@@ -39,7 +39,7 @@ pub fn specs() -> Vec<ToolSpec> {
     vec![
         spec(
             "read_project",
-            "The project as numbers: tracks (id, kind, levels, pan, sends, plugins), the master, the tempo. Names, plugin settings and lyrics only when the user allowed them.",
+            "The project as numbers: tracks (id, kind, levels, pan, sends, plugins), the master, the tempo. Call this first: every level is the current absolute value. Names, plugin settings and lyrics only when the user allowed them.",
             r#"{"type":"object","properties":{},"additionalProperties":false}"#,
         ),
         spec(
@@ -54,7 +54,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ),
         spec(
             "propose_ops",
-            "Propose changes as a list of ops with a reason. They are validated and shown to the user as action cards; nothing changes until the user applies them, in an AI version of the project.",
+            "Propose changes as a list of ops with a reason. set_volume, set_gain, set_send and set_master_volume take the ABSOLUTE new value in dB, not a change: read_project first. To turn something up or down by an amount use change_volume, change_gain, change_send or change_master_volume with delta_db (negative is quieter). They are validated and shown to the user as action cards; nothing changes until the user applies them, in an AI version of the project, and each applied card is measured again.",
             PROPOSAL_SCHEMA,
         ),
         spec(
@@ -74,7 +74,7 @@ pub fn specs() -> Vec<ToolSpec> {
 pub const PROPOSAL_SCHEMA: &str = r#"{"type":"object","required":["schema_version","reason","ops"],"additionalProperties":false,"properties":{
 "schema_version":{"const":1},
 "reason":{"type":"string"},
-"ops":{"type":"array","maxItems":200,"items":{"type":"object","required":["op"],"properties":{"op":{"enum":["set_volume","set_gain","set_pan","set_mute","set_phase","add_plugin","bypass_plugin","remove_plugin","set_plugin_param","add_send","set_send","set_master_volume","set_master_ceiling","set_master_limiter"]}}}}}}"#;
+"ops":{"type":"array","maxItems":200,"items":{"type":"object","required":["op"],"properties":{"op":{"enum":["set_volume","set_gain","set_pan","set_mute","set_phase","add_plugin","bypass_plugin","remove_plugin","set_plugin_param","add_send","set_send","set_master_volume","set_master_ceiling","set_master_limiter","change_volume","change_gain","change_send","change_master_volume"]}}}}}}"#;
 
 /// One proposed change. Only these exist; anything else is rejected
 /// when it is read.
@@ -148,7 +148,28 @@ pub enum ProposedOp {
     SetMasterLimiter {
         on: bool,
     },
+    /// 1.6.0: a relative change: the track's volume moves by `delta_db`
+    /// from what it is now (the set_* ops are absolute values).
+    ChangeVolume {
+        track: u32,
+        delta_db: f32,
+    },
+    ChangeGain {
+        track: u32,
+        delta_db: f32,
+    },
+    ChangeSend {
+        track: u32,
+        index: usize,
+        delta_db: f32,
+    },
+    ChangeMasterVolume {
+        delta_db: f32,
+    },
 }
+
+/// How far one relative change may move a level.
+pub const MAX_DELTA_DB: f32 = 24.0;
 
 /// A whole proposal: what `propose_ops` takes.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -278,12 +299,81 @@ impl ProposedOp {
             ProposedOp::SetMasterVolume { db } => range(&mut e, "master volume", *db, -144.0, 12.0),
             ProposedOp::SetMasterCeiling { db } => range(&mut e, "ceiling", *db, -12.0, 0.0),
             ProposedOp::SetMasterLimiter { .. } => {}
+            ProposedOp::ChangeVolume { track: t, delta_db } => {
+                range(
+                    &mut e,
+                    "volume change",
+                    *delta_db,
+                    -MAX_DELTA_DB,
+                    MAX_DELTA_DB,
+                );
+                match p.track(*t) {
+                    None => e.push(format!("no track {t}")),
+                    Some(tr) => range(
+                        &mut e,
+                        "volume after",
+                        tr.volume_db + delta_db,
+                        -144.0,
+                        12.0,
+                    ),
+                }
+            }
+            ProposedOp::ChangeGain { track: t, delta_db } => {
+                range(
+                    &mut e,
+                    "gain change",
+                    *delta_db,
+                    -MAX_DELTA_DB,
+                    MAX_DELTA_DB,
+                );
+                match p.track(*t) {
+                    None => e.push(format!("no track {t}")),
+                    Some(tr) => range(&mut e, "gain after", tr.gain_db + delta_db, -24.0, 24.0),
+                }
+            }
+            ProposedOp::ChangeSend {
+                track: t,
+                index,
+                delta_db,
+            } => {
+                range(
+                    &mut e,
+                    "send change",
+                    *delta_db,
+                    -MAX_DELTA_DB,
+                    MAX_DELTA_DB,
+                );
+                match p.track(*t) {
+                    None => e.push(format!("no track {t}")),
+                    Some(tr) => match tr.sends.get(*index) {
+                        None => e.push(format!("track {t} has no send {index}")),
+                        Some(s) => range(&mut e, "send after", s.level_db + delta_db, -144.0, 6.0),
+                    },
+                }
+            }
+            ProposedOp::ChangeMasterVolume { delta_db } => {
+                range(
+                    &mut e,
+                    "master volume change",
+                    *delta_db,
+                    -MAX_DELTA_DB,
+                    MAX_DELTA_DB,
+                );
+                range(
+                    &mut e,
+                    "master volume after",
+                    p.master.volume_db + delta_db,
+                    -144.0,
+                    12.0,
+                );
+            }
         }
         e
     }
 
-    /// The real change, through the allow-list above. Check first.
-    pub fn plan(&self) -> Planned {
+    /// The real change on `p`, through the allow-list above (relative
+    /// changes are made absolute from `p`). Check first.
+    pub fn plan(&self, p: &Project) -> Planned {
         let set = |id: u32, field: TrackField| Planned::Op(Box::new(Op::SetTrack { id, field }));
         match self.clone() {
             ProposedOp::SetVolume { track, db } => set(track, TrackField::Volume(db)),
@@ -352,6 +442,30 @@ impl ProposedOp {
             ProposedOp::SetMasterLimiter { on } => Planned::Op(Box::new(Op::SetMaster {
                 field: MasterField::Limiter(on),
             })),
+            ProposedOp::ChangeVolume { track, delta_db } => {
+                let now = p.track(track).map(|t| t.volume_db).unwrap_or(0.0);
+                set(track, TrackField::Volume(now + delta_db))
+            }
+            ProposedOp::ChangeGain { track, delta_db } => {
+                let now = p.track(track).map(|t| t.gain_db).unwrap_or(0.0);
+                set(track, TrackField::Gain(now + delta_db))
+            }
+            ProposedOp::ChangeSend {
+                track,
+                index,
+                delta_db,
+            } => {
+                let s = p.track(track).and_then(|t| t.sends.get(index));
+                Planned::Op(Box::new(Op::SetSend {
+                    track,
+                    index,
+                    level_db: s.map(|s| s.level_db).unwrap_or(0.0) + delta_db,
+                    pre: s.is_some_and(|s| s.pre),
+                }))
+            }
+            ProposedOp::ChangeMasterVolume { delta_db } => Planned::Op(Box::new(Op::SetMaster {
+                field: MasterField::Volume(p.master.volume_db + delta_db),
+            })),
         }
     }
 }
@@ -393,7 +507,18 @@ impl Proposal {
     pub fn plan(&self, project: &Project) -> Result<Vec<Planned>, Vec<String>> {
         let e = self.validate(project);
         if e.is_empty() {
-            Ok(self.ops.iter().map(ProposedOp::plan).collect())
+            // Relative changes add up over the proposal: each is planned on
+            // the project as the ops before it left it.
+            let mut scratch = project.clone();
+            let mut out = Vec::with_capacity(self.ops.len());
+            for o in &self.ops {
+                let pl = o.plan(&scratch);
+                if let Planned::Op(op) = &pl {
+                    let _ = crate::ops::apply(&mut scratch, op);
+                }
+                out.push(pl);
+            }
+            Ok(out)
         } else {
             Err(e)
         }

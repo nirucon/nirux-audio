@@ -54,6 +54,10 @@ pub struct Card {
     /// `measure::diff(before, after)`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub change: Option<serde_json::Value>,
+    /// Where the meters disagree with what the card meant to do
+    /// (`meter_check`); empty: they agree.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub check: Vec<String>,
 }
 
 impl Default for Proposal {
@@ -116,8 +120,10 @@ impl Cards {
 }
 
 /// One plain line per op, with track names (for the card; never sent).
+/// Absolute values say what they replace ("to -10.0 dB (now -8.5)").
 pub fn describe(p: &Project, proposal: &Proposal) -> Vec<String> {
     use super::tools::ProposedOp as P;
+    let now = |v: Option<f32>| v.map(|v| format!(" (now {v:.1})")).unwrap_or_default();
     let name = |id: u32| {
         if id == 0 {
             "Master".to_string()
@@ -145,8 +151,28 @@ pub fn describe(p: &Project, proposal: &Proposal) -> Vec<String> {
         .ops
         .iter()
         .map(|o| match o {
-            P::SetVolume { track, db } => format!("{}: volume {db:+.1} dB", name(*track)),
-            P::SetGain { track, db } => format!("{}: gain {db:+.1} dB", name(*track)),
+            P::SetVolume { track, db } => format!(
+                "{}: volume to {db:.1} dB{}",
+                name(*track),
+                now(p.track(*track).map(|t| t.volume_db))
+            ),
+            P::SetGain { track, db } => format!(
+                "{}: gain to {db:.1} dB{}",
+                name(*track),
+                now(p.track(*track).map(|t| t.gain_db))
+            ),
+            P::ChangeVolume { track, delta_db } => {
+                format!("{}: volume {delta_db:+.1} dB", name(*track))
+            }
+            P::ChangeGain { track, delta_db } => {
+                format!("{}: gain {delta_db:+.1} dB", name(*track))
+            }
+            P::ChangeSend {
+                track,
+                index,
+                delta_db,
+            } => format!("{}: send {} {delta_db:+.1} dB", name(*track), index + 1),
+            P::ChangeMasterVolume { delta_db } => format!("Master: volume {delta_db:+.1} dB"),
             P::SetPan { track, pan } => format!("{}: pan {:+.0}", name(*track), pan * 100.0),
             P::SetMute { track, on } => {
                 format!("{}: {}", name(*track), if *on { "mute" } else { "unmute" })
@@ -177,8 +203,11 @@ pub fn describe(p: &Project, proposal: &Proposal) -> Vec<String> {
             }
             P::SetSend {
                 track, index, db, ..
-            } => format!("{}: send {} at {db:+.1} dB", name(*track), index + 1),
-            P::SetMasterVolume { db } => format!("Master: volume {db:+.1} dB"),
+            } => format!("{}: send {} to {db:.1} dB", name(*track), index + 1),
+            P::SetMasterVolume { db } => format!(
+                "Master: volume to {db:.1} dB{}",
+                now(Some(p.master.volume_db))
+            ),
             P::SetMasterCeiling { db } => format!("Master: ceiling {db:.1} dBTP"),
             P::SetMasterLimiter { on } => {
                 format!("Master: limiter {}", if *on { "on" } else { "off" })
@@ -220,6 +249,76 @@ pub fn resolve(proposal: &Proposal, p: &Project) -> Result<(Vec<Op>, Project), V
         ops.push(op);
     }
     Ok((ops, scratch))
+}
+
+/// How far a track's measured level may miss the level change a card
+/// made (dB) before the card says so.
+pub const METER_TOLERANCE_DB: f32 = 1.5;
+
+/// Compare the level change each touched track was meant to get (fader
+/// and gain, from the projects before and after) with what its stem
+/// measured. A miss bigger than `METER_TOLERANCE_DB`, or a change the
+/// other way, becomes a line on the card.
+pub fn meter_check(
+    before_p: &Project,
+    after_p: &Project,
+    before: &Measurement,
+    after: &Measurement,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for tb in &before.tracks {
+        let Some(ta) = after.tracks.iter().find(|t| t.track == tb.track) else {
+            continue;
+        };
+        let (Some(pb), Some(pa)) = (before_p.track(tb.track), after_p.track(tb.track)) else {
+            continue;
+        };
+        let meant = (pa.volume_db + pa.gain_db) - (pb.volume_db + pb.gain_db);
+        if !meant.is_finite() || meant.abs() < 0.5 {
+            continue;
+        }
+        let got = ta.stats.lufs - tb.stats.lufs;
+        if !got.is_finite() {
+            continue;
+        }
+        let other_way = meant.signum() != got.signum() && got.abs() >= 0.5;
+        if other_way || (got - meant).abs() > METER_TOLERANCE_DB {
+            out.push(format!(
+                "{}: meant {meant:+.1} dB, measured {got:+.1} dB",
+                pa.name
+            ));
+        }
+    }
+    out
+}
+
+/// The undo step's name of an applied card: the card follows undo and
+/// redo by it (`control::assist_engine`).
+pub fn undo_label(id: u32) -> String {
+    format!("ASSIST card {id}")
+}
+
+/// After undo or redo: an applied card whose step is no longer in the
+/// undo list is pending again; one whose step came back is applied.
+/// `in_undo` tells whether a step name is in the undo list. Whether
+/// anything changed.
+pub fn follow_history(cards: &mut Cards, in_undo: &dyn Fn(&str) -> bool) -> bool {
+    let mut changed = false;
+    for c in cards.list.iter_mut() {
+        let present = in_undo(&undo_label(c.id));
+        match c.state {
+            CardState::Applied if !present => {
+                c.state = CardState::Pending;
+                changed = true;
+            }
+            CardState::Pending if c.version.is_some() && present => {
+                c.state = CardState::Applied;
+                changed = true;
+            }
+            _ => {}
+        }
+    }
+    changed
 }
 
 /// The AI version file prefix.

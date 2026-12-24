@@ -218,7 +218,7 @@ fn cards_name_their_ops_and_go_stale() {
     };
     let mut c = Cards::default();
     let id = c.add(&p, prop, "mcp", "Mock");
-    assert_eq!(c.get(id).unwrap().lines, vec!["TONE: volume -4.0 dB"]);
+    assert_eq!(c.get(id).unwrap().lines, vec!["TONE: volume to -4.0 dB (now 0.0)"]);
     assert_eq!(c.get(id).unwrap().state, CardState::Pending);
     let mut q = p.clone();
     apply(&mut q, &Op::RemoveTrack { id: tone }).unwrap();
@@ -503,6 +503,10 @@ fn random_op(r: &mut Rng, ids: &[u64], slots: &[u64], keys: &[&str]) -> Value {
         "set_master_volume",
         "set_master_ceiling",
         "set_master_limiter",
+        "change_volume",
+        "change_gain",
+        "change_send",
+        "change_master_volume",
         "delete_track",
         "",
     ];
@@ -554,6 +558,16 @@ fn random_op(r: &mut Rng, ids: &[u64], slots: &[u64], keys: &[&str]) -> Value {
         }
         "set_master_volume" | "set_master_ceiling" => v["db"] = json!(f),
         "set_master_limiter" => v["on"] = json!(false),
+        "change_volume" | "change_gain" => {
+            v["track"] = id(r);
+            v["delta_db"] = json!(f);
+        }
+        "change_send" => {
+            v["track"] = id(r);
+            v["index"] = json!(r.next() % 3);
+            v["delta_db"] = json!(f);
+        }
+        "change_master_volume" => v["delta_db"] = json!(f),
         _ => {}
     }
     if r.next() % 23 == 0 {
@@ -647,4 +661,126 @@ fn a_proposal_that_would_fail_at_apply_is_refused_when_proposed() {
     assert!(e.contains("op 1"), "{e}");
     assert!(c.list.is_empty());
     let _ = std::fs::remove_dir_all(&d);
+}
+
+// 1.6.0 integration: relative changes, cards that follow undo, meters.
+
+#[test]
+fn relative_changes_move_from_the_current_value_and_add_up() {
+    let (mut p, _d) = small("delta");
+    let tone = id_of(&p, "TONE");
+    op_set_volume(&mut p, tone, -8.5);
+    let prop = Proposal::parse(
+        &json!({"schema_version":1,"reason":"down","ops":[
+            {"op":"change_volume","track":tone,"delta_db":-2.0},
+            {"op":"change_volume","track":tone,"delta_db":-1.0},
+            {"op":"change_master_volume","delta_db":-3.0}]})
+        .to_string(),
+    )
+    .unwrap();
+    let (_, after) = cards::resolve(&prop, &p).unwrap();
+    assert_eq!(after.track(tone).unwrap().volume_db, -11.5);
+    assert_eq!(after.master.volume_db, p.master.volume_db - 3.0);
+    // The card says it is a change; an absolute value says what it replaces.
+    let lines = cards::describe(&p, &prop);
+    assert!(lines[0].ends_with("volume -2.0 dB"), "{lines:?}");
+    let abs = Proposal::parse(
+        &json!({"schema_version":1,"reason":"r","ops":[{"op":"set_volume","track":tone,"db":-10.0}]})
+            .to_string(),
+    )
+    .unwrap();
+    let l = cards::describe(&p, &abs);
+    assert!(l[0].contains("volume to -10.0 dB (now -8.5)"), "{l:?}");
+    // A change that would leave the range is refused.
+    let far = ProposedOp::ChangeVolume {
+        track: tone,
+        delta_db: 22.0,
+    };
+    assert!(!far.check(&p).is_empty());
+    let none = ProposedOp::ChangeSend {
+        track: tone,
+        index: 7,
+        delta_db: 1.0,
+    };
+    assert!(none.check(&p).iter().any(|e| e.contains("no send")));
+}
+
+fn op_set_volume(p: &mut Project, id: u32, db: f32) {
+    apply(
+        p,
+        &Op::SetTrack {
+            id,
+            field: crate::ops::TrackField::Volume(db),
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn applied_cards_follow_undo_and_redo_by_their_step() {
+    let (p, _d) = small("follow");
+    let tone = id_of(&p, "TONE");
+    let mut cs = Cards::default();
+    let prop = |d: f32| {
+        Proposal::parse(
+            &json!({"schema_version":1,"reason":"r","ops":[{"op":"change_volume","track":tone,"delta_db":d}]})
+                .to_string(),
+        )
+        .unwrap()
+    };
+    let a = cs.add(&p, prop(-1.0), "assist", "m");
+    let b = cs.add(&p, prop(-2.0), "assist", "m");
+    for id in [a, b] {
+        let c = cs.get_mut(id).unwrap();
+        c.state = CardState::Applied;
+        c.version = Some(format!("ai-mix-1-{id}.json"));
+    }
+    // Both steps undone: both pending again.
+    let undo: Vec<String> = vec![];
+    assert!(cards::follow_history(&mut cs, &|w| undo.contains(&w.to_string())));
+    assert!(cs.list.iter().all(|c| c.state == CardState::Pending));
+    // The first redone: only it is applied.
+    let undo = [cards::undo_label(a)];
+    assert!(cards::follow_history(&mut cs, &|w| undo
+        .iter()
+        .any(|u| u == w)));
+    assert_eq!(cs.get(a).unwrap().state, CardState::Applied);
+    assert_eq!(cs.get(b).unwrap().state, CardState::Pending);
+    // Nothing moved: nothing changes.
+    assert!(!cards::follow_history(&mut cs, &|w| undo
+        .iter()
+        .any(|u| u == w)));
+    // A card never applied is not touched by a step of the same name.
+    let c = cs.add(&p, prop(-3.0), "assist", "m");
+    let undo = [cards::undo_label(a), cards::undo_label(c)];
+    cards::follow_history(&mut cs, &|w| undo.iter().any(|u| u == w));
+    assert_eq!(cs.get(c).unwrap().state, CardState::Pending);
+}
+
+#[test]
+fn the_meter_check_flags_a_change_that_went_the_other_way() {
+    let (p, _d) = small("meters");
+    let tone = id_of(&p, "TONE");
+    let mut after_p = p.clone();
+    op_set_volume(&mut after_p, tone, p.track(tone).unwrap().volume_db - 2.0);
+    let m = |lufs: f32| measure::Measurement {
+        from_beat: 0.0,
+        to_beat: 4.0,
+        mix: Stats::default(),
+        tracks: vec![measure::TrackStats {
+            track: tone,
+            stats: Stats {
+                lufs,
+                ..Stats::default()
+            },
+        }],
+        masking: vec![],
+        master: None,
+    };
+    // Meant -2 dB, measured -2.1: fine.
+    assert!(cards::meter_check(&p, &after_p, &m(-20.0), &m(-22.1)).is_empty());
+    // Meant -2 dB, measured +2.2: flagged.
+    let c = cards::meter_check(&p, &after_p, &m(-20.0), &m(-17.8));
+    assert_eq!(c.len(), 1, "{c:?}");
+    assert!(c[0].contains("meant -2.0 dB, measured +2.2 dB"), "{c:?}");
 }

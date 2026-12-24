@@ -23,6 +23,7 @@ pub enum Done {
         card: u32,
         before: Box<Measurement>,
         after: Box<Measurement>,
+        check: Vec<String>,
     },
 }
 
@@ -300,6 +301,9 @@ impl Engine {
         if !self.apply(Op::Batch { ops }, Some(client)) {
             return false;
         }
+        // One step of its own, named by the card: undo and redo move the
+        // card with it (`assist_follow_history`).
+        self.history.rename_last(&cards::undo_label(id));
         // Plugin states changed: the engine's instances follow.
         self.need_sync = true;
         let file = match cards::write_ai_version(&self.dir, n, &self.project) {
@@ -331,14 +335,27 @@ impl Engine {
                 let (a2, b2) = measure::range(&after, None, None);
                 let ma = measure::measure(&after, &dir, &tracks, a2, b2, None);
                 if let (Ok(mb), Ok(ma)) = (mb, ma) {
+                    let check = cards::meter_check(&before, &after, &mb, &ma);
                     let _ = tx.send(Done::Measured {
                         card: id,
                         before: Box::new(mb),
                         after: Box::new(ma),
+                        check,
                     });
                 }
             });
         true
+    }
+
+    /// After undo or redo: applied cards follow their undo step.
+    pub(super) fn assist_follow_history(&mut self) {
+        let Some(st) = self.assist.as_mut() else {
+            return;
+        };
+        let h = &self.history;
+        if cards::follow_history(&mut st.cards, &|w| h.in_undo(w)) {
+            self.assist_broadcast_cards();
+        }
     }
 
     /// Background ASSIST jobs that finished (housekeeping).
@@ -362,8 +379,19 @@ impl Engine {
                     card,
                     before,
                     after,
+                    check,
                 } => {
+                    if !check.is_empty() {
+                        self.message(
+                            &format!(
+                                "ASSIST: card {card}: the meters disagree: {}",
+                                check.join("; ")
+                            ),
+                            true,
+                        );
+                    }
                     if let Some(c) = self.assist.as_mut().and_then(|s| s.cards.get_mut(card)) {
+                        c.check = check;
                         c.change = Some(measure::diff(&before, &after));
                         c.before = Some(*before);
                         c.after = Some(*after);

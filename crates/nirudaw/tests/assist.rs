@@ -552,6 +552,18 @@ fn step_cards_wait_for_apply_and_can_be_turned_down() {
     assert_eq!(a.state, CardState::Applied);
     assert_eq!(b.state, CardState::Dismissed);
     assert_eq!(c.project().track(lead).unwrap().volume_db, -4.0);
+    // A manual undo takes the card back to pending, redo applies it again.
+    let state = |c: &mut Conn| c.cards().0.iter().find(|x| x.id == card).unwrap().state;
+    c.undo();
+    assert_eq!(c.project().track(lead).unwrap().volume_db, 0.0);
+    assert_eq!(state(&mut c), CardState::Pending);
+    c.send(ToEngine::Redo);
+    c.wait(10.0, |m| match m {
+        FromEngine::Project { .. } => Some(()),
+        _ => None,
+    });
+    assert_eq!(c.project().track(lead).unwrap().volume_db, -4.0);
+    assert_eq!(state(&mut c), CardState::Applied);
     // Back to the user's own mix (an undo step).
     c.send(ToEngine::Assist {
         cmd: AssistCmd::UserMix,

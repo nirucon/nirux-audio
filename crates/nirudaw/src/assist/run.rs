@@ -171,7 +171,10 @@ pub fn touched(p: &Proposal, project: &Project) -> Vec<u32> {
             | P::SetPhase { track, .. }
             | P::AddPlugin { track, .. }
             | P::AddSend { track, .. }
-            | P::SetSend { track, .. } => Some(*track),
+            | P::SetSend { track, .. }
+            | P::ChangeVolume { track, .. }
+            | P::ChangeGain { track, .. }
+            | P::ChangeSend { track, .. } => Some(*track),
             P::BypassPlugin { slot, .. }
             | P::RemovePlugin { slot }
             | P::SetPluginParam { slot, .. } => owner(*slot),

@@ -1460,6 +1460,7 @@ impl Engine {
             self.need_sync = false;
             self.send_input_track();
             self.send_project();
+            self.assist_follow_history();
             let verb = if steps > 0 { "Redid" } else { "Undid" };
             let at = self
                 .history
@@ -1545,6 +1546,7 @@ impl Engine {
                 self.need_sync = false;
                 self.send_input_track();
                 self.send_project();
+                self.assist_follow_history();
                 self.message(
                     &format!("{} {}", if redo { "Redo:" } else { "Undo:" }, w),
                     false,

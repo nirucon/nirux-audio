@@ -1585,6 +1585,20 @@ impl History {
         n
     }
 
+    /// Name the last undo step `what` and seal it (1.6.0 ASSIST: an
+    /// applied card's step is found by its name).
+    pub fn rename_last(&mut self, what: &str) {
+        if let Some(last) = self.undo.last_mut() {
+            last.1 = what.to_string();
+            last.2 = None;
+        }
+    }
+
+    /// Whether a step named `what` is in the undo list.
+    pub fn in_undo(&self, what: &str) -> bool {
+        self.undo.iter().any(|u| u.1 == what)
+    }
+
     /// Break merging: the next Op is a step of its own.
     pub fn seal(&mut self) {
         if let Some(last) = self.undo.last_mut() {
