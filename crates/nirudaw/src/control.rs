@@ -44,6 +44,8 @@ use std::time::{Duration, Instant};
 
 // 1.5.0 loop
 pub mod loopback;
+// 1.6.0 assist-tools
+mod assist_engine;
 
 /// What the engine tells its observers (the hook for mirroring, see
 /// `observers`).
@@ -520,6 +522,12 @@ pub fn show_blocks(m: &ToEngine) -> Option<&'static str> {
         ToEngine::Op { op } if show_locked(op) => "this edit",
         ToEngine::Undo | ToEngine::Redo | ToEngine::UndoSteps { .. } => "undo",
         ToEngine::RestoreVersion { .. } => "restoring a version",
+        ToEngine::Assist {
+            cmd:
+                crate::assist::wire::AssistCmd::Apply { .. }
+                | crate::assist::wire::AssistCmd::ApplyAll
+                | crate::assist::wire::AssistCmd::UserMix,
+        } => "ASSIST changes",
         ToEngine::DeleteMedia { .. } => "deleting files",
         ToEngine::Collect => "collecting files",
         ToEngine::Archive => "archiving",
@@ -631,6 +639,8 @@ pub struct Engine {
     reference: Option<RefState>,
     /// Files decoded for hearing (the sample panel).
     audition_rx: Option<std::sync::mpsc::Receiver<Option<niruaudio::preview::Clip>>>,
+    /// ASSIST (1.6.0): None until the first ASSIST command.
+    assist: Option<Box<assist_engine::AssistState>>,
     workers: Vec<mpsc::Receiver<FromEngine>>,
     /// Worker threads processing tracks in parallel (0: off).
     dsp_workers: usize,
@@ -843,6 +853,7 @@ impl Engine {
             idle_since: Instant::now(),
             need_sync: false,
             audition_rx: None,
+            assist: None,
             clipfx_rx: Vec::new(),
             align_rx: Vec::new(),
             vocal_rx: Vec::new(),
@@ -5119,6 +5130,7 @@ impl Engine {
                 self.reply(client, &m);
             }
             ToEngine::RestoreVersion { file } => self.restore_version(client, &file),
+            ToEngine::Assist { cmd } => self.assist(client, cmd),
             ToEngine::History => {
                 let (undo, redo) = self.history.names(50);
                 self.reply(client, &FromEngine::History { undo, redo });
@@ -7791,6 +7803,7 @@ impl Engine {
         self.punch_tick();
         self.finish_records(false);
         self.measure_done();
+        self.assist_tick();
         if let Some(rx) = &self.audition_rx {
             match rx.try_recv() {
                 Ok(c) => {

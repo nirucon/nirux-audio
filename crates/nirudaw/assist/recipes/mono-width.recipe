@@ -1,0 +1,10 @@
+name = "Mono and width"
+scope = "numbers"
+task = "mix"
+output = "advice"
+variables = ""
+---
+Check the stereo image: the mix's correlation, its low_side_db, and the
+pans of the tracks. Say whether it holds up in mono, what is too wide or
+too narrow, and what to change, in at most six short points. Do not
+propose ops.

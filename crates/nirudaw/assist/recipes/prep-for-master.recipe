@@ -1,0 +1,11 @@
+name = "Prepare for mastering"
+scope = "numbers"
+task = "master"
+output = "actions"
+variables = ""
+---
+Get the mix ready for mastering: measure the mix. The master bus should
+have no limiter doing heavy work, peaks around -6 dBTP, no clipping, and
+a crest and loudness range that leave the mastering room. Propose the
+changes with propose_ops (master volume, limiter off, gain on the loudest
+tracks), each with a reason, and list what to check by ear.

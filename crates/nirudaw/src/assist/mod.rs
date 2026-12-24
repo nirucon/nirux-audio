@@ -7,9 +7,14 @@
 //! [`outgoing`], the privacy gate, which sends numbers only unless the
 //! user opted in to names, plugin settings or lyrics. Keys stay in their
 //! own 0600 files (niruai), never in settings, projects, logs or argv.
+pub mod cards;
 pub mod mcp;
+pub mod measure;
 pub mod recipes;
+pub mod run;
+pub mod style;
 pub mod tools;
+pub mod wire;
 
 use crate::model::Project;
 use niruai::{Caps, Client, Error, ErrorKind, Exchange, ModelEntry, ModelList, Provider, Reply};
@@ -282,3 +287,5 @@ pub fn send(settings: &AssistSettings, entry: &ModelEntry, ex: &Exchange) -> Res
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tools_tests;

@@ -63,6 +63,51 @@ pub const BUILTIN: &[(&str, &str)] = &[
         "explain-plugin",
         include_str!("../../assist/recipes/explain-plugin.recipe"),
     ),
+    // 1.6.0 assist-tools
+    (
+        "compare-reference",
+        include_str!("../../assist/recipes/compare-reference.recipe"),
+    ),
+    (
+        "dark-ambient-mix",
+        include_str!("../../assist/recipes/dark-ambient-mix.recipe"),
+    ),
+    (
+        "full-mix",
+        include_str!("../../assist/recipes/full-mix.recipe"),
+    ),
+    (
+        "gain-staging",
+        include_str!("../../assist/recipes/gain-staging.recipe"),
+    ),
+    (
+        "harshness",
+        include_str!("../../assist/recipes/harshness.recipe"),
+    ),
+    (
+        "low-end",
+        include_str!("../../assist/recipes/low-end.recipe"),
+    ),
+    (
+        "master-target",
+        include_str!("../../assist/recipes/master-target.recipe"),
+    ),
+    (
+        "mono-width",
+        include_str!("../../assist/recipes/mono-width.recipe"),
+    ),
+    (
+        "prep-for-master",
+        include_str!("../../assist/recipes/prep-for-master.recipe"),
+    ),
+    (
+        "session-cleanup",
+        include_str!("../../assist/recipes/session-cleanup.recipe"),
+    ),
+    (
+        "vocal-placement",
+        include_str!("../../assist/recipes/vocal-placement.recipe"),
+    ),
 ];
 
 fn unquote(v: &str) -> String {

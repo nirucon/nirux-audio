@@ -1,0 +1,10 @@
+name = "Compare to a reference"
+scope = "numbers"
+task = "mix"
+output = "advice"
+variables = "reference"
+---
+Compare this mix with the reference ({reference}): use compare_versions
+and measure. Say where the balance, loudness, width and dynamics differ,
+which differences matter for this song and which are only taste, in at
+most six short points.

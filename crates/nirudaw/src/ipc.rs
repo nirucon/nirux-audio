@@ -319,6 +319,9 @@ pub struct VersionInfo {
     pub tracks: Option<u32>,
     /// Written by a save (else by the autosave).
     pub saved: bool,
+    /// 1.6.0: "AI mix N" for an ASSIST version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 /// A track template (`ToEngine::Templates`).
@@ -851,6 +854,12 @@ pub enum ToEngine {
     Bye {
         quit: bool,
     },
+    // 1.6.0 assist-tools
+    /// ASSIST: tool calls, action cards, the AI version
+    /// (`crate::assist::wire`). Refused while ASSIST is off or MANUAL.
+    Assist {
+        cmd: crate::assist::wire::AssistCmd,
+    },
 }
 
 /// The header tuner of an armed track (1.4.1): what its input plays.
@@ -1153,6 +1162,11 @@ pub enum FromEngine {
         /// Seconds retro capture keeps (0: off).
         #[serde(default)]
         retro_secs: u32,
+    },
+    // 1.6.0 assist-tools
+    /// ASSIST: a tool's answer, or the action cards.
+    Assist {
+        ev: crate::assist::wire::AssistEvent,
     },
 }
 

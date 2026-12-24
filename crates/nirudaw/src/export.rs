@@ -749,6 +749,30 @@ fn stem_copy(p: &Project, id: u32) -> (Project, Option<u32>) {
     (q, bus.then_some(id))
 }
 
+/// ASSIST (1.6.0): the mix (`stem` None) or one track's stem from beat
+/// `a` to `b`, without the tail, as buffers (nothing is written). The
+/// stem keeps the track's fader and pan, without the master.
+pub fn render_range(
+    p: &Project,
+    dir: &Path,
+    stem: Option<u32>,
+    a: f64,
+    b: f64,
+) -> (Vec<f32>, Vec<f32>) {
+    let tm = TempoMap::new(&p.time, p.sample_rate);
+    let (a, b) = (a.min(b).max(0.0), a.max(b).max(0.0));
+    let from = tm.beat_to_sample(a).round() as i64;
+    let frames = (tm.beat_to_sample(b).round() as i64 - from).max(0) as usize;
+    if frames == 0 {
+        return (Vec::new(), Vec::new());
+    }
+    let (copy, only) = match stem {
+        Some(id) => stem_copy(p, id),
+        None => (offline_copy(p), None),
+    };
+    render(&copy, dir, only, from, frames, false, &mut |_| {})
+}
+
 /// Render `p` offline from `from` for `frames` (and the tail): (left,
 /// right). The limiter's look-ahead is rendered first and dropped, so the
 /// output lines up with the timeline. `progress` gets 0..1 of this render.

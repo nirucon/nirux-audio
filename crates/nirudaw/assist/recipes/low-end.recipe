@@ -1,0 +1,12 @@
+name = "Low end"
+scope = "numbers"
+task = "mix"
+output = "actions"
+variables = ""
+---
+Check the low end: measure the kick, the bass and every track with energy
+below 150 Hz. Look at masking in the sub and bass bands, the mix's
+low_side_db (the bass should be mono) and its balance against the style
+profile when there is one. Propose at most four ops with propose_ops (high
+pass filters on tracks that do not need lows, level or EQ changes so kick
+and bass take turns), each with a reason.

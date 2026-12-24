@@ -52,6 +52,8 @@ pub struct EngineState {
     pub retro_secs: u32,
     /// The artist of MP3 exports (settings.json).
     pub artist: String,
+    /// 1.6.0 assist-tools: ASSIST's cards and tool answers.
+    pub assist: crate::assist::wire::Inbox,
     /// Keys a controller pressed (`FromEngine::Key`), for the window.
     pub keys_in: Vec<String>,
     /// The plugin windows open (slot ids).
@@ -106,6 +108,7 @@ impl Default for EngineState {
             pads_live: false,
             retro_secs: 120,
             artist: String::new(),
+            assist: Default::default(),
             keys_in: Vec::new(),
             editors: Vec::new(),
             notes_in: Vec::new(),
@@ -144,6 +147,10 @@ impl EngineState {
     pub fn take(&mut self, msg: FromEngine, ch: &mut Changed) {
         self.counter += 1;
         match msg {
+            FromEngine::Assist { ev } => {
+                self.assist.take(ev);
+                ch.other = true;
+            }
             FromEngine::Setlist { list } => {
                 self.setlist = list;
                 ch.other = true;

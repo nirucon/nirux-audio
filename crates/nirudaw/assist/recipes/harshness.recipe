@@ -1,0 +1,11 @@
+name = "Harshness"
+scope = "numbers"
+task = "mix"
+output = "actions"
+variables = ""
+---
+Find what makes the mix harsh: measure the mix and the loudest tracks,
+look at the presence and brilliance bands and sibilance_db. Name the two
+or three tracks that cause it and propose gentle fixes with propose_ops
+(a few dB of EQ in the band, a de-esser, a lower send to a bright reverb),
+each with a reason. Do not dull the whole mix.
