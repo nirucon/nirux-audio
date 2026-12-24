@@ -33,6 +33,11 @@ const HELP: &str = "nirudaw: the lean DAW of the NIRUX audio suite
   nirudaw assist models|test NAME|fetch NAME|spend
                              ASSIST model list: what can be used, test a model,
                              fetch a provider list, this month spend
+  nirudaw assist ask|recipe ID [--model NAME] [--send] [TEXT]
+                             a question or a recipe on the running project: what
+                             will be sent, and with --send the answer and cards
+  nirudaw assist cards|apply ID|all|skip ID|undo ID|user-mix
+                             the running project's ASSIST action cards
   nirudaw ctl CMD...         talk to the running engine: play, stop, toggle,
                              record, stoprecord, retake, locate BEAT, undo, redo,
                              save, status, project, projects, capture, panic,

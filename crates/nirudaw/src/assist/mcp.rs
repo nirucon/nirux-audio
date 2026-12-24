@@ -27,6 +27,10 @@ pub struct Server {
     pub project: Option<PathBuf>,
     /// The model entry's name (`--model NAME`), shown on the cards.
     pub model: String,
+    /// Who asks (`--source`): "mcp" (an agent program the user started;
+    /// on FULL its proposals are applied at once) or "assist" (an agent
+    /// the ASSIST panel started; its cards wait in the panel).
+    pub source: String,
 }
 
 fn text_result(text: &str, error: bool) -> Value {
@@ -99,7 +103,14 @@ impl Server {
             return Err("ASSIST is off in NIRUDAW (turn it on in Settings > ASSIST)".into());
         }
         match crate::control::connect(false) {
-            Ok(s) => engine_call(s, name, args, &self.model),
+            Ok(s) => {
+                let source = if self.source.is_empty() {
+                    "mcp"
+                } else {
+                    self.source.as_str()
+                };
+                engine_call(s, name, args, &self.model, source)
+            }
             Err(_) => {
                 let Some(dir) = self.project.clone() else {
                     return Err("NIRUDAW is not running (start it, or give nirudaw mcp --project DIR for the read-only tools)".into());
@@ -122,12 +133,14 @@ impl Server {
     }
 }
 
-/// A tool call on the engine socket: its answer.
-fn engine_call(
+/// A tool call on the engine socket: its answer. `source`: "mcp" or
+/// "assist" (`AssistCmd::Tool`).
+pub(crate) fn engine_call(
     mut s: std::os::unix::net::UnixStream,
     name: &str,
     args: &Value,
     model: &str,
+    source: &str,
 ) -> Result<Value, String> {
     use crate::assist::wire::{AssistCmd, AssistEvent};
     use crate::ipc::{send, Framer, FromEngine, ToEngine};
@@ -143,7 +156,7 @@ fn engine_call(
             } else {
                 args.to_string()
             },
-            source: "mcp".into(),
+            source: source.into(),
             model: model.into(),
         },
     };
@@ -201,12 +214,14 @@ pub fn run(args: &[String]) -> i32 {
     let mut srv = Server {
         project: std::env::var_os("NIRUDAW_PROJECT").map(PathBuf::from),
         model: String::new(),
+        source: String::new(),
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--project" => srv.project = it.next().map(PathBuf::from),
             "--model" => srv.model = it.next().cloned().unwrap_or_default(),
+            "--source" => srv.source = it.next().cloned().unwrap_or_default(),
             _ => {}
         }
     }

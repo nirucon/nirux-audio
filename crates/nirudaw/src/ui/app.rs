@@ -2000,6 +2000,12 @@ impl App {
         if self.panels.assist.enabled() {
             let dir = self.conn.st.dir.clone();
             self.panels.assist.load_lists(Some(&dir));
+            if self.panels.assist.settings.active() {
+                // The engine's cards of this project.
+                self.conn.send(&ToEngine::Assist {
+                    cmd: crate::assist::wire::AssistCmd::Cards,
+                });
+            }
             self.open_panel(PanelKind::Assist);
         } else {
             self.open_panel(PanelKind::Settings);
@@ -2704,7 +2710,7 @@ impl App {
         if self.panels.assist.busy() {
             let (changed, outs) = {
                 let st = &self.conn.st;
-                self.panels.assist.poll(&st.project, &st.status)
+                self.panels.assist.poll(&st.project, &st.status, &st.assist)
             };
             if !outs.is_empty() {
                 let mut v = Vec::new();

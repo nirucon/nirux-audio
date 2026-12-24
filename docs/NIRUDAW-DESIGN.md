@@ -2091,57 +2091,67 @@ it is refused before any adapter is made. OpenAI-family adapters send
 `ui/assist_ui.rs` holds the state and logic (tested without a window,
 `ui/assist_ui_tests.rs`); `ui/panels/assist_page.rs` draws it. `Panels`
 owns one `AssistUi`; the app calls `load` at start, which reads only
-settings.json's `assist`. The model list, the recipes and `spend.txt` are
-read when ASSIST is turned on or the panel opens, never while it is off.
+settings.json's `assist`. The model list, the recipes and the spend
+ledger are read when ASSIST is turned on or the panel opens, never while
+it is off.
 
 - **Off is invisible.** Off, the only change in the window is Settings'
   sixth tab, ASSIST, with OFF/ON. `busy()` is false, so the frame loop
   never wakes for ASSIST; `Ctrl+Alt+A` opens Settings at that tab. Every
   view draws pixel for pixel as 1.5.2 (checked with screenshots).
 - **The panel** (`PanelKind::Assist`, the wide panel width): the level
-  and the model that answers, then ASK, RECIPES and CARDS. The question
-  field is `Field::Ask`; Enter or ASK builds the request.
+  and the model that answers, then ASK, RECIPES and CARDS. Opening it on
+  STEP or FULL asks the engine for its cards (`AssistCmd::Cards`).
 - **Preview first.** `prepare` builds the `Exchange` (the base system
   text, then the manual excerpt for help, the project from
-  `assist::outgoing`, the recipe's filled prompt; the tool specs when the
-  recipe's output is actions) and shows it; nothing is sent there.
-  `exact_text` is what the preview shows and `Exchange::outgoing_bytes`
-  its size. Only SEND (or Ctrl+Enter) calls `assist::send` on a
-  `nirudaw-assist` thread; `poll` (from the frame loop's `requests`)
-  takes the answer.
+  `assist::outgoing`, the recipe's filled prompt; the tool specs for
+  advice and actions) and shows it; nothing is sent there. `exact_text`
+  is what the preview shows (attachments as a line with their size) and
+  `Exchange::outgoing_bytes` its size. WITH AUDIO EXCERPT
+  (`toggle_audio`, audio models only) renders `assist::excerpt` and
+  attaches it to this one request.
+- **The request** (`assist::request`, on a `nirudaw-assist` thread): the
+  same checks as `assist::send` (off or MANUAL, capabilities, the
+  monthly cap before any key is read). An HTTP model runs `run::drive`:
+  its tool calls go to the engine as `AssistCmd::Tool` with source
+  "assist" over a ctl connection of their own (`request::engine_tool`,
+  the same call as `nirudaw mcp`), and the results go back to the model
+  until it answers without one (at most 16 turns). An agent program gets
+  `nirudaw mcp --model NAME --source assist` and makes the calls itself.
+  Every turn's cost is summed and written to the ledger. A model that
+  wrote proposals as text, and made none through the tools, has them
+  sent as `propose_ops` too, so they are validated the same way.
+- **Cards are the engine's** (`EngineState::assist`, section 30.2). The
+  panel draws them and turns clicks into `AssistCmd`: APPLY (`Apply`),
+  SKIP (`Dismiss`), UNDO (`Undo`, refused unless the card's step is the
+  newest), APPLY ALL INTO AI MIX N on FULL (`ApplyAll`), USER MIX
+  (`UserMix`) and AI MIX N (`RestoreVersion` of the newest AI version
+  file). A card shows its lines, its model, the re-measured change
+  (`change_text` of `Card::change`) and `Card::check` when the meters
+  disagree. Proposals from the panel's own requests always wait as
+  pending cards; only an agent the user started (source "mcp") is applied
+  at once on FULL.
+- **Level-matched A/B** (kept in the UI, `Ab` per card id). B is the
+  card's ops from `cards::resolve` as one plain `Op::Batch`; A takes it
+  back with `UndoSteps -1`. While playing, each side's short-term loudness
+  counts after 3 s (`SETTLE`); once both are known, B is heard again with
+  `change_master_volume` of A minus B (at most 12 dB) added to the same
+  batch, and the card says LEVEL MATCHED. APPLY and SKIP take a B back
+  first, so the trim never stays; closing the panel goes back to A.
 - **Help from the manual.** `MANUAL` is docs/NIRUDAW.md built in;
   `manual_excerpt` scores its `##`/`###` sections by the question's words
   (a heading hit counts more, long sections less) and sends the best whole
   sections up to 9000 bytes.
-- **Cost.** `estimate` uses the entry's prices (input from the size,
-  output a quarter of the budget); `blocked` refuses SEND when this
-  month's spend plus the estimate passes `monthly_cap`. Spend is kept in
-  `assist/spend.txt` ("YYYY-MM USD"), from `Reply::cost` or the estimate;
-  agent programs are never counted.
-- **Cards.** `cards_from` makes one card per `propose_ops` call (or per
-  proposal JSON in the answer's text, for agent programs that answer in
-  text). `Proposal::plan` gives the ops or the reasons a card cannot be
-  applied. APPLY sends the planned ops as one `Op::Batch` (one undo step)
-  and each plugin parameter as `SetParam` (a step of its own); the first
-  card applied from a set sends `ToEngine::Save` first, so the mix before
-  is a version. FULL's APPLY ALL puts every card into one batch ("AI mix
-  N"); UNDO on any of its cards takes the whole batch back.
-- **Level-matched A/B.** B applies the card for the comparison; A takes
-  it back with `UndoSteps`. While playing, each side's short-term
-  loudness counts after 3 s (`SETTLE`); once both are known, B is heard
-  again with a master trim of A minus B (at most 12 dB) and the card says
-  LEVEL MATCHED. APPLY takes the comparison back and applies without the
-  trim; closing the panel goes back to A. After APPLY the loudness and
-  true peak 3 s later are shown beside the ones before.
+- **Cost.** `estimate` is `niruai::chat::estimate_cost` for the entry;
+  `blocked` refuses SEND when this month's ledger total plus the estimate
+  passes `monthly_cap`. Agent programs are never counted.
 - **Models in Settings.** Every API entry is listed; an AGENT CLI entry
   only when `ModelEntry::available` finds its program. `agent_suggestion`
   offers an installed agent first when no API entry has its key file (USE
-  ...); TEST THIS MODEL sends only "reply OK" (refused on MANUAL);
-  FETCH MODELS calls `fetch_model_ids`, which the provider adapters fill
-  in; FOR HELP/MIX/MASTER write `[defaults]` to models.toml.
-- **Seams for the other 1.6 parts.** One `assist::send` per request (the
-  tool loop of read_project, measure and the rest belongs to the
-  adapters); `fetch_model_ids`; audio excerpts (WITH AUDIO EXCERPTS only
-  marks the request); the re-measure after APPLY uses the engine's
-  loudness until `measure` gives masking numbers; the version before an
-  AI mix is a plain save until named versions exist.
+  ...). TEST THIS MODEL is `assist::test_model_in` (the probe: answer,
+  time, tool call, tokens); FETCH MODELS is `assist::fetch_models_in`
+  (new entries merged into models.toml, then the list is read again);
+  FOR HELP/MIX/MASTER write `[defaults]` to models.toml.
+- **Recipes.** EDIT copies a built-in recipe to the user's folder (it
+  then replaces the built-in) and opens the file in NIRUNOTE or the
+  desktop's editor; NEW RECIPE writes a template; RELOAD reads them again.

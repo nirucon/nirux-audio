@@ -526,7 +526,8 @@ pub fn show_blocks(m: &ToEngine) -> Option<&'static str> {
             cmd:
                 crate::assist::wire::AssistCmd::Apply { .. }
                 | crate::assist::wire::AssistCmd::ApplyAll
-                | crate::assist::wire::AssistCmd::UserMix,
+                | crate::assist::wire::AssistCmd::UserMix
+                | crate::assist::wire::AssistCmd::Undo { .. },
         } => "ASSIST changes",
         ToEngine::DeleteMedia { .. } => "deleting files",
         ToEngine::Collect => "collecting files",

@@ -12,6 +12,7 @@ pub mod excerpt;
 pub mod mcp;
 pub mod measure;
 pub mod recipes;
+pub mod request;
 pub mod run;
 pub mod style;
 pub mod tools;
@@ -358,14 +359,24 @@ pub fn test_model(
     settings: &AssistSettings,
     entry: &ModelEntry,
 ) -> Result<niruai::ProbeReport, Error> {
+    test_model_in(settings, entry, &dir())
+}
+
+/// [`test_model`] with the config folder given (the panel's own; tests).
+pub fn test_model_in(
+    settings: &AssistSettings,
+    entry: &ModelEntry,
+    base: &std::path::Path,
+) -> Result<niruai::ProbeReport, Error> {
     if !settings.enabled {
         return Err(Error::new(ErrorKind::Off, "ASSIST is off"));
     }
     let month = niruai::ledger::this_month();
-    let client = client_for(entry)?;
+    let client = niruai::client(entry, base, &request::panel_mcp_command(&entry.name))?;
+    let ledger = niruai::Ledger::open(base);
     if is_paid(entry) {
         let ex = niruai::probe::probe_exchange(client.via_mcp(), entry.caps.tools);
-        ledger().check(
+        ledger.check(
             settings.monthly_cap,
             niruai::chat::estimate_cost(&entry.caps, &ex),
             &month,
@@ -374,7 +385,7 @@ pub fn test_model(
     let r = niruai::test_model(client.as_ref());
     if is_paid(entry) {
         if let Some(c) = r.cost {
-            let _ = ledger().record(&month, c, &entry.name, "test");
+            let _ = ledger.record(&month, c, &entry.name, "test");
         }
     }
     Ok(r)
@@ -385,10 +396,24 @@ pub fn test_model(
 /// time) as new entries; existing entries are left as they are. Returns
 /// how many were added.
 pub fn fetch_models(settings: &AssistSettings, name: &str) -> Result<usize, String> {
+    fetch_models_in(settings, name, &dir())
+}
+
+/// [`fetch_models`] with the config folder given (the panel's own; tests).
+pub fn fetch_models_in(
+    settings: &AssistSettings,
+    name: &str,
+    base: &std::path::Path,
+) -> Result<usize, String> {
     if !settings.enabled {
         return Err("ASSIST is off".into());
     }
-    let mut list = load_models()?;
+    let path = base.join("models.toml");
+    let mut list = if path.exists() {
+        ModelList::load(&path)?
+    } else {
+        ModelList::parse(DEFAULT_MODELS)?
+    };
     let entry = list
         .get(name)
         .cloned()
@@ -398,10 +423,11 @@ pub fn fetch_models(settings: &AssistSettings, name: &str) -> Result<usize, Stri
             "{name} has no model list to fetch: type a model id"
         ));
     }
-    let new = niruai::fetch_models(&entry, &dir())?;
+    let new = niruai::fetch_models(&entry, base)?;
     let added = niruai::fetch::merge(&mut list, new);
     if added > 0 {
-        list.save(&models_path()).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(base).map_err(|e| e.to_string())?;
+        list.save(&path).map_err(|e| e.to_string())?;
     }
     Ok(added)
 }

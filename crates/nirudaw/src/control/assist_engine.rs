@@ -144,6 +144,19 @@ impl Engine {
                 }
                 self.assist_broadcast_cards();
             }
+            AssistCmd::Undo { card } => {
+                let newest = self.history.names(1).0.pop();
+                if newest.as_deref() == Some(cards::undo_label(card).as_str()) {
+                    self.undo_steps(client, -1);
+                } else {
+                    self.message(
+                        &format!(
+                            "ASSIST: card {card} is not the newest change: undo the newer ones first, or USER MIX"
+                        ),
+                        true,
+                    );
+                }
+            }
             AssistCmd::UserMix => match self.assist_state().user_mix.clone() {
                 Some(f) => self.restore_version(client, &f),
                 None => self.message("ASSIST: no AI version yet, this is your mix", false),

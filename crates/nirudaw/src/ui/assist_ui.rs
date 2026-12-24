@@ -6,19 +6,25 @@
 //! the model list, starts a thread or sends anything, and the views are
 //! drawn exactly as without ASSIST. Every request is built first and
 //! shown in "what will be sent" (the exact text, its size and the cost
-//! estimate); only SEND there lets it go, through `assist::send` (which
-//! refuses on MANUAL). Answers that propose changes become action cards:
-//! each is applied on its own (STEP) or all at once into "AI mix N"
-//! (FULL), as one undo step, after the mix before it is kept as a version.
+//! estimate); only SEND there lets it go, on a thread, through
+//! `assist::request` (which refuses on MANUAL and keeps the monthly cap).
+//! The model's tool calls go to the engine; a proposal becomes an action
+//! card there (`assist::cards`), and the panel shows the engine's cards:
+//! A/B (level matched), APPLY into "AI mix N", SKIP, UNDO, USER MIX.
+use crate::assist::cards::{self, Card, CardState};
 use crate::assist::recipes::{self, Output, Recipe};
-use crate::assist::tools::{Planned, Proposal, ProposedOp};
+use crate::assist::request::{self, Answer};
+use crate::assist::tools::{Proposal, ProposedOp};
+use crate::assist::wire::{AssistCmd, Inbox};
 use crate::assist::{self, AssistSettings, Level, Outgoing, Scope};
-use crate::ipc::{ParamGesture, ToEngine};
+use crate::ipc::ToEngine;
 use crate::model::Project;
 use crate::ops::Op;
-use niruai::{Error, Exchange, ModelEntry, ModelList, Provider, Reply};
+use niruai::{Error, Exchange, ModelEntry, ModelList, ProbeReport};
+use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// The shipped manual: the help chat answers from it.
@@ -37,9 +43,12 @@ pub const CAPS: [f64; 8] = [0.0, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0];
 pub const SYSTEM: &str = "You are ASSIST, the optional helper inside NIRUDAW, a \
 digital audio workstation. Answer in English, in short lines. The project is \
 given as JSON numbers (track ids, levels in dB, pans -1..1, plugins by slug); \
-names are only there when the user allowed them. To change the mix, call \
-propose_ops once per change, each with its own short reason and \
-schema_version 1; never invent track or slot ids. The user hears every \
+names are only there when the user allowed them. Read the current values \
+first (read_project, measure), then change levels relative to them: use \
+change_volume, change_gain, change_send and change_master_volume with \
+delta_db, and set_* only for an exact value the user asked for. To change \
+the mix, call propose_ops once per change, each with its own short reason \
+and schema_version 1; never invent track or slot ids. The user hears every \
 change as an A/B before keeping it.";
 
 /// A line of the help chat.
@@ -66,78 +75,21 @@ pub enum Page {
     Cards,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CardState {
-    Proposed,
-    /// Heard as B (applied for the comparison, not kept yet).
-    Comparing,
-    Applied,
-    Skipped,
-}
-
-/// Loudness at one moment (from the engine's meters).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Reading {
-    pub lufs_s: f32,
-    pub true_peak: f32,
-}
-
-/// One proposed change, with its reason.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Card {
-    pub reason: String,
-    pub ops: Vec<ProposedOp>,
-    pub planned: Vec<Planned>,
-    /// Why it cannot be applied (empty: it can).
-    pub problems: Vec<String>,
-    pub state: CardState,
-    /// A/B: short-term loudness of A (without) and B (with), measured
-    /// after `SETTLE` of playing each.
+/// The A/B of one card (kept here: the engine knows nothing of it).
+/// B is the card's change applied as one plain undo step, never kept: A
+/// takes it back, APPLY takes it back and applies the card for real.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Ab {
+    pub card: u32,
+    /// Hearing B now.
+    pub comparing: bool,
+    /// Short-term loudness of A (without) and B (with), measured after
+    /// `SETTLE` of playing each.
     pub lufs_a: Option<f32>,
     pub lufs_b: Option<f32>,
     /// The master trim B is heard with (level matched), when measured.
     pub trim_db: Option<f32>,
-    /// Undo steps the change took when applied (ops batch + parameters).
-    pub steps: i32,
-    /// Before and after applying (re-measured `SETTLE` later).
-    pub before: Option<Reading>,
-    pub after: Option<Reading>,
-    /// Applied with the others into an AI mix (FULL): undone together.
-    pub in_mix: bool,
     since: Option<Instant>,
-}
-
-impl Card {
-    pub fn new(reason: &str, ops: Vec<ProposedOp>, project: &Project) -> Card {
-        let p = Proposal {
-            schema_version: niruai::SCHEMA_VERSION,
-            reason: reason.to_string(),
-            ops: ops.clone(),
-        };
-        let (planned, problems) = match p.plan(project) {
-            Ok(v) => (v, Vec::new()),
-            Err(e) => (Vec::new(), e),
-        };
-        Card {
-            reason: reason.trim().to_string(),
-            ops,
-            planned,
-            problems,
-            state: CardState::Proposed,
-            lufs_a: None,
-            lufs_b: None,
-            trim_db: None,
-            steps: 0,
-            before: None,
-            after: None,
-            in_mix: false,
-            since: None,
-        }
-    }
-
-    pub fn can_apply(&self) -> bool {
-        self.problems.is_empty() && !self.planned.is_empty()
-    }
 }
 
 /// What a request is for.
@@ -156,34 +108,40 @@ pub struct Prepared {
     pub ex: Exchange,
     pub out: Outgoing,
     pub kind: Kind,
-    /// Audio excerpts approved for this one request (audio models only).
-    pub audio: bool,
+    /// An audio excerpt approved for this one request (audio models
+    /// only): its description ("audio excerpt: 12.0 s ...").
+    pub audio: Option<String>,
     /// The exact text that leaves the machine (system, then messages).
     pub text: String,
     pub bytes: usize,
 }
+
+/// A tool call made for the panel's model (the engine, or a test's own).
+pub type ToolFn = Arc<dyn Fn(&str, &Value) -> Result<Value, String> + Send + Sync>;
 
 enum Job {
     Request {
         kind: Kind,
         model: String,
         subscription: bool,
-        est: Option<f64>,
+        /// The engine's card count when it was sent (an agent's cards
+        /// come through MCP).
+        cards_before: usize,
         at: Instant,
-        rx: Receiver<Result<Reply, Error>>,
+        rx: Receiver<Result<Answer, Error>>,
     },
     Test {
         model: String,
         at: Instant,
-        rx: Receiver<Result<Reply, Error>>,
+        rx: Receiver<Result<ProbeReport, Error>>,
     },
     Fetch {
         model: String,
-        rx: Receiver<Result<Vec<String>, String>>,
+        rx: Receiver<Result<usize, String>>,
     },
 }
 
-/// What was spent this calendar month (`assist/spend.txt`: "YYYY-MM USD").
+/// What was spent this calendar month (the ledger, `assist/spend.tsv`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Spend {
     pub month: String,
@@ -198,6 +156,10 @@ pub enum Out {
     Say(String, bool),
 }
 
+fn cmd(c: AssistCmd) -> Out {
+    Out::Send(ToEngine::Assist { cmd: c })
+}
+
 pub struct AssistUi {
     pub settings: AssistSettings,
     pub models: ModelList,
@@ -210,13 +172,10 @@ pub struct AssistUi {
     pub page: Page,
     pub chat: Vec<Line>,
     pub prepared: Option<Prepared>,
-    pub cards: Vec<Card>,
-    /// The next "AI mix N".
-    pub mix_n: u32,
-    /// The mix before these cards is kept as a version already.
-    pub kept: bool,
-    /// The undo steps of the last AI mix (FULL).
-    pub mix_steps: Option<i32>,
+    /// The A/B state of the engine's cards (by card id).
+    pub ab: Vec<Ab>,
+    /// USER MIX was restored last (the AI MIX button brings it back).
+    pub on_user_mix: bool,
     pub spend: Spend,
     job: Option<Job>,
     /// The selected row of the model list (Settings).
@@ -226,6 +185,9 @@ pub struct AssistUi {
     pub preview_scroll: usize,
     /// The config folder (`$NIRUDAW_CONFIG/assist`), fixed in tests.
     pub dir: PathBuf,
+    /// Where the model's tool calls go (None: the running engine).
+    pub tool: Option<ToolFn>,
+    next_call: u64,
 }
 
 impl Default for AssistUi {
@@ -248,16 +210,16 @@ impl AssistUi {
             page: Page::Ask,
             chat: Vec::new(),
             prepared: None,
-            cards: Vec::new(),
-            mix_n: 1,
-            kept: false,
-            mix_steps: None,
+            ab: Vec::new(),
+            on_user_mix: false,
             spend: Spend::default(),
             job: None,
             sel_model: 0,
             test_line: String::new(),
             preview_scroll: 0,
             dir: PathBuf::new(),
+            tool: None,
+            next_call: 1,
         }
     }
 
@@ -299,8 +261,17 @@ impl AssistUi {
         let (r, e) = recipes::load_all(project_dir);
         self.recipes = r;
         self.recipe_errs = e;
-        self.spend = read_spend(&self.dir, &month_now());
+        self.refresh_spend();
         self.loaded = true;
+    }
+
+    /// This month's spend from the ledger.
+    pub fn refresh_spend(&mut self) {
+        let month = niruai::ledger::this_month();
+        self.spend = Spend {
+            usd: niruai::Ledger::open(&self.dir).total(&month),
+            month,
+        };
     }
 
     /// Which entries can be used now: an agent program only when it is
@@ -351,12 +322,15 @@ impl AssistUi {
         if on && !self.loaded {
             self.load_lists(project_dir);
         }
+        let mut v = Vec::new();
         if !on {
             // Nothing waits or shows once it is off.
+            v = self.end_compare();
             self.job = None;
             self.prepared = None;
         }
-        self.store()
+        v.extend(self.store());
+        v
     }
 
     pub fn set_level(&mut self, l: Level) -> Vec<Out> {
@@ -427,6 +401,39 @@ impl AssistUi {
         self.set_default("help", &name)
     }
 
+    // ------------------------------------------------------------ recipes
+
+    /// The file a recipe is edited in: the user's or the project's own;
+    /// a built-in one is copied to the user's folder first (it then
+    /// replaces the built-in of the same name).
+    pub fn recipe_file(&self, i: usize, user_dir: &Path) -> Result<PathBuf, String> {
+        let r = self.recipes.get(i).ok_or("no such recipe")?;
+        let f = user_dir.join(format!("{}.recipe", r.id));
+        if r.source == recipes::Source::Builtin && !f.exists() {
+            let text = recipes::BUILTIN
+                .iter()
+                .find(|(id, _)| *id == r.id)
+                .map(|(_, t)| *t)
+                .ok_or("the built-in text is missing")?;
+            std::fs::create_dir_all(user_dir).map_err(|e| e.to_string())?;
+            std::fs::write(&f, text).map_err(|e| e.to_string())?;
+        }
+        Ok(f)
+    }
+
+    /// A new recipe of the user's, from a template: its file.
+    pub fn new_recipe(&self, user_dir: &Path) -> Result<PathBuf, String> {
+        std::fs::create_dir_all(user_dir).map_err(|e| e.to_string())?;
+        let mut n = 1;
+        let mut f = user_dir.join("my-recipe.recipe");
+        while f.exists() {
+            n += 1;
+            f = user_dir.join(format!("my-recipe-{n}.recipe"));
+        }
+        std::fs::write(&f, RECIPE_TEMPLATE).map_err(|e| e.to_string())?;
+        Ok(f)
+    }
+
     // ------------------------------------------------------------ requests
 
     /// Build a request and show it in "what will be sent". Nothing leaves
@@ -495,7 +502,8 @@ impl AssistUi {
         user.push_str("\n\n");
         user.push_str(&prompt);
         let mut ex = Exchange::new(&task, SYSTEM).user(&user);
-        if output == Output::Actions {
+        if output != Output::Answer {
+            // Advice reads and measures; actions also propose.
             ex.tools = assist::tools::specs();
         }
         let text = exact_text(&ex);
@@ -506,11 +514,43 @@ impl AssistUi {
             ex,
             out,
             kind,
-            audio: false,
+            audio: None,
             text,
             bytes,
         });
         Ok(())
+    }
+
+    /// WITH AUDIO EXCERPT in the preview: render a short excerpt of the
+    /// mix and attach it to this one request (audio models only), or take
+    /// it off again. The preview then shows it and its size.
+    pub fn toggle_audio(&mut self, project: &Project, dir: &Path) -> Vec<Out> {
+        let Some(p) = self.prepared.as_mut() else {
+            return Vec::new();
+        };
+        if !p.entry.caps.audio_in {
+            return vec![Out::Say(format!("{} takes no audio", p.entry.name), true)];
+        }
+        if p.audio.is_some() {
+            for m in p.ex.messages.iter_mut() {
+                m.attachments.clear();
+            }
+            p.audio = None;
+        } else {
+            // The loop when it is on, else the start (excerpt::render).
+            match assist::excerpt::render(project, dir, None, None) {
+                Ok(e) => {
+                    let what = assist::excerpt::describe(&e);
+                    p.ex = std::mem::replace(&mut p.ex, Exchange::new("", ""))
+                        .with_audio("audio/wav", e.wav);
+                    p.audio = Some(what);
+                }
+                Err(e) => return vec![Out::Say(format!("audio excerpt: {e}"), true)],
+            }
+        }
+        p.text = exact_text(&p.ex);
+        p.bytes = p.ex.outgoing_bytes();
+        Vec::new()
     }
 
     /// The cost estimate of the shown request (None: unknown or a
@@ -520,16 +560,13 @@ impl AssistUi {
         if p.entry.provider.is_subscription() {
             return None;
         }
-        p.entry.caps.cost(niruai::Usage {
-            input_tokens: (p.bytes / 4) as u32,
-            output_tokens: p.ex.budget.max_output_tokens / 4,
-        })
+        niruai::chat::estimate_cost(&p.entry.caps, &p.ex)
     }
 
     /// Why SEND must not go now (the monthly cap), None when it may.
     pub fn blocked(&self) -> Option<String> {
         let p = self.prepared.as_ref()?;
-        if p.entry.provider.is_subscription() {
+        if !assist::is_paid(&p.entry) {
             return None;
         }
         let cap = self.settings.monthly_cap?;
@@ -542,12 +579,12 @@ impl AssistUi {
         })
     }
 
-    /// SEND: the shown request goes, on a thread.
-    pub fn send(&mut self) -> Vec<Out> {
+    /// SEND: the shown request goes, on a thread. `inbox`: the engine's
+    /// cards now.
+    pub fn send(&mut self, inbox: &Inbox) -> Vec<Out> {
         if let Some(why) = self.blocked() {
             return vec![Out::Say(why, true)];
         }
-        let est = self.estimate();
         let Some(p) = self.prepared.take() else {
             return Vec::new();
         };
@@ -555,10 +592,28 @@ impl AssistUi {
         let settings = self.settings.clone();
         let entry = p.entry.clone();
         let ex = p.ex.clone();
+        let base = self.dir.clone();
+        let tool = self.tool.clone();
         std::thread::Builder::new()
             .name("nirudaw-assist".into())
             .spawn(move || {
-                let _ = tx.send(assist::send(&settings, &entry, &ex));
+                let r = request::check(&settings, &entry, &ex).and_then(|()| {
+                    let name = entry.name.clone();
+                    let mut engine = request::engine_tool(&name);
+                    let mut call = |n: &str, a: &Value| match &tool {
+                        Some(t) => t(n, a),
+                        None => engine(n, a),
+                    };
+                    request::request_with(
+                        &settings,
+                        &entry,
+                        ex,
+                        &niruai::Ledger::open(&base),
+                        &mut call,
+                        || niruai::client(&entry, &base, &request::panel_mcp_command(&entry.name)),
+                    )
+                });
+                let _ = tx.send(r);
             })
             .ok();
         let what = match &p.kind {
@@ -568,16 +623,21 @@ impl AssistUi {
         self.chat.push(Line {
             who: Who::Note,
             text: format!(
-                "sent {what} to {} ({:.1} KB)",
+                "sent {what} to {} ({:.1} KB{})",
                 p.entry.name,
-                p.bytes as f64 / 1024.0
+                p.bytes as f64 / 1024.0,
+                if p.audio.is_some() {
+                    ", with the audio excerpt"
+                } else {
+                    ""
+                }
             ),
         });
         self.job = Some(Job::Request {
             kind: p.kind,
             model: p.entry.name.clone(),
             subscription: p.entry.provider.is_subscription(),
-            est,
+            cards_before: inbox.cards.len(),
             at: Instant::now(),
             rx,
         });
@@ -606,13 +666,11 @@ impl AssistUi {
     /// Something to watch (an answer, an A/B measurement): the frame
     /// comes back soon.
     pub fn busy(&self) -> bool {
-        self.job.is_some()
-            || self.cards.iter().any(|c| {
-                c.since.is_some() && (c.state == CardState::Comparing || c.after.is_none())
-            })
+        self.job.is_some() || self.ab.iter().any(|a| a.since.is_some())
     }
 
-    /// TEST THIS MODEL: a tiny request with nothing from the project.
+    /// TEST THIS MODEL: a tiny fixed request with nothing from the
+    /// project (`assist::test_model`).
     pub fn test_model(&mut self) -> Vec<Out> {
         let Some(e) = self.selected_entry().cloned() else {
             return Vec::new();
@@ -624,18 +682,20 @@ impl AssistUi {
         if self.job.is_some() {
             return Vec::new();
         }
-        let ex = Exchange::new("help", "Reply with the single word OK.")
-            .user("A test from NIRUDAW ASSIST: reply OK.");
         let (tx, rx) = mpsc::channel();
         let settings = self.settings.clone();
         let entry = e.clone();
+        let base = self.dir.clone();
         std::thread::Builder::new()
             .name("nirudaw-assist".into())
             .spawn(move || {
-                let _ = tx.send(assist::send(&settings, &entry, &ex));
+                let _ = tx.send(assist::test_model_in(&settings, &entry, &base));
             })
             .ok();
-        self.test_line = format!("testing {} (sends only: reply OK)...", e.name);
+        self.test_line = format!(
+            "testing {} (a fixed one-word test, nothing from the project)...",
+            e.name
+        );
         self.job = Some(Job::Test {
             model: e.name,
             at: Instant::now(),
@@ -644,7 +704,8 @@ impl AssistUi {
         Vec::new()
     }
 
-    /// FETCH MODELS: the provider's own list of model ids.
+    /// FETCH MODELS: the provider's models added to the list as new
+    /// entries (`assist::fetch_models`); the list is read again after.
     pub fn fetch_models(&mut self) -> Vec<Out> {
         let Some(e) = self.selected_entry().cloned() else {
             return Vec::new();
@@ -653,20 +714,17 @@ impl AssistUi {
             return Vec::new();
         }
         let (tx, rx) = mpsc::channel();
+        let settings = self.settings.clone();
+        let base = self.dir.clone();
+        let name = e.name.clone();
         std::thread::Builder::new()
             .name("nirudaw-assist".into())
             .spawn(move || {
-                let _ = tx.send(fetch_model_ids(&e));
+                let _ = tx.send(assist::fetch_models_in(&settings, &name, &base));
             })
             .ok();
-        self.test_line = "fetching the model list...".into();
-        self.job = Some(Job::Fetch {
-            model: self
-                .selected_entry()
-                .map(|m| m.name.clone())
-                .unwrap_or_default(),
-            rx,
-        });
+        self.test_line = format!("fetching the model list of {}...", e.name);
+        self.job = Some(Job::Fetch { model: e.name, rx });
         Vec::new()
     }
 
@@ -677,9 +735,14 @@ impl AssistUi {
             .and_then(|&i| self.models.models.get(i))
     }
 
-    /// Each frame while busy: an answer arrived, a side of an A/B settled,
-    /// a change was re-measured. True when something changed.
-    pub fn poll(&mut self, project: &Project, status: &crate::ipc::Status) -> (bool, Vec<Out>) {
+    /// Each frame while busy: an answer arrived, a side of an A/B
+    /// settled. True when something changed.
+    pub fn poll(
+        &mut self,
+        project: &Project,
+        status: &crate::ipc::Status,
+        inbox: &Inbox,
+    ) -> (bool, Vec<Out>) {
         let mut changed = false;
         let mut outs = Vec::new();
         if let Some(job) = self.job.take() {
@@ -688,12 +751,19 @@ impl AssistUi {
                     kind,
                     model,
                     subscription,
-                    est,
+                    cards_before,
                     at,
                     rx,
                 } => match rx.try_recv() {
                     Ok(r) => {
-                        self.answer(kind, &model, subscription, est, at.elapsed(), r, project);
+                        outs.extend(self.answer(
+                            kind,
+                            &model,
+                            subscription,
+                            at.elapsed(),
+                            r,
+                            inbox.cards.len() > cards_before,
+                        ));
                         changed = true;
                     }
                     Err(mpsc::TryRecvError::Empty) => {
@@ -701,7 +771,7 @@ impl AssistUi {
                             kind,
                             model,
                             subscription,
-                            est,
+                            cards_before,
                             at,
                             rx,
                         })
@@ -716,11 +786,8 @@ impl AssistUi {
                 },
                 Job::Test { model, at, rx } => match rx.try_recv() {
                     Ok(Ok(r)) => {
-                        self.test_line = format!(
-                            "{model} answered {:?} in {:.1} s",
-                            r.text.trim().chars().take(40).collect::<String>(),
-                            at.elapsed().as_secs_f32()
-                        );
+                        self.test_line = test_text(&model, &r);
+                        self.refresh_spend();
                         changed = true;
                     }
                     Ok(Err(e)) => {
@@ -734,17 +801,26 @@ impl AssistUi {
                     }
                 },
                 Job::Fetch { model, rx } => match rx.try_recv() {
-                    Ok(Ok(ids)) => {
-                        self.test_line = if ids.is_empty() {
-                            format!("{model}: the provider listed no models")
+                    Ok(Ok(n)) => {
+                        self.test_line = if n == 0 {
+                            format!("{model}: no new models (the list has them all)")
                         } else {
                             format!(
-                                "{model}: {} models: {}{}",
-                                ids.len(),
-                                ids.iter().take(6).cloned().collect::<Vec<_>>().join(", "),
-                                if ids.len() > 6 { ", ..." } else { "" }
+                                "{model}: {n} new model{} added to the list",
+                                if n == 1 { "" } else { "s" }
                             )
                         };
+                        let keep = self.selected_entry().map(|m| m.name.clone());
+                        self.load_lists(None);
+                        if let Some(k) = keep {
+                            if let Some(i) = self
+                                .shown_models()
+                                .iter()
+                                .position(|&i| self.models.models[i].name == k)
+                            {
+                                self.sel_model = i;
+                            }
+                        }
                         changed = true;
                     }
                     Ok(Err(e)) => {
@@ -759,96 +835,109 @@ impl AssistUi {
                 },
             }
         }
-        // A/B and re-measuring: the short-term loudness while playing.
+        // A/B: the short-term loudness of each side while playing.
         let now = Instant::now();
-        let reading = status.playing.then_some(Reading {
-            lufs_s: status.lufs_s,
-            true_peak: status.true_peak,
-        });
-        for i in 0..self.cards.len() {
-            let c = &mut self.cards[i];
-            let Some(since) = c.since else { continue };
-            let Some(r) = reading else { continue };
-            if now.duration_since(since) < SETTLE || !r.lufs_s.is_finite() || r.lufs_s < -70.0 {
+        let reading = status
+            .playing
+            .then_some(status.lufs_s)
+            .filter(|l| l.is_finite() && *l >= -70.0);
+        let mut again = Vec::new();
+        for a in self.ab.iter_mut() {
+            let Some(since) = a.since else { continue };
+            let Some(l) = reading else { continue };
+            if now.duration_since(since) < SETTLE {
                 continue;
             }
-            match c.state {
-                CardState::Comparing if c.lufs_b.is_none() && c.trim_db.is_none() => {
-                    c.lufs_b = Some(r.lufs_s);
-                    changed = true;
+            if a.comparing {
+                if a.lufs_b.is_none() && a.trim_db.is_none() {
+                    a.lufs_b = Some(l);
                 }
-                CardState::Proposed if c.lufs_a.is_none() => {
-                    c.lufs_a = Some(r.lufs_s);
-                    c.since = None;
-                    changed = true;
-                }
-                CardState::Applied if c.after.is_none() => {
-                    c.after = Some(r);
-                    c.since = None;
-                    changed = true;
-                }
-                _ => {}
+            } else if a.lufs_a.is_none() {
+                a.lufs_a = Some(l);
             }
-            if c.trim_db.is_none() {
-                if let (Some(a), Some(b)) = (c.lufs_a, c.lufs_b) {
-                    c.trim_db = Some((a - b).clamp(-12.0, 12.0));
-                    if c.state == CardState::Comparing {
-                        // Hear B again, now level matched.
-                        outs.extend(self.ab_apply(i, project, true));
+            a.since = None;
+            changed = true;
+            if a.trim_db.is_none() {
+                if let (Some(x), Some(y)) = (a.lufs_a, a.lufs_b) {
+                    a.trim_db = Some((x - y).clamp(-12.0, 12.0));
+                    if a.comparing {
+                        again.push(a.card);
                     }
-                    changed = true;
                 }
+            }
+        }
+        for id in again {
+            // Hear B again, now level matched.
+            if let Some(c) = inbox.cards.iter().find(|c| c.id == id) {
+                outs.push(Out::Send(ToEngine::UndoSteps { steps: -1 }));
+                outs.extend(self.b_side(c, project));
             }
         }
         (changed, outs)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn answer(
         &mut self,
         kind: Kind,
         model: &str,
         subscription: bool,
-        est: Option<f64>,
         took: Duration,
-        r: Result<Reply, Error>,
-        project: &Project,
-    ) {
-        let reply = match r {
-            Ok(r) => r,
+        r: Result<Answer, Error>,
+        engine_has_new: bool,
+    ) -> Vec<Out> {
+        let a = match r {
+            Ok(a) => a,
             Err(e) => {
                 self.chat.push(Line {
                     who: Who::Note,
                     text: format!("{model}: {e}"),
                 });
-                return;
+                return Vec::new();
             }
         };
         if !subscription {
-            let cost = reply.cost.or(est).unwrap_or(0.0);
-            if cost > 0.0 {
-                self.spend = read_spend(&self.dir, &month_now());
-                self.spend.usd += cost;
-                let _ = write_spend(&self.dir, &self.spend);
-            }
+            self.refresh_spend();
         }
-        if !reply.text.trim().is_empty() {
+        let text = a.reply.text.trim().to_string();
+        if !text.is_empty() {
             self.chat.push(Line {
                 who: Who::Assist,
-                text: reply.text.trim().to_string(),
+                text: text.clone(),
             });
         }
-        let found = cards_from(&reply, project);
-        let n = found.len();
-        if n > 0 {
-            self.cards = found;
-            self.kept = false;
+        let mut outs = Vec::new();
+        let mut n = a
+            .steps
+            .iter()
+            .filter(|s| s.name == "propose_ops" && s.ok)
+            .count();
+        let tools_used = a.steps.iter().any(|s| s.name == "propose_ops");
+        if !tools_used && !engine_has_new {
+            // A model that wrote its proposals as text (some agents do):
+            // they go to the engine as proposals too, checked the same way.
+            for t in json_objects(&text)
+                .into_iter()
+                .filter(|t| t.contains("\"ops\""))
+            {
+                let call = self.next_call;
+                self.next_call += 1;
+                outs.push(cmd(AssistCmd::Tool {
+                    call,
+                    name: "propose_ops".into(),
+                    args: t,
+                    source: "assist".into(),
+                    model: model.into(),
+                }));
+                n += 1;
+            }
+        }
+        if n > 0 || engine_has_new {
             self.page = Page::Cards;
+            outs.push(cmd(AssistCmd::Cards));
             self.chat.push(Line {
                 who: Who::Note,
                 text: format!(
-                    "{model}: {n} proposed change{} in CARDS ({:.0} s)",
-                    if n == 1 { "" } else { "s" },
+                    "{model}: proposed changes are in CARDS ({:.0} s)",
                     took.as_secs_f32()
                 ),
             });
@@ -858,262 +947,220 @@ impl AssistUi {
                 text: format!("{model} proposed no changes"),
             });
         }
+        outs
     }
 
     // ------------------------------------------------------------ cards
 
-    /// The ops and parameter messages of card `i` (with the A/B trim).
-    fn card_outs(&self, i: usize, project: &Project, trim: bool) -> (Vec<Out>, i32) {
-        let c = &self.cards[i];
-        let mut ops: Vec<Op> = Vec::new();
-        let mut params = Vec::new();
-        for p in &c.planned {
-            match p {
-                Planned::Op(op) => ops.push((**op).clone()),
-                Planned::Param { slot, key, value } => params.push(Out::Send(ToEngine::SetParam {
-                    slot: *slot,
-                    param: key.clone(),
-                    value: *value,
-                    gesture: ParamGesture::Single,
-                })),
+    fn ab_of(&mut self, id: u32) -> &mut Ab {
+        if let Some(i) = self.ab.iter().position(|a| a.card == id) {
+            return &mut self.ab[i];
+        }
+        self.ab.push(Ab {
+            card: id,
+            ..Ab::default()
+        });
+        self.ab.last_mut().expect("just pushed")
+    }
+
+    /// The A/B state of card `id`, if it has one.
+    pub fn ab_state(&self, id: u32) -> Option<&Ab> {
+        self.ab.iter().find(|a| a.card == id)
+    }
+
+    /// Card `id` heard as B now.
+    pub fn comparing(&self, id: u32) -> bool {
+        self.ab_state(id).is_some_and(|a| a.comparing)
+    }
+
+    /// B: the card's change (with the level-matching master trim once it
+    /// is measured) as one plain step.
+    fn b_side(&mut self, c: &Card, project: &Project) -> Vec<Out> {
+        let trim = self.ab_state(c.id).and_then(|a| a.trim_db);
+        let mut p: Proposal = c.proposal.clone();
+        if let Some(t) = trim.filter(|t| t.abs() >= 0.05) {
+            p.ops.push(ProposedOp::ChangeMasterVolume { delta_db: t });
+        }
+        match cards::resolve(&p, project) {
+            Ok((ops, _)) => {
+                let a = self.ab_of(c.id);
+                a.comparing = true;
+                a.since = Some(Instant::now());
+                vec![Out::Op(Op::Batch { ops })]
             }
-        }
-        if trim {
-            if let Some(t) = c.trim_db.filter(|t| t.abs() >= 0.05) {
-                let base = c
-                    .ops
-                    .iter()
-                    .rev()
-                    .find_map(|o| match o {
-                        ProposedOp::SetMasterVolume { db } => Some(*db),
-                        _ => None,
-                    })
-                    .unwrap_or(project.master.volume_db);
-                if let Planned::Op(op) =
-                    (ProposedOp::SetMasterVolume { db: base + t }).plan(project)
-                {
-                    ops.push(*op);
-                }
-            }
-        }
-        let mut v = Vec::new();
-        let mut steps = params.len() as i32;
-        if !ops.is_empty() {
-            v.push(Out::Op(Op::Batch { ops }));
-            steps += 1;
-        }
-        v.extend(params);
-        (v, steps)
-    }
-
-    fn reading(status: &crate::ipc::Status) -> Option<Reading> {
-        status.playing.then_some(Reading {
-            lufs_s: status.lufs_s,
-            true_peak: status.true_peak,
-        })
-    }
-
-    /// The mix before the first applied change is kept as a version.
-    fn keep_version(&mut self, v: &mut Vec<Out>) {
-        if !self.kept {
-            v.push(Out::Send(ToEngine::Save));
-            self.kept = true;
+            Err(e) => vec![Out::Say(format!("A/B: {}", e.join("; ")), true)],
         }
     }
 
-    /// APPLY card `i` (STEP and FULL): one undo step (plus one per plugin
-    /// parameter).
-    pub fn apply(&mut self, i: usize, project: &Project, status: &crate::ipc::Status) -> Vec<Out> {
-        let Some(c) = self.cards.get(i) else {
+    /// A/B on card `id`: hear B (its change) or A (without). Only for a
+    /// pending card; any other card heard as B goes back to A first.
+    pub fn ab(&mut self, id: u32, inbox: &Inbox, project: &Project) -> Vec<Out> {
+        let Some(c) = inbox.cards.iter().find(|c| c.id == id).cloned() else {
             return Vec::new();
         };
-        if !c.can_apply() || c.state == CardState::Applied {
+        if c.state != CardState::Pending {
             return Vec::new();
         }
-        let mut v = Vec::new();
-        if c.state == CardState::Comparing {
-            // Heard as B: take the comparison's steps back first (its
-            // level match must not stay).
-            v.push(Out::Send(ToEngine::UndoSteps { steps: -c.steps }));
+        if self.comparing(id) {
+            let a = self.ab_of(id);
+            a.comparing = false;
+            a.since = Some(Instant::now());
+            return vec![Out::Send(ToEngine::UndoSteps { steps: -1 })];
         }
-        self.keep_version(&mut v);
-        let (outs, steps) = self.card_outs(i, project, false);
-        v.extend(outs);
-        let c = &mut self.cards[i];
-        c.steps = steps;
-        c.state = CardState::Applied;
-        c.before = Self::reading(status).or(c.before);
-        c.after = None;
-        c.since = Some(Instant::now());
+        let mut v = self.end_compare();
+        if self.ab_state(id).is_none_or(|a| a.lufs_a.is_none()) {
+            // A is measured first when it has not been yet.
+            let a = self.ab_of(id);
+            a.since = Some(Instant::now());
+        }
+        v.extend(self.b_side(&c, project));
         v
     }
 
-    /// FULL: every card that can be applied, as one step into "AI mix N".
-    pub fn apply_all(&mut self, project: &Project, status: &crate::ipc::Status) -> Vec<Out> {
+    /// APPLY card `id` into the AI version (the engine keeps the user's
+    /// mix first): one undo step. A B being heard is taken back first, so
+    /// its level match does not stay.
+    pub fn apply(&mut self, id: u32) -> Vec<Out> {
+        let mut v = self.end_compare();
+        v.push(cmd(AssistCmd::Apply { card: id }));
+        self.on_user_mix = false;
+        v
+    }
+
+    /// FULL: every pending card into "AI mix N", in order.
+    pub fn apply_all(&mut self) -> Vec<Out> {
         if self.settings.level != Level::Full {
             return Vec::new();
         }
-        let mut v = Vec::new();
-        let mut ops = Vec::new();
-        let mut params = Vec::new();
-        let mut n = 0;
-        for i in 0..self.cards.len() {
-            let c = &self.cards[i];
-            if !c.can_apply() || c.state == CardState::Applied || c.state == CardState::Skipped {
-                continue;
-            }
-            if c.state == CardState::Comparing {
-                v.push(Out::Send(ToEngine::UndoSteps { steps: -c.steps }));
-            }
-            for o in self.card_outs(i, project, false).0 {
-                match o {
-                    Out::Op(Op::Batch { ops: b }) => ops.extend(b),
-                    other => params.push(other),
-                }
-            }
-            n += 1;
-        }
-        if n == 0 {
-            return v;
-        }
-        self.keep_version(&mut v);
-        let steps = params.len() as i32 + i32::from(!ops.is_empty());
-        if !ops.is_empty() {
-            v.push(Out::Op(Op::Batch { ops }));
-        }
-        v.extend(params);
-        let before = Self::reading(status);
-        for c in self.cards.iter_mut() {
-            if c.can_apply() && matches!(c.state, CardState::Proposed | CardState::Comparing) {
-                c.state = CardState::Applied;
-                c.in_mix = true;
-                c.steps = 0;
-                c.before = before;
-                c.after = None;
-                c.since = Some(Instant::now());
-            }
-        }
-        self.mix_steps = Some(steps);
-        let label = format!("AI mix {}", self.mix_n);
-        self.mix_n += 1;
-        self.chat.push(Line {
-            who: Who::Note,
-            text: format!(
-                "{label}: {n} change{} applied as one undo step; the mix before it is kept in VERSIONS",
-                if n == 1 { "" } else { "s" }
-            ),
-        });
-        v.push(Out::Say(
-            format!("{label} applied (Ctrl+Z undoes it)"),
-            false,
-        ));
+        let mut v = self.end_compare();
+        v.push(cmd(AssistCmd::ApplyAll));
+        self.on_user_mix = false;
         v
     }
 
-    pub fn skip(&mut self, i: usize) -> Vec<Out> {
+    /// SKIP: turn the card down.
+    pub fn skip(&mut self, id: u32) -> Vec<Out> {
         let mut v = Vec::new();
-        if let Some(c) = self.cards.get_mut(i) {
-            if c.state == CardState::Comparing {
-                v.push(Out::Send(ToEngine::UndoSteps { steps: -c.steps }));
-            }
-            if c.state != CardState::Applied {
-                c.state = CardState::Skipped;
-                c.since = None;
-            }
+        if self.comparing(id) {
+            v = self.end_compare();
         }
+        v.push(cmd(AssistCmd::Dismiss { card: id }));
         v
     }
 
-    /// UNDO an applied card (its own steps; FULL: the whole AI mix).
-    pub fn undo(&mut self, i: usize) -> Vec<Out> {
-        if self.cards.get(i).is_some_and(|c| c.in_mix) {
-            // An AI mix: its cards go back together, in one undo.
-            let steps = self.mix_steps.take().unwrap_or(1).max(1);
-            for c in self.cards.iter_mut().filter(|c| c.in_mix) {
-                c.state = CardState::Proposed;
-                c.in_mix = false;
-                c.steps = 0;
-                c.since = None;
-            }
-            return vec![Out::Send(ToEngine::UndoSteps { steps: -steps })];
-        }
-        let Some(c) = self.cards.get_mut(i) else {
-            return Vec::new();
-        };
-        if c.state != CardState::Applied {
-            return Vec::new();
-        }
-        let steps = c.steps.max(1);
-        c.state = CardState::Proposed;
-        c.steps = 0;
-        c.since = None;
-        vec![Out::Send(ToEngine::UndoSteps { steps: -steps })]
+    /// UNDO an applied card (the engine undoes it only while it is the
+    /// newest step; Ctrl+Z and Ctrl+Shift+Z move cards too).
+    pub fn undo(&mut self, id: u32) -> Vec<Out> {
+        vec![cmd(AssistCmd::Undo { card: id })]
     }
 
-    /// A/B: hear card `i` (B) or the mix without it (A). B is level
-    /// matched once both sides were measured while playing.
-    pub fn ab(&mut self, i: usize, project: &Project) -> Vec<Out> {
-        let Some(c) = self.cards.get(i) else {
-            return Vec::new();
-        };
-        if !c.can_apply() {
-            return Vec::new();
-        }
-        match c.state {
-            CardState::Proposed | CardState::Skipped => {
-                // Any other card heard as B goes back to A first.
-                let mut v = Vec::new();
-                for j in 0..self.cards.len() {
-                    if j != i && self.cards[j].state == CardState::Comparing {
-                        v.push(Out::Send(ToEngine::UndoSteps {
-                            steps: -self.cards[j].steps,
-                        }));
-                        self.cards[j].state = CardState::Proposed;
-                        self.cards[j].since = None;
-                    }
-                }
-                v.extend(self.ab_apply(i, project, false));
-                v
-            }
-            CardState::Comparing => {
-                let c = &mut self.cards[i];
-                c.state = CardState::Proposed;
-                c.since = Some(Instant::now());
-                vec![Out::Send(ToEngine::UndoSteps { steps: -c.steps })]
-            }
-            CardState::Applied => Vec::new(),
-        }
-    }
-
-    /// Hear B (again when `again`: the trim was just measured).
-    fn ab_apply(&mut self, i: usize, project: &Project, again: bool) -> Vec<Out> {
-        let mut v = Vec::new();
-        if again {
-            v.push(Out::Send(ToEngine::UndoSteps {
-                steps: -self.cards[i].steps,
-            }));
-        }
-        let (outs, steps) = self.card_outs(i, project, true);
-        v.extend(outs);
-        let c = &mut self.cards[i];
-        c.steps = steps;
-        c.state = CardState::Comparing;
-        c.since = Some(Instant::now());
+    /// USER MIX: back to the mix kept before the first card (an undo
+    /// step itself).
+    pub fn user_mix(&mut self) -> Vec<Out> {
+        let mut v = self.end_compare();
+        v.push(cmd(AssistCmd::UserMix));
+        self.on_user_mix = true;
         v
     }
 
-    /// The panel closes: a card heard as B goes back to A.
+    /// AI MIX: back to the newest file of the AI version after USER MIX.
+    pub fn ai_mix(&mut self, inbox: &Inbox) -> Vec<Out> {
+        let file = inbox
+            .cards
+            .iter()
+            .filter(|c| c.state == CardState::Applied)
+            .filter_map(|c| c.version.clone())
+            .max();
+        match file {
+            Some(f) => {
+                self.on_user_mix = false;
+                vec![Out::Send(ToEngine::RestoreVersion { file: f })]
+            }
+            None => Vec::new(),
+        }
+    }
+
+    /// The panel closes (or another card is heard): a card heard as B
+    /// goes back to A.
     pub fn end_compare(&mut self) -> Vec<Out> {
         let mut v = Vec::new();
-        for c in self.cards.iter_mut() {
-            if c.state == CardState::Comparing {
-                v.push(Out::Send(ToEngine::UndoSteps { steps: -c.steps }));
-                c.state = CardState::Proposed;
-                c.since = None;
+        for a in self.ab.iter_mut() {
+            if a.comparing {
+                v.push(Out::Send(ToEngine::UndoSteps { steps: -1 }));
+                a.comparing = false;
+                a.since = None;
             }
         }
         v
     }
+}
+
+/// The template of a new recipe.
+pub const RECIPE_TEMPLATE: &str = "name = \"My recipe\"
+scope = \"numbers\"     # add names, plugin_settings, lyrics to send more
+task = \"mix\"          # help, mix or master: which default model answers
+output = \"actions\"    # answer, advice or actions (cards)
+variables = \"goal\"
+---
+You are a mixing engineer helping with a song in NIRUDAW. Use read_project
+and measure to see the mix. Propose the changes that help most with
+propose_ops, each with a short reason.
+The user's goal: {goal}
+";
+
+/// TEST THIS MODEL's result in one line.
+pub fn test_text(model: &str, r: &ProbeReport) -> String {
+    if !r.ok {
+        return format!("{model}: failed: {}", r.reply);
+    }
+    let tools = match r.tools_ok {
+        Some(true) => ", tools work",
+        Some(false) => ", but it made no tool call",
+        None => "",
+    };
+    let cost = r.cost.map(|c| format!(", ${c:.4}")).unwrap_or_default();
+    format!(
+        "{model}: OK in {:.1} s{tools} ({} in / {} out tokens{cost}): {:?}",
+        r.millis as f64 / 1000.0,
+        r.input_tokens,
+        r.output_tokens,
+        r.reply.trim().chars().take(40).collect::<String>()
+    )
+}
+
+/// What a card's re-measurement says, in one line ("-1.2 LU, peak -0.8
+/// dB, masking DRONE/LEAD 6.0 > 2.1 dB").
+pub fn change_text(c: &Card, project: &Project) -> Option<String> {
+    let ch = c.change.as_ref()?;
+    let f = |k: &str| ch.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+    let mut s = format!("{:+.1} LU, peak {:+.1} dB", f("lufs"), f("true_peak"));
+    let worst = ch.get("masking").and_then(Value::as_array).and_then(|m| {
+        m.iter().max_by(|a, b| {
+            let d = |v: &Value| {
+                v.get("before").and_then(Value::as_f64).unwrap_or(0.0)
+                    - v.get("after").and_then(Value::as_f64).unwrap_or(0.0)
+            };
+            d(a).total_cmp(&d(b))
+        })
+    });
+    if let Some(m) = worst {
+        let g = |k: &str| m.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+        let name = |k: &str| {
+            let id = m.get(k).and_then(Value::as_u64).unwrap_or(0) as u32;
+            project
+                .track(id)
+                .map(|t| t.name.clone())
+                .unwrap_or_else(|| format!("track {id}"))
+        };
+        s.push_str(&format!(
+            ", masking {}/{} {:.1} > {:.1} dB",
+            name("a"),
+            name("b"),
+            g("before"),
+            g("after")
+        ));
+    }
+    Some(s)
 }
 
 /// The text a request sends, as the preview shows it.
@@ -1125,6 +1172,13 @@ pub fn exact_text(ex: &Exchange) -> String {
             m.role.name().to_uppercase(),
             m.content
         ));
+        for a in &m.attachments {
+            s.push_str(&format!(
+                "[ATTACHED: {}, {:.1} KB, approved for this request only]\n",
+                a.mime,
+                a.data.len() as f64 / 1024.0
+            ));
+        }
     }
     if !ex.tools.is_empty() {
         s.push_str("\nTOOLS OFFERED: ");
@@ -1138,40 +1192,6 @@ pub fn exact_text(ex: &Exchange) -> String {
         s.push('\n');
     }
     s
-}
-
-/// Action cards from an answer: each `propose_ops` call is a card; an
-/// answer in text with a proposal in it (agent programs) also counts.
-pub fn cards_from(reply: &Reply, project: &Project) -> Vec<Card> {
-    let mut props: Vec<Result<Proposal, String>> = reply
-        .tool_calls
-        .iter()
-        .filter(|c| c.name == "propose_ops")
-        .map(|c| Proposal::parse(&c.arguments.to_json()))
-        .collect();
-    if props.is_empty() {
-        props = json_objects(&reply.text)
-            .into_iter()
-            .filter(|t| t.contains("\"ops\""))
-            .map(|t| Proposal::parse(&t))
-            .collect();
-    }
-    let mut cards = Vec::new();
-    for p in props {
-        match p {
-            Ok(p) => {
-                // One op per card when a proposal holds many unrelated
-                // changes is the model's choice; keep its grouping.
-                cards.push(Card::new(&p.reason, p.ops, project));
-            }
-            Err(e) => {
-                let mut c = Card::new("A proposal that could not be read", Vec::new(), project);
-                c.problems = vec![e];
-                cards.push(c);
-            }
-        }
-    }
-    cards
 }
 
 /// Balanced `{...}` blocks in a text (outside strings).
@@ -1213,96 +1233,6 @@ fn json_objects(text: &str) -> Vec<String> {
         i += 1;
     }
     v
-}
-
-/// A change in words, for the card (local only: names are never sent
-/// from here).
-pub fn describe(op: &ProposedOp, project: &Project) -> String {
-    let tname = |id: u32| {
-        if id == 0 {
-            "Master".to_string()
-        } else {
-            project
-                .track(id)
-                .map(|t| {
-                    if t.name.is_empty() {
-                        format!("track {id}")
-                    } else {
-                        t.name.clone()
-                    }
-                })
-                .unwrap_or_else(|| format!("track {id}"))
-        }
-    };
-    let slot_name = |slot: u32| {
-        for t in &project.tracks {
-            if let Some(s) = t.slots().find(|s| s.id == slot) {
-                return format!("{} on {}", s.plugin.to_uppercase(), tname(t.id));
-            }
-        }
-        if let Some(s) = project.master.fx.iter().find(|s| s.id == slot) {
-            return format!("{} on Master", s.plugin.to_uppercase());
-        }
-        format!("plugin {slot}")
-    };
-    match op {
-        ProposedOp::SetVolume { track, db } => format!("{}: volume {db:+.1} dB", tname(*track)),
-        ProposedOp::SetGain { track, db } => format!("{}: gain {db:+.1} dB", tname(*track)),
-        ProposedOp::SetPan { track, pan } => {
-            let p = (pan * 100.0).round();
-            let side = if p < 0.0 {
-                format!("{}L", -p)
-            } else if p > 0.0 {
-                format!("{p}R")
-            } else {
-                "centre".into()
-            };
-            format!("{}: pan {side}", tname(*track))
-        }
-        ProposedOp::SetMute { track, on } => {
-            format!("{}: {}", tname(*track), if *on { "mute" } else { "unmute" })
-        }
-        ProposedOp::SetPhase { track, on } => format!(
-            "{}: phase {}",
-            tname(*track),
-            if *on { "inverted" } else { "normal" }
-        ),
-        ProposedOp::AddPlugin { track, plugin, .. } => {
-            format!("{}: add {}", tname(*track), plugin.to_uppercase())
-        }
-        ProposedOp::BypassPlugin { slot, on } => format!(
-            "{}: {}",
-            slot_name(*slot),
-            if *on { "bypass" } else { "on again" }
-        ),
-        ProposedOp::RemovePlugin { slot } => format!("{}: remove", slot_name(*slot)),
-        ProposedOp::SetPluginParam { slot, param, value } => {
-            format!("{}: {param} {value}", slot_name(*slot))
-        }
-        ProposedOp::AddSend { track, to, db, .. } => {
-            format!("{}: send to {} at {db:+.1} dB", tname(*track), tname(*to))
-        }
-        ProposedOp::SetSend {
-            track, index, db, ..
-        } => format!("{}: send {} at {db:+.1} dB", tname(*track), index + 1),
-        ProposedOp::SetMasterVolume { db } => format!("Master: volume {db:+.1} dB"),
-        ProposedOp::ChangeVolume { track, delta_db } => {
-            format!("{}: volume {delta_db:+.1} dB", tname(*track))
-        }
-        ProposedOp::ChangeGain { track, delta_db } => {
-            format!("{}: gain {delta_db:+.1} dB", tname(*track))
-        }
-        ProposedOp::ChangeSend {
-            track,
-            index,
-            delta_db,
-        } => format!("{}: send {} {delta_db:+.1} dB", tname(*track), index + 1),
-        ProposedOp::ChangeMasterVolume { delta_db } => format!("Master: volume {delta_db:+.1} dB"),
-        ProposedOp::SetMasterCeiling { db } => format!("Master: ceiling {db:.1} dBTP"),
-        ProposedOp::SetMasterLimiter { on } => {
-            format!("Master: limiter {}", if *on { "on" } else { "off" })
-        }
-    }
 }
 
 /// The manual's sections that best match a question, up to `budget`
@@ -1382,62 +1312,6 @@ pub fn manual_excerpt(question: &str, budget: usize) -> String {
         out.push_str(sec);
     }
     out
-}
-
-/// The provider's model ids for FETCH MODELS. The provider adapters fill
-/// this in (API list endpoints, `opencode models`); until then it says so.
-pub fn fetch_model_ids(entry: &ModelEntry) -> Result<Vec<String>, String> {
-    match &entry.provider {
-        Provider::Mock { .. } => Ok(vec!["mock".into()]),
-        _ => Err(format!(
-            "{}: fetching the model list is not built in for this provider yet",
-            entry.name
-        )),
-    }
-}
-
-/// "YYYY-MM" now (UTC).
-pub fn month_now() -> String {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    month_of(secs)
-}
-
-/// "YYYY-MM" of a UNIX time (civil from days).
-pub fn month_of(secs: u64) -> String {
-    let z = (secs / 86400) as i64 + 719468;
-    let era = z.div_euclid(146097);
-    let doe = z - era * 146097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = if m <= 2 { y + 1 } else { y };
-    format!("{y:04}-{m:02}")
-}
-
-/// This month's spend (another month's file: nothing spent yet).
-pub fn read_spend(dir: &Path, month: &str) -> Spend {
-    let t = std::fs::read_to_string(dir.join("spend.txt")).unwrap_or_default();
-    let mut it = t.split_whitespace();
-    match (it.next(), it.next().and_then(|v| v.parse::<f64>().ok())) {
-        (Some(m), Some(usd)) if m == month && usd.is_finite() && usd >= 0.0 => Spend {
-            month: month.to_string(),
-            usd,
-        },
-        _ => Spend {
-            month: month.to_string(),
-            usd: 0.0,
-        },
-    }
-}
-
-pub fn write_spend(dir: &Path, s: &Spend) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    std::fs::write(dir.join("spend.txt"), format!("{} {:.4}\n", s.month, s.usd))
 }
 
 #[cfg(test)]

@@ -33,6 +33,9 @@ pub enum AssistCmd {
     /// Back to the user's own mix: restore the version kept before the
     /// first card was applied (an undo step itself).
     UserMix,
+    /// Undo an applied card: only while its step is the newest in the
+    /// undo list (an older card would take newer changes with it).
+    Undo { card: u32 },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

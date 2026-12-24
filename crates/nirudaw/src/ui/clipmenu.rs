@@ -883,6 +883,28 @@ pub fn part_over(start: f64, end: f64, name: &str, ctx: &Ctx) -> Option<Vec<Part
     Some(parts)
 }
 
+/// Open a text file in NIRUNOTE (or the desktop's editor), detached
+/// from NIRUDAW (ASSIST's recipes).
+pub fn open_file(path: &std::path::Path) {
+    if cfg!(test) {
+        return;
+    }
+    let ed = if on_path("nirunote") {
+        "nirunote"
+    } else {
+        "xdg-open"
+    };
+    let _ = std::process::Command::new("sh")
+        .arg("-c")
+        .arg("\"$0\" \"$1\" >/dev/null 2>&1 &")
+        .arg(ed)
+        .arg(path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+
 /// Show `path`'s folder in NIRUFM (or the desktop's file manager),
 /// detached from NIRUDAW.
 pub fn show_file(path: &std::path::Path) {

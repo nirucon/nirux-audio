@@ -2195,8 +2195,10 @@ panel; while ASSIST is off the same key opens Settings at the ASSIST tab.
   when it is on.
 - **STEP**: help with one task at a time: a question, a recipe, a change
   you hear and apply on its own.
-- **FULL**: a whole mix setup proposed at once. APPLY ALL INTO AI MIX N
-  applies every card you have not skipped as one undo step.
+- **FULL**: a whole mix setup proposed at once (the Full mix setup
+  recipe).
+  APPLY ALL INTO AI MIX N applies every card you have not skipped, in
+  order, into one AI version; each card stays its own undo step.
 
 ### The ASSIST panel
 
@@ -2206,14 +2208,23 @@ runs on your own subscription). Three pages:
 - **ASK**: type a question ("how do I punch in on a loop") and press
   Enter or ASK. The answer comes from this manual (the sections that match
   your question are sent with it) and the project's numbers.
-- **RECIPES**: ready-made requests such as Mix check, How do I... and
-  Explain a plugin. Type a goal in the field first if you like ("darker,
-  more room"), then click the recipe. Your own recipes are files in
-  `~/.config/nirudaw/assist/recipes/NAME.recipe`, and a project's own in
-  `PROJECT/assist/recipes/`; a file with the same name as a built-in one
-  replaces it.
-- **CARDS**: the changes a recipe proposed. Each card has the reason, the
-  change in words and A/B, APPLY, SKIP. UNDO takes an applied card back.
+- **RECIPES**: ready-made requests: Mix check, Full mix setup, Vocal
+  placement, Low end, Gain staging, Harshness, Mono and width, Prepare for
+  mastering, Master for a target, Dark ambient mix, Compare to a
+  reference, Explain a plugin, How do I... and Session cleanup. Type a goal in the field first
+  if you like ("darker, more room"), then click the recipe.
+  - EDIT opens a recipe in your text editor. A built-in one is first
+    copied to `~/.config/nirudaw/assist/recipes/NAME.recipe`, and your
+    copy replaces the built-in from then on.
+  - NEW RECIPE makes `my-recipe.recipe` there from a template; RELOAD
+    reads the recipes again after you saved.
+  - A project's own recipes go in `PROJECT/assist/recipes/`.
+  - A recipe's head says what it sends (`scope`), which default model
+    answers (`task`: help, mix or master), what comes back (`output`:
+    answer, advice or actions, that is cards) and its `variables`.
+- **CARDS**: the changes the model proposed. Each card has the reason,
+  the change in words and A/B, APPLY, SKIP. UNDO takes an applied card
+  back.
 
 ### What will be sent
 
@@ -2227,8 +2238,19 @@ waiting.
 By default a request carries **numbers only**: levels, pans, sends, which
 plugins are where, the tempo and loudness. Settings > ASSIST adds, if you
 want, NAMES (track, part and project names), PLUGIN SETTINGS and LYRICS.
-Audio is never sent by default: with a model that takes audio, the
-preview has WITH AUDIO EXCERPTS for that one request.
+Audio is never sent by default. With a model that takes audio
+(`audio_in = true` in its entry), the preview has WITH AUDIO EXCERPT: it
+renders a short excerpt of the mix (the loop when it is on, else the
+start; at most 15 seconds, a WAV of about 1.3 MB) and attaches it
+to that one request only. The preview then shows the excerpt and the new
+size, and the next request is numbers only again.
+
+Changes are never made by the model itself. It reads the project and
+measures it through NIRUDAW's tools (levels, spectra, masking between
+tracks, loudness and true peak, NIRUMASTERLAB's delivery checks), and
+proposes changes; every proposal is checked (known tracks and plugins,
+safe ranges) before it becomes a card, and a wrong one goes back to the
+model to correct.
 
 ### Action cards and A/B
 
@@ -2238,15 +2260,28 @@ or quieter B is, and from then on B is heard **level matched** (the master
 is trimmed for the comparison only), so you judge the change, not the
 level. The card shows HEARING B, LEVEL MATCHED (+1.8 dB).
 
-APPLY keeps the change without the trim. The first change you apply from
-a set of cards saves the project first, so the mix before ASSIST is in
-VERSIONS (`Ctrl+Alt+O`). Every applied card is one undo step (`Ctrl+Z`
-works too); a plugin setting is a step of its own. While playing, the card
-shows the loudness and peak before and three seconds after.
+APPLY keeps the change without the trim. The first card you apply keeps
+your own mix as a version, then every applied card goes into an **AI
+version** of the project, "AI mix 1" (`versions/ai-mix-1-...json`, in
+VERSIONS with `Ctrl+Alt+O`; AI versions are never thinned away). Each
+applied card is one undo step: UNDO on the card, or `Ctrl+Z` and
+`Ctrl+Shift+Z`, and the cards follow (an undone card is pending again).
+UNDO on a card works while it is the newest change; for an older one,
+undo the newer ones first.
 
-Closing the panel while you hear a B goes back to A. A card that names a
-track or plugin the project does not have, or a change outside the safe
-ranges, says why and cannot be applied.
+After APPLY the song is measured again and the card shows what changed,
+for example `APPLIED: -0.6 LU, peak -0.9 dB, masking DRONE/LEAD 6.4 > 2.2
+dB`. When the meters disagree with what the card meant (a track meant to
+go 3 dB down measured only 1 dB down, because of a compressor after it),
+the card says THE METERS DISAGREE and why.
+
+USER MIX brings your own mix back (the version kept before the first
+card); AI MIX N goes back to the AI version. Switch between them while
+playing to compare the whole result.
+
+Closing the panel while you hear a B goes back to A. A card that no
+longer fits the project (a track or plugin it names is gone) says so and
+can only be skipped.
 
 ### Models
 
@@ -2256,9 +2291,12 @@ it). Each row shows the name, whether its key file is there or it runs on
 your subscription, what it can take (tools, images, audio) and which task
 uses it by default. Click a row (or Up and Down) and:
 
-- TEST THIS MODEL sends only "reply OK", nothing from the project, and
-  says how long the answer took.
-- FETCH MODELS asks the provider for its current model ids.
+- TEST THIS MODEL sends a fixed one-word test, nothing from the project,
+  and says whether it answered, how long it took and whether its tool
+  call worked.
+- FETCH MODELS asks the provider (or `opencode models`) for its current
+  models and adds the new ones to `models.toml` as entries; your own
+  entries are left as they are.
 - FOR HELP, FOR MIX, FOR MASTER make it the default for that task.
 
 The shipped defaults are Claude Haiku 5.5 for help and Claude Sonnet 5.5
@@ -2276,10 +2314,20 @@ price_in = 3.0              # USD per million tokens (optional: the cost estimat
 price_out = 15.0
 ```
 
-**API keys**: one key per file, for example
-`~/.config/nirudaw/assist/anthropic.key`, readable only by you
-(`chmod 600`; a file others can read is refused). Keys are never written
-into projects, settings, logs or command lines.
+**API keys**: one key per file, readable only by you (a file others can
+read is refused). Keys are never written into projects, settings, logs or
+command lines. To add one, for example for Anthropic:
+
+```sh
+mkdir -p ~/.config/nirudaw/assist
+install -m 600 /dev/null ~/.config/nirudaw/assist/anthropic.key
+nano ~/.config/nirudaw/assist/anthropic.key    # paste the key, save
+```
+
+The entry's `key_file` names the file. Settings > ASSIST then shows "key
+file found" on the entry; TEST THIS MODEL checks it. The same works for
+OpenAI, Google, DeepSeek and Mistral, and for a server of your own with
+`provider = "openai-compatible"` and `base_url`.
 
 **Monthly cost cap**: Settings > ASSIST, - and + (none, $1 to $100 a
 month). A request to an API model that would pass the cap is stopped in
@@ -2300,7 +2348,9 @@ of an API key:
 3. TEST THIS MODEL checks that it answers.
 
 NIRUDAW only starts the program (for example `claude -p` with NIRUDAW's
-tools attached through `nirudaw mcp`). It never reads, copies or sends the
+tools attached through `nirudaw mcp`, and the program's own tools for
+files and commands turned off). Its proposals become cards in the panel
+like any other. It never reads, copies or sends the
 program's login files. Requests run on **your own subscription**, under
 that program's terms and limits, and show no cost estimate here.
 
@@ -2315,6 +2365,16 @@ provider = "agent-cli"
 program = "opencode"
 model_id = "deepseek/deepseek-chat"
 tools = true
+```
+
+**From your own terminal**: Claude Code, OpenCode or Codex can also drive
+a running NIRUDAW directly, with `nirudaw mcp` as an MCP server (ASSIST
+must be on, at STEP or FULL). Their proposals show up as cards in the
+ASSIST panel; on FULL they are applied into the AI version at once, still
+one undo step each. For Claude Code:
+
+```sh
+claude mcp add nirudaw -- nirudaw mcp
 ```
 
 ## Limits

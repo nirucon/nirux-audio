@@ -2,9 +2,10 @@
 //! state and logic are in `ui/assist_ui.rs`; this draws them and turns
 //! clicks into its calls.
 use super::*;
+use crate::assist::cards::{Card, CardState};
 use crate::assist::recipes::Output;
 use crate::assist::{Level, Scope};
-use crate::ui::assist_ui::{self as au, CardState, Kind, Out, Page, Who};
+use crate::ui::assist_ui::{self as au, Kind, Out, Page, Who};
 
 /// A click in Settings > ASSIST or the ASSIST panel.
 #[derive(Clone, Debug, PartialEq)]
@@ -26,11 +27,17 @@ pub enum AHit {
     Send,
     Cancel,
     Audio,
-    Ab(usize),
-    Apply(usize),
-    Skip(usize),
-    Undo(usize),
+    /// Card ids (the engine's).
+    Ab(u32),
+    Apply(u32),
+    Skip(u32),
+    Undo(u32),
     ApplyAll,
+    UserMix,
+    AiMix,
+    EditRecipe(usize),
+    NewRecipe,
+    ReloadRecipes,
 }
 
 /// The settings tab with ASSIST.
@@ -473,11 +480,11 @@ impl Panels {
             self.draw_assist_preview(c, R::new(b.x, y, b.w, b.bottom() - y), ctx);
             return;
         }
-        let n_cards = self
+        let n_cards = st
             .assist
             .cards
             .iter()
-            .filter(|c| c.state != CardState::Skipped)
+            .filter(|c| matches!(c.state, CardState::Pending | CardState::Applied))
             .count();
         let pages = [
             ("ASK", Page::Ask),
@@ -621,7 +628,7 @@ impl Panels {
             );
             w::text_in(
                 c,
-                R::new(rr.x + rr.w * 0.6, rr.y, rr.w * 0.4 - 8.0, rr.h),
+                R::new(rr.x + rr.w * 0.6, rr.y, rr.w * 0.4 - 70.0, rr.h),
                 Face::Sans,
                 9.0,
                 Align::Right,
@@ -629,8 +636,32 @@ impl Panels {
                 1.0,
                 &format!("{} model, {what}{src}", r.default_task),
             );
+            // The row first: the EDIT button on it wins its own area.
             self.ahit(rr, AHit::Recipe(i));
+            self.abtn(
+                c,
+                R::new(rr.right() - 58.0, rr.y + 3.0, 54.0, 20.0),
+                pal,
+                "EDIT",
+                false,
+                AHit::EditRecipe(i),
+            );
             y += 30.0;
+            if y + 26.0 + 34.0 > b.bottom() && i + 1 < rows.len() {
+                Self::line(
+                    c,
+                    b,
+                    y,
+                    pal,
+                    pal.label,
+                    &format!(
+                        "{} more recipes (a taller window shows them)",
+                        rows.len() - i - 1
+                    ),
+                );
+                y += 16.0;
+                break;
+            }
         }
         for e in self.assist.recipe_errs.clone() {
             if y + 14.0 > b.bottom() {
@@ -639,14 +670,33 @@ impl Panels {
             Self::line(c, b, y, pal, pal.warn, &e);
             y += 14.0;
         }
-        if y + 28.0 < b.bottom() {
+        if y + 26.0 <= b.bottom() {
+            self.abtn(
+                c,
+                R::new(b.x, y, 120.0, 24.0),
+                pal,
+                "NEW RECIPE",
+                false,
+                AHit::NewRecipe,
+            );
+            self.abtn(
+                c,
+                R::new(b.x + 124.0, y, 90.0, 24.0),
+                pal,
+                "RELOAD",
+                false,
+                AHit::ReloadRecipes,
+            );
+            y += 30.0;
+        }
+        if y + 14.0 < b.bottom() {
             Self::line(
                 c,
                 b,
-                y + 6.0,
+                y,
                 pal,
                 pal.label,
-                "Your own: ~/.config/nirudaw/assist/recipes/NAME.recipe (or PROJECT/assist/recipes).",
+                "EDIT opens the file (a built-in is copied to ~/.config/nirudaw/assist/recipes first); RELOAD reads them again.",
             );
         }
     }
@@ -654,28 +704,66 @@ impl Panels {
     fn draw_assist_cards(&mut self, c: &mut Canvas, b: R, st: &EngineState, ctx: &Ctx) {
         let pal = ctx.pal;
         let mut y = b.y;
-        if self.assist.cards.is_empty() {
+        let cards: Vec<Card> = st
+            .assist
+            .cards
+            .iter()
+            .filter(|c| c.state != CardState::Dismissed)
+            .cloned()
+            .collect();
+        if cards.is_empty() {
             Self::line(
                 c,
                 b,
                 y,
                 pal,
                 pal.label,
-                "No cards yet: run a recipe such as Mix check.",
+                "No cards yet: run a recipe such as Mix check (RECIPES).",
             );
             return;
         }
         let full = self.assist.settings.level == Level::Full;
-        if full {
-            let n = self.assist.mix_n;
+        let pending = cards.iter().any(|c| c.state == CardState::Pending);
+        let mix = st.assist.ai_mix;
+        let mut x = b.x;
+        if full && pending {
+            let label = match mix {
+                Some(n) => format!("APPLY ALL INTO AI MIX {n}"),
+                None => "APPLY ALL INTO A NEW AI MIX".to_string(),
+            };
+            let bw = (b.w * 0.5).min(260.0);
             self.abtn(
                 c,
-                R::new(b.x, y, b.w, 26.0),
+                R::new(x, y, bw, 26.0),
                 pal,
-                &format!("APPLY ALL INTO AI MIX {n}"),
+                &label,
                 false,
                 AHit::ApplyAll,
             );
+            x += bw + 4.0;
+        }
+        if st.assist.user_mix.is_some() {
+            self.abtn(
+                c,
+                R::new(x, y, 100.0, 26.0),
+                pal,
+                "USER MIX",
+                self.assist.on_user_mix,
+                AHit::UserMix,
+            );
+            x += 104.0;
+            if let Some(n) = mix {
+                self.abtn(
+                    c,
+                    R::new(x, y, 100.0, 26.0),
+                    pal,
+                    &format!("AI MIX {n}"),
+                    !self.assist.on_user_mix,
+                    AHit::AiMix,
+                );
+            }
+        }
+        if x > b.x || st.assist.user_mix.is_some() {
             y += 32.0;
         }
         if !st.status.playing {
@@ -689,15 +777,10 @@ impl Panels {
             );
             y += 18.0;
         }
-        let cards = self.assist.cards.clone();
         for (i, card) in cards.iter().enumerate() {
-            let changes: Vec<String> = card
-                .ops
-                .iter()
-                .map(|o| au::describe(o, ctx.project))
-                .collect();
             let reason = wrap(c, Face::Sans, 9.5, b.w - 12.0, &card.reason);
-            let h = 14.0 * (reason.len().min(3) as f32) + 14.0 + 34.0 + 14.0;
+            let checks = if card.check.is_empty() { 0.0 } else { 14.0 };
+            let h = 14.0 * (reason.len().min(3) as f32) + 14.0 + checks + 34.0 + 14.0;
             if y + h > b.bottom() {
                 Self::line(
                     c,
@@ -717,84 +800,88 @@ impl Panels {
                 Self::line(c, inner, ly, pal, pal.text, l);
                 ly += 14.0;
             }
-            let ch = if card.problems.is_empty() {
-                changes.join("; ")
+            let (ch, col) = if card.state == CardState::Stale {
+                (
+                    format!("no longer fits the project: {}", card.lines.join("; ")),
+                    pal.warn,
+                )
             } else {
-                format!("cannot apply: {}", card.problems.join("; "))
-            };
-            let col = if card.problems.is_empty() {
-                pal.accent
-            } else {
-                pal.warn
+                (card.lines.join("; "), pal.accent)
             };
             Self::line(c, inner, ly, pal, col, &ch);
-            ly += 16.0;
+            ly += 14.0;
+            if !card.check.is_empty() {
+                Self::line(
+                    c,
+                    inner,
+                    ly,
+                    pal,
+                    pal.warn,
+                    &format!("THE METERS DISAGREE: {}", card.check.join("; ")),
+                );
+                ly += 14.0;
+            }
+            ly += 2.0;
+            let ab = self.assist.ab_state(card.id).cloned();
             let state = match card.state {
-                CardState::Proposed => match card.lufs_a {
-                    Some(a) => format!("A {a:.1} LUFS"),
+                CardState::Pending => match &ab {
+                    Some(a) if a.comparing => match a.trim_db {
+                        Some(t) => format!("HEARING B, LEVEL MATCHED ({t:+.1} dB)"),
+                        None => "HEARING B, MEASURING".into(),
+                    },
+                    Some(a) => match a.lufs_a {
+                        Some(l) => format!("HEARING A ({l:.1} LUFS)"),
+                        None => "HEARING A, MEASURING".into(),
+                    },
                     None => String::new(),
                 },
-                CardState::Comparing => match card.trim_db {
-                    Some(t) => format!("HEARING B, LEVEL MATCHED ({t:+.1} dB)"),
-                    None => "HEARING B, MEASURING".into(),
+                CardState::Applied => match au::change_text(card, ctx.project) {
+                    Some(t) => format!("APPLIED: {t}"),
+                    None => match mix {
+                        Some(n) => format!("APPLIED IN AI MIX {n}, MEASURING"),
+                        None => "APPLIED, MEASURING".into(),
+                    },
                 },
-                CardState::Applied => match (card.before, card.after) {
-                    (Some(b0), Some(a0)) => format!(
-                        "APPLIED: {:.1} > {:.1} LUFS, PEAK {:.1} > {:.1}",
-                        b0.lufs_s, a0.lufs_s, b0.true_peak, a0.true_peak
-                    ),
-                    _ if card.in_mix => "APPLIED IN THE AI MIX".into(),
-                    _ => "APPLIED".into(),
-                },
-                CardState::Skipped => "SKIPPED".into(),
+                CardState::Stale => "STALE".into(),
+                CardState::Dismissed => "SKIPPED".into(),
+            };
+            let from = if card.model.is_empty() {
+                String::new()
+            } else {
+                format!("{}  ·  ", card.model)
             };
             let bw = 64.0;
-            let bx = b.right() - 6.0 - 4.0 * bw - 12.0;
+            let bx = b.right() - 6.0 - 3.0 * bw - 8.0;
             w::text_in(
                 c,
-                R::new(inner.x, ly, (bx - inner.x - 6.0).max(10.0), 24.0),
+                R::new(inner.x, ly, (bx - inner.x - 6.0).max(10.0), 22.0),
                 Face::Sans,
                 8.5,
                 Align::Left,
                 pal.label,
                 1.0,
-                &state,
+                &format!("{from}{state}"),
             );
-            if card.can_apply() {
-                let comparing = card.state == CardState::Comparing;
-                let applied = card.state == CardState::Applied;
-                let items: [(&str, bool, AHit); 4] = [
-                    ("A/B", comparing, AHit::Ab(i)),
-                    ("APPLY", applied, AHit::Apply(i)),
-                    ("SKIP", card.state == CardState::Skipped, AHit::Skip(i)),
-                    ("UNDO", false, AHit::Undo(i)),
-                ];
-                for (k, (l, lit, h)) in items.into_iter().enumerate() {
-                    if l == "UNDO" && !applied {
-                        continue;
-                    }
-                    if (l == "A/B" || l == "APPLY") && applied {
-                        if l == "APPLY" {
-                            self.abtn(
-                                c,
-                                R::new(bx + k as f32 * (bw + 4.0), ly, bw, 22.0),
-                                pal,
-                                "APPLIED",
-                                true,
-                                AHit::Undo(i),
-                            );
-                        }
-                        continue;
-                    }
-                    self.abtn(
-                        c,
-                        R::new(bx + k as f32 * (bw + 4.0), ly, bw, 22.0),
-                        pal,
-                        l,
-                        lit,
-                        h,
-                    );
-                }
+            let comparing = ab.as_ref().is_some_and(|a| a.comparing);
+            let items: Vec<(&str, bool, AHit)> = match card.state {
+                CardState::Pending => vec![
+                    ("A/B", comparing, AHit::Ab(card.id)),
+                    ("APPLY", false, AHit::Apply(card.id)),
+                    ("SKIP", false, AHit::Skip(card.id)),
+                ],
+                CardState::Applied => vec![("UNDO", false, AHit::Undo(card.id))],
+                _ => vec![("SKIP", false, AHit::Skip(card.id))],
+            };
+            let k0 = 3 - items.len();
+            for (k, (l, lit, h)) in items.into_iter().enumerate() {
+                self.abtn(
+                    c,
+                    R::new(bx + (k0 + k) as f32 * (bw + 4.0), ly, bw, 22.0),
+                    pal,
+                    l,
+                    lit,
+                    h,
+                );
             }
             y += h;
         }
@@ -831,6 +918,17 @@ impl Panels {
         y += 15.0;
         Self::line(c, b, y, pal, pal.label, &p.out.preview_text);
         y += 15.0;
+        if let Some(a) = &p.audio {
+            Self::line(
+                c,
+                b,
+                y,
+                pal,
+                pal.accent,
+                &format!("{a}: approved for this request only"),
+            );
+            y += 15.0;
+        }
         if let Some(why) = self.assist.blocked() {
             Self::line(c, b, y, pal, pal.warn, &why);
             y += 15.0;
@@ -890,8 +988,8 @@ impl Panels {
                 c,
                 R::new(x, fy, 130.0, 26.0),
                 pal,
-                "WITH AUDIO EXCERPTS",
-                p.audio,
+                "WITH AUDIO EXCERPT",
+                p.audio.is_some(),
                 AHit::Audio,
             );
         }
@@ -967,7 +1065,7 @@ impl Panels {
                 Vec::new()
             }
             AHit::Send => {
-                let v = self.assist.send();
+                let v = self.assist.send(&st.assist);
                 self.assist.page = match self.assist.page {
                     Page::Recipes => Page::Ask,
                     p => p,
@@ -978,19 +1076,51 @@ impl Panels {
                 self.assist.cancel();
                 Vec::new()
             }
-            AHit::Audio => {
-                if let Some(p) = self.assist.prepared.as_mut() {
-                    if p.entry.caps.audio_in {
-                        p.audio = !p.audio;
+            AHit::Audio => self.assist.toggle_audio(ctx.project, ctx.dir),
+            AHit::Ab(id) => self.assist.ab(id, &st.assist, ctx.project),
+            AHit::Apply(id) => self.assist.apply(id),
+            AHit::Skip(id) => self.assist.skip(id),
+            AHit::Undo(id) => self.assist.undo(id),
+            AHit::ApplyAll => self.assist.apply_all(),
+            AHit::UserMix => self.assist.user_mix(),
+            AHit::AiMix => self.assist.ai_mix(&st.assist),
+            AHit::EditRecipe(i) => {
+                match self
+                    .assist
+                    .recipe_file(i, &crate::assist::recipes::user_dir())
+                {
+                    Ok(f) => {
+                        crate::ui::clipmenu::open_file(&f);
+                        out.push(PanelOut::Say(
+                            format!("{} opened: RELOAD after saving it", f.display()),
+                            false,
+                        ));
                     }
+                    Err(e) => out.push(PanelOut::Say(format!("recipe: {e}"), true)),
                 }
                 Vec::new()
             }
-            AHit::Ab(i) => self.assist.ab(i, ctx.project),
-            AHit::Apply(i) => self.assist.apply(i, ctx.project, &st.status),
-            AHit::Skip(i) => self.assist.skip(i),
-            AHit::Undo(i) => self.assist.undo(i),
-            AHit::ApplyAll => self.assist.apply_all(ctx.project, &st.status),
+            AHit::NewRecipe => {
+                match self.assist.new_recipe(&crate::assist::recipes::user_dir()) {
+                    Ok(f) => {
+                        crate::ui::clipmenu::open_file(&f);
+                        out.push(PanelOut::Say(
+                            format!("{} made: RELOAD after saving it", f.display()),
+                            false,
+                        ));
+                    }
+                    Err(e) => out.push(PanelOut::Say(format!("recipe: {e}"), true)),
+                }
+                Vec::new()
+            }
+            AHit::ReloadRecipes => {
+                self.assist.load_lists(Some(ctx.dir));
+                out.push(PanelOut::Say(
+                    format!("{} recipes", self.assist.recipes.len()),
+                    false,
+                ));
+                Vec::new()
+            }
         };
         assist_outs(outs, out);
     }
@@ -1026,7 +1156,7 @@ pub fn assist_outs(v: Vec<Out>, out: &mut Vec<PanelOut>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::assist_ui::{AssistUi, Card};
+    use crate::ui::assist_ui::AssistUi;
     use crate::ui::edit_tests::{demo, tmpdir, Fx};
     use niruaudio::gui::canvas::Fonts;
 
@@ -1095,64 +1225,89 @@ mod tests {
     fn wait(a: &mut AssistUi, fx: &Fx) {
         let t = std::time::Instant::now();
         while a.waiting().is_some() && t.elapsed() < std::time::Duration::from_secs(5) {
-            a.poll(&fx.p, &fx.st);
+            a.poll(&fx.p, &fx.st, &Default::default());
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }
 
-    /// The states the pictures and the hit test go through.
-    fn states(d: &std::path::Path, fx: &Fx) -> Vec<(&'static str, Panels)> {
+    /// The states the pictures and the hit test go through, each with
+    /// the engine's state it is drawn against.
+    fn states(d: &std::path::Path, fx: &Fx) -> Vec<(&'static str, Panels, EngineState)> {
         let mut v = Vec::new();
+        let est = EngineState::default;
         let mut p = Panels::new();
         p.show(PanelKind::Settings, false);
         p.show_assist_tab();
-        v.push(("settings-off", p));
+        v.push(("settings-off", p, est()));
         let mut p = Panels::new();
         p.assist = assist_on(d, Level::Step);
         p.show(PanelKind::Settings, false);
         p.show_assist_tab();
-        v.push(("settings-on", p));
+        v.push(("settings-on", p, est()));
         let mut p = Panels::new();
         p.assist = assist_on(d, Level::Step);
         p.show(PanelKind::Assist, false);
-        v.push(("panel-empty", p));
+        v.push(("panel-empty", p, est()));
         let mut p = Panels::new();
         p.assist = assist_on(d, Level::Step);
         p.show(PanelKind::Assist, false);
         p.ask.set_text("how do I punch in on a loop");
         p.assist_ask(&fx.ctx(), &mut Vec::new());
-        v.push(("preview", p));
+        v.push(("preview", p, est()));
         let mut p = Panels::new();
         p.assist = assist_on(d, Level::Step);
         p.show(PanelKind::Assist, false);
         p.ask.set_text("how do I punch in on a loop");
         p.assist_ask(&fx.ctx(), &mut Vec::new());
-        p.assist.send();
+        p.assist.send(&Default::default());
         wait(&mut p.assist, fx);
-        v.push(("chat", p));
+        v.push(("chat", p, est()));
         let mut p = Panels::new();
         p.assist = assist_on(d, Level::Full);
         p.show(PanelKind::Assist, false);
         p.assist.page = Page::Recipes;
-        v.push(("recipes", p));
+        v.push(("recipes", p, est()));
+        // The engine's cards: one applied and re-measured (the meters
+        // disagree a little), one heard as B, one pending.
         let mut p = Panels::new();
         p.assist = assist_on(d, Level::Full);
         p.show(PanelKind::Assist, false);
+        p.assist.page = Page::Cards;
         let reply = niruai::Fixture::parse(FIXTURE).unwrap().replies[1]
             .reply
             .clone();
-        p.assist.cards = crate::ui::assist_ui::cards_from(&reply, &fx.p);
-        p.assist.page = Page::Cards;
-        let _ = p.assist.apply(1, &fx.p, &fx.st);
-        p.assist.cards[0].lufs_a = Some(-14.2);
-        p.assist.cards[0].state = CardState::Comparing;
-        p.assist.cards[0].trim_db = Some(1.8);
-        v.push(("cards-full", p));
+        let mut cards = crate::assist::cards::Cards::default();
+        for c in reply.tool_calls.iter().take(2) {
+            let prop = crate::assist::tools::Proposal::parse(&c.arguments.to_json()).unwrap();
+            cards.add(&fx.p, prop, "assist", "Claude Sonnet 5.5");
+        }
+        let prop = crate::assist::tools::Proposal::parse(
+            r#"{"schema_version": 1, "reason": "The master is a little hot for streaming: 1 dB down.", "ops": [{"op": "change_master_volume", "delta_db": -1.0}]}"#,
+        )
+        .unwrap();
+        cards.add(&fx.p, prop, "assist", "Claude Sonnet 5.5");
+        let mut st = EngineState::default();
+        st.status.playing = true;
+        st.assist.cards = cards.list;
+        st.assist.ai_mix = Some(1);
+        st.assist.user_mix = Some("20261224-150000.json".into());
+        {
+            let c = &mut st.assist.cards[0];
+            c.state = CardState::Applied;
+            c.version = Some("ai-mix-1-20261224-150100.json".into());
+            c.change = Some(serde_json::json!({"lufs": -0.6, "true_peak": -0.9,
+                "masking": [{"a": 1, "b": 2, "band": "low mid", "before": 6.4, "after": 2.2}]}));
+            c.check = vec!["DRONE: meant -3.0 dB, measured -1.2 dB".into()];
+        }
+        let id = st.assist.cards[1].id;
+        let _ = p.assist.ab(id, &st.assist, &fx.p);
+        p.assist.ab[0].lufs_a = Some(-14.2);
+        p.assist.ab[0].trim_db = Some(1.8);
+        v.push(("cards-full", p, st));
         let mut p = Panels::new();
         p.assist = assist_on(d, Level::Manual);
         p.show(PanelKind::Assist, false);
-        v.push(("panel-manual", p));
-        let _: Option<Card> = None;
+        v.push(("panel-manual", p, est()));
         v
     }
 
@@ -1160,9 +1315,8 @@ mod tests {
     fn no_assist_button_hides_under_another() {
         let d = tmpdir("assist-page-hits");
         let fx = demo(&d);
-        let st = EngineState::default();
         let mut bad = Vec::new();
-        for (name, mut p) in states(&d, &fx) {
+        for (name, mut p, st) in states(&d, &fx) {
             for (w, h) in [(1920, 1080), (1366, 768)] {
                 draw(&mut p, &fx, &st, w, h);
                 bad.extend(
@@ -1186,7 +1340,7 @@ mod tests {
     fn off_the_tab_shows_only_the_switch() {
         let d = tmpdir("assist-page-off");
         let fx = demo(&d);
-        let (_, mut p) = states(&d, &fx).remove(0);
+        let (_, mut p, _) = states(&d, &fx).remove(0);
         draw(&mut p, &fx, &EngineState::default(), 1366, 768);
         let assist: Vec<&Hit> = p
             .hits
@@ -1207,9 +1361,8 @@ mod tests {
     fn the_panel_draws_in_a_frame_at_1080p() {
         let d = tmpdir("assist-page-time");
         let fx = demo(&d);
-        let st = EngineState::default();
         let mut worst = std::time::Duration::ZERO;
-        for (_, mut p) in states(&d, &fx) {
+        for (_, mut p, st) in states(&d, &fx) {
             draw(&mut p, &fx, &st, 1920, 1080);
             let t = std::time::Instant::now();
             draw(&mut p, &fx, &st, 1920, 1080);
@@ -1231,9 +1384,8 @@ mod tests {
         std::fs::create_dir_all(&out).unwrap();
         let d = tmpdir("assist-page-shots");
         let fx = demo(&d);
-        let mut st = EngineState::default();
-        st.status.playing = true;
-        for (name, mut p) in states(&d, &fx) {
+        for (name, mut p, mut st) in states(&d, &fx) {
+            st.status.playing = true;
             for (w, h) in [(1920u32, 1080u32), (1366, 768)] {
                 draw(&mut p, &fx, &st, w, h);
                 let mut times = Vec::new();
