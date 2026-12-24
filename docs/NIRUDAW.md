@@ -335,7 +335,7 @@ the key that does the same, where there is one:
 - REVERSE and CLIP FX: the clip effects (a new take, see Clip effects).
 - PROCESS (audio): the audio tools (STRIP SILENCE, SLICE AT TRANSIENTS,
   QUANTIZE AUDIO, STRETCH TO TEMPO, TEMPO FROM PLAYING, PITCH, LOWER BREATHS, EVEN OUT VOCALS, MAKE AN
-  INSTRUMENT, TUNING CHECK, BEST TAKE PER PHRASE), the CHANNELS, POLARITY and the
+  INSTRUMENT, DRUMS TO MIDI, TUNING CHECK, BEST TAKE PER PHRASE), the CHANNELS, POLARITY and the
   crossfades (see Audio tools).
 - TAKES: every take has its own row (play it, give it stars and a
   colour), then COMP LANES (`Alt+T`), SUGGEST A COMP..., TAKES TO TRACKS
@@ -376,7 +376,7 @@ a gain change is one undo step and the recording stays as it was.
   or OUT over the range, REVERSE (a new take of that piece) and LOOP
   SELECTION (the transport loop over it). `Escape` drops the selection.
   PROCESS SELECTION also has QUANTIZE AUDIO and TEMPO FROM PLAYING for
-  the hits or beats inside the range, and STRETCH TO TEMPO and PITCH for the range
+  the hits or beats inside the range, DRUMS TO MIDI for the hits inside it, and STRETCH TO TEMPO and PITCH for the range
   only (the rest of the clip stays as it was; a stretched range moves
   what comes after it in the clip), and BEST TAKE PER PHRASE on a clip
   with stacked takes swipes the comp only inside the range.
@@ -1206,6 +1206,36 @@ step.
   its root key and, when the sound is long enough and has a steady part,
   a loop with a seamless crossfade, so a held key sustains without a
   click.
+- DRUMS TO MIDI: the hits of a kick, snare or tom track become notes for
+  NIRUDRUMS with their velocity, so a sample can be layered under each
+  hit or replace it. Open it on the clip (or a selection) of one close
+  mic at a time. PIECE comes from the track's name (KICK, BD, SNARE, SNR,
+  TOM 1 to TOM 4, RACK, FLOOR, FT) or, when the name says nothing, from
+  the sound, and gives the key: kick 36, snare 38, tom 1 48, tom 2 45,
+  tom 3 43, floor tom 41. The window shows the clip with a mark on every
+  hit: a filled mark becomes a note (its height is the velocity), a
+  hollow one is held back as bleed, a crossed one you skipped. Click a
+  mark to skip or keep it, click between marks to add a hit there (its
+  attack is found nearby). SENSITIVITY lets quieter hits and smaller
+  jumps count (ghost notes are found at 50 %). BLEED decides how much
+  louder another close mic must be at the same moment for a hit to be
+  its leak (0 % keeps everything); the other close mics are the tracks
+  named kick, snare or tom (and the edit group's other tracks) with a
+  clip at the same time, never overheads or room mics. MIN GAP is the
+  shortest time between two hits (set by PIECE: 40 ms for the kick, 20
+  for the snare, 30 for toms), so a ringing tom does not fire again.
+  DYNAMICS is the velocity range: the loud hits are 127 and a hit that
+  many dB quieter is 1 (30 dB: a ghost note 18 dB down plays at about
+  51). MODE: LAYER keeps the audio playing, REPLACE mutes the clip (on a
+  selection the part is split out and only that part is muted). TO
+  (when the project has a NIRUDRUMS track): DRUM TRACK writes there, NEW
+  TRACK adds a NIRUDRUMS track below this one with Humanize at 0, so
+  the notes play where the drummer played. On the drum track the kick,
+  the snare and the toms share one clip for the same span: running it
+  again for a piece replaces that piece's notes. A note sits on the
+  sample where the hit's attack starts (within a sample on test hits),
+  and NIRUDRUMS plays a sample's attack at its note. APPLY is one undo
+  step. About 0.7 s for 3 minutes with two other mics on othala.
 - TUNING CHECK: finds where a take sings or plays out of tune and marks
   it. The window shows the take's pitch as a line around the nearest
   note (the dotted lines are the tolerance) and each stretch that stays

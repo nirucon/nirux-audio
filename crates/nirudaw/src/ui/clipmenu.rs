@@ -547,6 +547,7 @@ pub fn rows_across(
         Tool::Pitch,
         Tool::BestTake,
         Tool::Instrument,
+        Tool::Drums, // 1.5.2 drums
     ]
     .into_iter()
     .filter(|t| *t != Tool::BestTake || clip.takes() > 1)

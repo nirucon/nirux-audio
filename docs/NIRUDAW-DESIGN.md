@@ -1179,3 +1179,48 @@ ends the audition and removes the files when it closes.
   marked inside a phrase, at most `TUNE_MAX` (4.5).
 - Not grouped: tuning is per take (a DI and its amp mic would get the same
   marks, which says nothing new).
+
+## 23. DRUMS TO MIDI (1.5.2)
+
+- `src/drumsmidi.rs` (pure, tested) and `ui/cliptools/drums.rs` (the
+  dialog: `cliptools::Tool::Drums`, PROCESS and PROCESS SELECTION).
+- Hits: 1 ms peak envelopes of the whole sound and of the sound above
+  1.2 kHz (two 2-pole highpasses); a hit where either rises 3 dB (at 50 %
+  SENSITIVITY; 6 dB at 0, 0 dB at 100) over the loudest of the 20 ms
+  before, louder than the noise floor (10th percentile plus 10 dB) and
+  the 90th percentile of the rough hits minus 24 + 30 * SENSITIVITY dB.
+  The high band finds a stroke on a ringing tom that meets the tail out
+  of phase. MIN GAP merges hits (the retrigger hold).
+- Onset: the first sample of the window (5 ms before the rough hit to
+  10 ms after) above three times the peak of the 20 ms before it (or 1 %
+  of the hit's peak); over a loud tail the same in the high band; else
+  half way from the tail to the peak. `OFFSET_MS` is 0: NIRUDRUMS starts
+  a sample at its note and reports its 25 ms look-ahead, which the
+  engine's latency compensation lines up. Measured on synthetic kits
+  (kick, snare with ghost notes, a tom fill ringing into itself, with
+  bleed): 21 of 21 snare hits, 14 of 14 kicks, 8 of 8 toms, no false
+  hits, timing mean 0.003 ms, max 0.021 ms (one sample).
+- Bleed (`find`): for each other close mic's hit 5 ms before to 2 ms
+  after, each level against its own mic's loud hits (90th percentile of
+  the peaks); held back when the other is louder by more than 14 - 12 *
+  BLEED dB, unless a band's measured leak (`Mic::leak`, the 25th
+  percentile of this mic's level less the other's over the other's loud
+  hits, a band only when the median is within 4 dB of it) is exceeded by
+  6 + margin / 2 dB. Levels are rises (peak after less peak of the 10 ms
+  before), so a mic's own tail is not counted.
+- Velocity: `1 + 126 * clamp((dB - top + DYNAMICS) / DYNAMICS)`, top the
+  95th percentile of the kept hits' peaks.
+- Apply: one `Op::Batch`. NEW TRACK: `AddTrack` (nirudrums, after the
+  source) and `SetSlotState` with Humanize 0 (only when the slot id is
+  unique), found on a cloned project like import MIDI. A MIDI clip
+  covering the range (`TempoMap::sample_to_beat` of the clip start plus
+  the range), notes on channel 10, 1/16 beat long or up to the next hit;
+  on the drum track a clip with the same start and length is merged
+  (that key's notes replaced). REPLACE: `SplitClips` at the range's ends
+  and `SetClip` mute on the part.
+- Reading: this clip's file and every other close mic's file at the same
+  moment (frame offsets may start before a file: silence there); only
+  the main mic's bands are kept (about 100 MB for 3 minutes); nothing is
+  cached between dialogs.
+- Nothing is saved in the model: older projects load and render as
+  before.

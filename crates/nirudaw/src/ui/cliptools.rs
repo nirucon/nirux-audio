@@ -24,6 +24,9 @@ use niruaudio::gui::theme::Rgb;
 use std::cell::RefCell;
 use std::sync::mpsc;
 
+// 1.5.2 drums
+mod drums;
+
 /// A tool with a dialog (or, for MAKE AN INSTRUMENT, none).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
@@ -43,6 +46,9 @@ pub enum Tool {
     // 1.5.1 tune
     /// TUNING CHECK: marks where a take is out of tune.
     Tuning,
+    // 1.5.2 drums
+    /// DRUMS TO MIDI: a kick, snare or tom track's hits as NIRUDRUMS notes.
+    Drums,
 }
 
 impl Tool {
@@ -59,6 +65,7 @@ impl Tool {
             Tool::Quantize => "QUANTIZE AUDIO",
             Tool::Beats => "TEMPO FROM PLAYING",
             Tool::Tuning => "TUNING CHECK",
+            Tool::Drums => "DRUMS TO MIDI", // 1.5.2 drums
         }
     }
 }
@@ -137,6 +144,8 @@ pub fn rows<A>(clip: &Clip, ctx: &Ctx, wrap: impl Fn(ToolAct) -> A) -> Vec<Row<A
             Tool::Instrument.name(),
             wrap(ToolAct::Open(Tool::Instrument)),
         ),
+        // 1.5.2 drums
+        o(Tool::Drums),
         // 1.5.1 tune
         o(Tool::Tuning),
         Row::when(
@@ -347,6 +356,9 @@ struct Loaded {
     // 1.5.1 tune
     /// TUNING CHECK: the pitch of each take read (as `feats`).
     pitch: Vec<std::sync::Arc<crate::tuning::Pitch>>,
+    // 1.5.2 drums
+    /// DRUMS TO MIDI: the mic and the other close mics, measured.
+    drums: Option<std::sync::Arc<crate::drumsmidi::Prep>>,
 }
 
 /// The result of the settings, shown and applied.
@@ -375,6 +387,9 @@ enum Preview {
     // 1.5.1 tune
     /// TUNING CHECK: what each take read holds (frames of the range).
     Tune(Vec<crate::tuning::Found>),
+    // 1.5.2 drums
+    /// DRUMS TO MIDI: the hits (frames of the range), kept or not.
+    Drums(Vec<crate::drumsmidi::Hit>),
 }
 
 // 1.5.1 tune
@@ -398,6 +413,9 @@ enum Hit {
     /// QUANTIZE AUDIO: PREVIEW (play or stop) and A/B.
     Listen,
     Ab,
+    // 1.5.2 drums
+    /// A hit's mark in DRUMS TO MIDI's preview.
+    Mark(usize),
 }
 
 pub struct Dialog {
@@ -437,6 +455,8 @@ pub struct Dialog {
     // 1.5.1 tune
     /// TUNING CHECK: the SOURCE the tolerance and length were set for.
     source: usize,
+    // 1.5.2 drums
+    drum: Option<drums::State>,
 }
 
 /// The settings each tool has.
@@ -472,6 +492,7 @@ fn params_of(t: Tool, ctx: &Ctx) -> Vec<Param> {
             Param::new("CENTS", "", -50.0, 50.0, 0.0),
         ],
         Tool::Instrument | Tool::BestTake => Vec::new(),
+        Tool::Drums => drums::params(), // 1.5.2 drums
         // 1.5.1 tune
         Tool::Tuning => {
             let d = crate::tuning::Source::Voice.check();
@@ -609,6 +630,21 @@ impl Dialog {
                 }
             }
         }
+        // 1.5.2 drums: the other close mics are read with it.
+        let mut drum = None;
+        let mut drum_files = Vec::new();
+        if r.tool == Tool::Drums {
+            match drums::setup(ctx, t, c) {
+                Ok((f, st)) => {
+                    drum_files = f;
+                    drum = Some(st);
+                }
+                Err(e) => {
+                    out.push(Action::Say(e));
+                    return None;
+                }
+            }
+        }
         let dir = ctx.dir.to_path_buf();
         let tool = r.tool;
         let (tx, rx) = mpsc::channel();
@@ -619,7 +655,11 @@ impl Dialog {
             .name("nirudaw-tools".into())
             .spawn(move || {
                 let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    load(&dir, &files, a, b, tool, &p2)
+                    if tool == Tool::Drums {
+                        drums::load(&dir, &drum_files, a, b, &p2) // 1.5.2 drums
+                    } else {
+                        load(&dir, &files, a, b, tool, &p2)
+                    }
                 }))
                 .unwrap_or_else(|_| Err("the analysis failed".into()));
                 let _ = tx.send(res);
@@ -634,6 +674,14 @@ impl Dialog {
         // 1.5.1 tune: the takes it marks.
         if tool == Tool::Tuning && takes.len() >= 2 {
             params.push(Param::choice("TAKES", &TUNE_TAKES, 0));
+        }
+        // 1.5.2 drums: the project's NIRUDRUMS track, or a new one.
+        if let Some(st) = &drum {
+            params[0].set(st.piece as f32);
+            params[3].set(crate::drumsmidi::Piece::of(st.piece).gap_ms());
+            if st.target.is_some() {
+                params.push(Param::choice("TO", &drums::TARGETS, 1));
+            }
         }
         Some(Dialog {
             tool,
@@ -657,6 +705,7 @@ impl Dialog {
             listen: None,
             sends: Vec::new(),
             source: 0,
+            drum,
         })
     }
 
@@ -713,6 +762,7 @@ impl Dialog {
                     self.params[0].set(bpm);
                 }
             }
+            Tool::Drums => self.drums_tune(), // 1.5.2 drums
             Tool::Beats => {
                 if let Some(b) = &d.beats {
                     self.params[0].set(b.bpm as f32);
@@ -741,6 +791,11 @@ impl Dialog {
                 self.params[1].set(def.cents);
                 self.params[2].set(def.min_ms);
             }
+        }
+        // 1.5.2 drums
+        if self.tool == Tool::Drums {
+            self.preview = self.drums_preview();
+            return;
         }
         let Some(d) = &self.data else {
             return;
@@ -881,7 +936,7 @@ impl Dialog {
                         .collect(),
                 )
             }
-            Tool::Tempo | Tool::Pitch | Tool::Instrument => Preview::None,
+            Tool::Tempo | Tool::Pitch | Tool::Instrument | Tool::Drums => Preview::None,
         };
         if self.listen.is_some() {
             self.play(ctx);
@@ -1037,6 +1092,7 @@ impl Dialog {
         }
         let len = self.range.1 - self.range.0;
         match (&self.preview, self.tool) {
+            (Preview::Drums(h), _) => self.drums_summary(h), // 1.5.2 drums
             (Preview::Keep(k), _) => {
                 let kept: u64 = k.iter().map(|(a, b)| b - a).sum();
                 if k.is_empty() {
@@ -1344,6 +1400,12 @@ impl Dialog {
                 });
             }
         }
+        // 1.5.2 drums
+        if self.tool == Tool::Drums && l.preview.contains(x, y) {
+            if let Some(i) = self.drums_mark_at(l.preview, x) {
+                return Some(Hit::Mark(i));
+            }
+        }
         if l.preview.contains(x, y) {
             return Some(Hit::Preview);
         }
@@ -1522,6 +1584,16 @@ impl Dialog {
                         } else if button == 1 {
                             self.beat_drag = Some(i);
                         }
+                    }
+                    // 1.5.2 drums: a mark skips or keeps, a click between adds.
+                    Some(Hit::Mark(i)) => {
+                        if button == 1 || button == 3 {
+                            self.drums_toggle(i, ctx);
+                        }
+                    }
+                    Some(Hit::Preview) if button == 1 && self.tool == Tool::Drums => {
+                        let f = self.frame_at(l.preview, m.x);
+                        self.drums_add(f, ctx);
                     }
                     Some(Hit::Preview) if double && button == 1 && self.tool == Tool::Beats => {
                         let f = self.frame_at(l.preview, m.x);
@@ -1783,6 +1855,17 @@ impl Dialog {
                             "The tempo map follows the playing ({a:.1} to {z:.1} BPM); everything stays where it sounds (Ctrl+Z undoes)"
                         )
                     }));
+                }
+                Err(why) => {
+                    out.push(Action::Say(why));
+                    return Some(out);
+                }
+            },
+            // 1.5.2 drums
+            Preview::Drums(h) => match self.drums_ops(ctx, t.id, &c, h) {
+                Ok((op, say)) => {
+                    out.push(Action::Op(op));
+                    out.push(Action::Say(say));
                 }
                 Err(why) => {
                     out.push(Action::Say(why));
@@ -2234,6 +2317,7 @@ impl Dialog {
                     }
                 }
             }
+            Preview::Drums(h) => self.drums_draw(c, pr, ctx, h), // 1.5.2 drums
             Preview::None => {
                 if self.tool == Tool::Tempo || self.tool == Tool::Pitch {
                     // The waveform is all there is to show.
@@ -2329,6 +2413,7 @@ fn load(
             tempo: None,
             beats,
             pitch: Vec::new(),
+            drums: None,
         });
     }
     let n = files.len().max(1) as f32;
@@ -2392,6 +2477,7 @@ fn load(
         tempo,
         beats: None,
         pitch,
+        drums: None,
     })
 }
 
