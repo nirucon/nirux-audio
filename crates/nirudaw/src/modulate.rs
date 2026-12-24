@@ -244,6 +244,27 @@ fn yes() -> bool {
     true
 }
 
+/// A new target's depth: a quarter (6 dB) for levels, half for a pan,
+/// 30 % for a plugin parameter.
+pub fn default_depth(t: &Target) -> f32 {
+    match t {
+        Target::Volume | Target::Send(_) => 0.25,
+        Target::Pan => 0.5,
+        Target::Param(..) => 0.3,
+    }
+}
+
+/// Whether a modulator that is on moves `target` of `track` (the "~"
+/// beside a fader or an automation lane).
+pub fn moved(p: &Project, track: u32, target: &Target) -> bool {
+    p.mods.iter().any(|m| {
+        m.on && m
+            .targets
+            .iter()
+            .any(|t| t.track == track && &t.target == target)
+    })
+}
+
 /// A name for a new modulator of `kind`: "LFO 1", "LFO 2", "DRIFT 1".
 pub fn new_name(p: &Project, kind: &ModKind) -> String {
     let w = kind.word();

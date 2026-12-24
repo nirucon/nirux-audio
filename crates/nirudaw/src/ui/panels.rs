@@ -20,6 +20,8 @@ use std::time::{Duration, Instant};
 // 1.5.0 loop
 mod loopback_page;
 mod soundcheck_page;
+// 1.6.1 mod
+mod mod_page;
 // 1.6.0 ui
 mod assist_page;
 pub use assist_page::{assist_outs, AHit};
@@ -64,6 +66,8 @@ enum Hit {
     Tab(u8),
     // 1.6.0 ui
     Assist(AHit),
+    // 1.6.1 mod
+    Mod(mod_page::MHit),
     Field(Field),
     Save,
     SaveAs,
@@ -213,6 +217,8 @@ pub struct Panels {
     pub machine_line: String,
     /// 1.6.0 ui: ASSIST (off by default).
     pub assist: super::assist_ui::AssistUi,
+    // 1.6.1 mod
+    mods_ui: mod_page::ModUi,
     ask: TextEdit,
     open: Option<PanelKind>,
     /// A panel just closed, sliding out (drawn only, never hit).
@@ -455,6 +461,7 @@ impl Panels {
         Panels {
             machine_line: String::new(),
             assist: super::assist_ui::AssistUi::new(),
+            mods_ui: Default::default(),
             ask: TextEdit::new("").with_max_len(400),
             open: None,
             leaving: None,
@@ -538,6 +545,11 @@ impl Panels {
         (self.open.is_some() && !self.settled) || self.leaving.is_some()
     }
 
+    /// 1.6.1 mod: the MODULATORS panel is open and its values moved.
+    pub fn mods_moving(&mut self, st: &crate::ipc::Status) -> bool {
+        matches!(self.open, Some(PanelKind::Mods { .. })) && self.mods_ui.wants_draw(st)
+    }
+
     /// A closed panel is still sliding out (`draw_leaving` draws it).
     pub fn leaving(&self) -> bool {
         self.leaving.is_some()
@@ -557,6 +569,11 @@ impl Panels {
             // 1.5.1 di: a SOUNDCHECK stops with its panel.
             if matches!(self.open, Some(PanelKind::Soundcheck { .. })) {
                 self.sends.push(ToEngine::Soundcheck { tracks: None });
+            }
+            // 1.6.1 mod: and a modulator's LEARN.
+            if matches!(self.open, Some(PanelKind::Mods { .. })) {
+                self.sends.push(ToEngine::ModLearn { id: None });
+                self.mods_ui.pick = None;
             }
             if let Some(k) = self.open.take() {
                 // Slides out from where it is (half way in: from there).
@@ -790,6 +807,7 @@ impl Panels {
             PanelKind::Reamp { .. } => "REAMP",
             PanelKind::Soundcheck { .. } => "SOUNDCHECK",
             PanelKind::Assist => "ASSIST",
+            PanelKind::Mods { .. } => "MODULATORS",
         };
         c.retro_dots(r.x + 16.0, r.y + 14.0, 1.6, 1.0, pal.text, None, title);
         if matches!(kind, PanelKind::Settings) {
@@ -837,6 +855,7 @@ impl Panels {
             PanelKind::Reamp { track } => self.draw_reamp(c, body, track, st, ctx),
             PanelKind::Soundcheck { track } => self.draw_soundcheck(c, body, track, st, ctx),
             PanelKind::Assist => self.draw_assist(c, body, st, ctx),
+            PanelKind::Mods { track } => self.draw_mods(c, body, track, st, ctx),
         }
     }
 
@@ -4127,6 +4146,9 @@ impl Panels {
                 }
                 true
             }
+            MouseEv::Wheel { dy, .. } if matches!(self.open, Some(PanelKind::Mods { .. })) => {
+                self.mods_wheel(m.x, m.y, dy, ctx, out)
+            }
             MouseEv::Wheel { dy, .. } if self.open == Some(PanelKind::Assist) => {
                 // 1.6.0 ui: the preview scrolls.
                 if dy > 0.0 {
@@ -4490,6 +4512,7 @@ impl Panels {
             }
             Hit::Field(f) => self.focus = Some(f),
             Hit::Assist(h) => self.assist_hit(h, st, ctx, out),
+            Hit::Mod(h) => self.mods_hit(h, ctx, out),
             Hit::Save => send(out, ToEngine::Save),
             Hit::SaveAs => {
                 let name = self.save_as.text().trim().to_string();
@@ -5586,6 +5609,93 @@ mod tests {
             );
         }
         assert!(bad.is_empty(), "{bad:#?}");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    // 1.6.1 mod
+    #[test]
+    fn the_modulators_panel_adds_steps_learns_and_picks() {
+        use super::mod_page::MHit;
+        use crate::modulate::{ModKind, ModTarget};
+        let (mut fx, d) = fixture("panels-mods");
+        let st = EngineState::default();
+        let tid = fx.p.tracks[0].id;
+        let other = fx.p.tracks.get(1).map(|t| t.id).unwrap_or(tid);
+        for word in ["lfo", "drift", "follower", "steps"] {
+            let kind = ModKind::new_of(word, other, 1).unwrap();
+            let targets = vec![ModTarget {
+                track: tid,
+                target: crate::model::Target::Volume,
+                depth: 0.25,
+            }];
+            let targets = if word == "follower" && other == tid {
+                Vec::new()
+            } else {
+                targets
+            };
+            crate::ops::apply(&mut fx.p, &Op::AddMod { kind, targets }).unwrap();
+        }
+        let at = |p: &Panels, want: &Hit| {
+            p.hits
+                .iter()
+                .find(|(_, h)| h == want)
+                .map(|(r, _)| (r.cx(), r.cy()))
+                .unwrap_or_else(|| panic!("no {want:?}"))
+        };
+        let mut p = Panels::new();
+        p.show(PanelKind::Mods { track: Some(tid) }, false);
+        drawn(&mut p, &fx, &st);
+        let bad = swallowed(&p);
+        assert!(bad.is_empty(), "{bad:#?}");
+        // + LFO adds one that moves the panel's track.
+        let (x, y) = at(&p, &Hit::Mod(MHit::Add("lfo")));
+        let out = click(&mut p, &fx, x, y);
+        assert!(
+            out.iter()
+                .any(|o| matches!(o, PanelOut::Op(Op::AddMod { targets, .. })
+                if targets.len() == 1 && targets[0].track == tid)),
+            "{out:?}"
+        );
+        // A depth step: 5 % more.
+        let m = fx.p.mods[0].clone();
+        let (x, y) = at(&p, &Hit::Mod(MHit::Depth(m.id, 0, 1)));
+        let out = click(&mut p, &fx, x, y);
+        assert!(
+            out.iter()
+                .any(|o| matches!(o, PanelOut::Op(Op::SetMod { m })
+                if (m.targets[0].depth - 0.3).abs() < 1e-6)),
+            "{out:?}"
+        );
+        // LEARN asks the engine.
+        let (x, y) = at(&p, &Hit::Mod(MHit::Learn(m.id)));
+        let out = click(&mut p, &fx, x, y);
+        assert!(out.contains(&PanelOut::Send(ToEngine::ModLearn { id: Some(m.id) })));
+        // The picker adds the first track's pan.
+        let (x, y) = at(&p, &Hit::Mod(MHit::Pick(m.id)));
+        click(&mut p, &fx, x, y);
+        drawn(&mut p, &fx, &st);
+        assert!(swallowed(&p).is_empty());
+        let (x, y) = at(&p, &Hit::Mod(MHit::PickWhat(1)));
+        click(&mut p, &fx, x, y);
+        drawn(&mut p, &fx, &st);
+        let (x, y) = at(&p, &Hit::Mod(MHit::PickAdd));
+        let out = click(&mut p, &fx, x, y);
+        assert!(
+            out.iter()
+                .any(|o| matches!(o, PanelOut::Op(Op::SetMod { m })
+                if m.targets.iter().any(|t| t.target == crate::model::Target::Pan))),
+            "{out:?}"
+        );
+        // A STEPS cell sets its step.
+        let s = fx.p.mods[3].clone();
+        let (x, y) = at(&p, &Hit::Mod(MHit::Step(s.id, 2, 1.0)));
+        let out = click(&mut p, &fx, x, y);
+        assert!(
+            out.iter()
+                .any(|o| matches!(o, PanelOut::Op(Op::SetMod { m })
+                if matches!(&m.kind, ModKind::Steps { steps, .. } if steps[2] == 1.0))),
+            "{out:?}"
+        );
         let _ = std::fs::remove_dir_all(d);
     }
 

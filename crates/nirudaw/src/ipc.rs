@@ -778,6 +778,12 @@ pub enum ToEngine {
     Soundcheck {
         tracks: Option<Vec<u32>>,
     },
+    // 1.6.1 mod
+    /// LEARN a target for modulator `id`: the next fader, pan, send or
+    /// plugin knob touched joins it (None: stop learning).
+    ModLearn {
+        id: Option<u32>,
+    },
     /// The cue (headphone) outputs: a pair of device output channels.
     SetCue {
         channels: Option<(u32, u32)>,
@@ -1017,6 +1023,9 @@ pub struct Status {
     /// The modulators' values now: (modulator id, -1..1 or 0..1).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mods: Vec<(u32, f32)>,
+    /// The modulator that waits to LEARN a target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mod_learn: Option<u32>,
 }
 
 fn is_false(v: &bool) -> bool {

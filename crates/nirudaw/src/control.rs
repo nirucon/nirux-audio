@@ -623,6 +623,9 @@ pub struct Engine {
     children: Vec<std::process::Child>,
     idle_since: Instant,
     need_sync: bool,
+    // 1.6.1 mod
+    /// The modulator waiting to LEARN a target.
+    mod_learn: Option<u32>,
     /// Clip effects rendering on worker threads.
     clipfx_rx: Vec<mpsc::Receiver<ClipFxDone>>,
     // 1.5.1 align
@@ -854,6 +857,7 @@ impl Engine {
             children: Vec::new(),
             idle_since: Instant::now(),
             need_sync: false,
+            mod_learn: None,
             audition_rx: None,
             assist: None,
             clipfx_rx: Vec::new(),
@@ -1409,6 +1413,24 @@ impl Engine {
                 if matches!(head, Op::SetTime { .. } | Op::Retime { .. }) {
                     self.clock_update();
                 }
+                // 1.6.1 mod: LEARN takes the control just moved.
+                if self.mod_learn.is_some() {
+                    let learned = match head {
+                        Op::SetTrack {
+                            id,
+                            field: TrackField::Volume(_),
+                        } => Some((*id, Target::Volume)),
+                        Op::SetTrack {
+                            id,
+                            field: TrackField::Pan(_),
+                        } => Some((*id, Target::Pan)),
+                        Op::SetSend { track, index, .. } => Some((*track, Target::Send(*index))),
+                        _ => None,
+                    };
+                    if let Some((t, target)) = learned {
+                        self.mod_learned(t, target);
+                    }
+                }
                 if matches!(
                     head,
                     Op::SetTrack {
@@ -1836,9 +1858,24 @@ impl Engine {
         let now = self.secs();
         // Read the editors' gestures (always: the queue would grow).
         let mut moves: Vec<(Key, bool, Option<bool>, f32)> = Vec::new();
+        let mut learned = None;
         for (id, s) in self.host.slots.iter() {
             self.edits.clear();
             s.shared.take_edits(&mut self.edits, false);
+            // 1.6.1 mod: LEARN takes the first knob touched in a window.
+            if self.mod_learn.is_some() && learned.is_none() && s.track != 0 {
+                use niruaudio::shared::Edit;
+                if let Some(i) = self.edits.iter().find_map(|e| match *e {
+                    Edit::Begin(i) | Edit::Set(i, _) => Some(i),
+                    Edit::End(_) => None,
+                }) {
+                    if let Some(info) = s.entry.params.get(i as usize).filter(|p| {
+                        p.automatable && matches!(p.kind, niruaudio::param::Kind::Float { .. })
+                    }) {
+                        learned = Some((s.track, Target::Param(*id, info.key.to_string())));
+                    }
+                }
+            }
             if !(rolling && self.auto.on()) {
                 continue;
             }
@@ -1858,6 +1895,9 @@ impl Engine {
                 let key = Key::Lane(s.track, Target::Param(*id, info.key.to_string()));
                 moves.push((key, hold.is_none(), hold, value));
             }
+        }
+        if let Some((t, target)) = learned {
+            self.mod_learned(t, target);
         }
         let mut changed = false;
         for (key, is_move, hold, value) in moves {
@@ -1879,6 +1919,45 @@ impl Engine {
         if !rolling {
             self.auto_commit();
         }
+    }
+
+    /// 1.6.1 mod: LEARN found `target` of `track`: it joins the waiting
+    /// modulator (once), and learning stops.
+    fn mod_learned(&mut self, track: u32, target: Target) {
+        let Some(id) = self.mod_learn.take() else {
+            return;
+        };
+        let Some(mut m) = self.project.mods.iter().find(|m| m.id == id).cloned() else {
+            return;
+        };
+        if let crate::modulate::ModKind::Follower { source, .. } = m.kind {
+            if source == track {
+                return self.message(&format!("{}: a track cannot follow itself", m.name), true);
+            }
+        }
+        let tname = self
+            .project
+            .track(track)
+            .map(|t| t.name.clone())
+            .unwrap_or_default();
+        if m.targets
+            .iter()
+            .any(|t| t.track == track && t.target == target)
+        {
+            self.message(&format!("{} already moves that on {tname}", m.name), false);
+        } else {
+            let depth = crate::modulate::default_depth(&target);
+            m.targets.push(crate::modulate::ModTarget {
+                track,
+                target,
+                depth,
+            });
+            let name = m.name.clone();
+            if self.apply(Op::SetMod { m }, None) {
+                self.message(&format!("{name} moves {tname} now"), false);
+            }
+        }
+        self.send_status(None);
     }
 
     /// Write the finished passes (one undo step).
@@ -4415,6 +4494,7 @@ impl Engine {
             tuner: self.tuners.as_ref().map(|t| t.reads()).unwrap_or_default(),
             rehearsing: s.rehearsing.load(Ordering::Relaxed),
             // 1.6.1 mod
+            mod_learn: self.mod_learn,
             mods: if self.project.mods.is_empty() {
                 Vec::new()
             } else {
@@ -5307,6 +5387,14 @@ impl Engine {
             ToEngine::Reamp { di, out, input } => self.make_reamp(di, out, input),
             // 1.5.1 di
             ToEngine::Soundcheck { tracks } => self.soundcheck_start(tracks),
+            // 1.6.1 mod
+            ToEngine::ModLearn { id } => {
+                self.mod_learn = id.filter(|id| self.project.mods.iter().any(|m| m.id == *id));
+                if self.mod_learn.is_some() {
+                    self.message("LEARN: touch a fader, pan, send or plugin knob", false);
+                }
+                self.send_status(Some(client));
+            }
             ToEngine::SetCue { channels } => {
                 let ok = self.audio.out.as_ref().is_some_and(|o| o.set_cue(channels));
                 if ok {
