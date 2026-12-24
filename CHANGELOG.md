@@ -1,5 +1,48 @@
 # Changelog
 
+## 0.45.0 (2026-12-24)
+
+- NIRUDAW 1.5.1: vocal and alignment tools, a tuning check, soundcheck,
+  kept DI for Live recordings, and real time on the timeline.
+- Vocal tools in PROCESS (and PROCESS SELECTION): TAME ESSES turns down
+  only the band where each s or sh sits, TAME PLOSIVES the low pop of p
+  and b, REMOVE CLICKS mouth and lip clicks, and CLEAN VOCAL runs clicks,
+  plosives, breaths, esses and EVEN OUT VOCALS in that order with a
+  switch for each. Every hit is a mark with its own amount that can be
+  skipped; LISTEN REMOVED plays only what is taken away. They share the
+  DSP of NIRUVOC and NIRUREPAIR (whose sound is unchanged) and render a
+  new take in one undo step.
+- VOCAL ALIGN locks a double or harmony to a guide syllable by syllable
+  (attacks moved whole, only the vowels stretched), TIGHTEN DOUBLES
+  brings two rhythm guitars together, and ALIGN PHASE finds the delay
+  (to a fraction of a sample) and polarity between mics of one source and
+  says what it moved and why. Each renders new takes in one undo step.
+- TUNING CHECK marks the stretches of a take that are out of tune (voice,
+  guitar or bass tolerances) with the note and cents; BEST TAKE weighs
+  them. The marks are in the CLIP MARKS row.
+- SOUNDCHECK (track menu, Ctrl+Alt+S) listens 10 seconds to the armed
+  tracks and says in plain words how to set the preamp gain.
+- KEEP DI: Live recordings also keep the dry input of tracks that play
+  through an amp or other sound-changing effect; SWAP AMP opens the amp's
+  presets for the dry takes (ordinary takes were already dry).
+- Bars and real time together: a TIME row under the bars (Ctrl+Alt+T),
+  a counter with bar.beat.tick and mm:ss.mmm (click to swap), GO TO
+  (Ctrl+G or a click on the counter) for a bar or a time, lengths in bars
+  and time for the loop, punch, selections, parts and clips, and a ruler
+  tooltip with bar, time, tempo and signature. Follow playhead on/off
+  (Ctrl+Shift+F) and one-time hints for the 1.5 features.
+- Recording: takes start at the cursor and keep what came before as a
+  hidden handle (a notch shows there is more), the growing clip starts at
+  the cursor too, and REHEARSE pressed while a take is finishing starts
+  when it is done.
+- TEMPO FROM PLAYING changes the tempo map only over the take and keeps
+  every tempo, signature and song after it; QUANTIZE AUDIO has an audible
+  PREVIEW with A/B; Live and the top bar read RAMP inside a ramp, and a
+  tempo typed inside a ramp sets the tempo at the playhead's bar.
+- Fixed: STRETCH TO TEMPO, the tempo clip effect and PITCH rendered
+  1024 samples (about 21 ms) late since 1.4.0; new renders are in time
+  (takes rendered before keep their files).
+
 ## 0.44.0 (2026-12-24)
 
 - NIRUDAW 1.5.0: record modes, tempo and signature changes anywhere, a
