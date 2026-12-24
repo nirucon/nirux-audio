@@ -1,5 +1,51 @@
 # Changelog
 
+## 0.47.0 (2026-12-24)
+
+- NIRUDAW 1.6.0: ASSIST, an optional AI helper for questions, mixing and
+  mastering. It is off until you turn it on in Settings > ASSIST; while it
+  is off nothing is sent, no program is started and NIRUDAW looks and
+  sounds exactly as 1.5.2 (old projects render bit-identically).
+- Three levels: MANUAL (nothing is sent), STEP (one task at a time) and
+  FULL (a whole mix setup proposed). `Ctrl+Alt+A` opens the ASSIST panel:
+  ASK a question (answered from the NIRUDAW manual and the project's
+  numbers), run a RECIPE, and go through the proposed changes as CARDS.
+- Every request first shows WHAT WILL BE SENT: the model, the size, the
+  cost estimate and the exact text. Numbers only by default; names,
+  plugin settings and lyrics are opt-in, and an audio excerpt is approved
+  for one request at a time (audio models only). A monthly cost cap stops
+  paid requests before any key is read.
+- The model reads and measures the project through NIRUDAW's tools
+  (levels, eight bands, masking between tracks, loudness, true peak,
+  NIRUMASTERLAB's delivery checks) and proposes changes, which are checked
+  before they become cards. Level changes are relative (`change_volume`
+  with `delta_db`).
+- Action cards: each has its reason and a level-matched A/B (B is heard
+  at the same loudness as A), and is applied on its own into an AI version
+  of the project ("AI mix 1", kept in VERSIONS, never thinned). Your own
+  mix is kept first; USER MIX brings it back. Every card is one undo step
+  and the cards follow undo and redo. After APPLY the song is measured
+  again and the card shows the change (for example masking 6.4 to 2.2 dB),
+  and says so when the meters disagree with what it meant to do.
+- Models in `~/.config/nirudaw/assist/models.toml`: Anthropic, OpenAI,
+  Google, DeepSeek, Mistral and any openai-compatible server, with keys in
+  0600 files (never in projects, logs or command lines), TEST THIS MODEL,
+  FETCH MODELS and a default per task (Claude Haiku 5.5 for help, Claude
+  Sonnet 5.5 for mix and master). Future models are a new entry.
+- Claude Code, OpenCode and Codex work as ASSIST models on your own
+  subscription, with no API key: NIRUDAW starts the program with its tools
+  attached through `nirudaw mcp` and never reads the program's login. The
+  same `nirudaw mcp` lets those programs drive a running NIRUDAW from a
+  terminal.
+- Fourteen recipes (Mix check, Full mix setup, Vocal placement, Low end,
+  Gain staging, Harshness, Mono and width, Prepare for mastering, Master
+  for a target, Dark ambient mix, Compare to a reference, Explain a
+  plugin, How do I..., Session cleanup). EDIT and NEW RECIPE in the panel;
+  a project can carry its own. A style profile from your finished songs
+  keeps the advice from pulling toward a generic pop balance.
+- `nirudaw assist models | test | fetch | spend | ask | recipe | cards |
+  apply | skip | undo | user-mix` does the same from a terminal.
+
 ## 0.46.0 (2026-12-24)
 
 - NIRUDAW 1.5.2: lyrics synced to the singing, drums to MIDI, clean toms,
