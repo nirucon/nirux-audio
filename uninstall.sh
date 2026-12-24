@@ -31,7 +31,7 @@ for app in nirumasterlab nirudamb niru4tdarkness nirupulse nirudrone nirusvartsy
   rm -f "$HOME/.local/bin/$app" "$DATA/applications/$app.desktop" "$DATA/icons/hicolor/scalable/apps/$app.svg"
 done
 # Helpers the apps start.
-for helper in nirumasterlab-host; do
+for helper in nirumasterlab-host nirudaw-v3; do
   rm -f "$HOME/.local/bin/$helper"
 done
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$DATA/applications" >/dev/null 2>&1 || true

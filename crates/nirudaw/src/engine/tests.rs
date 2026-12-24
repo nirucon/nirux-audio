@@ -21,7 +21,7 @@ pub fn tmp(tag: &str) -> PathBuf {
     d
 }
 
-fn op(p: &mut Project, o: Op) {
+pub(super) fn op(p: &mut Project, o: Op) {
     apply(p, &o).unwrap_or_else(|e| panic!("{o:?}: {e}"));
 }
 
@@ -39,7 +39,7 @@ impl LastTrack for Project {
     }
 }
 
-fn audio_clip(file: &str, start: f64, frames: u64) -> Clip {
+pub(super) fn audio_clip(file: &str, start: f64, frames: u64) -> Clip {
     Clip {
         color: None,
         comp: Vec::new(),
@@ -65,7 +65,7 @@ fn audio_clip(file: &str, start: f64, frames: u64) -> Clip {
     }
 }
 
-fn midi_clip(start: f64, len: f64, notes: Vec<Note>) -> Clip {
+pub(super) fn midi_clip(start: f64, len: f64, notes: Vec<Note>) -> Clip {
     Clip {
         color: None,
         comp: Vec::new(),
@@ -84,7 +84,7 @@ fn midi_clip(start: f64, len: f64, notes: Vec<Note>) -> Clip {
 }
 
 /// A project with a noise clip, automation, a send to a bus, no plugins.
-fn plain_project(dir: &std::path::Path) -> Project {
+pub(super) fn plain_project(dir: &std::path::Path) -> Project {
     let mut seed = 1u32;
     let x: Vec<f32> = (0..96000)
         .map(|_| {

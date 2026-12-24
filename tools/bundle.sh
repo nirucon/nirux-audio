@@ -46,6 +46,12 @@ check() { # DIR: the MANIFEST matches, every program runs and fits the glibc bas
   "$d/prebuilt/apps/nirumasterlab" --version | grep -q "$VERSION" || { echo "bundle: nirumasterlab --version is wrong" >&2; exit 1; }
   "$d/prebuilt/apps/niru4tdarkness" --version | grep -q "$VERSION" || { echo "bundle: niru4tdarkness --version is wrong" >&2; exit 1; }
   "$d/prebuilt/apps/nirudaw" --version | grep -q "^nirudaw " || { echo "bundle: nirudaw --version is wrong" >&2; exit 1; }
+  [[ -x $d/prebuilt/helpers/nirudaw-v3 ]] || { echo "bundle: no nirudaw-v3" >&2; exit 1; }
+  # The AVX2 build runs only where the processor has AVX2 (any CI runner).
+  if grep -qw avx2 /proc/cpuinfo; then
+    [[ $("$d/prebuilt/helpers/nirudaw-v3" --version) == $(NIRUAUDIO_SIMD=sse2 "$d/prebuilt/apps/nirudaw" --version) ]] ||
+      { echo "bundle: nirudaw-v3 is another version" >&2; exit 1; }
+  fi
   [[ -s $d/prebuilt/plugins.txt ]] || { echo "bundle: no plugins" >&2; exit 1; }
   echo "bundle: $(basename "$d") is complete; glibc $floor"
 }

@@ -310,10 +310,59 @@ probe is not risked while it is over 85 % (`PROBE_SAFE`). If the RT
 thread is real time but a worker did not get the real-time class, the
 pool is not used. Offline export renders on one thread.
 
-`dsp_threads` in settings.json (absent: automatic, one less than the
-cores, at most 7; 0: off) and `NIRUDAW_DSP_THREADS` (a number, `auto`, 0)
+`dsp_threads` in settings.json (absent: automatic, one per physical
+fast core of one cache group less one, at most 7, see below; 0: off) and `NIRUDAW_DSP_THREADS` (a number, `auto`, 0)
 set the pool. A project under the threshold never wakes the workers, so
 it costs what one thread costs.
+
+### Processor and threads (1.5.2)
+
+`engine::topo` reads the processor's layout once from sysfs, limited to
+the CPUs the process may use (so `taskset` is honoured): each logical
+CPU's physical core (`topology/thread_siblings_list`), its L3 group
+(`cache/index3/shared_cpu_list`) and how fast it is. Intel hybrid parts
+list their performance cores in `/sys/devices/cpu_core/cpus`; AMD and
+others are ranked by `acpi_cppc/highest_perf`, else by
+`cpufreq/cpuinfo_max_freq`. The fast cores are those within 15 % of the
+fastest, and of them the L3 group with the most physical cores is used
+(one CCX or CCD). The automatic worker count is one per physical core of
+that group less one for the audio thread, at most 7: othala (6 cores, 12
+threads) gets 5, an X240 (2 cores, 4 threads) 1, a Ryzen AI 9 HX 375 3
+(its four Zen5 cores; the Zen5c cores rank lower), Arrow Lake 7 on the
+P-cores. Asking for more takes the other fast cores first, never more
+than the physical cores less one.
+
+Only NIRUDAW's own threads are pinned, with `sched_setaffinity` on the
+calling thread (never a system or PipeWire setting): the audio thread
+keeps to the chosen group (applied once, at the first block of a live
+device; the mask is made off the audio thread), a real-time worker to its
+own physical core with its SMT sibling, a worker without the real-time
+class to the group. `NIRUDAW_PIN=0` turns pinning off. Every thread that
+renders (the audio thread, the workers, offline export through
+`Rt::process`) runs with FTZ and DAZ set (`dsp::DenormalGuard`). The
+engine logs the layout once per device, for example `cpu: 6 cores / 12
+threads, 6 fast cores in one cache group, audio on cpus 0-11, 5
+workers; 5 dsp workers, pinned; simd avx2`.
+
+Vector code: the release builds the x86-64 baseline (SSE2), so it runs on
+any 64-bit PC, and ships a second NIRUDAW built with `-C
+target-cpu=x86-64-v3` (AVX2, FMA, BMI1/2: Haswell and later, every Zen)
+as `nirudaw-v3` next to it (`xtask bundle`, a helper). `nirudaw` starts
+it with `exec` when the processor has v3 (`niruaudio::simd`), passing
+its version; a v3 build of another version goes back to the baseline.
+`NIRUAUDIO_SIMD=sse2` keeps the baseline. Rust never contracts a
+multiply and add into FMA on its own and does not reorder float sums,
+so both builds give the same samples: `engine::simd_tests` (ignored,
+run by hand) renders every plugin that loads on the audio thread's
+terms and prints a hash of the samples and the time, and the hashes of
+the two builds match for all of them (1.5.2: 22 plugins; NIRUSTRIP
+differs run to run in either build). The v3 build was 2 to 8 % faster
+per plugin on othala, NIRUMASTER 30 % and NIRUVERB 12 %. One binary for
+everything was chosen over hand-written kernels per hot path because
+the DSP is spread over 37 plugin crates: the wider build speeds all of
+it at once with no second copy of any algorithm to keep in step.
+AVX-512 (x86-64-v4) is not shipped: no fleet machine to measure it on
+but niruxwork, and Zen5 already runs AVX2 at full width.
 
 ### Sleeping while stopped (1.3.0)
 
