@@ -1088,7 +1088,12 @@ step.
   attack itself is never faded. On a track in an edit group the hits are
   found on the sum of the group's clips and every grouped track gets the
   very same cuts and moves, so the kick in and kick out (or the snare top
-  and bottom, the room mics) stay in phase. One undo step; Ctrl+Z and
+  and bottom, the room mics) stay in phase. PREVIEW (or `Space`) plays
+  the result before you apply it: the clip (summed with its grouped
+  tracks) as it will sound, from its start, through the master; A/B (or
+  `A`) switches between the quantized and the original sound, and a
+  changed setting is heard at once. STOP, APPLY or CANCEL ends it, and
+  nothing in the project changes until APPLY. One undo step; Ctrl+Z and
   Ctrl+Shift+Z compare before and after. In Edit on an audio clip `Q`
   opens it (for the selection when there is one), as `Q` quantizes notes.
 - STRETCH TO TEMPO: audio played at one tempo laid onto the project's
@@ -1106,17 +1111,25 @@ step.
   near another tempo (set it twice as high for double time), BAR LINE AT
   says which of the first beats is the bar's first (a pickup), SMOOTHING
   evens out a tempo that wobbles (0 %: every beat exactly where it was
-  played). APPLY writes the tempo map (a change only where the tempo
-  drifts more than 2 ms from a beat, so a steady part is one tempo) with
-  whole bars before the first beat, in the meter at the clip (when the
-  playing starts too soon for whole bars at its first tempo, everything
-  moves later together by the same time so the lead-in plays at that
-  tempo; the status line says how much), and keeps
-  everything where it sounds: audio clips, MIDI clips note by note (the
-  notes you played with it stay with it), controllers, automation,
+  played). APPLY changes the tempo map over the take only (from 1.5.1):
+  a change only where the tempo drifts more than 2 ms from a beat, so a
+  steady part is one tempo, in the meter at the clip. Before the take
+  every tempo and signature change stays; the take's first beat is
+  reached from a bar line with whole bars (that lead-in gets its own
+  tempo, close to the playing's; in an empty project where the playing
+  starts too soon, everything moves later together instead and the
+  status line says how much). After the take, when anything comes after
+  it, the playing leads into a bar line that sounds exactly when the old
+  bar line did, and from there the old tempo and every later tempo and
+  signature change go on as before, so what comes after keeps its time
+  and its bars. A take that crosses a song's start or end is refused
+  (each song keeps its own tempo): analyse each song's part on its own.
+  Everything keeps where it sounds: audio clips, MIDI clips note by note
+  (the notes you played with it stay with it), controllers, automation,
   markers and lyrics keep their time; parts, songs, the loop and the
-  punch stay on their bars. The whole tempo map is replaced. One undo
-  step. A project in minutes and seconds turns to bars and beats.
+  punch stay on their bars over the take and move with their bars after
+  it. One undo step. A project in minutes and seconds turns to bars and
+  beats.
 - PITCH: semitones and cents, the length kept: a new take.
 - LOWER BREATHS: finds the breaths in a vocal (noisy, unpitched, quieter
   than the singing) and lowers them by LOWER BY dB, with RAMP to get
@@ -1336,7 +1349,11 @@ the ruler count in the new signature.
 
 **At the playhead.** The top bar shows the tempo and signature where
 the playhead is, while playing too; inside a ramp the tempo's label
-reads RAMP and the number glides. The TEMPO row's label shows the song's
+reads RAMP and the number glides (Live's tempo reads RAMP there too).
+Typing a tempo in the top bar sets the change that governs the play
+position; inside a ramp it sets the tempo at the bar the playhead is
+in, a point the ramp glides through, so both ends of the ramp keep
+their tempo (in the ramp's first bar it sets the ramp's start). The TEMPO row's label shows the song's
 tempo and signature, or how many changes it has.
 
 **Click, count-in, export.** The click counts in each signature and

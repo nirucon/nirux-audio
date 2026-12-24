@@ -782,7 +782,14 @@ pub fn keep_time_ops(p: &Project, new: &Time, shift: f64) -> Vec<Op> {
     let ot = TempoMap::new(&p.time, p.sample_rate);
     let nt = TempoMap::new(new, p.sample_rate);
     let by = shift * p.sample_rate as f64;
-    let conv = |b: f64| nt.sample_to_beat(ot.beat_to_sample(b) + by);
+    let mut ops = keep_time_with(p, |b: f64| nt.sample_to_beat(ot.beat_to_sample(b) + by));
+    ops.push(Op::SetTime { time: new.clone() });
+    ops
+}
+
+/// The clip, automation, marker and lyric ops of [`keep_time_ops`] with
+/// `conv` taking an old beat to its new one (no `Op::SetTime`).
+pub fn keep_time_with(p: &Project, conv: impl Fn(f64) -> f64) -> Vec<Op> {
     let mut ops = Vec::new();
     for t in &p.tracks {
         for c in &t.clips {
@@ -846,9 +853,64 @@ pub fn keep_time_ops(p: &Project, new: &Time, shift: f64) -> Vec<Op> {
             ops.push(Op::SetLyrics { lyrics: m });
         }
     }
-    ops.push(Op::SetTime { time: new.clone() });
     ops
 }
+
+/// The beats' times after smoothing (`smooth` 0..1 averages the beat
+/// lengths over up to 8 beats), from the first one.
+pub fn smoothed(times: &[f64], smooth: f64) -> Vec<f64> {
+    if times.len() < 2 {
+        return times.to_vec();
+    }
+    let mut dt: Vec<f64> = times.windows(2).map(|w| (w[1] - w[0]).max(1e-4)).collect();
+    let k = (smooth.clamp(0.0, 1.0) * 8.0).round() as usize;
+    if k > 0 {
+        let raw = dt.clone();
+        for (i, v) in dt.iter_mut().enumerate() {
+            let (a, b) = (i.saturating_sub(k), (i + k + 1).min(raw.len()));
+            *v = raw[a..b].iter().sum::<f64>() / (b - a) as f64;
+        }
+    }
+    let mut t = vec![times[0]];
+    for d in &dt {
+        t.push(t.last().unwrap() + d);
+    }
+    t
+}
+
+/// The sound of slices `sl` (frames of the clip) laid out from mono
+/// sound `x` that starts at clip frame `off` (as long as `x`), with
+/// linear fades: QUANTIZE AUDIO's PREVIEW (1.5.1), close to what the
+/// engine plays once applied.
+pub fn render_slices(x: &[f32], off: u64, sl: &[Slice]) -> Vec<f32> {
+    let n = x.len();
+    let mut out = vec![0.0f32; n];
+    for s in sl {
+        let len = s.len() as usize;
+        for i in 0..len {
+            let o = s.at + i as i64 - off as i64;
+            let src = (s.src.0 + i as u64).checked_sub(off);
+            let (Ok(o), Some(src)) = (usize::try_from(o), src) else {
+                continue;
+            };
+            if o >= n || src as usize >= n {
+                continue;
+            }
+            let mut g = 1.0;
+            if (i as u64) < s.fade_in {
+                g *= i as f32 / s.fade_in as f32;
+            }
+            let left = (len - i) as u64;
+            if left <= s.fade_out {
+                g *= (left - 1) as f32 / s.fade_out.max(1) as f32;
+            }
+            out[o] += g * x[src as usize];
+        }
+    }
+    out
+}
+
+pub mod span;
 
 #[cfg(test)]
 mod tests;
