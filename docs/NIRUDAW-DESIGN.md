@@ -2078,6 +2078,14 @@ thread and writes no settings; `nirudaw mcp` over standard input and
 output against the engine and from a folder. `NIRUDAW_ASSIST_E2E_PROJECT`
 runs the FULL mix on a copy of a real project (ignored test).
 
+Audio excerpts: `assist::excerpt::render` renders the mix over the loop
+(or the song from its start), at most 15 s, in memory with
+`export::render_range`, as a 16-bit stereo WAV at 22.05 kHz. It is
+attached with `Exchange::with_audio` only after the user approves it for
+that one request; `needs()` then asks for `audio_in`, so a model without
+it is refused before any adapter is made. OpenAI-family adapters send
+`input_audio` parts, Google `inline_data`; Anthropic and agent programs refuse.
+
 ### 30.3 ui: the ASSIST panel and Settings > ASSIST
 
 `ui/assist_ui.rs` holds the state and logic (tested without a window,

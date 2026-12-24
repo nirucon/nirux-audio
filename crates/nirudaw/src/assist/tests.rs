@@ -427,3 +427,24 @@ fn test_and_fetch_need_the_module_on() {
     assert!(fetch_models(&off, "OpenCode").is_err());
     assert_eq!(niruai::net::calls_here(), before);
 }
+
+#[test]
+fn audio_is_refused_for_a_model_without_audio_in() {
+    let d = core_tmp("audio-refused");
+    let e = mock_entry(&d, r#"{"schema_version":1,"replies":[{"text":"x"}]}"#);
+    assert!(!e.caps.audio_in);
+    let ex = Exchange::new("mix", "s")
+        .user("listen")
+        .with_audio("audio/wav", vec![0; 64]);
+    assert!(ex.needs().audio_in);
+    let step = AssistSettings {
+        enabled: true,
+        level: Level::Step,
+        ..AssistSettings::default()
+    };
+    let before = niruai::net::calls_here();
+    let err = send(&step, &e, &ex).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Unsupported);
+    assert!(err.message.contains("audio in"), "{}", err.message);
+    assert_eq!(niruai::net::calls_here(), before);
+}

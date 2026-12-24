@@ -659,6 +659,12 @@ impl Client for AgentClient {
     }
 
     fn send(&self, ex: &Exchange) -> Result<Reply, Error> {
+        if ex.attachments().next().is_some() {
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                "this provider takes no audio",
+            ));
+        }
         self.cancel.store(false, Ordering::SeqCst);
         let dir = RunDir::new()
             .map_err(|e| Error::new(ErrorKind::Program, format!("run directory: {e}")))?;

@@ -394,6 +394,7 @@ pub fn drive(
             content: reply.text.clone(),
             tool_call_id: None,
             tool_calls: reply.tool_calls.clone(),
+            attachments: Vec::new(),
         });
         for c in &reply.tool_calls {
             let args: Value = serde_json::from_str(&c.arguments.to_json()).unwrap_or(Value::Null);
