@@ -1769,6 +1769,57 @@ controller lanes of the instrument track's MIDI clip, where the Edit view
 shows them, and a new clip is made where there is none). Everything
 written in one play is one undo step.
 
+### Sidechain: one track's sound steers another's effect
+
+NIRUCOMP, NIRUGATE and NIRUSHAPE have a key input: they can react to
+another track instead of to their own sound. Typical uses: the bass ducks
+under the kick, a pad pumps with a drum loop, a gate on a synth opens
+only on the hi-hat, a vocal pushes a guitar wall down a little.
+
+In the FX panel (`Shift+F`), these effects show a **KEY** button on their
+row. Click it and pick the track or bus to listen to (NO KEY goes back
+to the plugin's own input). The row then reads `KEY: KICK`, and the
+plugin's own Key Source switches to Sidechain (NIRUCOMP, NIRUGATE; for
+NIRUGATE's ducking set its duck mode to Key). Choosing a key is one undo
+step and is saved with the project.
+
+What the effect hears is the key track's sound **after its effects and
+before its fader**. So moving the kick's fader, muting it or soloing
+something else never changes how the bass ducks. A muted "ghost" kick
+track (one only meant to steer the ducking) still works.
+
+The key is lined up with the plugin delay compensation: when the kick's
+own plugins delay it, the keyed track waits for it before the effect,
+and the rest of the mix waits along. A key from a bus is on time when the
+tracks feeding it have no delaying plugins (the usual case); otherwise it
+can come a few milliseconds late. A track can not be keyed from a track
+or bus it plays into (that would be a loop); NIRUDAW says so instead.
+
+### VCA faders: one fader for a group of tracks
+
+A VCA fader moves the level of several tracks at once without touching
+their own faders or their automation. Each member plays at its own
+fader plus the VCA's level, so the balance you set between the drums
+stays as it is when you ride the whole kit down 3 dB.
+
+- **Make one**: the track menu (right-click a track header in Record or
+  a channel name in Mix), NEW VCA FROM SELECTED. The track and the rest
+  of its edit group follow the new VCA.
+- **Add or remove tracks**: the track menu of the track, FOLLOW VCA n or
+  LEAVE VCA n. A track can follow more than one VCA; their levels add.
+- **In Mix** the VCA has its own channel (in all three looks) with its
+  fader, mute and solo, and how many tracks it moves. Members show a small
+  `V1` tag beside their name (`V1+` when they follow more than one).
+- **Mute and solo**: the VCA's mute mutes its members; its solo solos
+  them.
+- **Automation**: the VCA has a volume lane in the Record view like any
+  track, drawn or written with TOUCH and LATCH. It plays on top of the
+  members' own automation.
+
+A VCA has no sound of its own: no plugins, sends, input or meter, and it
+gets no stem when you export stems. An export to REAPER (.RPP) folds its
+level and mute into the members.
+
 ### Reference A/B
 
 Drop a finished song (WAV, FLAC, MP3, Ogg) on the Mix view to compare

@@ -1068,7 +1068,91 @@ impl Console {
         );
     }
 
+    // 1.6.1 route
+    /// A VCA fader on the desk: a blanking plate with the tape, how many
+    /// channels it moves, its fader, mute and solo.
+    fn draw_vca(&self, c: &mut Canvas, g: &StripL, t: &Track, ctx: &Ctx) {
+        let pal = ctx.pal;
+        let desk = ctx.project.master.desk as usize;
+        let bh = g.vu.bottom() + 4.0 - g.all.y;
+        blanking_plate(c, g.all, bh, desk);
+        let panel = panel_color(desk).mix(Rgb::BLACK, 0.18);
+        let (ink_hi, ink_lo) = ink(panel);
+        let tape = g.tape;
+        let col = w::track_color(t.color, pal);
+        c.gradient(
+            tape,
+            1.0,
+            Rgb(232, 220, 186).mix(col, 0.28),
+            Rgb(214, 200, 162).mix(col, 0.32),
+        );
+        let sel = ctx.ui.track == Some(t.id);
+        w::text_in(
+            c,
+            tape.shrink(3.0),
+            Face::Sans,
+            11.0,
+            Align::Center,
+            if sel {
+                Rgb(150, 30, 20)
+            } else {
+                Rgb(30, 30, 60)
+            },
+            0.9,
+            &w::track_name(t),
+        );
+        let n = ctx.project.vca_members(t.id).count();
+        let y = tape.bottom() + 8.0;
+        w::text_in(
+            c,
+            R::new(g.all.x + 4.0, y, g.all.w - 8.0, 12.0),
+            Face::Sans,
+            8.0,
+            Align::Center,
+            ink_hi,
+            0.95,
+            "VCA",
+        );
+        w::text_in(
+            c,
+            R::new(g.all.x + 4.0, y + 13.0, g.all.w - 8.0, 12.0),
+            Face::Sans,
+            7.0,
+            Align::Center,
+            ink_lo,
+            0.9,
+            &match n {
+                1 => "1 CHANNEL".to_string(),
+                n => format!("{n} CHANNELS"),
+            },
+        );
+        for (ctl, r, cap) in &g.ctls {
+            match *ctl {
+                Ctl::Fader => {
+                    let hot = matches!(&self.drag, Some(Drag::Track { track, ctl: Ctl::Fader, .. }) if *track == t.id);
+                    desk_fader(c, *r, t.volume_db, (ink_hi, ink_lo), hot);
+                }
+                Ctl::Mute => self.cap_button(c, *r, t.mute, *cap, "M"),
+                Ctl::Solo => self.cap_button(c, *r, t.solo, *cap, "S"),
+                _ => {}
+            }
+        }
+        c.text(
+            Face::Mono,
+            7.5,
+            g.db.cx(),
+            g.db.y,
+            Align::Center,
+            ink_hi,
+            0.9,
+            &w::db_text(t.volume_db),
+        );
+    }
+
     fn draw_strip(&self, c: &mut Canvas, g: &StripL, t: &Track, ctx: &Ctx) {
+        if t.kind == TrackKind::Vca {
+            return self.draw_vca(c, g, t, ctx);
+        }
         let pal = ctx.pal;
         let desk = ctx.project.master.desk;
         let v = self.values(t, desk);
@@ -1675,6 +1759,10 @@ impl Console {
         let a = self.area(r, ctx.ui.wood.is_some());
         for (i, g) in self.strips(r, ctx) {
             let t = &ctx.project.tracks[i];
+            // 1.6.1 route: a VCA fader has no meter.
+            if t.kind == TrackKind::Vca {
+                continue;
+            }
             let m = ctx.status.meters.iter().find(|m| m.id == t.id);
             // The input only for armed or monitoring tracks.
             let (l, rr, _) = w::track_level(t, m);
@@ -1768,7 +1856,13 @@ impl Console {
                 continue;
             }
             let id = ctx.project.tracks[i].id;
+            let vca = ctx.project.tracks[i].kind == TrackKind::Vca;
             for (ctl, cr, _) in &g.ctls {
+                // 1.6.1 route: a VCA fader answers on its fader, mute,
+                // solo and tape only.
+                if vca && !matches!(ctl, Ctl::Fader | Ctl::Mute | Ctl::Solo | Ctl::Tape) {
+                    continue;
+                }
                 let grow = if matches!(ctl, Ctl::Fader) { 0.0 } else { 3.0 };
                 if cr.grow(grow).contains(x, y) {
                     return Some((id, *ctl, *cr));

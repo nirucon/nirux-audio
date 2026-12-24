@@ -4901,7 +4901,25 @@ impl Engine {
                             .collect();
                     }
                 }
+                // 1.6.1 route: a key chosen turns the plugin's own Key
+                // Source to it (and back to its own input with no key).
+                let key = match &op {
+                    Op::SetKey { slot, from } => Some((*slot, from.is_some())),
+                    _ => None,
+                };
                 self.apply_grouped(op, Some(client));
+                if let Some((slot, on)) = key {
+                    let has = self
+                        .host
+                        .slots
+                        .get(&slot)
+                        .is_some_and(|i| i.entry.param("key_source").is_some());
+                    let now = self.project.key_of(slot).is_some();
+                    if has && now == on {
+                        let v = if on { 1.0 } else { 0.0 };
+                        self.set_param(slot, "key_source", v, crate::ipc::ParamGesture::Single);
+                    }
+                }
             }
             ToEngine::Group { track, cmd } => {
                 for op in crate::groups::group_ops(&self.project, track, cmd) {

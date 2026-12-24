@@ -41,6 +41,9 @@ pub enum TrackField {
     /// KEEP DI (`TrackX::no_di` is its opposite): true keeps the dry
     /// input in Live recordings.
     KeepDi(bool),
+    // 1.6.1 route
+    /// The VCA faders the track follows (`TrackX::vcas`).
+    Vcas(Vec<u32>),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -319,6 +322,21 @@ pub enum Op {
         clip: u32,
         env: Vec<(u64, f32)>,
     },
+    // 1.6.1 route
+    /// Effect `slot` keyed from track or bus `from` (its sidechain), or
+    /// from nothing (None: it listens to its own input again).
+    SetKey {
+        slot: u32,
+        #[serde(default)]
+        from: Option<u32>,
+    },
+    /// A new VCA fader named `name` at the end of the tracks, followed by
+    /// `members` (tracks and busses).
+    NewVca {
+        name: String,
+        #[serde(default)]
+        members: Vec<u32>,
+    },
     /// Several Ops as one undo step.
     Batch {
         ops: Vec<Op>,
@@ -401,6 +419,8 @@ impl Op {
                 TrackField::Reamp(_) => "Reamp".into(),
                 TrackField::KeepDi(true) => "Keep DI".into(),
                 TrackField::KeepDi(false) => "Keep DI off".into(),
+                TrackField::Vcas(v) if v.is_empty() => "Leave VCA".into(),
+                TrackField::Vcas(_) => "VCA".into(),
                 _ => "Track setting".into(),
             },
             Op::AddSlot { plugin, .. } => format!("Add {}", plugin.to_uppercase()),
@@ -409,6 +429,9 @@ impl Op {
             Op::SetSlotState { .. } => "Plugin settings".into(),
             Op::SetPreset { name, .. } => format!("Preset {name}"),
             Op::BypassSlot { .. } => "Bypass".into(),
+            Op::SetKey { from: Some(_), .. } => "Sidechain key".into(),
+            Op::SetKey { from: None, .. } => "No sidechain key".into(),
+            Op::NewVca { .. } => "New VCA".into(),
             Op::AddSend { .. } | Op::SetSend { .. } | Op::RemoveSend { .. } => "Send".into(),
             Op::AddClip { .. } => "Add clip".into(),
             Op::RemoveClips { .. } => "Delete clips".into(),
@@ -696,6 +719,12 @@ fn duplicate_track(p: &mut Project, i: usize, clips: bool, states: &[(u32, Strin
             }
         }
     }
+    // 1.6.1 route: the copy's effects keep their keys.
+    for k in t.x.keys.iter_mut() {
+        if let Some(n) = new_of(k.slot) {
+            k.slot = n;
+        }
+    }
     if clips {
         for c in t.clips.iter_mut() {
             let mut n = (**c).clone();
@@ -748,6 +777,14 @@ pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
         Op::RemoveTrack { id } => {
             let i = p.track_index(*id).ok_or("no such track")?;
             p.tracks.remove(i);
+            // 1.6.1 route: no key from it, no member following it.
+            for t in p.tracks.iter_mut() {
+                if t.x.keys.iter().any(|k| k.from == *id) || t.x.vcas.contains(id) {
+                    let t = Arc::make_mut(t);
+                    t.x.keys.retain(|k| k.from != *id);
+                    t.x.vcas.retain(|v| v != id);
+                }
+            }
             // Nothing may send or play into a bus that is gone.
             for t in p.tracks.iter_mut() {
                 if t.sends.iter().any(|s| s.to == *id) || t.output == Some(*id) {
@@ -810,6 +847,18 @@ pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
                     return Err("the output must be another bus".into());
                 }
             }
+            // 1.6.1 route
+            let vca = p.track(*id).is_some_and(|t| t.kind == TrackKind::Vca);
+            if vca && matches!(field, TrackField::Output(Some(_)) | TrackField::Vcas(_)) {
+                return Err("a VCA has no sound of its own to route".into());
+            }
+            if let TrackField::Vcas(v) = field {
+                if v.iter()
+                    .any(|x| !p.track(*x).is_some_and(|t| t.kind == TrackKind::Vca))
+                {
+                    return Err("a track follows VCA faders only".into());
+                }
+            }
             if let TrackField::Arm(true) = field {
                 if p.track(*id).is_some_and(|t| t.x.rec_safe) {
                     return Err("the track is record safe (its track menu unlocks it)".into());
@@ -825,7 +874,9 @@ pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
                 TrackField::Mute(v) => t.mute = v,
                 TrackField::Solo(v) => t.solo = v,
                 TrackField::Phase(v) => t.phase = v,
-                TrackField::Arm(v) => t.arm = v && t.kind != TrackKind::Bus,
+                TrackField::Arm(v) => {
+                    t.arm = v && t.kind != TrackKind::Bus && t.kind != TrackKind::Vca
+                }
                 TrackField::Monitor(v) => t.monitor = v,
                 TrackField::Input(v) => t.input = v,
                 TrackField::Output(v) => t.output = v,
@@ -842,6 +893,10 @@ pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
                 }
                 TrackField::Reamp(r) => t.x.reamp = r,
                 TrackField::KeepDi(v) => t.x.no_di = !v,
+                TrackField::Vcas(mut v) => {
+                    v.dedup();
+                    t.x.vcas = v;
+                }
             }
             if matches!(field, TrackField::Output(_)) && has_cycle(p) {
                 return Err("that would make a loop of busses".into());
@@ -869,6 +924,9 @@ pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
                 p.master.fx.insert(at, slot);
             } else {
                 let t = track_mut(p, *track)?;
+                if t.kind == TrackKind::Vca {
+                    return Err("a VCA fader has no sound for plugins".into());
+                }
                 if *instrument {
                     if t.kind != TrackKind::Instrument {
                         return Err("only instrument tracks have an instrument".into());
@@ -890,6 +948,7 @@ pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
                     t.instrument = None;
                 }
                 t.fx.retain(|s| s.id != *id);
+                t.x.keys.retain(|k| k.slot != *id);
                 t.automation
                     .retain(|l| !matches!(&l.target, Target::Param(s, _) if s == id));
             }
@@ -929,6 +988,9 @@ pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
                 .is_some_and(|b| b.kind == TrackKind::Bus && b.id != *track)
             {
                 return Err("a send goes to another bus".into());
+            }
+            if p.track(*track).is_some_and(|t| t.kind == TrackKind::Vca) {
+                return Err("a VCA has no sound of its own to send".into());
             }
             let t = track_mut(p, *track)?;
             if t.sends.iter().any(|s| s.to == *to) {
@@ -974,6 +1036,9 @@ pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
             let t = track_mut(p, *track)?;
             if t.kind == TrackKind::Bus {
                 return Err("busses have no clips".into());
+            }
+            if t.kind == TrackKind::Vca {
+                return Err("VCA faders have no clips".into());
             }
             let mut c = clip.clone();
             c.id = id;
@@ -1310,6 +1375,69 @@ pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
             add,
             lanes,
         } => crate::links::apply_fill(p, *start, *end, remove, add, lanes)?,
+        // 1.6.1 route
+        Op::SetKey { slot, from } => {
+            let t = p.slot_track(*slot).ok_or("no such plugin")?;
+            let tid = t.id;
+            if !t.fx.iter().any(|s| s.id == *slot) {
+                return Err("only an effect has a key input".into());
+            }
+            let plugin = p.slot(*slot).map(|s| s.plugin.clone()).unwrap_or_default();
+            if !crate::plugins::find(&plugin).is_some_and(|e| e.sidechain) {
+                return Err("that plugin has no key input".into());
+            }
+            if let Some(f) = from {
+                let ok = p
+                    .track(*f)
+                    .is_some_and(|k| k.kind != TrackKind::Vca && k.id != tid);
+                if !ok {
+                    return Err("the key comes from another track or bus".into());
+                }
+            }
+            let t = track_mut(p, tid)?;
+            t.x.keys.retain(|k| k.slot != *slot);
+            if let Some(f) = from {
+                t.x.keys.push(KeyIn {
+                    slot: *slot,
+                    from: *f,
+                });
+            }
+            if has_cycle(p) {
+                return Err("that would make a loop: the key track would hear this track".into());
+            }
+        }
+        Op::NewVca { name, members } => {
+            let id = p.new_id();
+            let n = p.tracks.iter().filter(|t| t.kind == TrackKind::Vca).count() + 1;
+            let name = if name.trim().is_empty() {
+                format!("VCA {n}")
+            } else {
+                name.clone()
+            };
+            let mut t = Track::new(id, &name, TrackKind::Vca);
+            t.height = 40;
+            p.tracks.push(Arc::new(t));
+            // The members' edit groups come along.
+            let mut members = members.clone();
+            for m in members.clone() {
+                if let Some(g) = p.track(m).and_then(|t| t.x.group) {
+                    for t in p.tracks.iter().filter(|t| t.x.group == Some(g)) {
+                        if !members.contains(&t.id) {
+                            members.push(t.id);
+                        }
+                    }
+                }
+            }
+            for m in &members {
+                let ok = p.track(*m).is_some_and(|t| t.kind != TrackKind::Vca);
+                if ok {
+                    let t = track_mut(p, *m)?;
+                    if !t.x.vcas.contains(&id) {
+                        t.x.vcas.push(id);
+                    }
+                }
+            }
+        }
         Op::Batch { ops } => {
             for o in ops {
                 apply(p, o)?;
@@ -1445,6 +1573,14 @@ pub fn has_cycle(p: &Project) -> bool {
                 .iter()
                 .filter_map(|s| idx(s.to))
                 .chain(t.output.and_then(idx))
+                // 1.6.1 route: a key's source is heard before its track.
+                .chain(
+                    p.tracks
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, r)| r.x.keys.iter().any(|k| k.from == t.id))
+                        .map(|(j, _)| j),
+                )
                 .collect()
         })
         .collect();

@@ -264,7 +264,7 @@ fn add_demo_clips(p: &mut Project, dir: &Path) {
                     },
                 })
             }
-            TrackKind::Bus => continue,
+            TrackKind::Bus | TrackKind::Vca => continue,
         };
         Arc::make_mut(&mut p.tracks[i]).clips.push(clip);
     }

@@ -29,3 +29,6 @@ mod groove_tests;
 // 1.5.2 perf-ahead
 #[cfg(test)]
 mod ahead_tests;
+// 1.6.1 route
+#[cfg(test)]
+mod route_tests;

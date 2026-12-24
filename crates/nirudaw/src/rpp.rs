@@ -267,6 +267,20 @@ fn track(p: &Project, tm: &TempoMap, t: &Track, o: &mut String) {
     let _ = writeln!(o, "  <TRACK {}", guid(1, t.id));
     let _ = writeln!(o, "    NAME {}", quote(&t.name));
     let vol = db_to_gain(t.volume_db) * db_to_gain(t.gain_db);
+    // 1.6.1 route: REAPER gets the VCA faders' levels and mutes folded
+    // into their members (the VCA itself is an empty track at unity).
+    let vcas = || {
+        t.x.vcas
+            .iter()
+            .filter_map(|v| p.track(*v))
+            .filter(|v| v.kind == TrackKind::Vca)
+    };
+    let vol = if t.kind == TrackKind::Vca {
+        1.0
+    } else {
+        vcas().fold(vol, |g, v| g * db_to_gain(v.volume_db))
+    };
+    let mute = t.mute || vcas().any(|v| v.mute);
     let _ = writeln!(
         o,
         "    VOLPAN {} {} -1 -1 1",
@@ -276,7 +290,7 @@ fn track(p: &Project, tm: &TempoMap, t: &Track, o: &mut String) {
     let _ = writeln!(
         o,
         "    MUTESOLO {} {} 0",
-        u8::from(t.mute),
+        u8::from(mute),
         if t.solo { 2 } else { 0 }
     );
     let _ = writeln!(o, "    IPHASE {}", u8::from(t.phase));

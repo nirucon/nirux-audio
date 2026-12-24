@@ -707,7 +707,7 @@ pub fn render_track_with(
 fn stem_list(p: &Project) -> Vec<(u32, String)> {
     p.tracks
         .iter()
-        .filter(|t| !t.mute)
+        .filter(|t| !t.mute && t.kind != TrackKind::Vca)
         .map(|t| (t.id, t.name.clone()))
         .collect()
 }

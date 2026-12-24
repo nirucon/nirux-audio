@@ -174,6 +174,11 @@ enum Hit {
     Remove(usize),
     SwapInstrument,
     AddFx,
+    // 1.6.1 route
+    /// The FX panel: row k's KEY chip (its sidechain), and a key picked
+    /// for it (None: no key).
+    Key(usize),
+    KeyPick(Option<u32>),
     Render(bool),
     Unfreeze,
     /// Versions: restore row k.
@@ -287,6 +292,9 @@ pub struct Panels {
     first_step: u8,
     /// The FX panel: a slot row dragged (from, to).
     chain_drag: Option<(usize, usize)>,
+    // 1.6.1 route
+    /// The FX panel: the row whose key list is open.
+    key_pick: Option<usize>,
     /// Messages for the engine that come from no event (the test page
     /// stops when the panel closes).
     sends: Vec<ToEngine>,
@@ -504,6 +512,7 @@ impl Panels {
             midi_seen: Vec::new(),
             first_step: 0,
             chain_drag: None,
+            key_pick: None,
             sends: Vec::new(),
         }
     }
@@ -3246,6 +3255,54 @@ impl Panels {
         );
     }
 
+    // 1.6.1 route
+    /// The FX panel's key list under a keyed effect's row: NO KEY and every
+    /// other track and bus (not the VCA faders); the one in use is lit.
+    /// Returns where the next row goes.
+    fn draw_key_list(
+        &mut self,
+        c: &mut Canvas,
+        b: R,
+        mut y: f32,
+        t: &crate::model::Track,
+        slot: u32,
+        ctx: &Ctx,
+    ) -> f32 {
+        let pal = ctx.pal;
+        let cur = t.x.keys.iter().find(|x| x.slot == slot).map(|x| x.from);
+        w::text_in(
+            c,
+            R::new(b.x + 8.0, y, b.w - 16.0, 13.0),
+            Face::Sans,
+            8.5,
+            Align::Left,
+            pal.label,
+            1.0,
+            "KEY FROM (its sound after its effects, before its fader):",
+        );
+        y += 15.0;
+        let mut items: Vec<(Option<u32>, String)> = vec![(None, "NO KEY (its own input)".into())];
+        for x in ctx.project.tracks.iter() {
+            if x.id != t.id && x.kind != TrackKind::Vca {
+                items.push((Some(x.id), w::track_name(x)));
+            }
+        }
+        let cols = 2usize;
+        let bw = (b.w - 16.0 - 4.0) / cols as f32;
+        for (i, (id, name)) in items.iter().enumerate() {
+            let col = if i == 0 { 0 } else { (i - 1) % cols };
+            if i == 1 || (i > 1 && col == 0) {
+                y += 22.0;
+            }
+            let x = b.x + 8.0 + col as f32 * (bw + 4.0);
+            let wdt = if i == 0 { b.w - 16.0 } else { bw };
+            let r = R::new(x, y, wdt, 20.0);
+            w::button(c, r, pal, name, false, *id == cur);
+            self.hit(r, Hit::KeyPick(*id));
+        }
+        y + 28.0
+    }
+
     fn draw_chain(&mut self, c: &mut Canvas, b: R, track: u32, ctx: &Ctx) {
         let pal = ctx.pal;
         let Some(t) = ctx.project.track(track).cloned() else {
@@ -3375,6 +3432,30 @@ impl Panels {
                     }
                 ),
             );
+            // 1.6.1 route: an effect with a key input shows where its key
+            // comes from; a click lists the tracks and busses.
+            let keyable = !is_inst && e.is_some_and(|e| e.sidechain);
+            if keyable {
+                let from =
+                    t.x.keys
+                        .iter()
+                        .find(|x| x.slot == sl.id)
+                        .and_then(|x| ctx.project.track(x.from).map(|f| w::track_name(f)));
+                let kr = R::new(rr.right() - 164.0, rr.y + 8.0, 82.0, 20.0);
+                let label = match &from {
+                    Some(n) => format!("KEY: {n}"),
+                    None => "KEY".to_string(),
+                };
+                w::button(
+                    c,
+                    kr,
+                    pal,
+                    &label,
+                    false,
+                    from.is_some() || self.key_pick == Some(k),
+                );
+                self.hit(kr, Hit::Key(k));
+            }
             let open = ctx.editors.contains(&sl.id);
             let orr = R::new(rr.right() - 78.0, rr.y + 8.0, 44.0, 20.0);
             w::button(c, orr, pal, "OPEN", false, open);
@@ -3403,6 +3484,9 @@ impl Panels {
                 self.hit(xr, Hit::Remove(k));
             }
             y += rh;
+            if self.key_pick == Some(k) && keyable {
+                y = self.draw_key_list(c, b, y, &t, sl.id, ctx);
+            }
         }
         if slots.is_empty() {
             c.text(
@@ -5005,6 +5089,29 @@ impl Panels {
                     }
                 }
             }
+            // 1.6.1 route
+            Hit::Key(k) => {
+                self.sel = k;
+                self.key_pick = if self.key_pick == Some(k) {
+                    None
+                } else {
+                    Some(k)
+                };
+            }
+            Hit::KeyPick(from) => {
+                if let (Some(PanelKind::Chain { track }), Some(k)) =
+                    (self.open.clone(), self.key_pick)
+                {
+                    if let Some(sl) = ctx
+                        .project
+                        .track(track)
+                        .and_then(|t| chain_slots(t).get(k).cloned())
+                    {
+                        out.push(PanelOut::Op(Op::SetKey { slot: sl.id, from }));
+                    }
+                }
+                self.key_pick = None;
+            }
             Hit::SwapInstrument | Hit::AddFx => {
                 if let Some(PanelKind::Chain { track }) = self.open.clone() {
                     let instrument = h == Hit::SwapInstrument;
@@ -5674,6 +5781,65 @@ mod tests {
         assert!(row.x >= r.x);
         click(&mut p, &fx, row.x + 120.0, row.cy());
         assert_eq!(p.chain_drag, Some((1, 1)));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    // 1.6.1 route
+    #[test]
+    fn a_key_is_picked_from_the_fx_panel_and_shows_on_the_row() {
+        let (mut fx, d) = fixture("panels-key");
+        let st = EngineState::default();
+        let t = std::sync::Arc::make_mut(&mut fx.p.tracks[0]);
+        t.fx.push(Slot {
+            id: 950,
+            plugin: "nirucomp".into(),
+            state: String::new(),
+            bypass: false,
+        });
+        let tid = t.id;
+        let other = fx.p.tracks[1].id;
+        let mut p = Panels::new();
+        p.show(PanelKind::Chain { track: tid }, false);
+        drawn(&mut p, &fx, &st);
+        let at = |p: &Panels, want: &Hit| {
+            p.hits
+                .iter()
+                .find(|(_, h)| h == want)
+                .map(|(r, _)| (r.cx(), r.cy()))
+                .unwrap_or_else(|| panic!("no {want:?}"))
+        };
+        // Only the effect with a key input has the KEY chip.
+        let row = chain_slots(&fx.p.tracks[0])
+            .iter()
+            .position(|s| s.id == 950)
+            .unwrap();
+        assert!(!p.hits.iter().any(|(_, h)| *h == Hit::Key(1)));
+        let (x, y) = at(&p, &Hit::Key(row));
+        assert!(click(&mut p, &fx, x, y).is_empty());
+        drawn(&mut p, &fx, &st);
+        assert!(swallowed(&p).is_empty(), "{:?}", swallowed(&p));
+        // The list: NO KEY and the other tracks, not this one.
+        assert!(p.hits.iter().any(|(_, h)| *h == Hit::KeyPick(None)));
+        assert!(!p.hits.iter().any(|(_, h)| *h == Hit::KeyPick(Some(tid))));
+        let (x, y) = at(&p, &Hit::KeyPick(Some(other)));
+        let out = click(&mut p, &fx, x, y);
+        let op = out
+            .iter()
+            .find_map(|o| match o {
+                PanelOut::Op(op) => Some(op.clone()),
+                _ => None,
+            })
+            .expect("an op");
+        assert_eq!(
+            op,
+            Op::SetKey {
+                slot: 950,
+                from: Some(other)
+            }
+        );
+        crate::ops::apply(&mut fx.p, &op).unwrap();
+        assert!(p.key_pick.is_none());
+        drawn(&mut p, &fx, &st);
         let _ = std::fs::remove_dir_all(d);
     }
 }

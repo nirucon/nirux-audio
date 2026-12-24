@@ -59,7 +59,35 @@ pub enum Item {
     KeepDi(bool),
     /// SWAP AMP...: the presets of the track's amp (the take is the DI).
     SwapAmp,
+    // 1.6.1 route
+    /// A new VCA fader for this track (and its edit group).
+    NewVca,
+    /// Follow or leave the k-th VCA fader (k from 0, its track id).
+    JoinVca(u8, u32),
+    LeaveVca(u8, u32),
 }
+
+// 1.6.1 route
+const JOIN_VCA: [&str; 8] = [
+    "FOLLOW VCA 1",
+    "FOLLOW VCA 2",
+    "FOLLOW VCA 3",
+    "FOLLOW VCA 4",
+    "FOLLOW VCA 5",
+    "FOLLOW VCA 6",
+    "FOLLOW VCA 7",
+    "FOLLOW VCA 8",
+];
+const LEAVE_VCA: [&str; 8] = [
+    "LEAVE VCA 1",
+    "LEAVE VCA 2",
+    "LEAVE VCA 3",
+    "LEAVE VCA 4",
+    "LEAVE VCA 5",
+    "LEAVE VCA 6",
+    "LEAVE VCA 7",
+    "LEAVE VCA 8",
+];
 
 // 1.5.0 loop
 thread_local! {
@@ -134,6 +162,9 @@ impl Item {
             Item::KeepDi(true) => "KEEP DI IN LIVE RECORDINGS: ON",
             Item::KeepDi(false) => "KEEP DI IN LIVE RECORDINGS: OFF",
             Item::SwapAmp => "SWAP AMP (THE TAKE IS THE DI)...",
+            Item::NewVca => "NEW VCA FROM SELECTED",
+            Item::JoinVca(k, _) => JOIN_VCA.get(k as usize).copied().unwrap_or("FOLLOW VCA"),
+            Item::LeaveVca(k, _) => LEAVE_VCA.get(k as usize).copied().unwrap_or("LEAVE VCA"),
         }
     }
 
@@ -214,6 +245,27 @@ fn swatch_rows() -> usize {
 impl TrackMenu {
     /// The menu for `t` at (x, y), kept inside `bounds`.
     pub fn open(t: &Track, x: f32, y: f32, bounds: R) -> TrackMenu {
+        // 1.6.1 route: a VCA fader has no sound to copy, render or record.
+        if t.kind == TrackKind::Vca {
+            let items = vec![Item::Rename, Item::Delete];
+            let h = Self::height(items.len());
+            let x = x.min(bounds.right() - WIDTH - 2.0).max(bounds.x + 2.0);
+            let y = y.min(bounds.bottom() - h - 2.0).max(bounds.y + 2.0);
+            return TrackMenu {
+                track: t.id,
+                at: R::new(x, y, WIDTH, h),
+                items,
+                hover: None,
+                color: t.color,
+                confirm: false,
+                has_clips: false,
+                export: None,
+                name: super::widgets::track_name(t),
+                bounds,
+                main: Vec::new(),
+                first_group: None,
+            };
+        }
         let mut items = vec![Item::Duplicate, Item::DuplicateEmpty, Item::Rename];
         if t.kind != TrackKind::Bus {
             if t.frozen.is_some() {
@@ -319,7 +371,7 @@ impl TrackMenu {
         let Some(t) = p.track(self.track) else {
             return self;
         };
-        if t.kind == TrackKind::Bus {
+        if matches!(t.kind, TrackKind::Bus | TrackKind::Vca) {
             return self;
         }
         let mut rows = Vec::new();
@@ -360,6 +412,40 @@ impl TrackMenu {
             .position(|i| *i == Item::SaveTemplate)
             .unwrap_or(self.items.len());
         self.first_group = rows.first().copied();
+        self.items.splice(at..at, rows);
+        self.fit();
+        self
+    }
+
+    // 1.6.1 route
+    /// The VCA rows (before SAVE AS TEMPLATE): a new VCA fader for this
+    /// track (with its edit group), and follow or leave the VCAs there are.
+    pub fn with_vcas(mut self, p: &crate::model::Project) -> TrackMenu {
+        let Some(t) = p.track(self.track) else {
+            return self;
+        };
+        if t.kind == TrackKind::Vca {
+            return self;
+        }
+        let mut rows = vec![Item::NewVca];
+        for (k, v) in p
+            .tracks
+            .iter()
+            .filter(|v| v.kind == TrackKind::Vca)
+            .take(JOIN_VCA.len())
+            .enumerate()
+        {
+            rows.push(if t.x.vcas.contains(&v.id) {
+                Item::LeaveVca(k as u8, v.id)
+            } else {
+                Item::JoinVca(k as u8, v.id)
+            });
+        }
+        let at = self
+            .items
+            .iter()
+            .position(|i| *i == Item::SaveTemplate)
+            .unwrap_or(self.items.len());
         self.items.splice(at..at, rows);
         self.fit();
         self
@@ -693,6 +779,34 @@ pub fn act(track: &Track, p: Pick, out: &mut Vec<Action>) -> bool {
             }));
         }
         Pick::Item(Item::Reamp) => REAMP.with(|c| c.set(Some(id))),
+        // 1.6.1 route
+        Pick::Item(Item::NewVca) => {
+            out.push(Action::Op(Op::NewVca {
+                name: String::new(),
+                members: vec![id],
+            }));
+            out.push(Action::Say(format!(
+                "{}: a new VCA fader moves it (and its edit group) without touching its own fader",
+                track.name
+            )));
+        }
+        Pick::Item(Item::JoinVca(_, v)) => {
+            let mut vcas = track.x.vcas.clone();
+            if !vcas.contains(&v) {
+                vcas.push(v);
+            }
+            out.push(Action::Op(Op::SetTrack {
+                id,
+                field: TrackField::Vcas(vcas),
+            }));
+        }
+        Pick::Item(Item::LeaveVca(_, v)) => {
+            let vcas = track.x.vcas.iter().copied().filter(|x| *x != v).collect();
+            out.push(Action::Op(Op::SetTrack {
+                id,
+                field: TrackField::Vcas(vcas),
+            }));
+        }
         // 1.5.1 di
         Pick::Item(Item::Soundcheck) => OPEN.with(|c| {
             *c.borrow_mut() = Some(super::app::PanelKind::Soundcheck { track: Some(id) })

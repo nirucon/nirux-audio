@@ -23,6 +23,7 @@ pub fn track_name(t: &crate::model::Track) -> String {
         crate::model::TrackKind::Instrument => "INSTRUMENT".into(),
         crate::model::TrackKind::Audio => "AUDIO".into(),
         crate::model::TrackKind::Bus => "BUS".into(),
+        crate::model::TrackKind::Vca => "VCA".into(),
     }
 }
 
@@ -44,6 +45,43 @@ pub fn bus_tag(c: &mut Canvas, x: f32, cy: f32, pal: &Palette, right: bool) -> f
         0.8,
     );
     tw
+}
+
+// 1.6.1 route
+/// The small VCA tag on a member's strip ("V1": the first VCA fader it
+/// follows; "V1+" when more), at `x`; its width.
+pub fn vca_tag(c: &mut Canvas, x: f32, cy: f32, label: &str, pal: &Palette) -> f32 {
+    let tw = c.text_width(Face::Sans, 7.5, label, 0.8) + 8.0;
+    let r = R::new(x, (cy - 6.0).round(), tw, 12.0);
+    c.rrect(r, 2.5, pal.accent, 0.30);
+    c.text_spaced(
+        Face::Sans,
+        7.5,
+        r.x + 4.0,
+        r.y + 1.5,
+        Align::Left,
+        pal.text,
+        0.9,
+        label,
+        0.8,
+    );
+    tw
+}
+
+/// The VCA tag text for track `t` ("V1", "V2+"), or None when it follows
+/// no VCA fader.
+pub fn vca_label(t: &crate::model::Track, p: &crate::model::Project) -> Option<String> {
+    let first = *t.x.vcas.first()?;
+    let k = p
+        .tracks
+        .iter()
+        .filter(|x| x.kind == crate::model::TrackKind::Vca)
+        .position(|x| x.id == first)?;
+    Some(format!(
+        "V{}{}",
+        k + 1,
+        if t.x.vcas.len() > 1 { "+" } else { "" }
+    ))
 }
 
 /// The small edit group tag ("G1" in the group's colour; dim while group

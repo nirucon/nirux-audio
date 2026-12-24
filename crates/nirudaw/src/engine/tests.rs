@@ -844,6 +844,49 @@ fn never_allocates(workers: usize) {
             state: String::new(),
         },
     );
+    // 1.6.1 route: a compressor on S keyed from D (a delayed key), and a
+    // VCA fader with automation over V.
+    let (s_id, d_id, v_id) = {
+        let f = |n: &str| p.tracks.iter().find(|t| t.name == n).unwrap().id;
+        (f("S"), f("D"), f("V"))
+    };
+    op(
+        &mut p,
+        Op::AddSlot {
+            track: s_id,
+            plugin: "nirucomp".into(),
+            instrument: false,
+            index: Some(0),
+            state: String::new(),
+        },
+    );
+    let comp = p.track(s_id).unwrap().fx[0].id;
+    op(
+        &mut p,
+        Op::SetKey {
+            slot: comp,
+            from: Some(d_id),
+        },
+    );
+    op(
+        &mut p,
+        Op::NewVca {
+            name: String::new(),
+            members: vec![v_id],
+        },
+    );
+    let vca = p.tracks.last().unwrap().id;
+    op(
+        &mut p,
+        Op::SetLane {
+            track: vca,
+            lane: Lane {
+                target: Target::Volume,
+                points: vec![(0.0, -3.0), (8.0, 0.0)],
+                on: true,
+            },
+        },
+    );
     // An audio clip comped from two takes (sections crossfaded).
     if let Some(c) = p
         .tracks

@@ -206,6 +206,29 @@ pub struct PTrack {
     /// (one past the last earlier track that plays or sends into it), so
     /// a worker thread reads the same bus input the single thread does.
     pub wait: usize,
+    // 1.6.1 route
+    /// Effects keyed from another track (`PKey`).
+    pub keys: Vec<PKey>,
+    /// Another track's effect is keyed from this one: keep the sound after
+    /// the effects and before the fader for it (`TrackRt::kl`).
+    pub key_tap: bool,
+    /// The VCA faders' gain (every VCA it follows, multiplied) and their
+    /// volume automation (used while playing, instead of the gain of the
+    /// VCA it belongs to).
+    pub vca: f32,
+    pub vca_static: f32,
+    pub vca_lanes: Vec<PLane>,
+}
+
+// 1.6.1 route
+/// A keyed effect: `fx` is its place in `PTrack::fx`, `src` the key
+/// track's place in `Program::tracks` (processed earlier), `delay` lines
+/// the key up (`Slot::process_keyed`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PKey {
+    pub fx: usize,
+    pub src: usize,
+    pub delay: i32,
 }
 
 /// What part morphing moves.
@@ -396,10 +419,23 @@ pub(crate) fn clip_midi(
 pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Program {
     let tm = TempoMap::new(&p.time, rate as u32);
     let solo = p.tracks.iter().any(|t| t.solo);
+    // 1.6.1 route: a soloed VCA solos its members, a muted one mutes them.
+    let vca_of = |t: &Track, f: fn(&Track) -> bool| {
+        t.x.vcas.iter().any(|v| {
+            p.track(*v)
+                .is_some_and(|x| x.kind == TrackKind::Vca && f(x))
+        })
+    };
+    let soloed = |t: &Track| t.solo || (!t.x.vcas.is_empty() && vca_of(t, |x| x.solo));
     // Busses that a soloed track reaches stay audible.
     let mut reached: Vec<u32> = Vec::new();
     if solo {
-        let mut stack: Vec<u32> = p.tracks.iter().filter(|t| t.solo).map(|t| t.id).collect();
+        let mut stack: Vec<u32> = p
+            .tracks
+            .iter()
+            .filter(|t| soloed(t))
+            .map(|t| t.id)
+            .collect();
         while let Some(id) = stack.pop() {
             if let Some(t) = p.track(id) {
                 for to in t.sends.iter().map(|s| s.to).chain(t.output) {
@@ -436,10 +472,18 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
         placed.push(left.remove(k));
     }
     order.extend(placed.iter().copied());
+    // 1.6.1 route: VCA faders have no sound; keyed tracks after their keys.
+    order.retain(|&i| p.tracks[i].kind != TrackKind::Vca);
+    if p.tracks.iter().any(|t| !t.x.keys.is_empty()) {
+        order = key_order(p, &order);
+    }
     let bus_of = |id: u32| busses.iter().position(|&b| p.tracks[b].id == id);
 
     let mut tracks = Vec::with_capacity(order.len());
     let mut lat: Vec<u32> = Vec::new();
+    // 1.6.1 route: each track's chain latency (before its delay line).
+    let mut chain_lat: Vec<u32> = Vec::new();
+    let mut key_before: Vec<Vec<u32>> = Vec::new();
     let mut armed_instruments = 0;
     for &i in &order {
         let t = &p.tracks[i];
@@ -447,12 +491,19 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
         let mut gens = Vec::new();
         let mut fx = Vec::new();
         let mut latency = 0;
+        // 1.6.1 route: keyed effects (place in `fx`, key track, the
+        // latency before it in the chain).
+        let inst_lat = t.instrument.as_ref().map(|s| r.latency(s.id)).unwrap_or(0);
+        let mut keyed: Vec<(usize, u32, u32)> = Vec::new();
         for s in t.fx.iter().filter(|s| !s.bypass) {
             let Some(idx) = r.slot_rt(s.id) else { continue };
             let gen = crate::plugins::find(&s.plugin).is_some_and(|e| e.note_output);
             if gen && t.kind == TrackKind::Instrument {
                 gens.push(idx);
             } else {
+                if let Some(k) = t.x.keys.iter().find(|k| k.slot == s.id) {
+                    keyed.push((fx.len(), k.from, inst_lat + latency));
+                }
                 fx.push(idx);
                 latency += r.latency(s.id);
             }
@@ -628,8 +679,10 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
                 db: matches!(target, PTarget::Volume | PTarget::Send(_)),
             });
         }
-        let audible =
-            !t.mute && (!solo || t.solo || (t.kind == TrackKind::Bus && reached.contains(&t.id)));
+        let vca_mute = !t.x.vcas.is_empty() && vca_of(t, |x| x.mute);
+        let audible = !t.mute
+            && !vca_mute
+            && (!solo || soloed(t) || (t.kind == TrackKind::Bus && reached.contains(&t.id)));
         let input = if t.kind == TrackKind::Audio {
             let a = t.input.audio.first().copied().unwrap_or(0) as usize;
             let b = t
@@ -647,6 +700,30 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
         if armed && t.kind == TrackKind::Instrument {
             armed_instruments += 1;
         }
+        // 1.6.1 route: a key from a track (not a bus) into a track is lined
+        // up here: the later one waits for the earlier (a delay before the
+        // effect counts as this track's latency, so the rest follow).
+        let mut pkeys = Vec::new();
+        let mut added = 0u32;
+        for &(at, from, before) in &keyed {
+            let Some(src) = tracks.iter().position(|x: &PTrack| x.id == from) else {
+                continue;
+            };
+            let before = before + added;
+            let delay = if t.kind != TrackKind::Bus && tracks[src].bus.is_none() {
+                let d = before as i64 - chain_lat[src] as i64;
+                if d < 0 {
+                    added += (-d) as u32;
+                }
+                d.clamp(-(KEY_MAX as i64), KEY_MAX as i64) as i32
+            } else {
+                // Lined up below, once the slowest track is known.
+                i32::MIN
+            };
+            pkeys.push((PKey { fx: at, src, delay }, before));
+        }
+        latency += added;
+        chain_lat.push(latency);
         lat.push(if t.kind == TrackKind::Bus { 0 } else { latency });
         tracks.push(PTrack {
             id: t.id,
@@ -691,7 +768,21 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
             morph_sends: Vec::new(),
             morph_params: Vec::new(),
             wait: 0,
+            keys: pkeys.iter().map(|(k, _)| *k).collect(),
+            key_tap: false,
+            vca: vca_gain(p, t, |x| db_to_gain(x.volume_db)),
+            vca_static: vca_gain(p, t, |x| {
+                if x.lane(&Target::Volume)
+                    .is_some_and(|l| l.on && !l.points.is_empty())
+                {
+                    1.0
+                } else {
+                    db_to_gain(x.volume_db)
+                }
+            }),
+            vca_lanes: vca_lanes(p, t, &tm),
         });
+        key_before.push(pkeys.iter().map(|(_, b)| *b).collect());
     }
     let most = lat.iter().copied().max().unwrap_or(0);
     for (t, l) in tracks.iter_mut().zip(lat) {
@@ -708,6 +799,28 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
             .find(|&j| tracks[j].out == Some(b) || tracks[j].sends.iter().any(|s| s.0 == b))
             .map(|j| j + 1)
             .unwrap_or(0);
+    }
+    // 1.6.1 route: keys. A bus hears its input `most` late (its feeders are
+    // lined up to the slowest track): a key from or into a bus is lined up
+    // with that; a key from a bus into a track can only be delayed, never
+    // made earlier, so it may come late when a track's plugins delay.
+    for i in 0..tracks.len() {
+        for k in 0..tracks[i].keys.len() {
+            let key = tracks[i].keys[k];
+            tracks[key.src].key_tap = true;
+            tracks[i].wait = tracks[i].wait.max(key.src + 1);
+            if key.delay == i32::MIN {
+                let base = |t: &PTrack| if t.bus.is_some() { most as i64 } else { 0 };
+                let at = base(&tracks[i]) + key_before[i][k] as i64;
+                let from = base(&tracks[key.src]) + chain_lat[key.src] as i64;
+                let d = (at - from).clamp(0, KEY_MAX as i64) as i32;
+                tracks[i].keys[k].delay = if tracks[i].bus.is_some() {
+                    (at - from).clamp(-(KEY_MAX as i64), KEY_MAX as i64) as i32
+                } else {
+                    d
+                };
+            }
+        }
     }
     let heavy = tracks
         .iter()
@@ -1062,6 +1175,73 @@ pub fn crossfade(audio: &mut [PClip], cap: impl Fn(u32) -> Option<u64>) {
         ca.xcurve = curve;
         audio[b].xin = len;
     }
+}
+
+// 1.6.1 route
+/// The most a key (or a keyed track) is delayed to line them up.
+pub const KEY_MAX: usize = crate::plugins::KEY_DELAY - 1;
+
+/// `order` (track indices) with every keyed track after its key tracks
+/// and every bus after the tracks that feed it, otherwise as it was.
+fn key_order(p: &Project, order: &[usize]) -> Vec<usize> {
+    let deps: Vec<Vec<usize>> = order
+        .iter()
+        .map(|&i| {
+            let t = &p.tracks[i];
+            let mut d: Vec<usize> =
+                t.x.keys
+                    .iter()
+                    .filter_map(|k| order.iter().position(|&j| p.tracks[j].id == k.from))
+                    .collect();
+            if t.kind == TrackKind::Bus {
+                d.extend(order.iter().enumerate().filter_map(|(k, &j)| {
+                    let o = &p.tracks[j];
+                    (o.output == Some(t.id) || o.sends.iter().any(|s| s.to == t.id)).then_some(k)
+                }));
+            }
+            d
+        })
+        .collect();
+    let mut placed = vec![false; order.len()];
+    let mut out = Vec::with_capacity(order.len());
+    while out.len() < order.len() {
+        // The first waiting track whose sources are all placed (a cycle,
+        // which the ops forbid, takes the first waiting one).
+        let k = (0..order.len())
+            .find(|&k| !placed[k] && deps[k].iter().all(|&d| placed[d] || d == k))
+            .or_else(|| (0..order.len()).find(|&k| !placed[k]))
+            .unwrap_or(0);
+        placed[k] = true;
+        out.push(order[k]);
+    }
+    out
+}
+
+/// The VCA faders' gain for track `t`: `g` of every VCA it follows,
+/// multiplied (1.0 when it follows none).
+fn vca_gain(p: &Project, t: &Track, g: impl Fn(&Track) -> f32) -> f32 {
+    let mut v = 1.0;
+    for id in &t.x.vcas {
+        if let Some(x) = p.track(*id).filter(|x| x.kind == TrackKind::Vca) {
+            v *= g(x);
+        }
+    }
+    v
+}
+
+/// The volume automation of the VCA faders track `t` follows.
+fn vca_lanes(p: &Project, t: &Track, tm: &TempoMap) -> Vec<PLane> {
+    t.x.vcas
+        .iter()
+        .filter_map(|id| p.track(*id).filter(|x| x.kind == TrackKind::Vca))
+        .filter_map(|x| x.lane(&Target::Volume))
+        .filter(|l| l.on && !l.points.is_empty())
+        .map(|l| PLane {
+            target: PTarget::Volume,
+            points: lane_points(l, tm),
+            db: true,
+        })
+        .collect()
 }
 
 #[cfg(test)]

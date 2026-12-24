@@ -293,6 +293,11 @@ pub struct TrackRt {
     /// Frames in a row the chain gave exact silence (before the delay
     /// compensation): past `MAX_DELAY` the delay line holds only zeros.
     quiet: usize,
+    // 1.6.1 route
+    /// The sound after the effects, before the delay line and the fader:
+    /// the key of another track's effect (`PTrack::key_tap`).
+    kl: Vec<f32>,
+    kr: Vec<f32>,
 }
 
 impl TrackRt {
@@ -316,6 +321,8 @@ impl TrackRt {
             pl: vec![0.0; BLOCK],
             pr: vec![0.0; BLOCK],
             quiet: 0,
+            kl: vec![0.0; BLOCK],
+            kr: vec![0.0; BLOCK],
         })
     }
 }
@@ -2579,6 +2586,21 @@ unsafe fn bus_of<'a>(c: &Ctx, b: usize) -> (&'a mut [f32], &'a mut [f32]) {
     (&mut l[..], &mut r[..])
 }
 
+// 1.6.1 route
+/// The key (`TrackRt::kl`) of track `src`, `len` frames.
+///
+/// # Safety
+/// Track `src` is processed in this slice (`PTrack::wait`) and nothing
+/// writes its state while the slices are alive.
+unsafe fn key_of<'a>(c: &Ctx, src: usize, len: usize) -> Option<(&'a [f32], &'a [f32])> {
+    let t = c.tracks.get(src)?;
+    if t.rt >= c.ntrts {
+        return None;
+    }
+    let trt = (*c.trts.add(t.rt)).as_deref()?;
+    Some((&trt.kl[..len], &trt.kr[..len]))
+}
+
 /// Process track `i` up to its fader: its input (the bus, the clips,
 /// the device), notes, plugins, delay, fader and pan, meters. The result
 /// stays in its `TrackRt` (and the pre-fader copy for pre-fader sends).
@@ -2677,6 +2699,10 @@ unsafe fn process_track_timed(c: &Ctx, i: usize) {
         if t.sends.iter().any(|s| s.2) {
             trt.pl[..len].fill(0.0);
             trt.pr[..len].fill(0.0);
+        }
+        if t.key_tap {
+            trt.kl[..len].fill(0.0);
+            trt.kr[..len].fill(0.0);
         }
         return;
     }
@@ -2853,14 +2879,26 @@ unsafe fn process_track_timed(c: &Ctx, i: usize) {
     if c.heat_on && t.bus.is_none() {
         trt.heat.process(c.heat, c.desk, l, r, c.compare, false);
     }
-    for &f in &t.fx {
+    for (j, &f) in t.fx.iter().enumerate() {
         if let Some(s) = slot_of(c, f) {
             param_events(t, f, pos, len, events, c.touched, rolling);
             if mdirty {
                 morph_events(t, f, events, mcur);
             }
-            s.process(l, r, &[], transport, events);
+            // 1.6.1 route: a keyed effect hears its key track.
+            match t.keys.iter().find(|k| k.fx == j) {
+                Some(k) => {
+                    let key = key_of(c, k.src, len);
+                    s.process_keyed(l, r, key, k.delay, &[], transport, events);
+                }
+                None => s.process(l, r, &[], transport, events),
+            }
         }
+    }
+    // 1.6.1 route: the key other tracks' effects hear.
+    if t.key_tap {
+        trt.kl[..len].copy_from_slice(l);
+        trt.kr[..len].copy_from_slice(r);
     }
     // Exact silence out of the chain while stopped (`chain_sleeps`).
     if !rolling && l.iter().chain(r.iter()).all(|x| *x == 0.0) {
@@ -2909,14 +2947,24 @@ unsafe fn process_track_timed(c: &Ctx, i: usize) {
     let audible = if t.audible { 1.0 } else { 0.0 };
     let vlane = t.lanes.iter().find(|x| x.target == PTarget::Volume && auto);
     let plane = t.lanes.iter().find(|x| x.target == PTarget::Pan && auto);
+    // 1.6.1 route: the VCA faders it follows (their automation while
+    // playing); 1.0 for a track that follows none.
+    let vca_auto = auto && !t.vca_lanes.is_empty();
+    let vca_at = |s: i64| {
+        if vca_auto {
+            t.vca_lanes.iter().fold(t.vca_static, |g, x| g * x.at(s))
+        } else {
+            t.vca
+        }
+    };
     let mut pk = [0.0f32; 2];
     let (tl, tr);
-    if vlane.is_some() || plane.is_some() {
+    if vlane.is_some() || plane.is_some() || vca_auto {
         // Automation: exact per sample (the same at any block size).
         let (mut a, mut b) = (0.0, 0.0);
         for k in 0..len {
             let s = pos + k as i64;
-            let v = vlane.map(|x| x.at(s)).unwrap_or(mvol);
+            let v = vlane.map(|x| x.at(s)).unwrap_or(mvol) * vca_at(s);
             let p = plane.map(|x| x.at(s)).unwrap_or(mpan);
             let (pl, pr) = if t.mono { pan_mono(p) } else { pan_stereo(p) };
             a = v * pl * sign * audible;
@@ -2940,6 +2988,7 @@ unsafe fn process_track_timed(c: &Ctx, i: usize) {
         } else {
             pan_stereo(pan)
         };
+        let vol = vol * t.vca;
         tl = vol * pl * sign * audible;
         tr = vol * pr * sign * audible;
         let (sl, sr) = if trt.gl < 0.0 {

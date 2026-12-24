@@ -782,6 +782,11 @@ pub enum TrackKind {
     Instrument,
     Audio,
     Bus,
+    // 1.6.1 route
+    /// A VCA fader (1.6.1): a control-only strip with no audio. Its fader,
+    /// mute, solo and volume automation act on its members
+    /// (`TrackX::vcas`).
+    Vca,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -952,6 +957,27 @@ pub struct TrackX {
     /// the default (false) keeps the DI.
     #[serde(default, skip_serializing_if = "is_false")]
     pub no_di: bool,
+    // 1.6.1 route
+    /// Sidechain keys (1.6.1): which track or bus each of this track's
+    /// effects listens to on its key input (`KeyIn`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<KeyIn>,
+    /// The VCA faders this track follows (1.6.1): their levels add to its
+    /// fader, their mute mutes it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vcas: Vec<u32>,
+}
+
+// 1.6.1 route
+/// A sidechain key: effect `slot` (on the track that holds this) hears
+/// track or bus `from` on its key input. The key is `from`'s sound after
+/// its effects and before its fader, so the fader, mute and solo of the
+/// key track do not change how the effect reacts (a muted "ghost" kick
+/// still keys), lined up with the plugin delay compensation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyIn {
+    pub slot: u32,
+    pub from: u32,
 }
 
 // 1.5.0 loop
@@ -1591,6 +1617,22 @@ impl Project {
         self.tracks
             .iter()
             .find_map(|t| t.clip(clip).map(|c| (t, c)))
+    }
+
+    // 1.6.1 route
+    /// The track or bus effect `slot` is keyed from (its sidechain).
+    pub fn key_of(&self, slot: u32) -> Option<u32> {
+        self.slot_track(slot)?
+            .x
+            .keys
+            .iter()
+            .find(|k| k.slot == slot)
+            .map(|k| k.from)
+    }
+
+    /// The tracks that follow VCA `id`.
+    pub fn vca_members(&self, id: u32) -> impl Iterator<Item = &Arc<Track>> {
+        self.tracks.iter().filter(move |t| t.x.vcas.contains(&id))
     }
 
     /// The track that holds slot `id` (None: the master or nowhere).

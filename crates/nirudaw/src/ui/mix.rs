@@ -694,7 +694,111 @@ impl MixView {
         }
     }
 
+    // 1.6.1 route
+    /// A VCA fader's strip: its name, the VCA tag, how many it moves and
+    /// who (when there is room), the fader, mute and solo; no meter, no
+    /// effects or sends (it has no sound of its own).
+    fn draw_vca(&mut self, c: &mut Canvas, g: &StripG, t: &Track, ctx: &Ctx, compact: bool) {
+        let pal = ctx.pal;
+        let sel = ctx.ui.track == Some(t.id);
+        let a = g.all;
+        c.gradient(
+            a,
+            if compact { 3.0 } else { 4.0 },
+            pal.chassis_hi
+                .mix(pal.accent, if sel { 0.14 } else { 0.06 }),
+            pal.chassis_lo,
+        );
+        c.rrect_stroke(a, if compact { 3.0 } else { 4.0 }, Rgb::BLACK, 0.5, 1.0);
+        let col = w::track_color(t.color, pal);
+        c.rrect(R::new(a.x + 3.0, a.y + 3.0, a.w - 6.0, 3.0), 1.5, col, 1.0);
+        w::text_in(
+            c,
+            R::new(a.x + 3.0, a.y + 8.0, a.w - 6.0, 14.0),
+            Face::Sans,
+            if compact { 8.5 } else { 10.0 },
+            Align::Center,
+            if sel { pal.accent } else { pal.text },
+            1.0,
+            &w::track_name(t),
+        );
+        let members: Vec<String> = ctx
+            .project
+            .vca_members(t.id)
+            .map(|m| w::track_name(m))
+            .collect();
+        let tw = c.text_width(Face::Sans, 7.5, "VCA", 0.8) + 8.0;
+        w::vca_tag(c, a.cx() - tw * 0.5, a.y + 30.0, "VCA", pal);
+        let count = match members.len() {
+            0 => "NO MEMBERS".to_string(),
+            1 => "1 MEMBER".to_string(),
+            n => format!("{n} MEMBERS"),
+        };
+        w::text_in(
+            c,
+            R::new(a.x + 3.0, a.y + 38.0, a.w - 6.0, 12.0),
+            Face::Sans,
+            7.5,
+            Align::Center,
+            pal.label,
+            1.0,
+            &count,
+        );
+        if !compact {
+            let mut y = g.slots.y;
+            for name in members.iter() {
+                if y + 12.0 > g.fader.y - 8.0 {
+                    break;
+                }
+                w::text_in(
+                    c,
+                    R::new(g.slots.x, y, g.slots.w, 12.0),
+                    Face::Sans,
+                    8.0,
+                    Align::Center,
+                    pal.text,
+                    0.8,
+                    name,
+                );
+                y += 13.0;
+            }
+            if members.is_empty() {
+                w::text_in(
+                    c,
+                    R::new(g.slots.x, g.slots.y, g.slots.w, 24.0),
+                    Face::Sans,
+                    7.5,
+                    Align::Center,
+                    pal.label,
+                    0.8,
+                    "track menu: FOLLOW VCA",
+                );
+            }
+        }
+        let fh = matches!(&self.drag, Some(MixDrag::Fader { track, .. }) if *track == t.id);
+        w::fader(c, g.fader, t.volume_db, pal, fh);
+        c.text(
+            Face::Mono,
+            if compact { 7.5 } else { 8.5 },
+            g.db.cx(),
+            g.db.y,
+            Align::Center,
+            pal.text,
+            1.0,
+            &if compact {
+                w::db_text(t.volume_db)
+            } else {
+                format!("{} dB", w::db_text(t.volume_db))
+            },
+        );
+        w::toggle(c, g.mute, pal, "M", t.mute, Rgb(226, 170, 60));
+        w::toggle(c, g.solo, pal, "S", t.solo, Rgb(120, 190, 120));
+    }
+
     fn draw_compact(&mut self, c: &mut Canvas, g: &StripG, t: &Track, ctx: &Ctx) {
+        if t.kind == TrackKind::Vca {
+            return self.draw_vca(c, g, t, ctx, true);
+        }
         let pal = ctx.pal;
         let sel = ctx.ui.track == Some(t.id);
         let a = g.all;
@@ -725,7 +829,11 @@ impl MixView {
         }
         // 1.5.0 left: the edit group's tag, beside BUS when both.
         if let Some(gid) = t.x.group {
-            w::group_tag(c, tx, a.y + 28.0, gid, ctx.status.groups_off, pal);
+            tx += w::group_tag(c, tx, a.y + 28.0, gid, ctx.status.groups_off, pal) + 3.0;
+        }
+        // 1.6.1 route: the VCA it follows.
+        if let Some(v) = w::vca_label(t, ctx.project) {
+            w::vca_tag(c, tx, a.y + 28.0, &v, pal);
         }
         let fh = matches!(&self.drag, Some(MixDrag::Fader { track, .. }) if *track == t.id);
         w::fader(c, g.fader, t.volume_db, pal, fh);
@@ -750,6 +858,9 @@ impl MixView {
     fn draw_strip(&mut self, c: &mut Canvas, g: &StripG, t: &Track, ctx: &Ctx) {
         if self.compact() {
             return self.draw_compact(c, g, t, ctx);
+        }
+        if t.kind == TrackKind::Vca {
+            return self.draw_vca(c, g, t, ctx, false);
         }
         let pal = ctx.pal;
         let sel = ctx.ui.track == Some(t.id);
@@ -806,6 +917,11 @@ impl MixView {
                 ctx.status.groups_off,
                 pal,
             );
+        }
+        // 1.6.1 route: the VCA it follows, at the plate's right end.
+        if let Some(v) = w::vca_label(t, ctx.project) {
+            let tw = c.text_width(Face::Sans, 7.5, &v, 0.8) + 8.0;
+            w::vca_tag(c, g.name.right() - 6.0 - tw, g.name.y + 15.0, &v, pal);
         }
         // Trim.
         let kn = |db: f32| (db + 24.0) / 48.0;
@@ -1707,7 +1823,8 @@ impl View for MixView {
                 self.track_menu = Some(
                     super::trackmenu::TrackMenu::open(t, m.x, m.y, r)
                         .with_strip(self.console.clipboard.is_some())
-                        .with_groups(ctx.project, ctx.status.groups_off),
+                        .with_groups(ctx.project, ctx.status.groups_off)
+                        .with_vcas(ctx.project),
                 );
                 out.push(Action::SelectTrack(Some(t.id)));
                 out.push(Action::Redraw);
@@ -1905,6 +2022,15 @@ impl MixView {
                 out.push(Action::SelectTrack(Some(id)));
             }
             let set = |f: TrackField| Action::Op(Op::SetTrack { id, field: f });
+            // 1.6.1 route: a VCA fader has a fader, mute and solo only.
+            if t.kind == TrackKind::Vca
+                && !(g.mute.contains(x, y)
+                    || g.solo.contains(x, y)
+                    || g.fader.grow(6.0).contains(x, y)
+                    || g.name.contains(x, y))
+            {
+                return true;
+            }
             if g.mute.contains(x, y) {
                 out.push(set(TrackField::Mute(!t.mute)));
             } else if g.solo.contains(x, y) {
@@ -2339,5 +2465,87 @@ mod tests {
             8,
             false
         ));
+    }
+
+    // 1.6.1 route
+    #[test]
+    fn a_vca_strip_draws_in_every_look_and_only_its_fader_mute_and_solo_answer() {
+        use super::super::view::{Mouse, MouseEv};
+        let d = crate::ui::edit_tests::tmpdir("mix-vca");
+        let mut fx = crate::ui::edit_tests::demo(&d);
+        let members: Vec<u32> =
+            fx.p.tracks
+                .iter()
+                .filter(|t| t.kind != TrackKind::Bus)
+                .take(2)
+                .map(|t| t.id)
+                .collect();
+        crate::ops::apply(
+            &mut fx.p,
+            &Op::NewVca {
+                name: String::new(),
+                members: members.clone(),
+            },
+        )
+        .unwrap();
+        let v = fx.p.tracks.last().unwrap().id;
+        let shots = std::env::var_os("NIRUDAW_SHOTS").map(std::path::PathBuf::from);
+        let r = R::new(0.0, 41.0, 1600.0, 860.0);
+        for mode in MixMode::ALL {
+            let mut mv = MixView::new(Default::default());
+            mv.mode = mode;
+            let mut pm = tiny_skia::Pixmap::new(1600, 900).unwrap();
+            let mut fonts = niruaudio::gui::canvas::Fonts::new();
+            let mut c = Canvas::new(&mut pm, 1.0, &mut fonts);
+            let ctx = fx.ctx();
+            View::draw(&mut mv, &mut c, r, &ctx);
+            View::overlay(&mut mv, &mut c, r, &ctx);
+            if let Some(dir) = &shots {
+                let _ = std::fs::create_dir_all(dir);
+                pm.save_png(dir.join(format!("route-vca-{}.png", mode.name().to_lowercase())))
+                    .unwrap();
+            }
+            if mode == MixMode::Console {
+                continue;
+            }
+            let i = fx.p.tracks.len() - 1;
+            let (_, g) = mv
+                .strips(r, &ctx)
+                .into_iter()
+                .find(|(k, _)| *k == i)
+                .expect("the VCA strip is on screen");
+            let press = |mv: &mut MixView, x: f32, y: f32| {
+                let m = Mouse {
+                    x,
+                    y,
+                    ev: MouseEv::Down {
+                        button: 1,
+                        double: false,
+                    },
+                    mods: Default::default(),
+                };
+                let mut out = Vec::new();
+                mv.mouse(&m, r, &ctx, &mut out);
+                mv.drag = None;
+                out
+            };
+            // Trim, pan and the effect slots do nothing on a VCA.
+            for at in [g.trim, g.pan, g.slots] {
+                if at.w > 0.0 && at.h > 0.0 && !g.fader.grow(6.0).contains(at.cx(), at.cy()) {
+                    let out = press(&mut mv, at.cx(), at.cy());
+                    assert!(
+                        !out.iter().any(|a| matches!(a, Action::Op(_))),
+                        "{mode:?} {at:?}: {out:?}"
+                    );
+                }
+            }
+            let out = press(&mut mv, g.mute.cx(), g.mute.cy());
+            assert!(out.iter().any(|a| matches!(a,
+                Action::Op(Op::SetTrack { id, field: TrackField::Mute(true) }) if *id == v)));
+        }
+        // Members carry the tag.
+        let t = fx.p.track(members[0]).unwrap();
+        assert_eq!(w::vca_label(t, &fx.p).as_deref(), Some("V1"));
+        let _ = std::fs::remove_dir_all(d);
     }
 }

@@ -2479,7 +2479,7 @@ impl RecordView {
         }
         let b = self.header_buttons(g, row);
         let i = b.iter().position(|r| r.contains(x, y))?;
-        let bus = t.kind == TrackKind::Bus;
+        let bus = matches!(t.kind, TrackKind::Bus | TrackKind::Vca);
         let text = match i {
             0 if !bus && t.x.rec_safe => {
                 "Record safe: this track cannot be armed (track menu)".to_string()
@@ -2549,9 +2549,20 @@ impl RecordView {
         } else {
             // The name as given; a bus says so with a tag, as in Mix.
             let name = w::track_name(t);
-            let bus = t.kind == TrackKind::Bus;
+            let bus = matches!(t.kind, TrackKind::Bus | TrackKind::Vca);
+            // 1.6.1 route: the VCA tag (a VCA fader, or the one it follows).
+            let vtag = if t.kind == TrackKind::Vca {
+                Some("VCA".to_string())
+            } else {
+                w::vca_label(t, ctx.project)
+            };
             let room = if bus { name_r.w - 34.0 } else { name_r.w }
-                - if t.x.group.is_some() { 26.0 } else { 0.0 };
+                - if t.x.group.is_some() { 26.0 } else { 0.0 }
+                - if vtag.is_some() && t.kind != TrackKind::Vca {
+                    26.0
+                } else {
+                    0.0
+                };
             let shown = w::fit(c, Face::Sans, 11.5, room, &name);
             w::text_in(
                 c,
@@ -2563,26 +2574,21 @@ impl RecordView {
                 1.0,
                 &shown,
             );
-            if bus {
-                let tw = c.text_width(Face::Sans, 11.5, &shown, 0.0);
-                w::bus_tag(c, name_r.x + tw + 6.0, name_r.cy(), pal, false);
+            let mut tx = name_r.x + c.text_width(Face::Sans, 11.5, &shown, 0.0) + 6.0;
+            if t.kind == TrackKind::Bus {
+                tx += w::bus_tag(c, tx, name_r.cy(), pal, false) + 3.0;
             }
             // Its edit group.
             if let Some(gid) = t.x.group {
-                let tw = c.text_width(Face::Sans, 11.5, &shown, 0.0);
-                w::group_tag(
-                    c,
-                    name_r.x + tw + 6.0,
-                    name_r.cy(),
-                    gid,
-                    ctx.status.groups_off,
-                    pal,
-                );
+                tx += w::group_tag(c, tx, name_r.cy(), gid, ctx.status.groups_off, pal) + 3.0;
+            }
+            if let Some(v) = vtag {
+                w::vca_tag(c, tx, name_r.cy(), &v, pal);
             }
         }
         let b = self.header_buttons(g, row);
         let hov = |r: R| self.tip.as_ref().is_some_and(|(_, tr)| *tr == r);
-        if t.kind != TrackKind::Bus {
+        if !matches!(t.kind, TrackKind::Bus | TrackKind::Vca) {
             w::icon_toggle(
                 c,
                 b[0],
@@ -2628,7 +2634,7 @@ impl RecordView {
             false,
             "",
         );
-        if t.kind != TrackKind::Bus {
+        if !matches!(t.kind, TrackKind::Bus | TrackKind::Vca) {
             let inp = match t.input.audio.as_slice() {
                 [] => "IN -".to_string(),
                 [a] => format!("IN {}", a + 1),
@@ -5073,7 +5079,8 @@ impl RecordView {
         self.menu = None;
         self.track_menu = Some(
             super::trackmenu::TrackMenu::open(t, x, y, self.last_r.get())
-                .with_groups(ctx.project, ctx.status.groups_off),
+                .with_groups(ctx.project, ctx.status.groups_off)
+                .with_vcas(ctx.project),
         );
         out.push(Action::Redraw);
     }
@@ -6317,14 +6324,19 @@ impl RecordView {
                 }
                 let b = self.header_buttons(g, row);
                 let set = |f: TrackField| Action::Op(Op::SetTrack { id, field: f });
-                if t.kind != TrackKind::Bus && b[0].contains(x, y) && t.x.rec_safe {
+                if !matches!(t.kind, TrackKind::Bus | TrackKind::Vca)
+                    && b[0].contains(x, y)
+                    && t.x.rec_safe
+                {
                     out.push(Action::Say(
                         "Record safe: this track cannot be armed (its track menu unlocks it)"
                             .into(),
                     ));
-                } else if t.kind != TrackKind::Bus && b[0].contains(x, y) {
+                } else if !matches!(t.kind, TrackKind::Bus | TrackKind::Vca) && b[0].contains(x, y)
+                {
                     out.push(set(TrackField::Arm(!t.arm)));
-                } else if t.kind != TrackKind::Bus && b[1].contains(x, y) {
+                } else if !matches!(t.kind, TrackKind::Bus | TrackKind::Vca) && b[1].contains(x, y)
+                {
                     let n = match t.monitor {
                         Monitor::Auto => Monitor::On,
                         Monitor::On => Monitor::Off,

@@ -38,6 +38,59 @@ pub trait Slot: Send {
     /// when the plugin sleeps and would skip a silent slice with no notes
     /// or events now (the skip is counted towards its next wake check).
     fn doze(&mut self, playing: bool) -> bool;
+    // 1.6.1 route
+    /// `process` with a sidechain key (1.6.1): `key` is what the plugin
+    /// hears on its key input (None: nothing, it keys from its own
+    /// input). `delay` lines the key up with the track's sound: above 0
+    /// the key is delayed by that many frames, below 0 the track's sound
+    /// is (before the plugin; the engine counts that as latency).
+    /// Plugins without a key input ignore both.
+    #[allow(clippy::too_many_arguments)]
+    fn process_keyed(
+        &mut self,
+        l: &mut [f32],
+        r: &mut [f32],
+        key: Option<(&[f32], &[f32])>,
+        delay: i32,
+        notes: &[Note],
+        transport: Transport,
+        events: &[(usize, usize, f32)],
+    ) {
+        let _ = (key, delay);
+        self.process(l, r, notes, transport, events);
+    }
+}
+
+// 1.6.1 route
+/// The most a key or a keyed track's sound is delayed to line them up.
+pub const KEY_DELAY: usize = 8192;
+
+/// A keyed plugin's delay lines (`Slot::process_keyed`), made with the
+/// slot so the audio thread never allocates.
+struct KeyRing {
+    /// The key's delay line and the track sound's.
+    kl: Vec<f32>,
+    kr: Vec<f32>,
+    il: Vec<f32>,
+    ir: Vec<f32>,
+    pos: usize,
+    /// The key as the plugin gets it (one block).
+    al: Vec<f32>,
+    ar: Vec<f32>,
+}
+
+impl KeyRing {
+    fn new(max_block: usize) -> Box<KeyRing> {
+        Box::new(KeyRing {
+            kl: vec![0.0; KEY_DELAY],
+            kr: vec![0.0; KEY_DELAY],
+            il: vec![0.0; KEY_DELAY],
+            ir: vec![0.0; KEY_DELAY],
+            pos: 0,
+            al: vec![0.0; max_block.max(1)],
+            ar: vec![0.0; max_block.max(1)],
+        })
+    }
 }
 
 /// A sleeping plugin is still called every this many blocks, so that an
@@ -63,6 +116,9 @@ struct SlotImpl<P: Plugin> {
     slept_gen: u64,
     /// Set by the plugin's `Shared::wake` (a preview starts).
     wake: Arc<AtomicBool>,
+    // 1.6.1 route
+    /// Plugins with a key input: the delay lines that line a key up.
+    ring: Option<Box<KeyRing>>,
 }
 
 impl<P: Plugin> SlotImpl<P> {
@@ -82,17 +138,16 @@ impl<P: Plugin> SlotImpl<P> {
     }
 }
 
-impl<P: Plugin> Slot for SlotImpl<P> {
-    fn entry(&self) -> &'static Entry {
-        self.entry
-    }
-    fn shared(&self) -> &Arc<Shared> {
-        &self.inst.shared
-    }
-    fn process(
+impl<P: Plugin> SlotImpl<P> {
+    /// `Slot::process` with key pointers `sc` (empty: none) of `l.len()`
+    /// frames; `may_sleep`: a sleeping plugin may skip a silent block.
+    #[allow(clippy::too_many_arguments)]
+    fn run(
         &mut self,
         l: &mut [f32],
         r: &mut [f32],
+        sc: &[*const f32],
+        may_sleep: bool,
         notes: &[Note],
         transport: Transport,
         events: &[(usize, usize, f32)],
@@ -101,7 +156,8 @@ impl<P: Plugin> Slot for SlotImpl<P> {
         if n == 0 {
             return;
         }
-        if self.asleep
+        if may_sleep
+            && self.asleep
             && !transport.offline
             && notes.is_empty()
             && events.is_empty()
@@ -124,7 +180,7 @@ impl<P: Plugin> Slot for SlotImpl<P> {
                 &[pl, pr],
                 notes,
                 &[],
-                &[],
+                sc,
                 n,
                 transport,
                 &mut ev,
@@ -135,6 +191,91 @@ impl<P: Plugin> Slot for SlotImpl<P> {
         if self.asleep {
             self.slept_gen = self.edit_gen();
         }
+    }
+}
+
+impl<P: Plugin> Slot for SlotImpl<P> {
+    fn entry(&self) -> &'static Entry {
+        self.entry
+    }
+    fn shared(&self) -> &Arc<Shared> {
+        &self.inst.shared
+    }
+    fn process(
+        &mut self,
+        l: &mut [f32],
+        r: &mut [f32],
+        notes: &[Note],
+        transport: Transport,
+        events: &[(usize, usize, f32)],
+    ) {
+        self.run(l, r, &[], true, notes, transport, events);
+    }
+    fn process_keyed(
+        &mut self,
+        l: &mut [f32],
+        r: &mut [f32],
+        key: Option<(&[f32], &[f32])>,
+        delay: i32,
+        notes: &[Note],
+        transport: Transport,
+        events: &[(usize, usize, f32)],
+    ) {
+        let n = l.len().min(r.len());
+        if n == 0 || self.ring.is_none() || (key.is_none() && delay == 0) {
+            self.process(l, r, notes, transport, events);
+            return;
+        }
+        let Some(ring) = self.ring.as_deref_mut() else {
+            return;
+        };
+        let n = n.min(ring.al.len());
+        let d = (delay.unsigned_abs() as usize).min(KEY_DELAY - 1);
+        let mut keyed = false;
+        if let Some((a, b)) = key.filter(|(a, b)| a.len() >= n && b.len() >= n) {
+            if delay > 0 {
+                let mut w = ring.pos;
+                for k in 0..n {
+                    let rd = (w + KEY_DELAY - d) % KEY_DELAY;
+                    ring.kl[w] = a[k];
+                    ring.kr[w] = b[k];
+                    ring.al[k] = ring.kl[rd];
+                    ring.ar[k] = ring.kr[rd];
+                    w = (w + 1) % KEY_DELAY;
+                }
+            } else {
+                ring.al[..n].copy_from_slice(&a[..n]);
+                ring.ar[..n].copy_from_slice(&b[..n]);
+            }
+            keyed = true;
+        }
+        if delay < 0 {
+            let mut w = ring.pos;
+            for k in 0..n {
+                let rd = (w + KEY_DELAY - d) % KEY_DELAY;
+                ring.il[w] = l[k];
+                ring.ir[w] = r[k];
+                l[k] = ring.il[rd];
+                r[k] = ring.ir[rd];
+                w = (w + 1) % KEY_DELAY;
+            }
+        }
+        if delay != 0 {
+            ring.pos = (ring.pos + n) % KEY_DELAY;
+        }
+        let kp: [*const f32; 2] = [ring.al.as_ptr(), ring.ar.as_ptr()];
+        let sc: &[*const f32] = if keyed { &kp } else { &[] };
+        // A delay line may still hold sound: such a plugin always runs.
+        // The key buffers live in `self.ring`, which `run` does not touch.
+        self.run(
+            &mut l[..n],
+            &mut r[..n],
+            sc,
+            delay == 0,
+            notes,
+            transport,
+            events,
+        );
     }
     fn out_notes(&self) -> &[Note] {
         &self.inst.out_notes
@@ -180,6 +321,9 @@ pub struct Entry {
     /// Takes notes and controllers (instruments, generators, effects with
     /// hardware knobs).
     pub note_input: bool,
+    // 1.6.1 route
+    /// Has a key input (a sidechain: NIRUCOMP, NIRUGATE, NIRUSHAPE).
+    pub sidechain: bool,
     pub params: &'static [ParamInfo],
     pub description: &'static str,
     /// The plugin's CLAP id (the same plugin in a CLAP host, REAPER).
@@ -358,6 +502,7 @@ fn make<P: Plugin>(
         slept_gen: 0,
         slept: 0,
         wake,
+        ring: P::sidechain().then(|| KeyRing::new(max_block)),
     })
 }
 
@@ -392,6 +537,7 @@ fn entry<P: Plugin>() -> Entry {
         kind: P::kind(),
         note_output: P::note_output(),
         note_input: niruaudio::plugin::note_input::<P>(),
+        sidechain: P::sidechain(),
         params: P::params(),
         description: P::info().description,
         clap_id: P::info().clap_id,

@@ -88,6 +88,7 @@ impl TrackTemplate {
         match self.kind {
             TrackKind::Audio => parts.push("audio track".into()),
             TrackKind::Bus => parts.push("bus".into()),
+            TrackKind::Vca => parts.push("VCA fader".into()),
             TrackKind::Instrument => {}
         }
         if let Some(i) = &self.instrument {
