@@ -847,7 +847,13 @@ pub fn keep_time_with(p: &Project, conv: impl Fn(f64) -> f64) -> Vec<Op> {
     if !p.lyrics.is_empty() {
         let mut m = p.lyrics.clone();
         for x in m.iter_mut() {
-            x.beat = conv(x.beat).max(0.0);
+            let was = x.beat;
+            x.beat = conv(was).max(0.0);
+            // 1.5.2 integ: synced words (beats from the line) stay where
+            // they sound too.
+            for w in x.words.iter_mut() {
+                *w = (conv(was + *w) - x.beat).max(0.0);
+            }
         }
         if m != p.lyrics {
             ops.push(Op::SetLyrics { lyrics: m });

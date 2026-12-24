@@ -1409,6 +1409,15 @@ lanes.
 - Nothing is saved in the model: older projects load and render as
   before.
 
+Groups and linked parts (integration): `groups::expand` leaves a batch
+alone when it adds or rewrites a MIDI clip on a track outside the
+groups and adds no clip to a grouped track, so REPLACE's split and mute
+stay on the converted mic. `links::hook` treats a batch whose only form
+edits are `AddTrack` (always empty) as a music edit, so NEW TRACK's
+notes are mirrored into the linked parts instead of unlinking them.
+Synced lyric lines (`LyricItem.words` not empty) move with the audio in
+`retime` and keep their words' seconds in `groove::keep_time_with`.
+
 ## 27. CLEAN TOMS (1.5.2)
 
 Merge note: numbered 23 in the toms branch; renumber if another 1.5.2

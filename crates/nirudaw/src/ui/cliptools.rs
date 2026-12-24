@@ -5934,4 +5934,376 @@ mod tests {
             "{e:?}"
         );
     }
+
+    // 1.5.2 integ
+    /// CLEAN TOMS inside a linked part, through the engine: the tom
+    /// clip's copy in the linked part gets the same envelope, the
+    /// grouped snare mics (here and in the copy) keep theirs, the parts
+    /// stay linked and one undo step takes it all back.
+    #[test]
+    fn clean_toms_in_a_linked_part_comes_in_its_copy() {
+        use crate::model::clip_env;
+        let dir = tmpdir("toms-integ-link");
+        let mut fx = toms_fx(&dir);
+        let end = crate::model::clip_end(&fx.clip(501), &fx.tm);
+        let b = fx.tm.next_bar_line(end + 1e-6);
+        let to = fx.link_copy(0.0, b, b);
+        let copy_of = |fx: &Fx, track: u32| -> Clip {
+            fx.p.track(track)
+                .unwrap()
+                .clips
+                .iter()
+                .find(|c| (c.start - to).abs() < 1e-6)
+                .map(|c| (**c).clone())
+                .expect("the copy")
+        };
+        let mut d = toms_dialog(&fx, None);
+        let enter = KeyEvent {
+            key: Some(Key::Enter),
+            ..Default::default()
+        };
+        let out = d.key(&enter, &fx.ctx()).expect("applied");
+        let before = fx.p.clone();
+        let mut h = crate::ops::History::default();
+        let said = fx.apply_engine(&out, &mut h).expect("applied");
+        let env = clip_env(&fx.clip(501)).to_vec();
+        assert!(!env.is_empty());
+        assert_eq!(clip_env(&copy_of(&fx, 50)).to_vec(), env, "{said:?}");
+        assert!(clip_env(&fx.clip(511)).is_empty());
+        assert!(clip_env(&copy_of(&fx, 51)).is_empty());
+        assert_eq!(fx.linked(), 2);
+        h.undo(&mut fx.p).unwrap();
+        assert_eq!(fx.p.tracks, before.tracks);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // 1.5.2 integ
+    /// `sung_demo` synced (the lane's lines laid on the take, applied),
+    /// with a second, softer take of the same singing for comping.
+    fn synced_demo(dir: &std::path::Path) -> Fx {
+        let (mut fx, _) = sung_demo(dir);
+        let exe = fake_recognizer(
+            dir,
+            &[
+                "Jag gick ned till sjön i kväll.",
+                "Där vinden sover.",
+                "Och manen speglar allt jag vill ha.",
+            ],
+        );
+        std::env::set_var("NIRUDAW_NIRUDICTATE", &exe);
+        let mut d = ready(&fx, Tool::Lyrics);
+        let enter = KeyEvent {
+            key: Some(Key::Enter),
+            ..Default::default()
+        };
+        let out = d.key(&enter, &fx.ctx()).expect("applied");
+        fx.apply(&out);
+        std::env::remove_var("NIRUDAW_NIRUDICTATE");
+        let rate = fx.p.sample_rate;
+        let (v, _) = crate::lyricsync::tests::sung(&[7, 6, 8], rate);
+        let v2: Vec<f32> = v.iter().map(|x| x * 0.6).collect();
+        crate::engine::media::write_wav_f32(&fx.dir.join("media/voice-002.wav"), rate, &[&v2, &v2])
+            .unwrap();
+        let mut c = fx.clip(AUDIO);
+        if let ClipData::Audio { takes, .. } = &mut c.data {
+            takes.truncate(1);
+            takes.push(crate::model::AudioTake {
+                file: "media/voice-002.wav".into(),
+                src: 0,
+            });
+        }
+        crate::ops::apply(&mut fx.p, &Op::SetClip { clip: c }).unwrap();
+        fx.version += 1;
+        fx
+    }
+
+    /// The synced lines: (beat, the words' samples).
+    fn word_samples(
+        p: &crate::model::Project,
+        tm: &crate::tempo::TempoMap,
+    ) -> Vec<(f64, Vec<f64>)> {
+        p.lyrics
+            .iter()
+            .filter(|l| !l.words.is_empty())
+            .map(|l| {
+                (
+                    l.beat,
+                    l.words
+                        .iter()
+                        .map(|w| tm.beat_to_sample(l.beat + w))
+                        .collect(),
+                )
+            })
+            .collect()
+    }
+
+    // 1.5.2 integ
+    /// Synced words stay on the singing when the tempo changes: a tempo
+    /// edit (`Op::Retime`, audio kept in time) and TEMPO FROM PLAYING's
+    /// keep-time ops leave every word on its sample; lines that are not
+    /// synced (the chord) follow the bars as before.
+    #[test]
+    fn synced_words_stay_on_the_singing_when_the_tempo_changes() {
+        let _g = crate::lyricsync::tests::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = tmpdir("lyrics-integ-tempo");
+        let mut fx = synced_demo(&dir);
+        let was = word_samples(&fx.p, &fx.tm);
+        assert_eq!(was.len(), 3);
+        let chord =
+            |p: &crate::model::Project| p.lyrics.iter().find(|l| l.text == "Dm").unwrap().beat;
+        let chord0 = chord(&fx.p);
+        let mut time = fx.p.time.clone();
+        for t in time.tempo.iter_mut() {
+            t.bpm *= 1.25;
+        }
+        for (name, ops) in [
+            (
+                "retime",
+                vec![Op::Retime {
+                    time: time.clone(),
+                    step: false,
+                }],
+            ),
+            ("keep time", crate::groove::keep_time_ops(&fx.p, &time, 0.0)),
+        ] {
+            let mut p = fx.p.clone();
+            for o in &ops {
+                crate::ops::apply(&mut p, o).unwrap();
+            }
+            let tm = crate::tempo::TempoMap::new(&p.time, p.sample_rate);
+            let now = word_samples(&p, &tm);
+            assert_eq!(now.len(), was.len(), "{name}");
+            for ((_, a), (_, b)) in was.iter().zip(&now) {
+                for (x, y) in a.iter().zip(b) {
+                    assert!((x - y).abs() < 1.0, "{name}: a word moved {x} -> {y}");
+                }
+            }
+            if name == "retime" {
+                assert_eq!(chord(&p), chord0, "the chord stays on its beat");
+            }
+        }
+        // No tempo change: the lane is bit for bit the same.
+        let mut p = fx.p.clone();
+        crate::ops::apply(
+            &mut p,
+            &Op::Retime {
+                time: fx.p.time.clone(),
+                step: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(p.lyrics, fx.p.lyrics);
+        fx.p.lyrics.clear();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // 1.5.2 integ
+    /// Comping per lyric line after a TIME-row and GO TO session: with
+    /// the TIME row on and off, after GO TO jumped away and back, a right
+    /// click on take 2's comp lane under line 2 opens line 2's menu, and
+    /// its FROM TAKE 2 comps that line only.
+    #[test]
+    fn comp_per_line_after_the_time_row_and_go_to() {
+        use crate::ui::clipmenu::ClipAct;
+        use crate::ui::peaks::PeakCache;
+        use crate::ui::record::RecordView;
+        use crate::ui::view::{Mods, Mouse, MouseEv, View};
+        use niruaudio::gui::canvas::Fonts;
+        let _g = crate::lyricsync::tests::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = tmpdir("lyrics-integ-comp");
+        let mut fx = synced_demo(&dir);
+        let tid = fx.p.find_clip(AUDIO).unwrap().0.id;
+        let pc = std::rc::Rc::new(RefCell::new(PeakCache::new()));
+        let mut rv = RecordView::new(Default::default(), pc);
+        let (w, hh) = (1366.0, 768.0);
+        let r = R::new(0.0, 41.0, w, hh - 65.0);
+        let draw = |fx: &Fx, rv: &mut RecordView| {
+            let mut pm = tiny_skia::Pixmap::new(w as u32, hh as u32).unwrap();
+            let mut fonts = Fonts::new();
+            let mut c = Canvas::new(&mut pm, 1.0, &mut fonts);
+            rv.draw(&mut c, r, &fx.ctx());
+        };
+        let lines: Vec<f64> =
+            fx.p.lyrics
+                .iter()
+                .filter(|l| l.kind == crate::model::LyricKind::Lyric)
+                .map(|l| l.beat)
+                .collect();
+        let c = fx.clip(AUDIO);
+        let end = crate::model::clip_end(&c, &fx.tm);
+        rv.show_beats(c.start - 0.3, end + 0.3, 1000.0);
+        rv.open_comp_lanes(tid);
+        let mut h = crate::ops::History::default();
+        for (round, (time_row, goto)) in [(true, 1), (false, 3), (true, 5)].into_iter().enumerate()
+        {
+            fx.ui.time_row = time_row;
+            // GO TO far away, then back to the take.
+            fx.ui.goto = (goto, end + 400.0);
+            draw(&fx, &mut rv);
+            fx.ui.goto = (goto + 1, lines[1]);
+            draw(&fx, &mut rv);
+            let ctx = fx.ctx();
+            let (x, y) = rv.comp_lane_point(r, &ctx, AUDIO, lines[1] + 0.5, 1);
+            let mut out = Vec::new();
+            rv.mouse(
+                &Mouse {
+                    ev: MouseEv::Down {
+                        button: 3,
+                        double: false,
+                    },
+                    x,
+                    y,
+                    mods: Mods::default(),
+                },
+                r,
+                &ctx,
+                &mut out,
+            );
+            let (title, acts) = rv.clip_menu_acts().expect("a menu");
+            assert!(title.starts_with("LINE 2 "), "round {round}: {title}");
+            let act = acts
+                .iter()
+                .find(|a| matches!(a, ClipAct::LyricLine { take: 1, .. }))
+                .expect("FROM TAKE 2")
+                .clone();
+            let mut out = Vec::new();
+            crate::ui::clipmenu::act(&act, AUDIO, &ctx, &mut out);
+            if round == 0 {
+                fx.apply_engine(&out, &mut h).expect("applied");
+            }
+            let spans = crate::lyricsync::line_spans(&fx.p.lyrics, &fx.clip(AUDIO), &fx.tm);
+            assert_eq!(spans.len(), 3);
+            let now: Vec<Option<usize>> = spans
+                .iter()
+                .map(|l| crate::lyricsync::take_of_span(&fx.clip(AUDIO), l.a, l.b))
+                .collect();
+            assert_eq!(now, vec![Some(0), Some(1), Some(0)], "round {round}");
+            rv.close_clip_menu();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // 1.5.2 integ
+    /// Lyrics and linked parts: syncing the take in a linked part keeps
+    /// the link and leaves the copy's lines alone; a line comped there
+    /// comes in the copy too (it is the same music); the copy's take can
+    /// be synced on its own.
+    #[test]
+    fn sync_lyrics_and_comp_per_line_in_a_linked_part() {
+        let _g = crate::lyricsync::tests::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = tmpdir("lyrics-integ-link");
+        let (mut fx, _) = sung_demo(&dir);
+        let c = fx.clip(AUDIO);
+        let tid = fx.p.find_clip(AUDIO).unwrap().0.id;
+        let rate = fx.p.sample_rate;
+        let (v, _) = crate::lyricsync::tests::sung(&[7, 6, 8], rate);
+        let v2: Vec<f32> = v.iter().map(|x| x * 0.6).collect();
+        crate::engine::media::write_wav_f32(&fx.dir.join("media/voice-002.wav"), rate, &[&v2, &v2])
+            .unwrap();
+        let mut c2 = c.clone();
+        if let ClipData::Audio { takes, .. } = &mut c2.data {
+            takes.truncate(1);
+            takes.push(crate::model::AudioTake {
+                file: "media/voice-002.wav".into(),
+                src: 0,
+            });
+        }
+        crate::ops::apply(&mut fx.p, &Op::SetClip { clip: c2 }).unwrap();
+        fx.version += 1;
+        let end = crate::model::clip_end(&c, &fx.tm);
+        let a = fx.tm.bar_start(fx.tm.bar_of(c.start).0);
+        let b = fx.tm.next_bar_line(end + 1e-6);
+        let to = fx.link_copy(a, b, b);
+        let copy_id =
+            fx.p.track(tid)
+                .unwrap()
+                .clips
+                .iter()
+                .find(|x| (x.start - (c.start - a + to)).abs() < 1e-6)
+                .expect("the copy")
+                .id;
+        let lyric_lines = |fx: &Fx, from: f64, until: f64| -> Vec<crate::model::LyricItem> {
+            fx.p.lyrics
+                .iter()
+                .filter(|l| {
+                    l.kind == crate::model::LyricKind::Lyric && l.beat >= from && l.beat < until
+                })
+                .cloned()
+                .collect()
+        };
+        assert_eq!(
+            lyric_lines(&fx, to, to + b - a).len(),
+            3,
+            "the lines copied"
+        );
+        let copy_before = lyric_lines(&fx, to, to + b - a);
+        let heard = [
+            "Jag gick ned till sjön i kväll.",
+            "Där vinden sover.",
+            "Och manen speglar allt jag vill ha.",
+        ];
+        let enter = KeyEvent {
+            key: Some(Key::Enter),
+            ..Default::default()
+        };
+        let sync = |fx: &mut Fx, clip: u32, h: &mut crate::ops::History| {
+            let exe = fake_recognizer(&fx.dir.clone(), &heard);
+            std::env::set_var("NIRUDAW_NIRUDICTATE", &exe);
+            let ctx = fx.ctx();
+            let mut out = Vec::new();
+            let mut d = Dialog::new(
+                Req {
+                    clip,
+                    tool: Tool::Lyrics,
+                    range: None,
+                },
+                &ctx,
+                &mut out,
+            )
+            .expect("a dialog");
+            while d.busy() {
+                d.poll(&ctx);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(d.err.is_none(), "{:?}", d.err);
+            let out = d.key(&enter, &ctx).expect("applied");
+            std::env::remove_var("NIRUDAW_NIRUDICTATE");
+            fx.apply_engine(&out, h).expect("applied")
+        };
+        let mut h = crate::ops::History::default();
+        let said = sync(&mut fx, AUDIO, &mut h);
+        assert_eq!(fx.linked(), 2, "{said:?}");
+        let here = lyric_lines(&fx, a, b);
+        assert!(here.iter().all(|l| !l.words.is_empty()));
+        assert_eq!(
+            lyric_lines(&fx, to, to + b - a),
+            copy_before,
+            "the copy's lines alone"
+        );
+        // Line 2 from take 2 here: the copy plays it the same.
+        let spans = crate::lyricsync::line_spans(&fx.p.lyrics, &fx.clip(AUDIO), &fx.tm);
+        let l = &spans[1];
+        let n = crate::lyricsync::comp_line(&fx.clip(AUDIO), l.a, l.b, 1).expect("a comp");
+        let said = fx
+            .apply_engine(&[Action::Op(Op::SetClip { clip: n })], &mut h)
+            .expect("applied");
+        assert!(said.iter().any(|s| s.contains("CHORUS")), "{said:?}");
+        assert_eq!(fx.linked(), 2);
+        assert_eq!(fx.clip(copy_id).comp, fx.clip(AUDIO).comp, "mirrored");
+        // The copy's take synced on its own: its lines get words, the
+        // first part's stay as they were.
+        let said = sync(&mut fx, copy_id, &mut h);
+        assert_eq!(fx.linked(), 2, "{said:?}");
+        assert!(lyric_lines(&fx, to, to + b - a)
+            .iter()
+            .all(|l| !l.words.is_empty()));
+        assert_eq!(lyric_lines(&fx, a, b), here);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

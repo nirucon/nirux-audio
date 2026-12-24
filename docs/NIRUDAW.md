@@ -1345,7 +1345,11 @@ looped clip has to be rendered first (RENDER CLIP).
   again for a piece replaces that piece's notes. A note sits on the
   sample where the hit's attack starts (within a sample on test hits),
   and NIRUDRUMS plays a sample's attack at its note. APPLY is one undo
-  step. About 0.7 s for 3 minutes with two other mics on othala.
+  step. About 0.7 s for 3 minutes with two other mics on othala. In an
+  edit group only this mic is changed (REPLACE mutes and splits this
+  clip only; the other mics keep their sound until you convert them).
+  Inside a linked part the notes come in the linked parts too, also on
+  a NEW TRACK, and the parts stay linked.
 - TUNING CHECK: finds where a take sings or plays out of tune and marks
   it. The window shows the take's pitch as a line around the nearest
   note (the dotted lines are the tolerance) and each stretch that stays
@@ -1699,7 +1703,12 @@ throw the rest off: the lines start where their phrases start, and a
 missed word is placed between the words around it. The words are
 placed on the sung syllables, which is close for clear singing; long
 held notes, melisma and backing vocals in the same take make word times
-less exact, and a drag fixes a word that landed wrong.
+less exact, and a drag fixes a word that landed wrong. A synced line
+stays on the singing when the tempo changes (a tempo or meter edit, or
+TEMPO FROM PLAYING), like the audio; lines that are not synced follow
+the bars as before. In a linked part, syncing or comping a line works as
+anywhere else: a line comped there is comped in the linked parts too
+(it is the same music), while each part keeps its own lyric lines.
 
 A synced line shows each word at its own place in the lane (when there
 is room; zoomed out it shows the line as one text). Corrections by hand:

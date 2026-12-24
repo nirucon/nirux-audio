@@ -9,7 +9,8 @@
 //! recorded still plays at exactly the same samples. MIDI, parts, songs,
 //! markers, the loop and the punch range, lyrics and the automation of
 //! instrument tracks, buses and the master stay in beats and follow the
-//! bars. `Op::Retime` applies it; every tempo and meter edit of the UI sends
+//! bars, except lyric lines synced to the singing (SYNC LYRICS, 1.5.2):
+//! they stay on it with their words, like the audio. `Op::Retime` applies it; every tempo and meter edit of the UI sends
 //! that op (one undo step).
 use crate::model::{ClipData, Project, Time, TrackKind};
 use crate::tempo::TempoMap;
@@ -70,6 +71,34 @@ pub fn retime(p: &mut Project, time: &Time) {
         // A map only ever stretches time forward: the order stays, but
         // keep the clips sorted whatever happens.
         t.clips.sort_by(|a, b| a.start.total_cmp(&b.start));
+    }
+    // 1.5.2 integ: a synced lyric line (its words laid on the singing
+    // by SYNC LYRICS) stays on the singing like the audio, its words too.
+    let mut lyrics = false;
+    for l in p.lyrics.iter_mut().filter(|l| !l.words.is_empty()) {
+        let line = moved(&old, &new, l.beat);
+        let words: Vec<Option<f64>> = l
+            .words
+            .iter()
+            .map(|w| moved(&old, &new, l.beat + w))
+            .collect();
+        if line.is_none() && words.iter().all(Option::is_none) {
+            continue;
+        }
+        let was = l.beat;
+        let b = line.unwrap_or(was);
+        for (w, m) in l.words.iter_mut().zip(words) {
+            *w = (m.unwrap_or(was + *w) - b).max(0.0);
+        }
+        l.beat = b;
+        lyrics = true;
+    }
+    if lyrics {
+        p.lyrics.sort_by(|a, b| {
+            a.beat
+                .total_cmp(&b.beat)
+                .then(a.kind.cmp_key().cmp(&b.kind.cmp_key()))
+        });
     }
 }
 
