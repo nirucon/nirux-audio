@@ -346,6 +346,11 @@ pub struct MixView {
     /// changed it since (a full draw then, not a button on every tick).
     ref_drawn: std::cell::Cell<u64>,
     ref_stale: std::cell::Cell<bool>,
+    // 1.6.1 outs
+    /// The cue mix the strips show (None: the main mix).
+    pub cue: Option<u8>,
+    /// The project as that cue sees it: (engine version, cue, project).
+    cue_cache: RefCell<Option<(u64, u8, std::rc::Rc<Project>)>>,
     // 1.5.0 left
     /// The confirm for the files of deleted takes (DISK panel's DELETE
     /// UNUSED TAKES, or an answer that came after leaving Record).
@@ -400,6 +405,8 @@ impl MixView {
             console: super::console::Console::new(reqs.clone()),
             ref_drawn: std::cell::Cell::new(0),
             ref_stale: std::cell::Cell::new(false),
+            cue: None,
+            cue_cache: RefCell::new(None),
             media: Default::default(),
             macro_vals: RefCell::new(HashMap::new()),
             macro_over: RefCell::new(HashMap::new()),
@@ -411,12 +418,46 @@ impl MixView {
         self.mode == MixMode::Compact
     }
 
-    /// The header and the rest.
-    fn split(r: R) -> (R, R) {
-        (
-            R::new(r.x, r.y, r.w, HEADER_H),
-            R::new(r.x, r.y + HEADER_H, r.w, r.h - HEADER_H),
-        )
+    /// The header (with the cue toolbar under it while a cue is shown)
+    /// and the rest.
+    fn split(&self, r: R) -> (R, R) {
+        let h = HEADER_H
+            + if self.cue.is_some() {
+                super::outs_ui::CUE_ROW_H
+            } else {
+                0.0
+            };
+        (R::new(r.x, r.y, r.w, h), R::new(r.x, r.y + h, r.w, r.h - h))
+    }
+
+    // 1.6.1 outs
+    /// The header line itself (without the cue toolbar).
+    fn hdr_line(hdr: R) -> R {
+        R::new(hdr.x, hdr.y, hdr.w, HEADER_H)
+    }
+
+    fn outs_geo(hdr: R) -> super::outs_ui::HdrG {
+        let hl = Self::hdr_line(hdr);
+        super::outs_ui::layout(hl, Self::mode_buttons(hl)[2].1.right())
+    }
+
+    /// The project the strips show: the cue's levels in the cue view.
+    fn cue_shown(&self, ctx: &Ctx) -> Option<std::rc::Rc<Project>> {
+        let k = self.cue?;
+        let mut c = self.cue_cache.borrow_mut();
+        if let Some((v, ck, p)) = c.as_ref() {
+            if *v == ctx.version && *ck == k {
+                return Some(p.clone());
+            }
+        }
+        let p = std::rc::Rc::new(super::outs_ui::cue_project(ctx.project, k));
+        *c = Some((ctx.version, k, p.clone()));
+        Some(p)
+    }
+
+    /// What the header shows (a full draw when it changes).
+    fn hdr_look(&self, ctx: &Ctx) -> u64 {
+        Self::ref_look(ctx) ^ super::outs_ui::look(ctx, self.cue).wrapping_mul(0x2545_F491)
     }
 
     fn mode_buttons(hdr: R) -> [(MixMode, R); 3] {
@@ -432,8 +473,7 @@ impl MixView {
 
     /// The REF button (Mix A/B with a reference song).
     fn ref_rect(hdr: R) -> R {
-        let last = Self::mode_buttons(hdr)[2].1;
-        R::new(last.right() + 16.0, last.y, 250.0, last.h)
+        Self::outs_geo(hdr).ref_r
     }
 
     fn draw_ref(c: &mut Canvas, rr: R, ctx: &Ctx) {
@@ -465,8 +505,9 @@ impl MixView {
         }
     }
 
-    fn draw_header(&self, c: &mut Canvas, hdr: R, ctx: &Ctx) {
+    fn draw_header(&self, c: &mut Canvas, full: R, ctx: &Ctx) {
         let pal = ctx.pal;
+        let hdr = Self::hdr_line(full);
         c.gradient(hdr, 0.0, pal.chassis_hi, pal.chassis_lo);
         c.rect(
             R::new(hdr.x, hdr.bottom() - 1.0, hdr.w, 1.0),
@@ -477,6 +518,13 @@ impl MixView {
             w::button(c, r, pal, m.name(), false, self.mode == m);
         }
         Self::draw_ref(c, Self::ref_rect(hdr), ctx);
+        // 1.6.1 outs: the cue chooser and the monitor section.
+        let og = Self::outs_geo(hdr);
+        super::outs_ui::draw(c, &og, ctx, self.cue);
+        if let Some(k) = self.cue {
+            let row = R::new(full.x, full.y + HEADER_H, full.w, super::outs_ui::CUE_ROW_H);
+            super::outs_ui::draw_row(c, row, ctx, k);
+        }
         let h = ctx.project.master.heat;
         let mut info = format!("V: next look   ·   {} tracks", ctx.project.tracks.len());
         if h.on() {
@@ -485,12 +533,13 @@ impl MixView {
         if self.console.compare {
             info.push_str("   ·   A/B: HEAT HEARD CLEAN");
         }
+        let info = w::fit(c, Face::Sans, 9.0, (og.info.1 - og.info.0).max(0.0), &info);
         c.text(
             Face::Sans,
             9.0,
-            hdr.right() - 10.0,
+            og.info.0,
             hdr.y + 8.0,
-            Align::Right,
+            Align::Left,
             pal.label,
             1.0,
             &info,
@@ -551,6 +600,134 @@ impl MixView {
             p.name,
             p.format(v)
         )));
+    }
+
+    fn mouse_main(&mut self, m: &Mouse, r: R, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
+        let (hdr, body) = self.split(r);
+        let hdr = Self::hdr_line(hdr);
+        let shown = self.cue_shown(ctx);
+        let cctx = shown.as_deref().map(|p| Ctx { project: p, ..*ctx });
+        let ctx = cctx.as_ref().unwrap_or(ctx);
+        if self.media.mouse(m, out) {
+            return true;
+        }
+        // The track menu takes the mouse while it is open.
+        if let Some(mut tm) = self.track_menu.take() {
+            match m.ev {
+                MouseEv::Down { .. } => {
+                    let o = tm.click(m.x, m.y);
+                    self.track_menu_out(tm, o, ctx, out);
+                }
+                MouseEv::Move => {
+                    if tm.hover_at(m.x, m.y) {
+                        out.push(Action::Redraw);
+                    }
+                    self.track_menu = Some(tm);
+                    return false;
+                }
+                _ => self.track_menu = Some(tm),
+            }
+            return true;
+        }
+        // A right click anywhere on a channel (but its plugin slots and
+        // sends, which have their own): its track menu with the strip's.
+        if let MouseEv::Down { button: 3, .. } = m.ev {
+            let id = if self.mode == MixMode::Console {
+                self.console.strip_at(body, ctx, m.x, m.y)
+            } else {
+                self.strips(body, ctx)
+                    .into_iter()
+                    .find(|(_, g)| {
+                        g.all.contains(m.x, m.y)
+                            && (self.compact()
+                                || !(g.slots.contains(m.x, m.y) || g.sends.contains(m.x, m.y)))
+                    })
+                    .and_then(|(i, _)| ctx.project.tracks.get(i).map(|t| t.id))
+            };
+            if let Some(t) = id.and_then(|id| ctx.project.track(id)) {
+                self.menu = None;
+                self.console.unhover();
+                self.track_menu = Some(
+                    super::trackmenu::TrackMenu::open(t, m.x, m.y, r)
+                        .with_strip(self.console.clipboard.is_some())
+                        .with_groups(ctx.project, ctx.status.groups_off)
+                        .with_vcas(ctx.project),
+                );
+                out.push(Action::SelectTrack(Some(t.id)));
+                out.push(Action::Redraw);
+                return true;
+            }
+        }
+        if let MouseEv::Down { .. } = m.ev {
+            if hdr.contains(m.x, m.y) {
+                if Self::ref_rect(hdr).contains(m.x, m.y) {
+                    let button = match m.ev {
+                        MouseEv::Down { button, .. } => button,
+                        _ => 1,
+                    };
+                    match (&ctx.status.reference, button) {
+                        (Some(_), 3) => out.push(Action::Send(ToEngine::Reference { path: None })),
+                        (Some(r), _) => out.push(Action::Send(ToEngine::RefListen { on: !r.on })),
+                        (None, _) => out.push(Action::Say(
+                            "Drop a song file (WAV, FLAC, MP3, Ogg) on Mix to compare with it"
+                                .into(),
+                        )),
+                    }
+                    return true;
+                }
+                for (mode, br) in Self::mode_buttons(hdr) {
+                    if br.contains(m.x, m.y) && mode != self.mode {
+                        out.push(Action::Ui(UiChange::MixMode(mode)));
+                    }
+                }
+                return true;
+            }
+        }
+        if self.mode == MixMode::Console {
+            self.console.mouse(m, body, ctx, out)
+        } else {
+            self.body_mouse(m, body, ctx, out)
+        }
+    }
+
+    fn key_main(&mut self, k: &KeyEvent, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
+        if self.media.key(k, out) {
+            return true;
+        }
+        if let Some(mut tm) = self.track_menu.take() {
+            let o = tm.key(k);
+            self.track_menu_out(tm, o, ctx, out);
+            return true;
+        }
+        // Ctrl+Alt+D: a copy of the selected track (as in Record).
+        if k.ctrl && k.alt && !k.shift && k.ch().map(|c| c.to_ascii_lowercase()) == Some('d') {
+            match ctx.ui.track.filter(|id| ctx.project.track(*id).is_some()) {
+                Some(id) => out.push(Action::Op(Op::DuplicateTrack {
+                    id,
+                    clips: true,
+                    index: None,
+                    states: Vec::new(),
+                })),
+                None => out.push(Action::Say("select a track first".into())),
+            }
+            return true;
+        }
+        if k.ch().map(|c| c.to_ascii_lowercase()) == Some('v') && !k.ctrl && !k.alt {
+            out.push(Action::Ui(UiChange::MixMode(self.mode.next(k.shift))));
+            return true;
+        }
+        if self.mode == MixMode::Console {
+            if let Some(Key::Left) | Some(Key::Right) = k.key {
+                let taken = self.body_key(k, ctx, out);
+                if let Some(Action::SelectTrack(Some(id))) = out.last() {
+                    let id = *id;
+                    let r = self.last_r.get();
+                    self.console.reveal(ctx, r, id);
+                }
+                return taken;
+            }
+        }
+        self.body_key(k, ctx, out)
     }
 
     pub fn animating(&self) -> bool {
@@ -1728,10 +1905,14 @@ impl MixView {
 
 impl View for MixView {
     fn draw(&mut self, c: &mut Canvas, r: R, ctx: &Ctx) {
-        let (hdr, body) = Self::split(r);
-        self.ref_drawn.set(Self::ref_look(ctx));
+        let (hdr, body) = self.split(r);
+        self.ref_drawn.set(self.hdr_look(ctx));
         self.ref_stale.set(false);
         self.draw_header(c, hdr, ctx);
+        // 1.6.1 outs: the cue view's strips show the cue.
+        let shown = self.cue_shown(ctx);
+        let cctx = shown.as_deref().map(|p| Ctx { project: p, ..*ctx });
+        let ctx = cctx.as_ref().unwrap_or(ctx);
         if self.mode == MixMode::Console {
             self.last_r.set(body);
             self.console.draw(c, body, ctx);
@@ -1750,12 +1931,22 @@ impl View for MixView {
     }
 
     fn overlay(&mut self, c: &mut Canvas, r: R, ctx: &Ctx) -> Vec<R> {
-        let (_, body) = Self::split(r);
-        if self.mode == MixMode::Console {
+        let (hdr, body) = self.split(r);
+        // 1.6.1 outs: the correlation meter moves while playing.
+        let corr = Self::outs_geo(hdr).corr;
+        if let Some(cr) = corr {
+            super::outs_ui::draw_corr(c, cr, ctx.status.correlation, ctx.pal);
+        }
+        let shown = self.cue_shown(ctx);
+        let cctx = shown.as_deref().map(|p| Ctx { project: p, ..*ctx });
+        let ctx = cctx.as_ref().unwrap_or(ctx);
+        let mut v = if self.mode == MixMode::Console {
             self.console.overlay(c, body, ctx)
         } else {
             self.body_overlay(c, body, ctx)
-        }
+        };
+        v.extend(corr);
+        v
     }
 
     /// The REF button follows the engine (a key or the drop): a full draw
@@ -1765,12 +1956,16 @@ impl View for MixView {
     }
 
     fn overlay_look(&self, r: R, ctx: &Ctx) -> u64 {
-        let (_, body) = Self::split(r);
-        let rl = Self::ref_look(ctx);
+        let (_, body) = self.split(r);
+        let rl = self.hdr_look(ctx);
         if rl != self.ref_drawn.get() {
             self.ref_stale.set(true);
         }
-        let rl = rl.wrapping_mul(0x9E37_79B9);
+        let rl =
+            rl.wrapping_mul(0x9E37_79B9) ^ super::outs_ui::corr_look(ctx).wrapping_mul(0x1000_0001);
+        let shown = self.cue_shown(ctx);
+        let cctx = shown.as_deref().map(|p| Ctx { project: p, ..*ctx });
+        let ctx = cctx.as_ref().unwrap_or(ctx);
         if self.mode == MixMode::Console {
             // The needles move on their own: every tick while they do.
             self.console.overlay_look() ^ self.body_overlay_look(body, ctx) ^ rl
@@ -1780,127 +1975,50 @@ impl View for MixView {
     }
 
     fn mouse(&mut self, m: &Mouse, r: R, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
-        let (hdr, body) = Self::split(r);
-        if self.media.mouse(m, out) {
-            return true;
-        }
-        // The track menu takes the mouse while it is open.
-        if let Some(mut tm) = self.track_menu.take() {
-            match m.ev {
-                MouseEv::Down { .. } => {
-                    let o = tm.click(m.x, m.y);
-                    self.track_menu_out(tm, o, ctx, out);
-                }
-                MouseEv::Move => {
-                    if tm.hover_at(m.x, m.y) {
-                        out.push(Action::Redraw);
-                    }
-                    self.track_menu = Some(tm);
-                    return false;
-                }
-                _ => self.track_menu = Some(tm),
-            }
-            return true;
-        }
-        // A right click anywhere on a channel (but its plugin slots and
-        // sends, which have their own): its track menu with the strip's.
-        if let MouseEv::Down { button: 3, .. } = m.ev {
-            let id = if self.mode == MixMode::Console {
-                self.console.strip_at(body, ctx, m.x, m.y)
-            } else {
-                self.strips(body, ctx)
-                    .into_iter()
-                    .find(|(_, g)| {
-                        g.all.contains(m.x, m.y)
-                            && (self.compact()
-                                || !(g.slots.contains(m.x, m.y) || g.sends.contains(m.x, m.y)))
-                    })
-                    .and_then(|(i, _)| ctx.project.tracks.get(i).map(|t| t.id))
-            };
-            if let Some(t) = id.and_then(|id| ctx.project.track(id)) {
-                self.menu = None;
-                self.console.unhover();
-                self.track_menu = Some(
-                    super::trackmenu::TrackMenu::open(t, m.x, m.y, r)
-                        .with_strip(self.console.clipboard.is_some())
-                        .with_groups(ctx.project, ctx.status.groups_off)
-                        .with_vcas(ctx.project),
-                );
-                out.push(Action::SelectTrack(Some(t.id)));
-                out.push(Action::Redraw);
-                return true;
-            }
-        }
-        if let MouseEv::Down { .. } = m.ev {
+        let (hdr, _) = self.split(r);
+        // 1.6.1 outs: the header's cue chooser, monitor and cue toolbar.
+        if let MouseEv::Down { button: 1, .. } = m.ev {
             if hdr.contains(m.x, m.y) {
-                if Self::ref_rect(hdr).contains(m.x, m.y) {
-                    let button = match m.ev {
-                        MouseEv::Down { button, .. } => button,
-                        _ => 1,
-                    };
-                    match (&ctx.status.reference, button) {
-                        (Some(_), 3) => out.push(Action::Send(ToEngine::Reference { path: None })),
-                        (Some(r), _) => out.push(Action::Send(ToEngine::RefListen { on: !r.on })),
-                        (None, _) => out.push(Action::Say(
-                            "Drop a song file (WAV, FLAC, MP3, Ogg) on Mix to compare with it"
-                                .into(),
-                        )),
+                if let Some(h) = super::outs_ui::hit(&Self::outs_geo(hdr), m.x, m.y) {
+                    match h {
+                        super::outs_ui::HdrHit::Cue(k) => {
+                            out.push(Action::Ui(UiChange::CueView(k)));
+                        }
+                        _ => {
+                            let st = super::outs_ui::toggled(ctx.status.monitor, h);
+                            out.push(Action::Send(ToEngine::SetMonitor { state: st }));
+                            let names = ["A", "B", "C"].map(String::from);
+                            out.push(Action::Say(super::outs_ui::say(&st, &names)));
+                        }
                     }
                     return true;
                 }
-                for (mode, br) in Self::mode_buttons(hdr) {
-                    if br.contains(m.x, m.y) && mode != self.mode {
-                        out.push(Action::Ui(UiChange::MixMode(mode)));
+                if let Some(k) = self.cue {
+                    let row = R::new(hdr.x, hdr.y + HEADER_H, hdr.w, super::outs_ui::CUE_ROW_H);
+                    if let Some(h) = super::outs_ui::row_hit(row, m.x, m.y) {
+                        out.push(Action::Op(super::outs_ui::row_op(h, ctx.project, k)));
+                        return true;
                     }
                 }
-                return true;
             }
         }
-        if self.mode == MixMode::Console {
-            self.console.mouse(m, body, ctx, out)
-        } else {
-            self.body_mouse(m, body, ctx, out)
+        let from = out.len();
+        let taken = self.mouse_main(m, r, ctx, out);
+        if let Some(k) = self.cue {
+            super::outs_ui::remap(&mut out[from..], k);
         }
+        taken
     }
 
     fn key(&mut self, k: &KeyEvent, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
-        if self.media.key(k, out) {
-            return true;
+        let from = out.len();
+        let shown = self.cue_shown(ctx);
+        let cctx = shown.as_deref().map(|p| Ctx { project: p, ..*ctx });
+        let taken = self.key_main(k, cctx.as_ref().unwrap_or(ctx), out);
+        if let Some(c) = self.cue {
+            super::outs_ui::remap(&mut out[from..], c);
         }
-        if let Some(mut tm) = self.track_menu.take() {
-            let o = tm.key(k);
-            self.track_menu_out(tm, o, ctx, out);
-            return true;
-        }
-        // Ctrl+Alt+D: a copy of the selected track (as in Record).
-        if k.ctrl && k.alt && !k.shift && k.ch().map(|c| c.to_ascii_lowercase()) == Some('d') {
-            match ctx.ui.track.filter(|id| ctx.project.track(*id).is_some()) {
-                Some(id) => out.push(Action::Op(Op::DuplicateTrack {
-                    id,
-                    clips: true,
-                    index: None,
-                    states: Vec::new(),
-                })),
-                None => out.push(Action::Say("select a track first".into())),
-            }
-            return true;
-        }
-        if k.ch().map(|c| c.to_ascii_lowercase()) == Some('v') && !k.ctrl && !k.alt {
-            out.push(Action::Ui(UiChange::MixMode(self.mode.next(k.shift))));
-            return true;
-        }
-        if self.mode == MixMode::Console {
-            if let Some(Key::Left) | Some(Key::Right) = k.key {
-                let taken = self.body_key(k, ctx, out);
-                if let Some(Action::SelectTrack(Some(id))) = out.last() {
-                    let id = *id;
-                    let r = self.last_r.get();
-                    self.console.reveal(ctx, r, id);
-                }
-                return taken;
-            }
-        }
-        self.body_key(k, ctx, out)
+        taken
     }
 
     fn hint(&self, ctx: &Ctx) -> String {

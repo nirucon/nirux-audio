@@ -34,6 +34,7 @@ pub mod live;
 pub mod lyrics_lane;
 pub mod menu;
 pub mod mix;
+pub mod outs_ui; // 1.6.1 outs
 pub mod panels;
 pub mod peaks;
 pub mod perfpop;

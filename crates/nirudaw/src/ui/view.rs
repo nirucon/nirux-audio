@@ -186,6 +186,9 @@ pub enum UiChange {
     /// 1.5.1 clock: the TIME row on or off, following the playhead.
     TimeRow(bool),
     Follow(bool),
+    // 1.6.1 outs
+    /// The Mix view shows cue mix k (None: the main mix).
+    CueView(Option<u8>),
 }
 
 /// What a view reads while drawing and handling events.

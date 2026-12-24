@@ -1556,6 +1556,10 @@ pub struct Project {
     /// share their music; an edit in one is made in all.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<(u32, u32)>,
+    // 1.6.1 outs
+    /// Cue (headphone) mixes, CUE 1 first (`cues`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cues: Vec<crate::cues::Cue>,
 }
 
 impl Project {
@@ -1589,6 +1593,7 @@ impl Project {
             xfades: true,
             on_top: true,
             links: Vec::new(),
+            cues: Vec::new(),
         }
     }
 

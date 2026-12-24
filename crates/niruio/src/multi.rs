@@ -7,7 +7,10 @@
 //!   chosen device's physical capture ports, at most [`MAX_INPUTS`]) and
 //!   the outputs `main_l`, `main_r`, `cue_l`, `cue_r`. The inputs are
 //!   connected to the device's capture ports in order, main to its first
-//!   two playback ports and cue to a chosen pair (or nothing).
+//!   two playback ports and cue to a chosen pair (or nothing). Up to
+//!   [`AUX_PAIRS`] more output pairs (`cue2_l` ... `spk_c_r`: more cue
+//!   mixes and other speakers) are registered only once a pair is given
+//!   a place ([`MultiOutput::set_aux`]); unused they cost nothing.
 //! * Without JACK: the stereo duplex [`Output`] (ALSA, else the null
 //!   device), two inputs, main only (the cue outputs are rendered and
 //!   dropped).
@@ -21,9 +24,21 @@
 //! and ALSA loading; it is exported as `niruio::multi`.
 use super::*;
 use std::ptr::{null, null_mut};
+use std::sync::atomic::AtomicPtr;
 
 /// The most device inputs a stream opens.
 pub const MAX_INPUTS: usize = 32;
+
+/// More output pairs beside main and cue (JACK only): cue 2, cue 3,
+/// cue 4, speakers B and speakers C.
+pub const AUX_PAIRS: usize = 5;
+
+/// The JACK port names of the aux pairs (left; the right ends in `_r`).
+pub const AUX_NAMES: [&str; AUX_PAIRS] = ["cue2", "cue3", "cue4", "spk_b", "spk_c"];
+
+/// The aux pairs one block renders into: Some for a pair that is
+/// connected to the device (JACK), None otherwise.
+pub type Aux<'a> = [Option<(&'a mut [f32], &'a mut [f32])>; AUX_PAIRS];
 
 /// JackCaptureLatency.
 const JACK_CAPTURE_LATENCY: c_int = 0;
@@ -34,6 +49,13 @@ const JACK_CAPTURE_LATENCY: c_int = 0;
 /// most [`MAX_BLOCK`] frames.
 pub trait MultiSource: Send + 'static {
     fn render(&mut self, inputs: &[&[f32]], outputs: [&mut [f32]; 4]);
+
+    /// As `render`, with the connected aux pairs (zeroed before the
+    /// call). The default renders main and cue only.
+    fn render_aux(&mut self, inputs: &[&[f32]], outputs: [&mut [f32]; 4], aux: &mut Aux) {
+        let _ = aux;
+        self.render(inputs, outputs);
+    }
 }
 
 /// A device a DAW can open.
@@ -66,6 +88,8 @@ pub struct MultiOptions {
     pub buffer_frames: Option<u32>,
     /// The cue outputs: two playback channels of the device (0-based).
     pub cue: Option<(u32, u32)>,
+    /// The aux pairs' playback channels (JACK only; `AUX_NAMES`).
+    pub aux: [Option<(u32, u32)>; AUX_PAIRS],
     /// Use only this libjack (tests against a private jackd).
     pub jack_lib: Option<String>,
 }
@@ -79,6 +103,7 @@ impl Default for MultiOptions {
             rate: 48_000,
             buffer_frames: Some(256),
             cue: None,
+            aux: [None; AUX_PAIRS],
             jack_lib: None,
         }
     }
@@ -228,6 +253,11 @@ struct MShared {
     stats: Arc<Stats>,
     ins: Vec<*mut JackPort>,
     outs: [*mut JackPort; 4],
+    /// The aux ports (left, right per pair), registered on first use
+    /// (null until then) and read by the process thread.
+    aux: [AtomicPtr<JackPort>; 2 * AUX_PAIRS],
+    /// Bit k: aux pair k is connected (rendered).
+    aux_on: AtomicU32,
     get: unsafe extern "C" fn(*mut JackPort, u32) -> *mut c_void,
 }
 
@@ -248,6 +278,21 @@ extern "C" fn multi_process(nframes: u32, arg: *mut c_void) -> c_int {
                 return 0;
             }
             *o = p;
+        }
+        // The connected aux pairs (zeroed: the source may leave them).
+        let on = sh.aux_on.load(Ordering::Acquire);
+        let mut aux: [*mut f32; 2 * AUX_PAIRS] = [null_mut(); 2 * AUX_PAIRS];
+        if on != 0 {
+            for (k, a) in aux.iter_mut().enumerate() {
+                let port = sh.aux[k].load(Ordering::Acquire);
+                if on & (1 << (k / 2)) != 0 && !port.is_null() {
+                    let p = (sh.get)(port, nframes) as *mut f32;
+                    if !p.is_null() {
+                        std::slice::from_raw_parts_mut(p, n).fill(0.0);
+                        *a = p;
+                    }
+                }
+            }
         }
         if sh.stats.poisoned.load(Ordering::Relaxed) {
             for o in outs {
@@ -275,7 +320,23 @@ extern "C" fn multi_process(nframes: u32, arg: *mut c_void) -> c_int {
             });
             let o: [&mut [f32]; 4] =
                 std::array::from_fn(|k| std::slice::from_raw_parts_mut(outs[k].add(at), len));
-            let ok = catch_unwind(AssertUnwindSafe(|| src.render(&slices[..nin], o))).is_ok();
+            let ok = if on == 0 {
+                catch_unwind(AssertUnwindSafe(|| src.render(&slices[..nin], o))).is_ok()
+            } else {
+                let mut a: Aux = std::array::from_fn(|k| {
+                    let (l, r) = (aux[2 * k], aux[2 * k + 1]);
+                    (!l.is_null() && !r.is_null()).then(|| {
+                        (
+                            std::slice::from_raw_parts_mut(l.add(at), len),
+                            std::slice::from_raw_parts_mut(r.add(at), len),
+                        )
+                    })
+                });
+                catch_unwind(AssertUnwindSafe(|| {
+                    src.render_aux(&slices[..nin], o, &mut a)
+                }))
+                .is_ok()
+            };
             if !ok {
                 sh.stats.poisoned.store(true, Ordering::Relaxed);
                 for o in outs {
@@ -384,6 +445,66 @@ impl MultiJack {
         self.connect(&cl, pa) & self.connect(&cr, pb)
     }
 
+    /// Aux pair `k` to device playback channels (None: unconnected, and
+    /// no longer rendered). Its ports are registered the first time.
+    fn set_aux(&self, k: usize, to: Option<(u32, u32)>) -> bool {
+        if k >= AUX_PAIRS {
+            return false;
+        }
+        // SAFETY: shared lives until Drop.
+        let sh = unsafe { &*self.shared };
+        let ports = [&sh.aux[2 * k], &sh.aux[2 * k + 1]];
+        if let Some(f) = self.disconnect {
+            for p in ports {
+                let p = p.load(Ordering::Acquire);
+                if !p.is_null() {
+                    // SAFETY: an open client and our own port.
+                    unsafe { f(self.client, p) };
+                }
+            }
+        }
+        sh.aux_on.fetch_and(!(1 << k), Ordering::AcqRel);
+        let Some((a, b)) = to else { return true };
+        let (Some(pa), Some(pb)) = (self.playback.get(a as usize), self.playback.get(b as usize))
+        else {
+            return false;
+        };
+        for (side, p) in ports.iter().enumerate() {
+            if p.load(Ordering::Acquire).is_null() {
+                let name = CString::new(format!(
+                    "{}_{}",
+                    AUX_NAMES[k],
+                    if side == 0 { "l" } else { "r" }
+                ))
+                .unwrap_or_default();
+                // SAFETY: an open client; registering a port while
+                // active is allowed (not on the process thread).
+                let port = unsafe {
+                    (self.api.port_register)(
+                        self.client,
+                        name.as_ptr(),
+                        JACK_DEFAULT_AUDIO_TYPE.as_ptr(),
+                        JACK_PORT_IS_OUTPUT,
+                        0,
+                    )
+                };
+                if port.is_null() {
+                    return false;
+                }
+                p.store(port, Ordering::Release);
+            }
+        }
+        let (l, r) = (
+            self.port_name(ports[0].load(Ordering::Acquire)),
+            self.port_name(ports[1].load(Ordering::Acquire)),
+        );
+        let ok = self.connect(&l, pa) & self.connect(&r, pb);
+        if ok {
+            sh.aux_on.fetch_or(1 << k, Ordering::AcqRel);
+        }
+        ok
+    }
+
     fn latency(&self, input: bool) -> u32 {
         // SAFETY: shared lives until Drop; ports are ours.
         unsafe {
@@ -489,6 +610,8 @@ fn open_jack_multi(
             stats: stats.clone(),
             ins,
             outs,
+            aux: std::array::from_fn(|_| AtomicPtr::new(null_mut())),
+            aux_on: AtomicU32::new(0),
             get: api.port_get_buffer,
         }));
         let arg = shared as *mut c_void;
@@ -529,6 +652,11 @@ fn open_jack_multi(
             j.connect(&j.port_name(sh.outs[1]), second);
         }
         j.set_cue(opts.cue);
+        for (k, a) in opts.aux.iter().enumerate() {
+            if a.is_some() {
+                j.set_aux(k, *a);
+            }
+        }
         Ok((j, stats))
     }
 }
@@ -787,6 +915,21 @@ impl MultiOutput {
             MInner::Stereo(_) => cue.is_none(),
         }
     }
+
+    /// Connect aux pair `k` (`AUX_NAMES`) to device playback channels
+    /// (None: unconnected). False when the device has no such channels or
+    /// the backend has no aux outputs (ALSA, null).
+    pub fn set_aux(&self, k: usize, to: Option<(u32, u32)>) -> bool {
+        match &self.inner {
+            MInner::Jack(j) => j.set_aux(k, to),
+            MInner::Stereo(_) => to.is_none(),
+        }
+    }
+
+    /// Whether this backend has aux outputs (JACK).
+    pub fn has_aux(&self) -> bool {
+        matches!(self.inner, MInner::Jack(_))
+    }
 }
 
 #[cfg(test)]
@@ -873,6 +1016,9 @@ mod tests {
         assert_eq!(out.rate(), 48_000);
         assert_eq!(out.inputs().len(), 2);
         assert!(!out.set_cue(Some((2, 3))));
+        assert!(!out.has_aux());
+        assert!(!out.set_aux(0, Some((2, 3))));
+        assert!(out.set_aux(0, None));
         let t = Instant::now();
         while calls.load(Ordering::Relaxed) < 10 && t.elapsed() < Duration::from_secs(5) {
             std::thread::sleep(Duration::from_millis(10));
@@ -953,6 +1099,19 @@ mod tests {
             assert!(out.set_cue(Some((0, 1))));
             assert!(out.set_cue(None));
             assert!(!out.set_cue(Some((7, 8))));
+            assert!(out.has_aux());
+            assert!(out.set_aux(0, Some((2, 3))));
+            assert!(out.set_aux(4, Some((0, 1))));
+            assert!(out.set_aux(0, None));
+            assert!(!out.set_aux(1, Some((7, 8))));
+            assert!(!out.set_aux(AUX_PAIRS, Some((0, 1))));
+            let c0 = calls.load(Ordering::Relaxed);
+            let t = Instant::now();
+            while calls.load(Ordering::Relaxed) < c0 + 20 && t.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(calls.load(Ordering::Relaxed) >= c0 + 20);
+            assert!(out.alive());
             eprintln!(
                 "jack multi: in latency {} out latency {}",
                 out.input_latency(),

@@ -46,6 +46,7 @@ use std::time::{Duration, Instant};
 pub mod loopback;
 // 1.6.0 assist-tools
 mod assist_engine;
+mod outs_engine; // 1.6.1 outs
 
 /// What the engine tells its observers (the hook for mirroring, see
 /// `observers`).
@@ -200,9 +201,19 @@ struct EngineSource {
 
 impl MultiSource for EngineSource {
     fn render(&mut self, inputs: &[&[f32]], outputs: [&mut [f32]; 4]) {
+        let mut aux: niruio::multi::Aux = Default::default();
+        self.render_aux(inputs, outputs, &mut aux);
+    }
+
+    fn render_aux(
+        &mut self,
+        inputs: &[&[f32]],
+        outputs: [&mut [f32]; 4],
+        aux: &mut niruio::multi::Aux,
+    ) {
         let [a, b, c, d] = outputs;
         self.rt
-            .process(inputs, [&mut *a, &mut *b, &mut *c, &mut *d]);
+            .process_aux(inputs, [&mut *a, &mut *b, &mut *c, &mut *d], aux);
         if self.test.on.load(Ordering::Relaxed) {
             for (i, x) in inputs.iter().enumerate().take(64) {
                 let peak = x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
@@ -706,6 +717,10 @@ pub struct Engine {
     test_sent: Instant,
     /// The test tone's device output and the cue pair to restore.
     tone: Option<(u32, Option<(u32, u32)>)>,
+    // 1.6.1 outs
+    /// The monitor controls (the session's; the speaker set is the
+    /// device's).
+    monitor: crate::outs::MonitorState,
     /// MIDI messages seen per input port slot.
     port_counts: Vec<u64>,
     /// Renders running (`ToEngine::Render`).
@@ -906,6 +921,7 @@ impl Engine {
             vault_dir: None,
             reamping: false,
             reamp_cue: None,
+            monitor: Default::default(),
             loopback: Default::default(),
         };
         let last = e.profiles.last.clone();
@@ -989,6 +1005,7 @@ impl Engine {
             rate: profile.as_ref().map(|p| p.rate).unwrap_or(48_000),
             buffer_frames: profile.as_ref().map(|p| p.buffer),
             cue: profile.as_ref().and_then(|p| p.cue),
+            aux: profile.as_ref().map(|p| p.aux()).unwrap_or_default(),
             jack_lib: devices::jack_lib_from_env(),
         };
         let mut rate = opts.rate;
@@ -1065,6 +1082,7 @@ impl Engine {
         self.port_gen = u64::MAX;
         self.send_input_track();
         self.send_follow();
+        self.monitor_opened();
         // A new audio thread: its retro rings are made again.
         self.retro_key.clear();
         self.retro_secs = 0;
@@ -4414,6 +4432,10 @@ impl Engine {
                 .unwrap_or_default(),
             tuner: self.tuners.as_ref().map(|t| t.reads()).unwrap_or_default(),
             rehearsing: s.rehearsing.load(Ordering::Relaxed),
+            monitor: self.monitor,
+            correlation: Some(s.correlation.get())
+                .filter(|c| *c <= 1.0)
+                .map(|c| (c * 100.0).round() / 100.0),
             reviewing: self.review_stop.is_some(),
         }
     }
@@ -4843,6 +4865,9 @@ impl Engine {
                     list: self.setlist_info(),
                 };
                 self.reply(client, &m);
+                // 1.6.1 outs
+                let info = self.outputs_info();
+                self.reply(client, &FromEngine::Outputs { info });
                 self.send_status(Some(client));
             }
             ToEngine::Setlist { cmd } => self.setlist_cmd(client, cmd),
@@ -5308,6 +5333,12 @@ impl Engine {
             ToEngine::Reamp { di, out, input } => self.make_reamp(di, out, input),
             // 1.5.1 di
             ToEngine::Soundcheck { tracks } => self.soundcheck_start(tracks),
+            ToEngine::SetMonitor { state } => self.set_monitor(state),
+            ToEngine::SetOutputs { change } => self.set_outputs(change),
+            ToEngine::Outputs => {
+                let info = self.outputs_info();
+                self.reply(client, &FromEngine::Outputs { info });
+            }
             ToEngine::SetCue { channels } => {
                 let ok = self.audio.out.as_ref().is_some_and(|o| o.set_cue(channels));
                 if ok {

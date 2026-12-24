@@ -114,6 +114,9 @@ pub const MAX_DELAY: usize = 8192;
 pub struct AF(AtomicU32);
 
 impl AF {
+    pub fn new(v: f32) -> AF {
+        AF(AtomicU32::new(v.to_bits()))
+    }
     #[inline]
     pub fn get(&self) -> f32 {
         f32::from_bits(self.0.load(Ordering::Relaxed))
@@ -199,7 +202,14 @@ pub struct Status {
     /// Track slices skipped whole because the chain slept
     /// (`chain_sleeps`), a counter.
     pub chain_skips: AtomicU64,
+    // 1.6.1 outs
+    /// The master's stereo correlation (-1..1; `NO_CORRELATION` while
+    /// it is too quiet to tell).
+    pub correlation: AF,
 }
+
+/// `Status::correlation` while the master is too quiet to tell.
+pub const NO_CORRELATION: f32 = 2.0;
 
 impl Status {
     pub fn new() -> Arc<Status> {
@@ -235,6 +245,7 @@ impl Status {
             dsp_workers: AtomicU32::new(0),
             track_work: AF::default(),
             chain_skips: AtomicU64::new(0),
+            correlation: AF::new(NO_CORRELATION),
         })
     }
 
@@ -298,6 +309,9 @@ pub struct TrackRt {
     /// the key of another track's effect (`PTrack::key_tap`).
     kl: Vec<f32>,
     kr: Vec<f32>,
+    // 1.6.1 outs
+    /// The gains into each cue mix last slice (ramped; -1: none yet).
+    cue_g: [(f32, f32); crate::cues::MAX_CUES],
 }
 
 impl TrackRt {
@@ -323,6 +337,7 @@ impl TrackRt {
             quiet: 0,
             kl: vec![0.0; BLOCK],
             kr: vec![0.0; BLOCK],
+            cue_g: [(-1.0, -1.0); crate::cues::MAX_CUES],
         })
     }
 }
@@ -570,6 +585,9 @@ pub enum Cmd {
     /// Signals sent straight to device outputs, alone there (a reamp DI,
     /// the loopback test's mix).
     Routes([Option<Route>; 2]),
+    // 1.6.1 outs
+    /// The monitor section (what only the listener hears).
+    Monitor(super::monitor::MonitorCmd),
     LiveMode(bool),
     /// Go to part `i` (or the next one for -1) by the part's change rule.
     LiveGo(i64),
@@ -801,6 +819,9 @@ pub struct Rt {
     caller_rt: u8,
     /// Whether the workers take a slice.
     switch: ParSwitch,
+    // 1.6.1 outs
+    /// Cue mixes and the monitor section.
+    studio: Box<super::monitor::Studio>,
 }
 
 /// The worker-thread switch: on while one thread would need more than
@@ -959,6 +980,7 @@ impl Rt {
             pin: None,
             caller_rt: 0,
             switch: ParSwitch::default(),
+            studio: super::monitor::Studio::new(rate),
         }
     }
 
@@ -1128,6 +1150,7 @@ impl Rt {
                 }
                 Cmd::StopRecord => self.stop_record(),
                 Cmd::Routes(r) => self.routes = r,
+                Cmd::Monitor(m) => self.studio.cmd = m,
                 Cmd::FlyPunch => {
                     let pm = &mut self.punch_mon;
                     if self.rec.is_some() && pm.n > 0 {
@@ -1376,7 +1399,14 @@ impl Rt {
     /// Render one device block. `inputs` are the device's input channels
     /// (any count, each at least as long as the outputs); `outs` main L,
     /// main R, cue L, cue R.
-    pub fn process(&mut self, inputs: &[&[f32]], mut outs: Outs) {
+    pub fn process(&mut self, inputs: &[&[f32]], outs: Outs) {
+        let mut aux: niruio::multi::Aux = Default::default();
+        self.process_aux(inputs, outs, &mut aux);
+    }
+
+    /// `process` with the device's aux pairs (1.6.1 outs: CUE 2 to 4,
+    /// speakers B and C; None where not connected).
+    pub fn process_aux(&mut self, inputs: &[&[f32]], mut outs: Outs, aux: &mut niruio::multi::Aux) {
         let t0 = mono_ns();
         let _guard = niruaudio::dsp::DenormalGuard::new();
         if let Some(m) = self.pin.take() {
@@ -1417,6 +1447,7 @@ impl Rt {
                     self.playing,
                 );
             }
+            self.studio.at = done;
             self.run(
                 &ins[..inputs.len().min(MAX_INPUTS)],
                 &mut o0[done..done + len],
@@ -1428,8 +1459,40 @@ impl Rt {
             self.live_to.clear();
             done += len;
         }
+        // 1.6.1 outs: CUE 2 to 4 out on their pairs, then the monitor.
+        if self.studio.on[1..].iter().any(|x| *x) {
+            for (q, pair) in aux.iter_mut().take(crate::cues::MAX_CUES - 1).enumerate() {
+                if let (true, Some((l, r))) = (self.studio.on[q + 1], pair.as_mut()) {
+                    let m = l.len().min(n);
+                    l[..m].copy_from_slice(&self.studio.out[q][0][..m]);
+                    r[..m].copy_from_slice(&self.studio.out[q][1][..m]);
+                }
+            }
+        }
+        if !self.offline && !self.studio.at_rest() {
+            let [_, _, _, b, c] = aux;
+            self.studio.monitor(
+                o0,
+                o1,
+                b.as_mut().map(|(x, y)| (&mut **x, &mut **y)),
+                c.as_mut().map(|(x, y)| (&mut **x, &mut **y)),
+            );
+        }
         if self.out_gain != 1.0 || self.out_to != 1.0 {
+            let g0 = self.out_gain;
             self.out_ramp(&mut [o0, o1, o2, o3]);
+            for (l, r) in aux.iter_mut().flatten() {
+                let mut g = g0;
+                for k in 0..l.len().min(r.len()) {
+                    g = if g < self.out_to {
+                        (g + self.out_step).min(self.out_to)
+                    } else {
+                        (g - self.out_step).max(self.out_to)
+                    };
+                    l[k] *= g;
+                    r[k] *= g;
+                }
+            }
         }
         if self.nudge != 0 && self.playing {
             self.pos += self.nudge;
@@ -1809,6 +1872,16 @@ impl Rt {
         }
         prog.master[0][..len].fill(0.0);
         prog.master[1][..len].fill(0.0);
+        // 1.6.1 outs: the cue mixes this slice (never offline).
+        let cues_on = !self.offline && prog.cues.iter().any(|c| c.on);
+        for (q, c) in prog.cues.iter().enumerate() {
+            self.studio.on[q] = cues_on && c.on;
+            if self.studio.on[q] {
+                self.studio.mix[q][0][..len].fill(0.0);
+                self.studio.mix[q][1][..len].fill(0.0);
+            }
+        }
+        let cue_mix: *mut [[Vec<f32>; 2]; crate::cues::MAX_CUES] = &mut *self.studio.mix;
         let panic = std::mem::take(&mut self.panic);
         let input_by_arm = prog.armed_instruments > 0;
         let xf = self.xfade;
@@ -1863,6 +1936,11 @@ impl Rt {
             transport,
             mcur,
             mdirty,
+            cue_mix: if cues_on {
+                cue_mix
+            } else {
+                std::ptr::null_mut()
+            },
             mixed: AtomicUsize::new(0),
             work_ns: AtomicU64::new(0),
         };
@@ -1986,6 +2064,13 @@ impl Rt {
             self.limiter.process(mlb, mrb, ceiling, lim_on);
             self.tp.process(mlb, mrb);
             self.loud.process(mlb, mrb);
+            // 1.6.1 outs: the correlation readout (not offline).
+            if !self.offline {
+                let c = self.studio.corr.push(mlb, mrb, self.rate);
+                self.status.correlation.set(c.unwrap_or(NO_CORRELATION));
+            }
+        } else if !self.offline {
+            self.status.correlation.set(NO_CORRELATION);
         }
         if let Some(h) = self.loud.new_hop.take() {
             if rolling {
@@ -2092,16 +2177,48 @@ impl Rt {
             ClickOut::Cue => (false, true),
             ClickOut::Both => (true, true),
         };
-        for k in 0..len {
-            cl[k] = ml[k];
-            cr[k] = mr[k];
-            if to_main {
-                ml[k] += click[k];
-                mr[k] += click[k];
+        if self.studio.on[0] {
+            // 1.6.1 outs: CUE 1 on the cue outputs instead of the mix.
+            let g = prog.cues[0].click;
+            let [cm0, ..] = &*self.studio.mix;
+            for k in 0..len {
+                cl[k] = cm0[0][k] + click[k] * g;
+                cr[k] = cm0[1][k] + click[k] * g;
+                if to_main {
+                    ml[k] += click[k];
+                    mr[k] += click[k];
+                }
             }
-            if to_cue {
-                cl[k] += click[k];
-                cr[k] += click[k];
+        } else {
+            for k in 0..len {
+                cl[k] = ml[k];
+                cr[k] = mr[k];
+                if to_main {
+                    ml[k] += click[k];
+                    mr[k] += click[k];
+                }
+                if to_cue {
+                    cl[k] += click[k];
+                    cr[k] += click[k];
+                }
+            }
+        }
+        // 1.6.1 outs: CUE 2 to 4 into their device-block buffers.
+        let at = self.studio.at;
+        for q in 1..crate::cues::MAX_CUES {
+            if !self.studio.on[q] {
+                continue;
+            }
+            let g = prog.cues[q].click;
+            let st = &mut *self.studio;
+            let (mix, out) = (&st.mix[q], &mut st.out[q - 1]);
+            let end = (at + len).min(out[0].len());
+            let m = end.saturating_sub(at);
+            for ch in 0..2 {
+                let o = &mut out[ch][at..end];
+                for k in 0..m {
+                    o[k] = mix[ch][k] + click[k] * g;
+                }
             }
         }
         // A file heard from the sample panel: after everything.
@@ -2529,6 +2646,10 @@ struct Ctx<'a> {
     /// Part morphing: the values now, and whether they moved this slice.
     mcur: &'a [f32],
     mdirty: bool,
+    // 1.6.1 outs
+    /// The cue mixes to sum into (null: no cue mix plays); only the
+    /// mixing thread touches them.
+    cue_mix: *mut [[Vec<f32>; 2]; crate::cues::MAX_CUES],
     /// Tracks mixed so far (in order).
     mixed: AtomicUsize,
     /// Time spent processing tracks (all threads, ns).
@@ -2696,7 +2817,7 @@ unsafe fn process_track_timed(c: &Ctx, i: usize) {
         c.status.chain_skips.fetch_add(1, Ordering::Relaxed);
         l.fill(0.0);
         r.fill(0.0);
-        if t.sends.iter().any(|s| s.2) {
+        if t.sends.iter().any(|s| s.2) || t.cue_any {
             trt.pl[..len].fill(0.0);
             trt.pr[..len].fill(0.0);
         }
@@ -2920,7 +3041,7 @@ unsafe fn process_track_timed(c: &Ctx, i: usize) {
         }
     }
     // Pre-fader sends are mixed later, from this copy.
-    if t.audible && t.sends.iter().any(|s| s.2) {
+    if (t.audible && t.sends.iter().any(|s| s.2)) || (t.cue_any && !c.cue_mix.is_null()) {
         trt.pl[..len].copy_from_slice(l);
         trt.pr[..len].copy_from_slice(r);
     }
@@ -3113,6 +3234,39 @@ unsafe fn mix_track(
                 }
             }
         }
+    }
+    // 1.6.1 outs: the cue mixes, from the signal before the fader.
+    if t.cue_any && !c.cue_mix.is_null() {
+        let cm = &mut *c.cue_mix;
+        for (q, &(a, b)) in t.cue.iter().enumerate() {
+            let (sa, sb) = if trt.cue_g[q].0 < 0.0 {
+                (a, b)
+            } else {
+                trt.cue_g[q]
+            };
+            // Out of this cue and already faded out: nothing to add.
+            if a == 0.0 && b == 0.0 && sa == 0.0 && sb == 0.0 {
+                trt.cue_g[q] = (0.0, 0.0);
+                continue;
+            }
+            let inv = 1.0 / len as f32;
+            let [ol, or] = &mut cm[q];
+            for i in 0..len {
+                let f = (i + 1) as f32 * inv;
+                let (ga, gb) = (sa + (a - sa) * f, sb + (b - sb) * f);
+                let (x, y) = if t.mono {
+                    (trt.pl[i], trt.pl[i])
+                } else {
+                    (trt.pl[i], trt.pr[i])
+                };
+                ol[i] += x * ga;
+                or[i] += y * gb;
+            }
+            trt.cue_g[q] = (a, b);
+        }
+    } else if t.cue_any {
+        // No cue plays: the next one fades in from silence.
+        trt.cue_g = [(0.0, 0.0); crate::cues::MAX_CUES];
     }
     let (l, r) = (&trt.l[..len], &trt.r[..len]);
     for (k, &(b, g, pre)) in t.sends.iter().enumerate() {

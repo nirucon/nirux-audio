@@ -78,6 +78,9 @@ pub struct EngineState {
     // 1.5.1 di
     /// SOUNDCHECK's last state (None: none asked).
     pub soundcheck: Option<crate::soundcheck::State>,
+    // 1.6.1 outs
+    /// The device's places for the cue mixes and speakers.
+    pub outputs: Option<crate::outs::OutputsInfo>,
 }
 
 impl Default for EngineState {
@@ -120,6 +123,7 @@ impl Default for EngineState {
             disk: None,
             loopback: None,
             soundcheck: None,
+            outputs: None,
         }
     }
 }
@@ -204,6 +208,10 @@ impl EngineState {
                 first_start,
             } => {
                 self.devices = Some((list, current, first_start));
+                ch.other = true;
+            }
+            FromEngine::Outputs { info } => {
+                self.outputs = Some(info);
                 ch.other = true;
             }
             FromEngine::Projects { list } => {

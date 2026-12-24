@@ -4,6 +4,7 @@ pub mod dsp;
 pub mod heat;
 pub mod host;
 pub mod media;
+pub mod monitor; // 1.6.1 outs
 pub mod pool;
 pub mod program;
 pub mod queue;
@@ -32,3 +33,6 @@ mod ahead_tests;
 // 1.6.1 route
 #[cfg(test)]
 mod route_tests;
+// 1.6.1 outs
+#[cfg(test)]
+mod outs_tests;

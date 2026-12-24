@@ -191,6 +191,12 @@ pub struct PTrack {
     pub phase: bool,
     /// (bus buffer, gain, pre fader).
     pub sends: Vec<(usize, f32, bool)>,
+    // 1.6.1 outs
+    /// The gains (left, right: level, pan and the cue's own level) into
+    /// each cue mix, from the signal before the fader; 0 when not in it.
+    pub cue: [(f32, f32); crate::cues::MAX_CUES],
+    /// In some cue mix that plays.
+    pub cue_any: bool,
     /// Plays into this bus buffer (None: the master).
     pub out: Option<usize>,
     pub lanes: Vec<PLane>,
@@ -326,6 +332,54 @@ pub struct Program {
     /// look-ahead. Recordings played against the mix are moved earlier
     /// by this as well as by the device's round trip.
     pub mix_delay: usize,
+    // 1.6.1 outs
+    /// The cue mixes that play, and the click's gain in each (0: none).
+    pub cues: [PCue; crate::cues::MAX_CUES],
+}
+
+/// A cue mix in the program (`Program::cues`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PCue {
+    pub on: bool,
+    pub click: f32,
+}
+
+// 1.6.1 outs
+/// Track `t`'s gains into each cue mix that plays.
+fn cue_gains(p: &Project, t: &crate::model::Track) -> [(f32, f32); crate::cues::MAX_CUES] {
+    let mut g = [(0.0, 0.0); crate::cues::MAX_CUES];
+    if t.mute {
+        return g;
+    }
+    for (k, c) in p.cues.iter().enumerate().take(crate::cues::MAX_CUES) {
+        if !c.on {
+            continue;
+        }
+        if let Some((db, pan)) = c.level(t.id) {
+            let v = db_to_gain(db) * db_to_gain(c.db);
+            let mono = t.kind == TrackKind::Audio && !t.stereo();
+            let (a, b) = if mono {
+                super::dsp::pan_mono(pan)
+            } else {
+                super::dsp::pan_stereo(pan)
+            };
+            let s = if t.phase { -1.0 } else { 1.0 };
+            g[k] = (v * a * s, v * b * s);
+        }
+    }
+    g
+}
+
+/// The cue mixes of `p` for the program.
+fn cue_program(p: &Project) -> [PCue; crate::cues::MAX_CUES] {
+    let mut v = [PCue::default(); crate::cues::MAX_CUES];
+    for (k, c) in p.cues.iter().enumerate().take(crate::cues::MAX_CUES) {
+        v[k] = PCue {
+            on: c.on,
+            click: if c.click { db_to_gain(c.db) } else { 0.0 },
+        };
+    }
+    v
 }
 
 /// What the compiler needs from the control thread: where tracks and
@@ -761,6 +815,13 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
                 .filter_map(|s| bus_of(s.to).map(|b| (b, db_to_gain(s.level_db), s.pre)))
                 .collect(),
             out: t.output.and_then(bus_of),
+            cue: cue_gains(p, t),
+            // In a cue that plays (muted too, so a mute fades it out).
+            cue_any: p
+                .cues
+                .iter()
+                .take(crate::cues::MAX_CUES)
+                .any(|c| c.on && c.level(t.id).is_some()),
             lanes,
             delay: 0,
             morph_vol: None,
@@ -873,6 +934,7 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
         .collect();
     let end = s(p.end_beat(&tm));
     let morph = compile_morph(p, &tm, &mut tracks, r);
+    let cues = cue_program(p);
     let voice = super::voice::compile(p, &tm, rate);
     let buf = || [vec![0.0f32; BLOCK], vec![0.0f32; BLOCK]];
     Program {
@@ -905,6 +967,7 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
         tempo: tm,
         only: None,
         mix_delay,
+        cues,
     }
 }
 

@@ -61,6 +61,7 @@ impl Fx {
                     UiChange::MixMode(_) => {}
                     UiChange::TimeRow(v) => self.ui.time_row = v,
                     UiChange::Follow(v) => self.ui.follow = v,
+                    UiChange::CueView(_) => {}
                 },
                 _ => {}
             }
