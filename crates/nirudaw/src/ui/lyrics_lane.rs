@@ -14,6 +14,26 @@ use niruaudio::gui::canvas::{Align, Canvas, Face, R};
 use niruaudio::gui::theme::{Palette, Rgb};
 use std::cell::RefCell;
 
+// 1.5.2 lyrics
+/// A synced line's word times after its text changed: the same when the
+/// count of words stayed, else spread over the span the old ones took
+/// (one word: not synced any more).
+pub fn words_after_edit(old: &[f64], old_text: &str, new_text: &str) -> Vec<f64> {
+    let (n0, n1) = (
+        old_text.split_whitespace().count(),
+        new_text.split_whitespace().count(),
+    );
+    if old.is_empty() || n1 < 2 {
+        return Vec::new();
+    }
+    if n0 == n1 && old.len() == n1 {
+        return old.to_vec();
+    }
+    let span =
+        old.last().copied().unwrap_or(0.0) * old.len() as f64 / (old.len() - 1).max(1) as f64;
+    (0..n1).map(|k| span * k as f64 / n1 as f64).collect()
+}
+
 /// The lane's height with something in it, and empty (one row with a
 /// hint).
 pub const FULL_H: f32 = 34.0;
@@ -34,6 +54,9 @@ pub fn height(p: &Project) -> f32 {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Hit {
     Item(u32),
+    // 1.5.2 lyrics
+    /// A synced line's word (not its first: that one is the line).
+    Word(u32, usize),
     /// Empty lane: the row (a chord or a lyric line goes there).
     Empty(LyricKind),
 }
@@ -42,6 +65,11 @@ pub enum Hit {
 #[derive(Default)]
 pub struct Lane {
     boxes: RefCell<Vec<(u32, R)>>,
+    // 1.5.2 lyrics
+    /// The words of synced lines drawn last (line, word, box).
+    word_boxes: RefCell<Vec<(u32, usize, R)>>,
+    /// A word being dragged: line, word and its beat now.
+    pub word_moving: std::cell::Cell<Option<(u32, usize, f64)>>,
 }
 
 /// An item being dragged (its id and beat now).
@@ -60,6 +88,15 @@ impl Lane {
     pub fn hit(&self, r: R, p: &Project, x: f32, y: f32) -> Option<Hit> {
         if !r.contains(x, y) {
             return None;
+        }
+        // 1.5.2 lyrics: a synced word first.
+        if let Some((id, k, _)) = self
+            .word_boxes
+            .borrow()
+            .iter()
+            .find(|(_, _, b)| b.contains(x, y))
+        {
+            return Some(Hit::Word(*id, *k));
         }
         let boxes = self.boxes.borrow();
         if let Some((id, _)) = boxes.iter().rev().find(|(_, b)| b.contains(x, y)) {
@@ -92,6 +129,10 @@ impl Lane {
         c.rect(R::new(r.x, r.bottom() - 1.0, r.w, 1.0), Rgb::BLACK, 0.4);
         let mut boxes = self.boxes.borrow_mut();
         boxes.clear();
+        // 1.5.2 lyrics
+        let mut word_boxes = self.word_boxes.borrow_mut();
+        word_boxes.clear();
+        let word_moving = self.word_moving.get();
         if p.lyrics.is_empty() {
             c.text(
                 Face::Sans,
@@ -147,6 +188,59 @@ impl Lane {
                     c.rrect(bx, 2.0, col, if moving_this { 0.28 } else { 0.14 });
                 }
                 c.rect(R::new(x, ry + 2.0, 1.0, rh - 4.0), col, 0.8);
+                // 1.5.2 lyrics: a synced line shows each word at its time
+                // (when they all fit; else the line as one text).
+                if kind == LyricKind::Lyric && editing != Some(l.id) && !l.words.is_empty() {
+                    let ws: Vec<&str> = l.text.split_whitespace().collect();
+                    let xs: Vec<f32> = (0..ws.len())
+                        .map(|k| {
+                            let b = match word_moving {
+                                Some((id, wk, b)) if id == l.id && wk == k => b,
+                                _ => at(l) + l.words.get(k).copied().unwrap_or(0.0),
+                            };
+                            if k == 0 {
+                                x
+                            } else {
+                                x_of(b).round()
+                            }
+                        })
+                        .collect();
+                    let widths: Vec<f32> = ws
+                        .iter()
+                        .map(|t| c.text_width(face, size, t, 0.0))
+                        .collect();
+                    let fits = ws.len() == l.words.len()
+                        && (0..ws.len()).all(|k| {
+                            let end = xs.get(k + 1).copied().unwrap_or(next_x.min(r.right()));
+                            xs[k] + 3.0 + widths[k] <= end - 2.0
+                        });
+                    if fits {
+                        for k in 0..ws.len() {
+                            let wx = xs[k];
+                            if k > 0 {
+                                c.rect(R::new(wx, ry + rh - 6.0, 1.0, 4.0), col, 0.55);
+                                let hb = R::new(wx - 2.0, ry + 1.0, widths[k] + 6.0, rh - 2.0);
+                                if word_moving.is_some_and(|(id, wk, _)| id == l.id && wk == k) {
+                                    c.rrect(hb, 2.0, col, 0.28);
+                                }
+                                word_boxes.push((l.id, k, hb));
+                            }
+                            c.text(
+                                face,
+                                size,
+                                wx + if k == 0 { 4.0 } else { 2.0 },
+                                ry + (rh - size) * 0.5 - 1.0,
+                                Align::Left,
+                                col,
+                                if on { 1.0 } else { 0.85 },
+                                ws[k],
+                            );
+                        }
+                        let first = R::new(x, ry + 1.0, widths[0] + 6.0, rh - 2.0);
+                        boxes.push((l.id, first));
+                        continue;
+                    }
+                }
                 if editing != Some(l.id) {
                     c.text(
                         face,
@@ -232,6 +326,7 @@ pub fn new_items(
             beat: b,
             kind,
             text: t.to_string(),
+            words: Vec::new(),
         });
     }
     out
@@ -435,6 +530,7 @@ mod tests {
             beat,
             kind,
             text: text.into(),
+            words: Vec::new(),
         }
     }
 

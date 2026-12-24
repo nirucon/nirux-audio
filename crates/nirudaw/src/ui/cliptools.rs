@@ -59,6 +59,9 @@ pub enum Tool {
     RemoveClicks,
     /// CLEAN VOCAL: clicks, plosives, breaths, esses and the level.
     CleanVocal,
+    // 1.5.2 lyrics
+    /// SYNC LYRICS: the lyric lines and words laid onto the take.
+    Lyrics,
 }
 
 // 1.5.1 align
@@ -95,6 +98,8 @@ impl Tool {
             Tool::TamePlosives => "TAME PLOSIVES",
             Tool::RemoveClicks => "REMOVE CLICKS",
             Tool::CleanVocal => "CLEAN VOCAL",
+            // 1.5.2 lyrics
+            Tool::Lyrics => "SYNC LYRICS",
         }
     }
 }
@@ -173,6 +178,8 @@ pub fn rows<A>(clip: &Clip, ctx: &Ctx, wrap: impl Fn(ToolAct) -> A) -> Vec<Row<A
         o(Tool::TamePlosives),
         o(Tool::RemoveClicks),
         o(Tool::CleanVocal),
+        // 1.5.2 lyrics
+        o(Tool::Lyrics),
         Row::when(
             "CLEAR GAIN ENVELOPE",
             !ext.env.is_empty(),
@@ -416,6 +423,10 @@ struct Loaded {
     // 1.5.1 vocal
     /// The vocal tools: the range's audio (one or two channels) and rate.
     vocal: Option<(Vec<Vec<f32>>, u32)>,
+    // 1.5.2 lyrics
+    /// SYNC LYRICS: what the speech model heard, phrase by phrase, and
+    /// the model.
+    heard: Option<(crate::lyricsync::Heard, String)>,
 }
 
 /// The result of the settings, shown and applied.
@@ -447,6 +458,10 @@ enum Preview {
     // 1.5.1 align
     /// VOCAL ALIGN, TIGHTEN DOUBLES, ALIGN PHASE: what moves where.
     Align(super::aligntools::Shown),
+    // 1.5.2 lyrics
+    /// SYNC LYRICS: the lines as they would land (frames of the range)
+    /// and the lane's lines they replace (ids).
+    Lyrics(Vec<crate::lyricsync::Line>, Vec<u32>),
 }
 
 // 1.5.1 tune
@@ -519,6 +534,10 @@ pub struct Dialog {
     al: Option<super::aligntools::Spec>,
     // 1.5.1 vocal
     voc: Option<Voc>,
+    // 1.5.2 lyrics
+    /// SYNC LYRICS: the project folder, the files read and the language
+    /// they were heard in (a new LANGUAGE hears them again).
+    relisten: Option<Relisten>,
 }
 
 /// The settings each tool has.
@@ -558,6 +577,26 @@ fn params_of(t: Tool, ctx: &Ctx) -> Vec<Param> {
             Param::new("CENTS", "", -50.0, 50.0, 0.0),
         ],
         Tool::Instrument | Tool::BestTake => Vec::new(),
+        // 1.5.2 lyrics
+        Tool::Lyrics => {
+            let lane = !ctx.project.lyrics.is_empty();
+            let text: String = ctx
+                .project
+                .lyrics
+                .iter()
+                .map(|l| l.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let lang = match crate::lyricsync::guess_language(&text) {
+                Some("en") => 1,
+                Some(_) => 0,
+                None => usize::from(!crate::lyricsync::system_swedish()),
+            };
+            vec![
+                Param::choice("LANGUAGE", &LYRIC_LANGS, lang),
+                Param::choice("LINES", &LYRIC_LINES, usize::from(!lane)),
+            ]
+        }
         // 1.5.1 tune
         Tool::Tuning => {
             let d = crate::tuning::Source::Voice.check();
@@ -631,6 +670,17 @@ fn params_for(t: Tool, ctx: &Ctx, al: Option<&super::aligntools::Spec>) -> Vec<P
     }
     p
 }
+// 1.5.2 lyrics
+/// SYNC LYRICS: the project folder, the files read and the language.
+type Relisten = (std::path::PathBuf, Vec<(String, u64)>, usize);
+
+// 1.5.2 lyrics
+/// SYNC LYRICS: the languages (NIRUDICTATE's "sv" and "en").
+const LYRIC_LANGS: [&str; 2] = ["SWEDISH", "ENGLISH"];
+const LYRIC_CODES: [&str; 2] = ["sv", "en"];
+/// SYNC LYRICS: the lane's own lines laid on the singing, or the lines
+/// as heard.
+const LYRIC_LINES: [&str; 2] = ["THE LANE'S, AS TYPED", "AS HEARD"];
 
 /// QUANTIZE AUDIO's grid names (`groove::GRIDS`).
 const GRID_NAMES: [&str; 6] = ["1/4", "1/8", "1/16", "1/32", "1/8 T", "1/16 T"];
@@ -738,22 +788,23 @@ impl Dialog {
         }
         let dir = ctx.dir.to_path_buf();
         let tool = r.tool;
-        let (tx, rx) = mpsc::channel();
         let prog = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
-        let p2 = prog.clone();
-        let (a, b) = range;
-        let al2 = al.clone();
-        std::thread::Builder::new()
-            .name("nirudaw-tools".into())
-            .spawn(move || {
-                let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &al2 {
-                    Some(s) => load_align(&dir, s, &p2),
-                    None => load(&dir, &files, a, b, tool, &p2),
-                }))
-                .unwrap_or_else(|_| Err("the analysis failed".into()));
-                let _ = tx.send(res);
-            })
-            .ok()?;
+        // 1.5.2 lyrics: the language the words are heard in.
+        let lyr_params = (tool == Tool::Lyrics).then(|| params_of(tool, ctx));
+        let lang = lyr_params
+            .as_ref()
+            .map(|p| p[0].value.round().max(0.0) as usize)
+            .unwrap_or(0);
+        let relisten = (tool == Tool::Lyrics).then(|| (dir.clone(), files.clone(), lang));
+        let rx = spawn_load(
+            dir,
+            files,
+            range,
+            tool,
+            prog.clone(),
+            LYRIC_CODES[lang.min(1)],
+            al.clone(),
+        )?;
         let name = if c.name.trim().is_empty() {
             t.name.clone()
         } else {
@@ -788,6 +839,7 @@ impl Dialog {
             source: 0,
             al,
             voc: None,
+            relisten,
         })
     }
 
@@ -880,11 +932,40 @@ impl Dialog {
             self.vocal_update();
             return;
         }
+        // 1.5.2 lyrics: another LANGUAGE hears the take again.
+        if self.tool == Tool::Lyrics {
+            let lang = self.params[0].value.round().max(0.0) as usize;
+            if let Some((dir, files, was)) = &mut self.relisten {
+                if *was != lang && self.rx.is_none() {
+                    *was = lang;
+                    let (dir, files) = (dir.clone(), files.clone());
+                    self.prog.store(0, std::sync::atomic::Ordering::Relaxed);
+                    self.data = None;
+                    self.err = None;
+                    self.preview = Preview::None;
+                    self.rx = spawn_load(
+                        dir,
+                        files,
+                        self.range,
+                        self.tool,
+                        self.prog.clone(),
+                        LYRIC_CODES[lang.min(1)],
+                        None,
+                    );
+                    return;
+                }
+            }
+        }
         let Some(d) = &self.data else {
             return;
         };
         let Some(f) = d.feats.first() else { return };
         let v = |i: usize| self.params.get(i).map(|p| p.value).unwrap_or(0.0);
+        // 1.5.2 lyrics
+        if self.tool == Tool::Lyrics {
+            self.preview = self.lyric_preview(ctx);
+            return;
+        }
         self.preview = match self.tool {
             Tool::Strip => Preview::Keep(at::strip(
                 f,
@@ -1019,7 +1100,7 @@ impl Dialog {
                         .collect(),
                 )
             }
-            Tool::Tempo | Tool::Pitch | Tool::Instrument => Preview::None,
+            Tool::Tempo | Tool::Pitch | Tool::Instrument | Tool::Lyrics => Preview::None,
             // 1.5.1 align
             Tool::Align | Tool::Tighten | Tool::Phase => match (&self.al, &d.align) {
                 (Some(s), Some(fd)) => {
@@ -1051,6 +1132,76 @@ impl Dialog {
         if self.listen.is_some() {
             self.play(ctx);
         }
+    }
+
+    // ------------------------------------------------ 1.5.2 lyrics: SYNC
+
+    /// The beats the analysed range spans on the timeline, and the beat
+    /// of a frame of it.
+    fn range_beats(&self, ctx: &Ctx) -> Option<((f64, f64), f64)> {
+        let (_, c) = ctx.project.find_clip(self.clip)?;
+        let s0 = ctx.tm.beat_to_sample(c.start) + self.range.0 as f64;
+        let b0 = ctx.tm.sample_to_beat(s0);
+        let b1 = ctx
+            .tm
+            .sample_to_beat(s0 + (self.range.1 - self.range.0) as f64);
+        Some(((b0, b1), s0))
+    }
+
+    /// SYNC LYRICS's result for the settings: the lines and the lane's
+    /// lines they take the place of.
+    fn lyric_preview(&self, ctx: &Ctx) -> Preview {
+        let Some(Some((heard, _))) = self.data.as_ref().map(|d| d.heard.as_ref()) else {
+            return Preview::None;
+        };
+        let Some((beats, _)) = self.range_beats(ctx) else {
+            return Preview::None;
+        };
+        let lane = self.params[1].value.round() < 0.5;
+        let lyr = &ctx.project.lyrics;
+        if lane {
+            let own = crate::lyricsync::lane_lines(lyr, beats);
+            if !own.is_empty() {
+                let texts: Vec<String> = own.iter().map(|x| x.1.clone()).collect();
+                let lines =
+                    crate::lyricsync::lines_user(&texts, heard, (0, self.range.1 - self.range.0));
+                return Preview::Lyrics(lines, own.iter().map(|x| x.0).collect());
+            }
+        }
+        let inside: Vec<u32> = lyr
+            .iter()
+            .filter(|l| {
+                l.kind == crate::model::LyricKind::Lyric
+                    && l.beat >= beats.0 - 1e-9
+                    && l.beat < beats.1 - 1e-9
+            })
+            .map(|l| l.id)
+            .collect();
+        Preview::Lyrics(crate::lyricsync::lines_heard(heard), inside)
+    }
+
+    /// SYNC LYRICS's APPLY: the lane with the lines laid on the take.
+    fn lyric_apply(&self, ctx: &Ctx, lines: &[crate::lyricsync::Line], ids: &[u32]) -> Vec<Action> {
+        let Some((_, s0)) = self.range_beats(ctx) else {
+            return Vec::new();
+        };
+        if lines.is_empty() {
+            return vec![Action::Say(
+                "Sync lyrics: no words heard in the take".into(),
+            )];
+        }
+        let tm = ctx.tm;
+        let lyrics = crate::lyricsync::lane_after(&ctx.project.lyrics, ids, lines, |f| {
+            tm.sample_to_beat(s0 + f as f64)
+        });
+        vec![
+            Action::Op(Op::SetLyrics { lyrics }),
+            Action::Say(format!(
+                "Sync lyrics: {} {} on the take (drag a word in the LYRICS lane to move it; Ctrl+Z undoes)",
+                lines.len(),
+                if lines.len() == 1 { "line" } else { "lines" }
+            )),
+        ]
     }
 
     // ------------------------------------------- 1.5.1 time: PREVIEW, A/B
@@ -1205,6 +1356,15 @@ impl Dialog {
         }
         let rate = ctx.project.sample_rate.max(1) as f64;
         let secs = |f: u64| f as f64 / rate;
+        // 1.5.2 lyrics: its own messages (no NIRUDICTATE, no model).
+        if self.tool == Tool::Lyrics {
+            if let Some(e) = &self.err {
+                return e.clone();
+            }
+            if self.data.is_none() {
+                return "Hearing the words on this machine (NIRUDICTATE) ...".into();
+            }
+        }
         if let Some(e) = &self.err {
             return format!("Cannot read the audio: {e}");
         }
@@ -1212,6 +1372,35 @@ impl Dialog {
             return "Listening to the clip ...".into();
         }
         let len = self.range.1 - self.range.0;
+        // 1.5.2 lyrics
+        if let Preview::Lyrics(lines, ids) = &self.preview {
+            let model = self
+                .data
+                .as_ref()
+                .and_then(|d| d.heard.as_ref())
+                .map(|h| h.1.clone())
+                .unwrap_or_default();
+            let words: usize = lines.iter().map(|l| l.words.len()).sum();
+            return if lines.is_empty() {
+                format!("No words heard ({model}): is it the right LANGUAGE?")
+            } else if self.params[1].value.round() < 0.5 && !ids.is_empty() {
+                format!(
+                    "{} of the lane's lines ({words} words) laid on the singing, heard with {model}",
+                    lines.len()
+                )
+            } else {
+                format!(
+                    "{} {} heard ({words} words, {model}){}",
+                    lines.len(),
+                    if lines.len() == 1 { "line" } else { "lines" },
+                    if ids.is_empty() {
+                        String::new()
+                    } else {
+                        format!(": they replace {} in the lane", ids.len())
+                    }
+                )
+            };
+        }
         match (&self.preview, self.tool) {
             (Preview::Keep(k), _) => {
                 let kept: u64 = k.iter().map(|(a, b)| b - a).sum();
@@ -1802,6 +1991,11 @@ impl Dialog {
             return Some(out);
         };
         let c = (**c).clone();
+        // 1.5.2 lyrics
+        if let Preview::Lyrics(lines, ids) = &self.preview {
+            let _ = (t, &c);
+            return Some(self.lyric_apply(ctx, lines, ids));
+        }
         let v = |i: usize| self.params.get(i).map(|p| p.value).unwrap_or(0.0);
         // A part of the clip (PROCESS SELECTION): the engine renders the
         // range only.
@@ -2012,6 +2206,8 @@ impl Dialog {
                     out.extend(super::aligntools::apply(s, k));
                 }
             }
+            // 1.5.2 lyrics: handled first.
+            Preview::Lyrics(..) => {}
             Preview::None => {}
         }
         out.push(Action::Redraw);
@@ -2361,6 +2557,65 @@ impl Dialog {
                     }
                 }
             }
+            // 1.5.2 lyrics: each line's start, its words under it.
+            Preview::Lyrics(lines, _) => {
+                if let Some(Some((h, _))) = self.data.as_ref().map(|d| d.heard.as_ref()) {
+                    for (a, b) in &h.phrases {
+                        let (xa, xb) = (xf(*a), xf(*b));
+                        c.rect(
+                            R::new(xa, pr.bottom() - 4.0, (xb - xa).max(1.0), 3.0),
+                            pal.label,
+                            0.5,
+                        );
+                    }
+                }
+                let mut last_text = f32::MIN;
+                for l in lines {
+                    let x = xf(l.at);
+                    if x < pr.x - 1.0 || x > pr.right() + 1.0 {
+                        continue;
+                    }
+                    c.line(x, pr.y, x, pr.bottom(), col, 0.9, 1.5);
+                    if x > last_text + 4.0 {
+                        let t: String = l.text.chars().take(40).collect();
+                        c.text(
+                            Face::Sans,
+                            9.0,
+                            x + 3.0,
+                            pr.y + 3.0,
+                            Align::Left,
+                            pal.text,
+                            1.0,
+                            &t,
+                        );
+                        last_text = x + 6.0 * t.chars().count() as f32;
+                    }
+                    let words = crate::lyricsync::words_of(&l.text);
+                    let mut last_w = f32::MIN;
+                    for (k, w) in l.words.iter().enumerate() {
+                        let wx = xf(*w);
+                        if wx < pr.x || wx > pr.right() {
+                            continue;
+                        }
+                        c.line(wx, pr.bottom() - 18.0, wx, pr.bottom() - 6.0, col, 0.8, 1.0);
+                        if let Some(word) = words.get(k) {
+                            if wx > last_w + 3.0 {
+                                c.text(
+                                    Face::Sans,
+                                    8.0,
+                                    wx + 2.0,
+                                    pr.bottom() - 30.0,
+                                    Align::Left,
+                                    pal.label,
+                                    1.0,
+                                    word,
+                                );
+                                last_w = wx + 5.5 * word.chars().count() as f32;
+                            }
+                        }
+                    }
+                }
+            }
             Preview::Phrases(ph) => {
                 for (i, p) in ph.iter().enumerate() {
                     let (xa, xb) = (xf(p.start), xf(p.end));
@@ -2545,8 +2800,13 @@ fn load(
     b: u64,
     tool: Tool,
     prog: &std::sync::atomic::AtomicU32,
+    lang: &str,
 ) -> Result<Loaded, String> {
     use crate::engine::media::Media;
+    // 1.5.2 lyrics
+    if tool == Tool::Lyrics {
+        return load_lyrics(dir, files, a, b, prog, lang);
+    }
     let mut feats = Vec::new();
     let mut mono = Vec::new();
     let mut tempo = None;
@@ -2583,6 +2843,7 @@ fn load(
             pitch: Vec::new(),
             align: None,
             vocal: None,
+            heard: None,
         });
     }
     let n = files.len().max(1) as f32;
@@ -2652,6 +2913,81 @@ fn load(
         pitch,
         align: None,
         vocal,
+        heard: None,
+    })
+}
+
+// 1.5.2 lyrics
+/// The worker that reads (and for SYNC LYRICS hears) the clip.
+fn spawn_load(
+    dir: std::path::PathBuf,
+    files: Vec<(String, u64)>,
+    range: (u64, u64),
+    tool: Tool,
+    prog: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    lang: &'static str,
+    al: Option<super::aligntools::Spec>,
+) -> Option<mpsc::Receiver<Result<Loaded, String>>> {
+    let (tx, rx) = mpsc::channel();
+    let (a, b) = range;
+    std::thread::Builder::new()
+        .name("nirudaw-tools".into())
+        .spawn(move || {
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &al {
+                Some(s) => load_align(&dir, s, &prog),
+                None => load(&dir, &files, a, b, tool, &prog, lang),
+            }))
+            .unwrap_or_else(|_| Err("the analysis failed".into()));
+            let _ = tx.send(res);
+        })
+        .ok()?;
+    Some(rx)
+}
+
+// 1.5.2 lyrics
+/// SYNC LYRICS's worker: the take's phrases, each heard by NIRUDICTATE
+/// on this machine, the words placed on the syllables.
+fn load_lyrics(
+    dir: &std::path::Path,
+    files: &[(String, u64)],
+    a: u64,
+    b: u64,
+    prog: &std::sync::atomic::AtomicU32,
+    lang: &str,
+) -> Result<Loaded, String> {
+    use crate::engine::media::Media;
+    use crate::lyricsync as ly;
+    use std::sync::atomic::Ordering::Relaxed;
+    let exe = ly::program().ok_or(
+        "SYNC LYRICS hears the words with NIRUDICTATE, which is not installed \
+         (nirux extras install nirudictate)",
+    )?;
+    let models = ly::models(&exe);
+    let model = ly::model_for(&models, lang).cloned().ok_or_else(|| {
+        format!(
+            "no {} speech model: nirudictate models install {lang}-small",
+            if lang == "sv" { "Swedish" } else { "English" }
+        )
+    })?;
+    let (file, src) = files.first().ok_or("no audio")?;
+    let m = Media::open(&dir.join(file))?;
+    let s = (src + a).min(m.frames);
+    let e = (src + b).min(m.frames);
+    let chans: Vec<Vec<f32>> = (0..m.channels.clamp(1, 2))
+        .map(|ch| (s..e).map(|f| m.sample(f, ch)).collect())
+        .collect();
+    let (feat, heard) = ly::hear(&chans, m.rate, &exe, &model.id, &mut |f| {
+        prog.store((f * 1000.0) as u32, Relaxed)
+    })?;
+    Ok(Loaded {
+        feats: vec![feat],
+        mono: Vec::new(),
+        tempo: None,
+        beats: None,
+        pitch: Vec::new(),
+        heard: Some((heard, model.label)),
+        align: None,
+        vocal: None,
     })
 }
 
@@ -2694,6 +3030,7 @@ fn load_align(
         align: Some(found),
         pitch: Vec::new(),
         vocal: None,
+        heard: None,
     })
 }
 
@@ -4624,5 +4961,345 @@ mod tests {
         let z = zero_before(&x, 50, 20);
         assert!((30..=50).contains(&z));
         assert!((x[z - 1] <= 0.0) != (x[z] <= 0.0));
+    }
+
+    // 1.5.2 lyrics
+    /// A stand-in for NIRUDICTATE in `dir`: its models, and per call of
+    /// `transcribe` the next line of `heard` (what a recognizer says).
+    fn fake_recognizer(dir: &std::path::Path, heard: &[&str]) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(dir.join("heard.txt"), heard.join("\n") + "\n").unwrap();
+        let _ = std::fs::remove_file(dir.join("n"));
+        let exe = dir.join("nirudictate");
+        let d = dir.display();
+        std::fs::write(
+            &exe,
+            format!(
+                "#!/bin/sh\ncase \"$1\" in\nmodels) echo '[{{\"id\":\"sv-small\",\"installed\":true,\"language\":\"sv\",\"label\":\"KB-Whisper Small\",\"bytes\":1}},{{\"id\":\"en-small\",\"installed\":true,\"language\":\"en\",\"label\":\"Whisper Small\",\"bytes\":1}}]' ;;\ntranscribe) test -s \"$2\" || exit 3; n=$(cat {d}/n 2>/dev/null || echo 0); n=$((n+1)); echo $n > {d}/n; sed -n \"${{n}}p\" {d}/heard.txt ;;\n*) exit 2 ;;\nesac\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        exe
+    }
+
+    // 1.5.2 lyrics
+    const SUNG: [&str; 3] = [
+        "Jag gick ner till sjön i kväll",
+        "Där vinden sover tyst",
+        "Och månen speglar allt jag vill",
+    ];
+
+    // 1.5.2 lyrics
+    /// The demo with a sung take (7, 6 and 8 syllables, one per word
+    /// but "vinden", "sover", "månen", "speglar") and the lines typed in
+    /// the lane a little off. The true phrase starts in frames.
+    fn sung_demo(dir: &std::path::Path) -> (Fx, Vec<u64>) {
+        let mut fx = demo(dir);
+        let rate = fx.p.sample_rate;
+        let (v, truth) = crate::lyricsync::tests::sung(&[7, 6, 8], rate);
+        with_sound(&mut fx, &v);
+        let c = fx.clip(AUDIO);
+        fx.p.lyrics = SUNG
+            .iter()
+            .enumerate()
+            .map(|(i, t)| crate::model::LyricItem {
+                id: 900 + i as u32,
+                beat: c.start + 3.0 * i as f64,
+                kind: crate::model::LyricKind::Lyric,
+                text: t.to_string(),
+                words: Vec::new(),
+            })
+            .collect();
+        fx.p.lyrics.push(crate::model::LyricItem {
+            id: 950,
+            beat: c.start,
+            kind: crate::model::LyricKind::Chord,
+            text: "Dm".into(),
+            words: Vec::new(),
+        });
+        (fx, truth.iter().map(|t| t[0]).collect())
+    }
+
+    /// SYNC LYRICS (1.5.2): the lane's lines land on the phrases with the
+    /// user's spelling, the words on the syllables, in one undo step; a
+    /// missing recognizer is said plainly.
+    #[test]
+    fn sync_lyrics_lays_the_lanes_lines_on_the_take() {
+        let _g = crate::lyricsync::tests::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = tmpdir("lyrics-sync");
+        let (mut fx, truth) = sung_demo(&dir);
+        let rate = fx.p.sample_rate as f64;
+        let exe = fake_recognizer(
+            &dir,
+            &[
+                "Jag gick ned till sjön i kväll.",
+                "Där vinden sover.",
+                "Och manen speglar allt jag vill ha.",
+            ],
+        );
+        std::env::set_var("NIRUDAW_NIRUDICTATE", &exe);
+        let mut d = ready(&fx, Tool::Lyrics);
+        assert_eq!(d.params[0].value, 0.0, "Swedish from the lane's words");
+        assert_eq!(d.params[1].value, 0.0, "the lane's own lines");
+        let Preview::Lyrics(lines, ids) = d.preview.clone() else {
+            panic!("{:?} {:?}", d.preview, d.err)
+        };
+        assert_eq!(ids, vec![900, 901, 902]);
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0].text, SUNG[0]);
+        for (l, t) in lines.iter().zip(&truth) {
+            let ms = (l.at as f64 - *t as f64).abs() / rate * 1000.0;
+            assert!(ms < 30.0, "{} at {} vs {t}: {ms:.0} ms", l.text, l.at);
+            assert_eq!(l.words.len(), crate::lyricsync::words_of(&l.text).len());
+        }
+        let sum = d.summary(&fx.ctx());
+        assert!(sum.starts_with("3 of the lane's lines (17 words)"), "{sum}");
+        let enter = KeyEvent {
+            key: Some(Key::Enter),
+            ..Default::default()
+        };
+        let before = fx.p.clone();
+        let out = d.key(&enter, &fx.ctx()).expect("applied");
+        assert_eq!(ops(&out).len(), 1);
+        assert!(matches!(ops(&out)[0], Op::SetLyrics { .. }));
+        let mut h = crate::ops::History::default();
+        for o in ops(&out) {
+            h.apply(&mut fx.p, o).unwrap();
+        }
+        let lyr: Vec<_> =
+            fx.p.lyrics
+                .iter()
+                .filter(|l| l.kind == crate::model::LyricKind::Lyric)
+                .collect();
+        assert_eq!(lyr.len(), 3);
+        assert_eq!(lyr[1].text, SUNG[1]);
+        assert_eq!(lyr[1].words.len(), 4);
+        assert!(fx.p.lyrics.iter().any(|l| l.text == "Dm"), "chords stay");
+        h.undo(&mut fx.p);
+        assert_eq!(fx.p, before);
+        // AS HEARD: the recognizer's own lines.
+        fake_recognizer(&dir, &["jag gick", "där vinden", "och månen"]);
+        let mut d = ready(&fx, Tool::Lyrics);
+        d.params[1].set(1.0);
+        d.update(&fx.ctx());
+        let Preview::Lyrics(lines, ids) = d.preview.clone() else {
+            panic!()
+        };
+        assert_eq!(lines[2].text, "och månen");
+        assert_eq!(ids.len(), 3, "replaces the lines in the take");
+        // No recognizer: said plainly.
+        std::env::set_var("NIRUDAW_NIRUDICTATE", "none");
+        let ctx = fx.ctx();
+        let mut out = Vec::new();
+        let mut d = Dialog::new(
+            Req {
+                clip: AUDIO,
+                tool: Tool::Lyrics,
+                range: None,
+            },
+            &ctx,
+            &mut out,
+        )
+        .unwrap();
+        while d.busy() {
+            d.poll(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(
+            d.summary(&ctx)
+                .contains("NIRUDICTATE, which is not installed"),
+            "{}",
+            d.summary(&ctx)
+        );
+        std::env::remove_var("NIRUDAW_NIRUDICTATE");
+    }
+
+    /// SYNC LYRICS's pictures (1.5.2): NIRUDAW_SHOTS=DIR writes the
+    /// dialog, the lane after the sync and the per-line comp menu.
+    #[test]
+    fn sync_lyrics_pictures() {
+        use crate::ui::peaks::PeakCache;
+        use crate::ui::record::RecordView;
+        use crate::ui::view::{Mods, Mouse, MouseEv, View};
+        use niruaudio::gui::canvas::Fonts;
+        let Some(dir_out) = std::env::var_os("NIRUDAW_SHOTS") else {
+            return;
+        };
+        let _g = crate::lyricsync::tests::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let outd = std::path::PathBuf::from(dir_out);
+        std::fs::create_dir_all(&outd).unwrap();
+        let dir = tmpdir("lyrics-shots");
+        let (mut fx, _) = sung_demo(&dir);
+        let exe = fake_recognizer(
+            &dir,
+            &[
+                "Jag gick ned till sjön i kväll.",
+                "Där vinden sover.",
+                "Och manen speglar allt jag vill ha.",
+            ],
+        );
+        std::env::set_var("NIRUDAW_NIRUDICTATE", &exe);
+        let shot = |fx: &Fx,
+                    rv: &mut RecordView,
+                    pc: &std::rc::Rc<RefCell<PeakCache>>,
+                    d: Option<&Dialog>,
+                    w: f32,
+                    h: f32,
+                    name: &str| {
+            let mut pm = tiny_skia::Pixmap::new(w as u32, h as u32).unwrap();
+            let mut fonts = Fonts::new();
+            let mut c = Canvas::new(&mut pm, 1.0, &mut fonts);
+            let r = R::new(0.0, 41.0, w, h - 65.0);
+            let ctx = fx.ctx();
+            c.rect(R::new(0.0, 0.0, w, h), fx.pal.chassis, 1.0);
+            rv.draw(&mut c, r, &ctx);
+            for _ in 0..200 {
+                if pc.borrow_mut().collect() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            c.rect(R::new(0.0, 0.0, w, h), fx.pal.chassis, 1.0);
+            rv.draw(&mut c, r, &ctx);
+            if let Some(d) = d {
+                d.draw(&mut c, r, &ctx);
+            }
+            pm.save_png(outd.join(name)).unwrap();
+        };
+        let new_rv = || {
+            let pc = std::rc::Rc::new(RefCell::new(PeakCache::new()));
+            (RecordView::new(Default::default(), pc.clone()), pc)
+        };
+        for theme in ["niru-noir", "niru-carl-larsson"] {
+            fx.theme(theme);
+            fake_recognizer(
+                &dir,
+                &[
+                    "Jag gick ned till sjön i kväll.",
+                    "Där vinden sover.",
+                    "Och manen speglar allt jag vill ha.",
+                ],
+            );
+            let d = ready(&fx, Tool::Lyrics);
+            let (mut rv, pc) = new_rv();
+            shot(
+                &fx,
+                &mut rv,
+                &pc,
+                Some(&d),
+                1920.0,
+                1080.0,
+                &format!("sync-lyrics-1920-{theme}.png"),
+            );
+            shot(
+                &fx,
+                &mut rv,
+                &pc,
+                Some(&d),
+                1280.0,
+                720.0,
+                &format!("sync-lyrics-1280-{theme}.png"),
+            );
+        }
+        fx.theme("niru-noir");
+        fake_recognizer(
+            &dir,
+            &[
+                "Jag gick ned till sjön i kväll.",
+                "Där vinden sover.",
+                "Och manen speglar allt jag vill ha.",
+            ],
+        );
+        let mut d = ready(&fx, Tool::Lyrics);
+        let enter = KeyEvent {
+            key: Some(Key::Enter),
+            ..Default::default()
+        };
+        let out = d.key(&enter, &fx.ctx()).unwrap();
+        fx.apply(&out);
+        std::env::remove_var("NIRUDAW_NIRUDICTATE");
+        // A second take (the same singing a little softer) for comping.
+        let rate = fx.p.sample_rate;
+        let (v, _) = crate::lyricsync::tests::sung(&[7, 6, 8], rate);
+        let v2: Vec<f32> = v.iter().map(|x| x * 0.6).collect();
+        crate::engine::media::write_wav_f32(&fx.dir.join("media/voice-002.wav"), rate, &[&v2, &v2])
+            .unwrap();
+        let mut c = fx.clip(AUDIO);
+        if let ClipData::Audio { takes, .. } = &mut c.data {
+            takes.push(crate::model::AudioTake {
+                file: "media/voice-002.wav".into(),
+                src: 0,
+            });
+        }
+        let tid = fx.p.find_clip(AUDIO).unwrap().0.id;
+        crate::ops::apply(&mut fx.p, &Op::SetClip { clip: c }).unwrap();
+        fx.version += 1;
+        let (mut rv, pc) = new_rv();
+        // Zoom in on the take.
+        {
+            let c = fx.clip(AUDIO);
+            let end = crate::model::clip_end(&c, &fx.tm);
+            rv.show_beats(c.start - 0.3, end + 0.3, 1500.0);
+        }
+        shot(
+            &fx,
+            &mut rv,
+            &pc,
+            None,
+            1920.0,
+            1080.0,
+            "lyrics-lane-after-sync-1920.png",
+        );
+        rv.open_comp_lanes(tid);
+        let r = R::new(0.0, 41.0, 1920.0, 1080.0 - 65.0);
+        let l2 =
+            fx.p.lyrics
+                .iter()
+                .filter(|l| l.kind == crate::model::LyricKind::Lyric)
+                .nth(1)
+                .unwrap()
+                .beat;
+        let ctx = fx.ctx();
+        // Draw once so the view knows its layout.
+        shot(
+            &fx,
+            &mut rv,
+            &pc,
+            None,
+            1920.0,
+            1080.0,
+            "comp-lanes-lines-1920.png",
+        );
+        let (x, y) = rv.comp_lane_point(r, &ctx, AUDIO, l2 + 0.5, 1);
+        let mut out = Vec::new();
+        rv.mouse(
+            &Mouse {
+                ev: MouseEv::Down {
+                    button: 3,
+                    double: false,
+                },
+                x,
+                y,
+                mods: Mods::default(),
+            },
+            r,
+            &ctx,
+            &mut out,
+        );
+        assert_eq!(rv.clip_menu_open(), Some(AUDIO), "the line's menu opens");
+        shot(
+            &fx,
+            &mut rv,
+            &pc,
+            None,
+            1920.0,
+            1080.0,
+            "comp-line-menu-1920.png",
+        );
     }
 }

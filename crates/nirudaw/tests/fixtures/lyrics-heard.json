@@ -1,0 +1,14 @@
+{
+  "about": "What LYRICS SYNC heard in a sung take, phrase by phrase, with each heard word's start (frames at 48 kHz from the take's start). Written by hand to test the alignment: the recognizer heard 'ned' for 'ner', missed 'tyst', added 'ha' and wrote 'manen' without the ring.",
+  "rate": 48000,
+  "user": [
+    "Jag gick ner till sjön i kväll",
+    "Där vinden sover tyst",
+    "Och månen speglar allt jag vill"
+  ],
+  "phrases": [
+    { "a": 24000, "b": 168000, "words": [["Jag", 24960], ["gick", 40800], ["ned", 57600], ["till", 76800], ["sjön", 93600], ["i", 120000], ["kväll", 134400]] },
+    { "a": 216000, "b": 312000, "words": [["där", 216480], ["vinden", 233280], ["sover", 266400]] },
+    { "a": 360000, "b": 480000, "words": [["Och", 360960], ["manen", 379200], ["speglar", 408000], ["allt", 436800], ["jag", 451200], ["vill", 462240], ["ha", 474240]] }
+  ]
+}

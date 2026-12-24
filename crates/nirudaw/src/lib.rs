@@ -37,6 +37,8 @@ pub mod recsafety;
 pub mod retime;
 pub mod rpp;
 pub mod scales;
+// 1.5.2 lyrics
+pub mod lyricsync;
 pub mod setlist;
 pub mod smf;
 pub mod songs;

@@ -1304,3 +1304,62 @@ sends while it is open and stops the audition when it closes.
 **Cost.** On othala (Xeon W-1250, other builds running), three minutes
 of stereo vocal: TAME ESSES 0.5 s, TAME PLOSIVES 2.3 s, REMOVE CLICKS
 0.2 s, CLEAN VOCAL 5.0 s (`cargo test --release --lib vocal_time -- --ignored --nocapture`).
+
+## 25. LYRICS SYNC (1.5.2)
+
+`lyricsync.rs`, `cliptools::Tool::Lyrics`, the lyrics lane and the comp
+lanes.
+
+- Speech recognition: only NIRUDICTATE's installed engine (whisper.cpp
+  through whisper-rs, its own models in ~/.local/share/nirudictate,
+  KB-Whisper for Swedish), started as `nirudictate transcribe FILE
+  --model ID`; no model is vendored and nothing leaves the machine. When
+  its daemon runs the model is already loaded. The program is found by
+  `NIRUDAW_NIRUDICTATE` (a path, or `none`), PATH, then ~/.local/bin; the
+  models by `nirudictate models list --json` (the biggest installed one
+  per language).
+- No word times: that CLI gives text only (its engine runs with
+  timestamps off), so the times are NIRUDAW's own. The take is cut into
+  phrases with `audiotools::strip` (30 dB under the loudest, 350 ms gaps,
+  at least 200 ms), each phrase is written as 16 kHz mono 16-bit WAV with
+  250 ms of silence around it to a temp folder (removed afterwards) and
+  heard on its own. A line therefore starts where its phrase starts.
+- Words inside a phrase: syllable nuclei are level peaks (15 ms smoothed
+  RMS, at least 3 dB over the dip before, 70 ms apart, within 20 dB of the
+  phrase's loudest), the start of each is the rise before it. Each word
+  is placed on the nucleus of its first syllable, the syllables counted
+  as vowel groups (Swedish and English vowels), at least 40 ms apart.
+- Alignment of the lane's own text: Needleman-Wunsch over normalised
+  words (lower case, letters and digits), substitution cost 1.2 x (1 -
+  normalised Levenshtein), gap 0.7; a pair counts as a match at likeness
+  0.5 or more; a number the recognizer wrote in digits (0 to 20) also
+  matches its English and Swedish words, and punctuation inside a token
+  splits it ("5.8.7.8"). A line whose first word matched nothing starts
+  at the free phrase start nearest to where the words around it put it.
+  Other unmatched words are spread by syllables between the matched
+  words around them; missed words at the end of a line stay inside the
+  phrase of the word before. Texts stay as typed. English counts a silent
+  final e as no syllable ("one", not "little"); Swedish sings them.
+- Model: `LyricItem::words: Vec<f64>`, each word's start in beats from
+  the line (serde default and skipped when empty: older projects load and
+  save byte-identically). Moving a line moves its words; an edit keeps
+  them when the word count stays (`lyrics_lane::words_after_edit`).
+- APPLY: one `Op::SetLyrics` (`lyricsync::lane_after`) replacing the
+  lines it worked with, keeping their ids.
+- Comp per line: `lyricsync::line_spans` gives each lyric line's span on
+  an audio clip in comp units (frames), from 80 ms before it
+  (`LINE_PRE_S`) to 80 ms before the next line; `comp_line` is
+  `comp::swipe` over it (crossfades as any swipe), sent as one
+  `Op::SetClip`. Menus: `ClipAct::LyricLine{number, a, b, take}`, the
+  clip menu's LYRIC LINES submenu and a right-click on a comp lane
+  (`clipmenu::line_take_rows`, titled `line_label`).
+- Lane: synced lines draw each word at its time when all fit before the
+  next item, else the line as one text; later words are their own hit
+  boxes (`lyrics_lane::Hit::Word`, `Drag::LyricWord`, kept between its
+  neighbours).
+- Tests: alignment against a hand-written fixture of heard words and
+  times (`tests/fixtures/lyrics-heard.json`, Swedish, with a wrong, a
+  missing and an extra word), phrases and syllable starts in a synthetic
+  sung take, the WAV format, the model list, the lane after a sync and
+  its undo, line 3 from take 1 and its undo. One ignored test runs the
+  real engine on NIRUDAW's own formant voice (no recording of anyone).

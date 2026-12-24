@@ -966,6 +966,7 @@ mod tests {
             beat,
             kind,
             text: text.into(),
+            words: Vec::new(),
         };
         p.lyrics = vec![
             item(80, 0.0, LyricKind::Chord, "Am"),

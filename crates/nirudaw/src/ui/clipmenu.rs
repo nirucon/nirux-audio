@@ -90,6 +90,55 @@ const FADES: [(&str, Fade); 6] = [
 
 const GAINS: [f32; 5] = [-6.0, -3.0, 0.0, 3.0, 6.0];
 
+// 1.5.2 lyrics
+/// LYRIC LINES: per lyric line over the clip, the take it comes from.
+pub fn lyric_line_rows(clip: &Clip, ctx: &Ctx) -> Option<Row<ClipAct>> {
+    if clip.is_midi() || clip.takes() < 2 {
+        return None;
+    }
+    let spans = crate::lyricsync::line_spans(&ctx.project.lyrics, clip, ctx.tm);
+    if spans.is_empty() {
+        return None;
+    }
+    let v = spans
+        .iter()
+        .map(|l| Row::sub(line_label(l), line_take_rows(clip, l)))
+        .collect();
+    Some(Row::sub(format!("LYRIC LINES ({})", spans.len()), v))
+}
+
+// 1.5.2 lyrics
+/// "LINE 3  WORDS OF IT..." (a line's row and menu title).
+pub fn line_label(l: &crate::lyricsync::LineSpan) -> String {
+    let t: String = l.text.chars().take(28).collect();
+    let more = if l.text.chars().count() > 28 {
+        "..."
+    } else {
+        ""
+    };
+    format!("LINE {}  {}{more}", l.number, t.to_uppercase())
+}
+
+// 1.5.2 lyrics
+/// The FROM TAKE rows of a lyric line (the take playing it ticked).
+pub fn line_take_rows(clip: &Clip, l: &crate::lyricsync::LineSpan) -> Vec<Row<ClipAct>> {
+    let now = crate::lyricsync::take_of_span(clip, l.a, l.b);
+    (0..clip.takes())
+        .map(|k| {
+            Row::item(
+                format!("FROM {}", crate::taketools::label(clip, k)),
+                ClipAct::LyricLine {
+                    number: l.number,
+                    a: l.a,
+                    b: l.b,
+                    take: k,
+                },
+            )
+            .ticked(now == Some(k))
+        })
+        .collect()
+}
+
 /// What a row of the clip menu does.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ClipAct {
@@ -120,6 +169,15 @@ pub enum ClipAct {
     Fx(ClipFx),
     Take(usize),
     CompLanes,
+    // 1.5.2 lyrics
+    /// Lyric line `number` (1..) from `take`: the comp swiped over its
+    /// span `a..b` (frames of the clip).
+    LyricLine {
+        number: usize,
+        a: f64,
+        b: f64,
+        take: usize,
+    },
     DropTakes,
     /// DELETE UNUSED TAKES IN ALL CLIPS.
     DropTakesAll,
@@ -674,6 +732,10 @@ fn clip_rows(clip: &Clip, ctx: &Ctx, here: Option<f64>) -> Vec<Row<ClipAct>> {
     if clip.takes() > 1 {
         let t = super::taketools::rows(clip, &key(ctx, "comp_lanes"));
         v.push(Row::sub(format!("TAKES ({})", clip.takes()), t));
+        // 1.5.2 lyrics
+        if let Some(r) = lyric_line_rows(clip, ctx) {
+            v.push(r);
+        }
     } else {
         v.push(Row::off("TAKES"));
     }
@@ -1043,6 +1105,21 @@ pub fn act(a: &ClipAct, clip: u32, ctx: &Ctx, out: &mut Vec<Action>) -> Local {
         ClipAct::CompLanes => {
             if let Some((t, _)) = p.find_clip(clip) {
                 return Local::CompLanes(t.id);
+            }
+        }
+        // 1.5.2 lyrics
+        ClipAct::LyricLine { number, a, b, take } => {
+            if let Some((_, c)) = p.find_clip(clip) {
+                match crate::lyricsync::comp_line(c, *a, *b, *take) {
+                    Some(n) => {
+                        out.push(Action::Op(Op::SetClip { clip: n }));
+                        out.push(Action::Say(format!("line {number} from take {}", take + 1)));
+                    }
+                    None => out.push(Action::Say(format!(
+                        "line {number} already plays take {}",
+                        take + 1
+                    ))),
+                }
             }
         }
         ClipAct::Xf { at, ms, curve } => {
