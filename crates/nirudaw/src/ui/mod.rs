@@ -20,6 +20,7 @@ mod edit_tests;
 #[doc(hidden)]
 pub mod fake;
 pub mod glide;
+pub mod handles;
 pub mod keymap;
 pub mod lanes;
 pub mod live;

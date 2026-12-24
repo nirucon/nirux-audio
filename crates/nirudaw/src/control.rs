@@ -595,6 +595,10 @@ pub struct Engine {
     sel_clips: Vec<u32>,
     /// AUTO REVIEW: the transport plays a punch once and stops here.
     review_stop: Option<i64>,
+    // 1.5.1 rec
+    /// REHEARSE was asked for while a recording was still finishing: it
+    /// starts as soon as that recording's clips are made.
+    rehearse_next: bool,
     last_cpu_at: Instant,
     /// Xruns and the CPU details (the top bar's popover).
     perf: Perf,
@@ -800,6 +804,7 @@ impl Engine {
             rec_serial: 0,
             sel_clips: Vec::new(),
             review_stop: None,
+            rehearse_next: false,
             last_cpu_at: Instant::now(),
             perf: Perf::new(),
             pending_states: HashMap::new(),
@@ -1911,9 +1916,19 @@ impl Engine {
     /// pre-roll to post-roll, with the tape monitoring switching at the
     /// punch in and out, and nothing recorded.
     fn rehearse(&mut self) {
-        if self.rec.is_some() {
+        if let Some(r) = self.rec.as_ref() {
+            // A recording that is still finishing (its files closing):
+            // REHEARSE starts as soon as its clips are made. One that
+            // still records has to be stopped first.
+            if r.stopping {
+                self.rehearse_next = true;
+                self.message("REHEARSE starts when the recording is finished", false);
+            } else {
+                self.message("REHEARSE: stop the recording first", true);
+            }
             return;
         }
+        self.rehearse_next = false;
         let tm = self.tempo();
         match crate::recmode::punch_span(&self.project, &self.sel_clips, &tm) {
             Ok(Some(_)) => {
@@ -2247,11 +2262,19 @@ impl Engine {
                 }
                 if again {
                     // From the same place, with the count-in and pre-roll.
+                    self.rehearse_next = false;
                     if self.playing() {
                         self.stop();
                     }
                     self.locate(from as f64);
                     self.record();
+                } else if std::mem::take(&mut self.rehearse_next) {
+                    // REHEARSE asked for while this recording finished.
+                    self.review_stop = None;
+                    if self.playing() {
+                        self.stop();
+                    }
+                    self.rehearse();
                 }
             }
         }
@@ -4589,6 +4612,7 @@ impl Engine {
             pass: r.looped.len(),
             loop_start: r.loop_range.map(|l| l.0),
             pass_frame: r.looped.last().copied().unwrap_or(0),
+            clip_from: Some(r.cue.unwrap_or(r.start)),
             ..Default::default()
         };
         for (i, (track, w, _)) in r.writers.iter().enumerate() {
@@ -7720,7 +7744,10 @@ fn audio_clip(
     }
     // FROM CURSOR: the clip starts at the cue; the count-in before it
     // stays in the file as a handle (drag the left edge out to use it).
-    if let Some(cue) = r.cue.filter(|c| *c > cs) {
+    // Without a cue (1.5.1) the clip starts where recording started: what
+    // the round trip brought in before it is a handle too, never a part of
+    // the clip before the cursor.
+    if let Some(cue) = Some(r.cue.unwrap_or(r.start)).filter(|c| *c > cs) {
         let d = (cue - cs).min(frames);
         src += d as u64;
         frames -= d;
@@ -7988,7 +8015,7 @@ fn punch_plan(
     let take_from = r.cue.map(|c| c.max(r.start - d));
     if auto.is_none() && !r.fly {
         // A plain recording: takes only where it lies over audio clips.
-        let (fs, fe) = (take_from.unwrap_or(r.start - d), r.start - d + n as i64);
+        let (fs, fe) = (take_from.unwrap_or(r.start), r.start - d + n as i64);
         let (fs, fe) = match r.loop_range.filter(|_| !r.looped.is_empty()) {
             Some(l) => l,
             None => (fs, fe),
@@ -8883,8 +8910,14 @@ mod tests {
     fn audio_clips_are_compensated_and_punched() {
         let r = rec(48_000);
         let c = audio_clip(&tm(), "media/a.wav", 96_000, &r, 480, true).unwrap();
-        assert!((c.start - (48_000.0 - 480.0) / 24_000.0).abs() < 1e-9);
-        assert_eq!(c.audio().unwrap().src, 0);
+        // 1.5.1: the clip starts where recording started (beat 2); what
+        // the round trip brought in before it is a hidden handle.
+        assert!((c.start - 2.0).abs() < 1e-9, "{}", c.start);
+        assert_eq!(c.audio().unwrap().src, 480);
+        let ClipData::Audio { frames, .. } = c.data else {
+            panic!()
+        };
+        assert_eq!(frames, 96_000 - 480);
         // Recorded from 0: the round trip comes off the front.
         let c = audio_clip(&tm(), "media/a.wav", 96_000, &rec(0), 480, true).unwrap();
         assert_eq!(c.start, 0.0);

@@ -1163,6 +1163,11 @@ pub struct RecLive {
     pub pass_frame: u64,
     #[serde(default)]
     pub done: bool,
+    /// 1.5.1: the timeline sample the clip will start at (the cursor):
+    /// what was recorded before it (the count-in, the round trip) is a
+    /// hidden handle, not drawn. None: from the file's first frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clip_from: Option<i64>,
 }
 
 /// New peaks of one armed audio track.

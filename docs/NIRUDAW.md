@@ -523,6 +523,13 @@ has the modes too. In the punch modes the status line says `REC PUNCH` or
 | **PUNCH RANGE** | the punch range on the ruler, tape style (below) | PRE 0 to 4 bars, POST 0 to 2 bars |
 | **PUNCH CLIP** | the span of the selected clips is the punch range, like REAPER's auto punch of selected items | the same PRE and POST |
 
+While it records, the growing clip already starts at the cursor, as the
+finished clip will. A clip with hidden audio beyond an edge (a count-in, the
+round trip before the cursor, or a trimmed edge) has a small notch in that
+bottom corner; rest the mouse on the edge and it says how much drags out
+(for example `drag out: 480 ms more`). In Edit the dimmed wave beyond the
+trim handles is that audio, and the handle under the mouse says the same.
+
 The two small cells at the right of the LCD follow the mode: from the
 cursor they are COUNT and PRE (the song in the count-in), in the punch
 modes PRE and POST, the punch's pre-roll and post-roll in bars (click to
@@ -539,7 +546,9 @@ dim. In PUNCH CLIP the selected clips' span is drawn red on the ruler.
 
 **REHEARSE** (`Ctrl+Shift+E`) plays the punch pass, pre-roll to
 post-roll, with the tape monitoring switching at the punch in and out,
-and records nothing: practise the drop-in, then record it. **AUTO REVIEW**
+and records nothing: practise the drop-in, then record it. Pressed while
+a recording is still finishing (right after Stop) it waits for the clips
+and then starts; while you still record it says to stop first. **AUTO REVIEW**
 (Settings, TIME, Record mode; off by default) plays a punch back once,
 from its pre-roll, right after you recorded it. Any transport key ends the
 review. The mode cycle, REHEARSE, PUNCH IN, PUNCH OUT and PUNCH CLEAR can

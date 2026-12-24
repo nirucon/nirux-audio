@@ -1300,6 +1300,28 @@ impl RecordView {
         cr.x + ((b - clip.start) * self.ppb as f64) as f32
     }
 
+    /// The tooltip over a clip edge with a hidden handle (1.5.1): how
+    /// much more audio drags out there.
+    fn handle_tip(&self, g: &Geo, ctx: &Ctx, x: f32, y: f32) -> Option<(String, R)> {
+        let (_, clip, cr) = self.clip_at(g, x, y, ctx)?;
+        if y <= cr.y + 13.0 {
+            return None;
+        }
+        let left = x - cr.x < 6.0;
+        if !left && cr.right() - x >= 6.0 {
+            return None;
+        }
+        let (l, r) = super::handles::of(clip, self.file_len(clip, ctx));
+        let n = if left { l } else { r };
+        (n > 0).then(|| {
+            let ex = if left { cr.x } else { cr.right() - 6.0 };
+            (
+                super::handles::tip(n, ctx.project.sample_rate),
+                R::new(ex, cr.y + 15.0, 6.0, (cr.h - 16.0).max(1.0)),
+            )
+        })
+    }
+
     /// The length of an audio clip's file (frames), from its overview.
     fn file_len(&self, c: &Clip, ctx: &Ctx) -> Option<u64> {
         let tk = c.audio()?;
@@ -2939,6 +2961,12 @@ impl RecordView {
             let area = R::new(cr.x, cr.bottom() - 12.0, cr.w, 11.0);
             self.draw_xf(c, cr, area, vr, clip, ctx, fg);
         }
+        // Hidden handles (1.5.1): a notch where more audio can be dragged
+        // out.
+        if !ghost && !self.comp_view(t, clip) {
+            let h = super::handles::of(clip, self.file_len(clip, ctx));
+            super::handles::draw(c, cr, vx0, vx1, h, ink);
+        }
         // The edge under the mouse: trim it.
         if let (Some((id, left)), false) = (self.edge_hot, ghost) {
             if id == clip.id {
@@ -4121,6 +4149,7 @@ impl RecordView {
                 let tip = if self.drag.is_none() {
                     self.header_tip(&g, ctx, m.x, m.y)
                         .or_else(|| self.stack_tip(&g, ctx, m.x, m.y))
+                        .or_else(|| self.handle_tip(&g, ctx, m.x, m.y))
                 } else {
                     None
                 };

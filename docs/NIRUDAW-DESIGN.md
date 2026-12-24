@@ -526,11 +526,23 @@ start`) while the count-in itself runs up to the cue (`rt.cue`, `cued`;
 `limit_len` splits a block at both). `Recording::cue` trims the clip (audio:
 `src` grows by the handle; MIDI: notes more than a beat before the cue are
 dropped) so the clip starts at the cursor and its left edge drags out.
+From 1.5.1 a straight take without a cue starts at `Recording::start` as
+well (the round trip and mix delay before it stay in the file as a
+handle; before, the clip began that far before the cursor). The live
+clip follows: `RecLive::clip_from` (the cue or the start) makes
+`LiveTakes::span` skip the peaks before it. `ui/handles.rs` finds a plain
+audio clip's handles (file frames before `src` and after its end, from
+the overview's length; comps and loops have none, under 10 ms is none),
+draws the notch in Record's `draw_clip` and gives the edge tooltips
+(Record `handle_tip`, Edit `draw_audio` while a trim edge is hot).
 
 REHEARSE (`TransportCmd::Rehearse`) is a recording with no writers and
 `RecordX::rehearse`: the same pre-roll, `PunchMon` tape monitoring and
 post-roll stop, `Status::recording` stays false and `rehearsing` is set;
-`make_clips` does nothing. AUTO REVIEW (`Click::auto_review`): after a
+`make_clips` does nothing. REHEARSE while a recording is `stopping`
+sets `Engine::rehearse_next`, which `finish_records` honours right after
+`make_clips` (a retake wins); while it still records it is refused with
+a message. AUTO REVIEW (`Click::auto_review`): after a
 punch that recorded, `finish_records` locates to the pre-roll, plays and
 sets `review_stop` (the post-roll); `punch_tick` stops there, and any
 transport command clears it. Controller actions `rec_mode`, `rehearse`,

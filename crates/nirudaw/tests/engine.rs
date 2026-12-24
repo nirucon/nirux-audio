@@ -6177,3 +6177,67 @@ fn every_record_mode_lands_sample_exact_with_a_round_trip() {
     assert_eq!(clips.len(), 3, "{clips:?}");
     c.send(ToEngine::Bye { quit: true });
 }
+
+// ------------------------------------------------------ 1.5.1 rec
+
+/// REHEARSE (1.5.1) while a recording still records is refused with a
+/// message; pressed while it is finishing (Stop, then REHEARSE at once)
+/// it waits for the clips and then plays the punch pass.
+#[test]
+fn rehearse_waits_for_a_finishing_recording() {
+    let (_e, mut c, mut p, audio, _rate) = rec_setup("rm-rehearse-next");
+    set_click(&mut c, &mut p, |k| {
+        k.punch_pre = 1;
+        k.punch_post = 1;
+    });
+    let o = c.op(Op::SetPunch {
+        range: Range {
+            on: true,
+            start: 8.0,
+            end: 12.0,
+        },
+    });
+    follow(&mut p, &o);
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Locate { beat: 0.0 },
+    });
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Record,
+    });
+    until(&mut c, 10.0, || {}, |s| s.recording && s.beat > 9.0);
+    // While it records: refused, it keeps recording.
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Rehearse,
+    });
+    let text = c.wait(5.0, |m| match m {
+        FromEngine::Message { text, .. } if text.contains("REHEARSE") => Some(text.clone()),
+        _ => None,
+    });
+    assert!(text.contains("stop the recording first"), "{text}");
+    assert!(c.status().recording);
+    // Stop and REHEARSE back to back: the recording finishes first.
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Stop,
+    });
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Rehearse,
+    });
+    let text = c.wait(5.0, |m| match m {
+        FromEngine::Message { text, .. } if text.contains("REHEARSE") => Some(text.clone()),
+        _ => None,
+    });
+    assert!(text.contains("when the recording is finished"), "{text}");
+    let op = c.applied();
+    let clip = rec_clip(&op).expect("the recording's clip");
+    follow(&mut p, &op);
+    assert!(clip.start >= 8.0 - 0.05, "{}", clip.start);
+    until(&mut c, 10.0, || {}, |s| s.rehearsing && s.playing);
+    assert!(!c.status().recording, "the REC lamp stays off");
+    until(&mut c, 15.0, || {}, |s| !s.playing && !s.rehearsing);
+    assert_eq!(
+        p.track(audio).unwrap().clips.len(),
+        1,
+        "rehearse added nothing"
+    );
+    c.send(ToEngine::Bye { quit: true });
+}

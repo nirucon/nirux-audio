@@ -1058,6 +1058,26 @@ impl EditView {
             }
         }
         fast_rect(c, R::new(roll.x, roll.y, roll.w, 1.0), pal.edge, 1.0);
+        // Hidden handles (1.5.1): the dimmed file beyond a trim edge is
+        // audio that drags out; the edge under the mouse says how much.
+        if let Some(left) = self.au.hot {
+            let len = self
+                .peaks_cached(&file)
+                .map(|p| p.data.first().map(|d| d.len()).unwrap_or(0) as u64 * p.step);
+            let (l, r) = super::handles::of(clip, len);
+            let n = if left { l } else { r };
+            if n > 0 {
+                let x = if left { xs } else { xe };
+                let anchor = R::new(x - 4.5, roll.cy() - 14.0, 9.0, 28.0);
+                super::widgets::tooltip(
+                    c,
+                    anchor,
+                    roll,
+                    pal,
+                    &super::handles::tip(n, ctx.project.sample_rate),
+                );
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

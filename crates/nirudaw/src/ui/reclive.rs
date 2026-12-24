@@ -25,6 +25,8 @@ pub struct LiveTakes {
     pub pass: usize,
     pub loop_start: Option<i64>,
     pub pass_frame: u64,
+    /// Where the clip will start (see `RecLive::clip_from`).
+    pub clip_from: Option<i64>,
 }
 
 impl LiveTakes {
@@ -50,6 +52,7 @@ impl LiveTakes {
         self.pass = l.pass;
         self.loop_start = l.loop_start;
         self.pass_frame = l.pass_frame;
+        self.clip_from = l.clip_from;
         for a in l.audio {
             let w = self.waves.entry(a.track).or_default();
             w.start = a.start;
@@ -73,7 +76,20 @@ impl LiveTakes {
                 let i = ((self.pass_frame / w.step as u64) as usize).min(w.peaks.len());
                 (ls, &w.peaks[i..])
             }
-            _ => (w.start, &w.peaks[..]),
+            _ => {
+                // The hidden handle before the clip's start is not drawn:
+                // the growing clip starts where the clip will.
+                let skip = match self.clip_from {
+                    Some(c) if c > w.start => {
+                        (((c - w.start) as u64).div_ceil(w.step as u64) as usize).min(w.peaks.len())
+                    }
+                    _ => 0,
+                };
+                (
+                    w.start + (skip as u64 * w.step as u64) as i64,
+                    &w.peaks[skip..],
+                )
+            }
         }
     }
 
@@ -125,6 +141,27 @@ mod tests {
             }],
             ..Default::default()
         }
+    }
+
+    /// 1.5.1: the growing clip starts where the clip will (the cursor):
+    /// the count-in and round trip before it are not drawn.
+    #[test]
+    fn the_hidden_handle_is_not_drawn() {
+        let mut t = LiveTakes::default();
+        let mut m = msg(1, 0, 10);
+        m.clip_from = Some(100 + 960);
+        t.take(m);
+        let w = &t.waves[&3];
+        let (s0, p) = t.span(w);
+        assert_eq!(s0, 1060);
+        assert_eq!(p.len(), 8);
+        // Not on a peak boundary: the partial peak goes too.
+        t.clip_from = Some(100 + 1000);
+        let (s0, p) = t.span(&t.waves[&3]);
+        assert_eq!((s0, p.len()), (1540, 7));
+        // No cue: from the file's first frame, as before.
+        t.clip_from = None;
+        assert_eq!(t.span(&t.waves[&3]).1.len(), 10);
     }
 
     #[test]
