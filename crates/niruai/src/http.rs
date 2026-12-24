@@ -316,6 +316,56 @@ pub fn send(req: &Request) -> Result<(u32, String), String> {
     Ok((code, resp.to_string()))
 }
 
+/// The config for a GET (a model list): the URL and headers, no body.
+pub fn curl_get_config(url: &str, headers: &[(String, String)]) -> String {
+    let mut c = String::new();
+    c.push_str(&format!("url = {}\n", curl_quote(url)));
+    for (k, v) in headers {
+        c.push_str(&format!("header = {}\n", curl_quote(&format!("{k}: {v}"))));
+    }
+    c.push_str("silent\nshow-error\nconnect-timeout = 15\nmax-time = 60\n");
+    c.push_str("write-out = \"\\n%{http_code}\"\n");
+    c
+}
+
+/// A GET with curl (the key on standard input, as for [`send`]); returns
+/// (HTTP status, body). Blocking.
+pub fn get(url: &str, headers: &[(String, String)]) -> Result<(u32, String), String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    crate::net::note_call();
+    let mut child = Command::new("curl")
+        .args(CURL_ARGS)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|_| "curl is not installed".to_string())?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(curl_get_config(url, headers).as_bytes())
+            .map_err(|e| format!("curl: {e}"))?;
+    }
+    let out = child.wait_with_output().map_err(|e| format!("curl: {e}"))?;
+    split_status(&out.stdout, &out.stderr)
+}
+
+fn split_status(stdout: &[u8], stderr: &[u8]) -> Result<(u32, String), String> {
+    let text = String::from_utf8_lossy(stdout).into_owned();
+    let (resp, code) = text.rsplit_once('\n').unwrap_or(("", text.as_str()));
+    let code = code.trim().parse::<u32>().unwrap_or(0);
+    if code == 0 {
+        let err = String::from_utf8_lossy(stderr);
+        let err = err.trim().trim_start_matches("curl: ");
+        return Err(if err.is_empty() {
+            "no answer".into()
+        } else {
+            err.chars().take(120).collect()
+        });
+    }
+    Ok((code, resp.to_string()))
+}
+
 /// The model's text from a provider's response.
 pub fn extract_text(provider: Api, status: u32, body: &str) -> Result<String, String> {
     let v = json::parse(body).map_err(|_| {

@@ -230,4 +230,9 @@ pub trait Client: Send + Sync {
     fn name(&self) -> &str;
     fn caps(&self) -> Caps;
     fn send(&self, ex: &Exchange) -> Result<Reply, Error>;
+    /// Whether the tools come through the nirudaw MCP server (an agent
+    /// program) instead of the exchange's tool list.
+    fn via_mcp(&self) -> bool {
+        false
+    }
 }

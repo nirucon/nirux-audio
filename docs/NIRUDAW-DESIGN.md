@@ -1821,3 +1821,142 @@ proposal parser is fuzzed.
 - assist-ui: the ASSIST panel (levels, chat, recipes, action cards with
   A/B), the model list in Settings (shown only when ASSIST is on), the
   preview before SEND, the manual chapter.
+
+### 30.1 core: providers, agent programs, fetch, test, cost cap
+
+**HTTP adapters** (`niruai::chat`). `exchange_request(cfg, ex)` writes an
+`Exchange` in one of three wire families, and `parse_reply(api, status,
+body)` reads the answer back as a `Reply` (text, tool calls with ids and
+JSON arguments, usage):
+- Anthropic messages: `system` on its own, tool calls as `tool_use`
+  blocks, the results of one turn merged into one user message of
+  `tool_result` blocks.
+- OpenAI chat completions, also used by DeepSeek, Mistral and
+  openai-compatible servers: a system message, `tool_calls` with the
+  arguments as JSON text, `role: tool` results. OpenAI itself takes
+  `max_completion_tokens`, the others `max_tokens`. A key is optional
+  for openai-compatible.
+- Google generateContent: `systemInstruction`, `functionCall` and
+  `functionResponse` parts. Google has no call ids, so a result names
+  the function of the call it answers. Schemas lose `$schema`,
+  `additionalProperties` and `$ref`.
+
+The output limit is the smaller of the entry's `max_tokens` and the
+exchange's budget. HTTP 401 and 403 give `ErrorKind::Key`, a refusal
+gives `Refused`, and other errors keep the provider's own message, cut
+short and with no key in it.
+
+`ApiClient` sends through `http::send` (curl, key on standard input).
+Tests give it a transport that replays recorded answers. It prices each
+answer from the entry's `price_in` and `price_out`, and it refuses before
+sending when the estimate passes the exchange's own `max_cost`.
+NIRUMIX's `build_request`, `extract_text` and `send` are unchanged.
+
+**Agent programs** (`niruai::agent`). `invocation(setup, prompt, dir)`
+builds the run, and the prompt never goes in argv:
+- Claude Code:
+  `claude -p --output-format stream-json --verbose --no-session-persistence --tools "" --mcp-config DIR/mcp.json --strict-mcp-config --allowedTools mcp__nirudaw [--model ID]`,
+  with the prompt on standard input. There are no built-in tools and no
+  other MCP servers, and only the nirudaw tools are allowed. No flag
+  skips the permission checks.
+- OpenCode:
+  `opencode run --format json [-m provider/model] --dir DIR -f DIR/prompt.md -- "Follow the instructions in the attached file prompt.md exactly."`,
+  with `OPENCODE_CONFIG=DIR/opencode.json`. That file holds the nirudaw
+  MCP server and denies edit, bash and webfetch.
+- Codex:
+  `codex exec --json --skip-git-repo-check --sandbox read-only -C DIR -c mcp_servers.nirudaw.command=... -c mcp_servers.nirudaw.args=[...] [-m ID] -`,
+  with the prompt on standard input. This is built from Codex's
+  documented flags and events and has not been run live, because Codex
+  is not installed.
+- Any other program gets the prompt on standard input, and its standard
+  output is the answer.
+
+`render_prompt` turns the system text and the conversation into one
+text, since agents take text and get their tools through MCP.
+
+Each run happens in its own directory, `RunDir`: mode 0700 under
+`$XDG_RUNTIME_DIR`, with its config files at mode 0600, removed
+afterwards. `run_program` has a time limit (`AGENT_TIMEOUT`, 300 s) and a
+cancel flag (`AgentClient::cancel_flag`). It kills only the child it
+started. Pipes are read on their own threads, so a grandchild that keeps
+a pipe open cannot hold a request up.
+
+The output parsers:
+- `parse_claude_stream`: `assistant` events give text and tool calls,
+  `result` gives the answer and usage, and `is_error` becomes an error.
+- `parse_opencode_events`: `text` and `tool` parts, and the
+  `step_finish` token counts. It is checked against a recorded run.
+- `parse_codex_events`: `item.completed` with `agent_message` or
+  `mcp_tool_call`, and `turn.completed` usage.
+
+Tool names come back plain: `mcp__nirudaw__X` and `nirudaw_X` both give
+`X`. An agent's answer has no cost, because the user's subscription pays.
+
+The adapters start programs and nothing else. No source line names an
+agent's own files, and a test enforces that.
+
+**Clients** (`niruai::connect`). `client(entry, base, mcp)` returns:
+- for API models, an `ApiClient`. The key is read from its 0600 file at
+  this point and kept only in the client.
+- for agents, an `AgentClient`. The `mcp` command is this nirudaw binary
+  with `mcp`.
+- the mock.
+
+NIRUDAW's `assist::client_for` is that call with `mcp_command()`.
+
+**Fetch models.** `connect::fetch_models(entry, base)` asks the provider
+for its list:
+- Anthropic: `/v1/models`.
+- OpenAI, DeepSeek, Mistral and openai-compatible: `/models`.
+- Google: `/models`, keeping only models that support generateContent.
+- OpenCode: runs `opencode models`.
+
+It drops models that are not chat models, such as embeddings, speech and
+images. The new entries copy the template entry's provider, key file,
+address and capabilities, but never its price or context size.
+OpenCode entries are named "OpenCode provider/model" and pass that id
+with `-m`.
+
+`fetch::merge` adds only models the list does not have yet, matched by
+provider, model id and address, or by name. Existing entries, and so
+every user edit, stay as they are.
+
+The GET uses `http::get`, with the key on standard input as for POST.
+Claude Code and Codex have no list, so their model id is typed in.
+
+**Test this model** (`niruai::probe`). One fixed request with a 300-token
+budget. API models are offered a tool, `ready`, and asked to call it.
+Agents are asked to call the nirudaw MCP tool `read_project` once, where
+an error answer still counts as a call, and then to say READY. The report
+gives OK or failed, the time in ms, whether tool calls work, the start of
+the answer, tokens and cost. `assist::test_model` needs ASSIST turned on,
+at any level, because it is the user's own action. A paid model is held
+to the cap like any request.
+
+**Cost cap** (`niruai::ledger`). The ledger is
+`$NIRUDAW_CONFIG/assist/spend.tsv`, mode 0600, with one line per paid
+request: `YYYY-MM<TAB>cost<TAB>model<TAB>task`, months in UTC.
+
+`assist::send` and `test_model` run `Ledger::check(monthly_cap,
+estimate, month)` before the adapter is made, so a refused request never
+reads its key. Two things refuse:
+- an estimate, meaning the outgoing bytes / 4 as input plus the whole
+  output budget, that would take the month past the cap;
+- any request once the cap is reached.
+
+After the answer, its cost is recorded. Agent programs and the mock are
+not paid per request and are never counted (`assist::is_paid`). Without
+a cap there is no limit; the UI asks before each paid request.
+
+**CLI.** `nirudaw assist models | test NAME | fetch NAME | spend` gives
+the model list from a terminal: which entries can be used now, a test,
+a fetch and this month's spend. Each command that can reach a model
+needs `assist.enabled`. Keys are never printed.
+
+**Live tests on othala (1.6.0).**
+- `nirudaw assist test "Claude Code Haiku"` (claude-haiku-5-5): OK in
+  3.8 s, with the MCP tool call made.
+- `nirudaw assist test "OpenCode opencode/deepseek-v4.1-flash-free"`: OK
+  in 6.4 s, with the MCP tool call made.
+- The API providers are tested only against recorded answers, since no
+  keys exist.

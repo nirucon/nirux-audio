@@ -243,29 +243,55 @@ pub fn outgoing(scopes: &[Scope], project: &Project, caps: &Caps) -> Outgoing {
     }
 }
 
-/// The adapter for a model list entry. The provider forks fill in the
-/// HTTP and AGENT CLI adapters; the mock works now.
+// 1.6.0 core
+/// The MCP server command agent programs get: this very binary with
+/// `mcp` (so the agent drives the NIRUDAW that asked it).
+pub fn mcp_command() -> Vec<String> {
+    let exe = std::env::current_exe()
+        .ok()
+        .filter(|p| p.is_file())
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "nirudaw".to_string());
+    vec![exe, "mcp".to_string()]
+}
+
+/// The adapter for a model list entry: an HTTP API (the key read from its
+/// 0600 file now, kept only in the client), an AGENT CLI program with
+/// `nirudaw mcp` attached, or the mock.
 pub fn client_for(entry: &ModelEntry) -> Result<Box<dyn Client>, Error> {
-    match &entry.provider {
-        Provider::Mock { fixture } => {
-            let f = niruai::Fixture::load(&crate::devices::config_dir().join(fixture))
-                .or_else(|_| niruai::Fixture::load(fixture))
-                .map_err(|e| Error::new(ErrorKind::Config, e))?;
-            Ok(Box::new(niruai::MockProvider::new(
-                &entry.name,
-                entry.caps,
-                f,
-            )))
-        }
-        _ => Err(Error::new(
-            ErrorKind::Unsupported,
-            format!("{}: this provider is not built in yet", entry.name),
-        )),
-    }
+    niruai::client(entry, &dir(), &mcp_command())
+}
+
+/// The model list entries that can be offered now (an AGENT CLI only
+/// when its program is installed).
+pub fn available_models(list: &ModelList) -> Vec<&ModelEntry> {
+    list.models.iter().filter(|m| m.available()).collect()
+}
+
+/// The monthly spend ledger (`$NIRUDAW_CONFIG/assist/spend.tsv`).
+pub fn ledger() -> niruai::Ledger {
+    niruai::Ledger::open(&dir())
+}
+
+/// Whether requests to this entry are paid per request (counted against
+/// the monthly cap): API models; not agent programs (the subscription
+/// pays) or the mock.
+pub fn is_paid(entry: &ModelEntry) -> bool {
+    entry.provider.api().is_some()
+}
+
+/// What this month has cost so far (USD) and the cap.
+pub fn month_spend(settings: &AssistSettings) -> (f64, Option<f64>) {
+    (
+        ledger().total(&niruai::ledger::this_month()),
+        settings.monthly_cap,
+    )
 }
 
 /// The only way a request leaves NIRUDAW: refused while the module is
-/// off or on MANUAL, before any adapter is made.
+/// off or on MANUAL, before any adapter is made. A paid request is
+/// checked against the monthly cap first (its estimate), and its cost is
+/// counted afterwards.
 pub fn send(settings: &AssistSettings, entry: &ModelEntry, ex: &Exchange) -> Result<Reply, Error> {
     if !settings.active() {
         return Err(Error::new(ErrorKind::Off, "ASSIST is off"));
@@ -277,8 +303,104 @@ pub fn send(settings: &AssistSettings, entry: &ModelEntry, ex: &Exchange) -> Res
             format!("{} has no {}", entry.name, missing.join(", ")),
         ));
     }
-    client_for(entry)?.send(ex)
+    send_counted(settings, entry, ex)
 }
+
+fn send_counted(
+    settings: &AssistSettings,
+    entry: &ModelEntry,
+    ex: &Exchange,
+) -> Result<Reply, Error> {
+    send_with(settings, entry, ex, &ledger(), || client_for(entry))
+}
+
+/// [`send`] after its checks, with the ledger and the adapter given (so
+/// tests use their own).
+pub(crate) fn send_with(
+    settings: &AssistSettings,
+    entry: &ModelEntry,
+    ex: &Exchange,
+    ledger: &niruai::Ledger,
+    make: impl FnOnce() -> Result<Box<dyn Client>, Error>,
+) -> Result<Reply, Error> {
+    let month = niruai::ledger::this_month();
+    let paid = is_paid(entry);
+    if paid {
+        // Before the adapter is made: no key is read for a request the
+        // cap refuses.
+        ledger.check(
+            settings.monthly_cap,
+            niruai::chat::estimate_cost(&entry.caps, ex),
+            &month,
+        )?;
+    }
+    let reply = make()?.send(ex)?;
+    if paid {
+        if let Some(c) = reply.cost {
+            // A failed write must not lose the answer; the next check
+            // reads what is there.
+            let _ = ledger.record(&month, c, &entry.name, &ex.task);
+        }
+    }
+    Ok(reply)
+}
+
+/// "Test this model": a tiny fixed request (answer, time, tool calls).
+/// Needs the module on (any level: it is the user's own action in
+/// Settings); a paid model is held to the monthly cap like any request.
+pub fn test_model(
+    settings: &AssistSettings,
+    entry: &ModelEntry,
+) -> Result<niruai::ProbeReport, Error> {
+    if !settings.enabled {
+        return Err(Error::new(ErrorKind::Off, "ASSIST is off"));
+    }
+    let month = niruai::ledger::this_month();
+    let client = client_for(entry)?;
+    if is_paid(entry) {
+        let ex = niruai::probe::probe_exchange(client.via_mcp(), entry.caps.tools);
+        ledger().check(
+            settings.monthly_cap,
+            niruai::chat::estimate_cost(&entry.caps, &ex),
+            &month,
+        )?;
+    }
+    let r = niruai::test_model(client.as_ref());
+    if is_paid(entry) {
+        if let Some(c) = r.cost {
+            let _ = ledger().record(&month, c, &entry.name, "test");
+        }
+    }
+    Ok(r)
+}
+
+/// "Fetch models" for an entry: the provider's models added to the
+/// user's list (`models.toml`, created from the shipped list the first
+/// time) as new entries; existing entries are left as they are. Returns
+/// how many were added.
+pub fn fetch_models(settings: &AssistSettings, name: &str) -> Result<usize, String> {
+    if !settings.enabled {
+        return Err("ASSIST is off".into());
+    }
+    let mut list = load_models()?;
+    let entry = list
+        .get(name)
+        .cloned()
+        .ok_or_else(|| format!("no model called {name:?}"))?;
+    if !niruai::fetch::can_fetch(&entry) {
+        return Err(format!(
+            "{name} has no model list to fetch: type a model id"
+        ));
+    }
+    let new = niruai::fetch_models(&entry, &dir())?;
+    let added = niruai::fetch::merge(&mut list, new);
+    if added > 0 {
+        list.save(&models_path()).map_err(|e| e.to_string())?;
+    }
+    Ok(added)
+}
+
+pub mod cli;
 
 #[cfg(test)]
 mod tests;
