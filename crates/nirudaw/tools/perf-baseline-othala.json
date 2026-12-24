@@ -1,0 +1,180 @@
+{
+  "version": "1.5.1",
+  "cpu": {
+    "model": "Intel(R) Xeon(R) W-1250 CPU @ 3.30GHz",
+    "cores": 6,
+    "threads": 12,
+    "avx2": true,
+    "fma": true,
+    "avx512": false
+  },
+  "battery": false,
+  "dsp_ns": 7.664,
+  "ui_ref_ms": 18.733,
+  "profile": "FULL",
+  "suggested_buffer": 128,
+  "suggested_workers": 7,
+  "suggested_ui_fps": 30,
+  "tracks": [
+    {
+      "track": "audio",
+      "load_percent": 0.04
+    },
+    {
+      "track": "audio + nirustrip",
+      "load_percent": 0.57
+    },
+    {
+      "track": "audio + niruspace",
+      "load_percent": 1.01
+    },
+    {
+      "track": "nirusynth",
+      "load_percent": 1.81
+    },
+    {
+      "track": "nirusvartsynth",
+      "load_percent": 6.67
+    },
+    {
+      "track": "nirudrone",
+      "load_percent": 4.96
+    },
+    {
+      "track": "nirukeys",
+      "load_percent": 7.8
+    },
+    {
+      "track": "nirudrums",
+      "load_percent": 0.65
+    },
+    {
+      "track": "nirusoundscapes",
+      "load_percent": 4.67
+    }
+  ],
+  "views": [
+    {
+      "view": "record",
+      "width": 1920,
+      "height": 1080,
+      "full": {
+        "p50": 4.348529,
+        "p95": 5.222283,
+        "max": 5.804128
+      },
+      "playing": {
+        "p50": 0.02398,
+        "p95": 0.037410000000000006,
+        "max": 0.045211
+      }
+    },
+    {
+      "view": "edit",
+      "width": 1920,
+      "height": 1080,
+      "full": {
+        "p50": 2.15907,
+        "p95": 3.218138,
+        "max": 3.222642
+      },
+      "playing": {
+        "p50": 0.014553,
+        "p95": 0.023596,
+        "max": 0.025324
+      }
+    },
+    {
+      "view": "mix",
+      "width": 1920,
+      "height": 1080,
+      "full": {
+        "p50": 7.569687,
+        "p95": 8.090283,
+        "max": 8.182177000000001
+      },
+      "playing": {
+        "p50": 0.106722,
+        "p95": 0.165101,
+        "max": 0.16555
+      }
+    },
+    {
+      "view": "live",
+      "width": 1920,
+      "height": 1080,
+      "full": {
+        "p50": 4.073341999999999,
+        "p95": 4.691499,
+        "max": 5.0598
+      },
+      "playing": {
+        "p50": 3.9703899999999996,
+        "p95": 4.726731,
+        "max": 5.160704
+      }
+    },
+    {
+      "view": "record",
+      "width": 1366,
+      "height": 768,
+      "full": {
+        "p50": 3.3547960000000003,
+        "p95": 3.8669,
+        "max": 4.281058
+      },
+      "playing": {
+        "p50": 0.018308,
+        "p95": 0.02692,
+        "max": 0.029819000000000002
+      }
+    },
+    {
+      "view": "edit",
+      "width": 1366,
+      "height": 768,
+      "full": {
+        "p50": 1.473244,
+        "p95": 1.9407109999999999,
+        "max": 2.001367
+      },
+      "playing": {
+        "p50": 0.008909,
+        "p95": 0.01275,
+        "max": 0.017056
+      }
+    },
+    {
+      "view": "mix",
+      "width": 1366,
+      "height": 768,
+      "full": {
+        "p50": 6.275408,
+        "p95": 6.7200239999999996,
+        "max": 6.772755
+      },
+      "playing": {
+        "p50": 0.108697,
+        "p95": 0.170883,
+        "max": 0.173324
+      }
+    },
+    {
+      "view": "live",
+      "width": 1366,
+      "height": 768,
+      "full": {
+        "p50": 2.091224,
+        "p95": 2.706007,
+        "max": 2.748764
+      },
+      "playing": {
+        "p50": 2.05089,
+        "p95": 2.6984079999999997,
+        "max": 2.792831
+      }
+    }
+  ],
+  "start_ms": 8.6,
+  "open_ms": 0.0
+}

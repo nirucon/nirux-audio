@@ -1619,3 +1619,105 @@ sample:
 - block sizes 32, 64, 128, 480 and 1024;
 - `the_audio_thread_never_allocates` with it on;
 - zero xruns in 10 minutes on the simulated X240 at 64 frames.
+## 29. A responsive UI on weak machines, the waveform cache and the machine profile (1.5.2)
+
+The goal: NIRUDAW feels as quick as REAPER on any NIRUX machine, down to
+the owner's ThinkPad X240 (Haswell, 2 cores and 4 threads, AVX2, 1366x768
+or 1080p). Everything here is in the UI process and its files; the
+engine's sound is not touched (the DSP side is the 1.5.2 SIMD work).
+
+**Measuring.** `NIRUDAW_PROF=1` prints every 5 s: renders, full draws,
+the wall time of drawing and flushing, and now the thread's CPU time of
+whole renders and of the overlay's groups (`thread_cpu`, so a busy
+machine does not make drawing look slower than it is), the time awake
+outside drawing and the frame rate. `nirudaw --bench` (`ui::bench`)
+draws Record, Edit, Mix and Live offscreen at 1920x1080 and 1366x768, 31
+frames each while the playhead moves, and reports the 50th and 95th
+percentile and the worst of a whole frame (what scrolling, zooming or an
+edit costs) and of the playing overlay; plus the processor, a DSP load
+per kind of track (four tracks of a kind rendered offline, 8 s at 48 kHz
+in 256-frame blocks, the best of three, less an empty project), the
+offscreen start and the project load. `--json` prints the same.
+
+**Why Live cost more in 1.5.1.** The overlay draws two groups that move
+on their own: the views' moving parts and the frame's (the LCD and the
+status corner). The frame group changed with every frame while playing
+(the counter's ticks), so the whole status corner (a 760 px gradient and
+every chip, which 1.5.1 grew with LOOP and PUNCH lengths and the clip
+readouts) and the LCD's second line (the other unit, new in 1.5.1) were
+drawn 30 times a second, and every seven-segment digit was 7 separate
+path fills. Now the status corner is its own group (`status_chips` and
+`chips_look`: drawn again only when a chip's text, colour or light
+changes), and `seg::text` gathers the segments per colour into three
+paths (`Canvas::polygons`). The frame group's CPU while playing fell from
+about 12 ms a second to about 5.
+
+**Filling.** tiny-skia rasterises every fill as an anti-aliased path,
+which costs about 4 ns a pixel and over 100 us for a single 1 px line 900
+px tall (Record's beat lines: about 9 ms of an 18 ms frame). `Canvas`
+(niruaudio) now fills rectangles as spans: on whole pixels as they are,
+with fractional edges at their exact coverage (the path rasteriser's was
+quantised; within a few levels); rounded rectangles as three bands of
+spans and four corner paths; vertical gradients one colour per row
+written straight into the pixmap (they are opaque), the corners as
+gradient paths. Alpha spans are blended two channels at a time with an
+exact /255 (`span_fill`). `rect_tests` holds the new fills to the old
+paths: the same pixels on whole pixels (within one level of rounding),
+the corners and gradients within 2 and 3 levels. The costs
+(`cargo test --release --lib prim_bench -- --ignored --nocapture` in
+niruaudio): a 1 px line 900 px tall 116 us to 6, a 110x800 gradient 500
+us to 37, a 110x800 alpha rectangle 320 us to 200.
+
+**The waveform cache.** `engine::media::Peaks` has a mipmap: above the
+finest level (a min and max every 256 frames) every level is 16 times
+coarser, down to a few dozen points, and `Peaks::range` reads a span
+from the coarsest levels that fit whole (the same values as reading
+every point, `peak_levels_read_the_same_as_every_point`), so a song
+zoomed out to a window reads a few points per pixel instead of hundreds.
+It is cached in `.peaks/NAME.npk` beside the media file (`NPKC`, version
+2, the source's size and modification time in nanoseconds, channels,
+step, then each level), checked against the file when loaded and built
+on the UI's peaks thread when it does not match (`for_file`). 1.5.1's
+`NAME.peaks` beside the file is removed when the new cache is written;
+deleting media removes both; DISK AND MEDIA counts both.
+
+**The machine profile.** `machine.rs`: `cpu()` (the model; physical
+cores from sysfs topology over the CPUs this process may use, so a
+`taskset` is honoured; threads; AVX2, FMA and AVX-512 from
+`is_x86_feature_detected!`), `dsp_ns` (a stereo strip-like kernel, two
+biquads, a soft clipper and a smoother, nanoseconds per sample on one
+core, the best of three), `ui::bench::reference_frame_ms` (a busy Record
+like frame at 1920x1080, the median of five) and `on_battery`
+(`/sys/class/power_supply`: a discharging battery and no mains online).
+`choose`: LIGHT for two cores or two threads, a kernel over 16 ns or a
+frame over 60 ms; FULL for six cores with AVX2, under 12 ns and 40 ms;
+STANDARD between (othala: about 7 ns and 28 ms, FULL). `tuning` gives the
+suggestions. The UI measures 3 s after its first start (on a thread,
+`Pace::measured`), stores the result in settings.json (`"machine"`,
+`VERSION` 1; `Settings::save` keeps it when an older copy saves) and
+shows `machine::line` in Settings > Device with RE-MEASURE. Applied: the
+UI's frame rate, and a LIGHT machine starts a new device profile at a
+512 buffer (`suggested_buffer`); a buffer the user chose, `dsp_threads`
+and `NIRUDAW_FPS` are never changed. The worker suggestion is reported
+only (the engine's thread count is the DSP work's).
+
+**Adaptive frame rate.** `Pace`: the profile's rate (30, LIGHT 24), 20 on
+battery (checked every 30 s), and while playing the drawing CPU per
+frame smoothed: over half the frame time steps the rate down by a fifth,
+under a fifth steps it back up by 2, at most once a second, never below
+`machine::MIN_FPS` (20, what the meters and clip lamps need).
+`NIRUDAW_FPS` fixes it. The engine's status arrives about 30 times a
+second and every message used to draw the moving parts; now a render
+that would only redraw them waits until the frame is due (`last_frame`,
+and the poll's timeout wakes exactly then), while a full draw or input
+(for 150 ms after it) draws at once.
+
+**The local perf check.** `tools/perfcheck.sh [BIN] [--update]` runs
+`nirudaw --bench --json` and compares it with this host's baseline,
+`tools/perf-baseline-HOST.json` (written on the first run or with
+`--update`): every view's p95 (whole frame and playing), each track's
+DSP load, the start and the open may grow to 1.5 times the baseline
+(`PERF_TOLERANCE`) plus a small slack (0.5 ms, 0.5 %, 40 ms) before it
+fails. It belongs in the local gates on othala only, never in CI (shared
+runners are too noisy to compare times); run it on an idle machine (it
+prints the load).

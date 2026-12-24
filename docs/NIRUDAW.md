@@ -2236,6 +2236,50 @@ instruments you are not changing (the FX panel): a frozen track costs what
 an audio track costs. Live recording of 65 files writes about 1.5 GB a
 minute; the engine CPU above the DSP load is mostly those writers.
 
+### This machine: the performance profile
+
+At the first start NIRUDAW measures the computer it runs on, for about
+half a second, a few seconds after the window opens (nothing waits for
+it): the cores and threads it may use, the widest vector unit (SSE2,
+AVX2 or AVX-512), how fast a DSP kernel like a channel strip runs and
+how long a busy reference frame takes to draw. From that it picks a
+profile:
+
+| Profile | For | What it sets |
+| --- | --- | --- |
+| LIGHT | two cores (an old ThinkPad X240), or a slow kernel or frame | 24 frames a second while playing; a new device starts at a 512 buffer |
+| STANDARD | the rest | 30 frames a second |
+| FULL | six cores or more with AVX2 and fast frames | 30 frames a second |
+
+`nirudaw --bench` also prints what the profile would suggest for the
+buffer and the worker threads; those are not set for you.
+
+Settings > Device shows it at the bottom, for example "This machine:
+2 cores (4 threads), AVX2, LIGHT profile", with RE-MEASURE to measure
+again (after a new computer or a BIOS change). The measurement is kept
+in `settings.json` (`"machine"`). A profile only suggests: a buffer you
+chose for a device, `"dsp_threads"` and `NIRUDAW_FPS` always win.
+
+While playing the screen is drawn at the profile's rate, at 20 frames a
+second on battery, and lower when the frames themselves get slow (a
+busy machine), back up when they are cheap again. It never goes below
+20: the meters and the clip lamps need that to read right.
+`NIRUDAW_FPS=30` (20 to 120) fixes the rate for one run.
+
+Waveforms are kept on disk in a `.peaks` folder beside the media files
+(`media/.peaks/take.wav.npk`), with coarser levels for zoomed-out views,
+so a project opens with its waveforms at once. A cache is used only while
+the file's size and time still match; it is rebuilt in the background
+otherwise. It is safe to delete (DISK AND MEDIA counts it as "waveform
+overviews").
+
+`nirudaw --bench` prints how NIRUDAW runs on this machine: the
+processor, the DSP load of one track of each kind (audio, NIRUSTRIP,
+NIRUSPACE, the heavy instruments), the frame times of Record, Edit, Mix
+and Live drawn offscreen at 1920x1080 and 1366x768 (50th and 95th
+percentile and the worst), and the start. `nirudaw --bench DIR` measures
+the views with that project; `--json` prints the same as JSON.
+
 ## Hardware checklist
 
 A pass to make on each interface and controller before relying on it at
@@ -2368,7 +2412,7 @@ Settings and on the `?` card.
 `nirudaw new NAME --template ensamverk`, `nirudaw render DIR OUT.wav`,
 `nirudaw export DIR --stems --flac --normalize -14` (or `--mp3`, `--mp3-v0`, `--artist NAME`; `--album [--gap SECS]` writes one file per song; `--midi` writes the project's MIDI as a `.mid`), `nirudaw rpp DIR`,
 `nirudaw info DIR`, `nirudaw disk DIR`, `nirudaw collect DIR`,
-`nirudaw archive DIR [OUT]`, `nirudaw devices`, `nirudaw loopback-test --out N --in N`
+`nirudaw archive DIR [OUT]`, `nirudaw devices`, `nirudaw --bench [DIR] [--json]` (see [This machine](#this-machine-the-performance-profile)), `nirudaw loopback-test --out N --in N`
 (the cable test, see [Loopback test](#loopback-test-check-the-interface-with-a-cable)), and `nirudaw ctl ...`, which talks
 to a running engine (`ctl play`, `ctl stop`, `ctl save`, `ctl status`).
 

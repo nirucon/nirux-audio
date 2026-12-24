@@ -357,7 +357,10 @@ pub fn disk_report(
         e.0 += 1;
         e.1 += v.bytes;
     }
-    let peaks: u64 = walk_sum(&dir.join("media"), |n| n.ends_with(".peaks"));
+    let peaks: u64 = walk_sum(&dir.join("media"), |n| {
+        // 1.5.2 perf-ui: .peaks/NAME.npk (and 1.5.1's NAME.peaks).
+        n.ends_with(".peaks") || n.ends_with(".npk")
+    });
     if peaks > 0 {
         r.other.push(("waveform overviews".into(), peaks));
     }

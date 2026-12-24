@@ -124,14 +124,8 @@ pub fn span(p: &Peaks, a: u64, b: u64) -> (f32, f32) {
     let step = p.step.max(1);
     let i0 = (a / step) as usize;
     let i1 = (b.div_ceil(step) as usize).max(i0 + 1);
-    let (mut lo, mut hi) = (0i8, 0i8);
-    for ch in &p.data {
-        let end = i1.min(ch.len());
-        for &(l, h) in ch.get(i0..end).unwrap_or(&[]) {
-            lo = lo.min(l);
-            hi = hi.max(h);
-        }
-    }
+    // 1.5.2 perf-ui: from the coarsest levels that fit (the same values).
+    let (lo, hi) = p.range(i0, i1);
     (lo as f32 / 127.0, hi as f32 / 127.0)
 }
 
