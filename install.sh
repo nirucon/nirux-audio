@@ -255,13 +255,18 @@ if [[ -d "$STAGE/apps" ]]; then
   command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q -t "$DATA/icons/hicolor" >/dev/null 2>&1 || true
 fi
 
-# Helpers the apps start (NIRUMASTERLAB's plugin host), next to them.
+# Helpers the apps start (NIRUMASTERLAB's plugin host, NIRUDAW's AVX2
+# build), next to them.
 if [[ -d "$STAGE/helpers" ]]; then
   for h in "$STAGE"/helpers/*; do
     name=$(basename "$h")
     install -m 0755 "$h" "$BIN/.$name.new.$$"
     mv -f "$BIN/.$name.new.$$" "$BIN/$name"
-    printf "%s✓%s %s: NIRUMASTERLAB's plugin host\n" "$G" "$N" "$name"
+    case "$name" in
+      nirudaw-v3) what="NIRUDAW for AVX2 processors (started by nirudaw)" ;;
+      *) what="NIRUMASTERLAB's plugin host" ;;
+    esac
+    printf "%s✓%s %s: %s\n" "$G" "$N" "$name" "$what"
   done
 fi
 

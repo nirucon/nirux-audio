@@ -36,6 +36,7 @@ const HELP: &str = "nirudaw: the lean DAW of the NIRUX audio suite
 ";
 
 fn main() {
+    start_v3();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let rest = args.get(1..).unwrap_or(&[]).to_vec();
     let code = match args.first().map(String::as_str) {
@@ -121,6 +122,57 @@ fn cmd_new(args: &[String]) -> i32 {
 fn load(dir: &str) -> Result<(PathBuf, nirudaw::model::Project), String> {
     let d = PathBuf::from(dir);
     project::load(&d, false).map(|p| (d, p))
+}
+
+/// 1.5.2 perf-dsp: run the x86-64-v3 build (`nirudaw-v3` next to this
+/// program, AVX2) instead of this baseline one when the processor has
+/// it (niruaudio::simd). `NIRUAUDIO_SIMD=sse2` keeps the baseline. The
+/// v3 build names its process `nirudaw`, so `pgrep -x nirudaw` and the
+/// like still find it.
+fn start_v3() {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    if exe
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.ends_with("-v3"))
+    {
+        // SAFETY: names this thread (the main one, so the process) from
+        // a NUL-terminated literal.
+        unsafe { libc::prctl(libc::PR_SET_NAME, c"nirudaw".as_ptr()) };
+        // A v3 build left from another version goes back to the
+        // baseline that started it.
+        let want = std::env::var("NIRUDAW_V3_FOR").ok();
+        let base = std::env::var_os("NIRUDAW_V3_BASE");
+        if let (Some(want), Some(base)) = (want, base) {
+            if want != env!("CARGO_PKG_VERSION") {
+                use std::os::unix::process::CommandExt;
+                let e = std::process::Command::new(&base)
+                    .args(std::env::args_os().skip(1))
+                    .env("NIRUAUDIO_SIMD", "sse2")
+                    .exec();
+                eprintln!("nirudaw: the v3 build is not {want}: {e}");
+            }
+        }
+        return;
+    }
+    let Some(v3) = niruaudio::simd::v3_sibling(&exe) else {
+        return;
+    };
+    use std::os::unix::process::CommandExt;
+    let mut args = std::env::args_os();
+    let arg0 = args.next().unwrap_or_else(|| exe.clone().into_os_string());
+    let e = std::process::Command::new(&v3)
+        .arg0(arg0)
+        .args(args)
+        .env("NIRUDAW_V3_FOR", env!("CARGO_PKG_VERSION"))
+        .env("NIRUDAW_V3_BASE", &exe)
+        .exec();
+    eprintln!(
+        "nirudaw: cannot start {}: {e}; the baseline build runs",
+        v3.display()
+    );
 }
 
 fn cmd_render(args: &[String]) -> i32 {

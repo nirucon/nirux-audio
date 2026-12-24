@@ -125,6 +125,19 @@ fn bundle(out: &Path) {
     let target = std::env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| root().join("target"));
+    // NIRUDAW once more for x86-64-v3 (AVX2, Haswell and every Zen), in a
+    // target folder of its own: `nirudaw` starts it when the processor
+    // has it (niruaudio::simd). Same samples, the vector code is wider.
+    let v3_target = target.join("x86-64-v3");
+    let status = cargo()
+        .args(["build", "--release", "--locked", "--manifest-path"])
+        .arg(root().join("crates/nirudaw/Cargo.toml"))
+        .arg("--target-dir")
+        .arg(&v3_target)
+        .env("RUSTFLAGS", "-C target-cpu=x86-64-v3")
+        .status()
+        .expect("cargo");
+    assert!(status.success(), "the NIRUDAW x86-64-v3 build failed");
     std::fs::create_dir_all(out).unwrap();
     for slug in PLUGINS {
         let lib = target.join("release").join(format!("lib{slug}.so"));
@@ -178,6 +191,11 @@ fn bundle(out: &Path) {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::copy(&bin, dir.join(helper)).unwrap();
     }
+    std::fs::copy(
+        v3_target.join("release/nirudaw"),
+        out.join("helpers/nirudaw-v3"),
+    )
+    .unwrap();
     for app in APPS {
         let bin = target.join("release").join(app);
         assert!(bin.exists(), "the app {app} was not built");
@@ -193,7 +211,8 @@ fn bundle(out: &Path) {
 }
 
 /// Helper programs an app starts, installed next to the apps in
-/// ~/.local/bin (NIRUMASTERLAB's plugin host, from crates/niruhost).
+/// ~/.local/bin (NIRUMASTERLAB's plugin host, from crates/niruhost; and
+/// nirudaw-v3, NIRUDAW's x86-64-v3 build, copied in `bundle`).
 const HELPERS: &[&str] = &["nirumasterlab-host"];
 
 /// Command-line tools built with the plugins (bin targets of plugin
