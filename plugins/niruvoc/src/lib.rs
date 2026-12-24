@@ -4,6 +4,7 @@
 // DSP loops index several arrays in step; ranges read clearer there.
 #![allow(clippy::needless_range_loop)]
 pub mod chain;
+pub mod deess;
 pub mod display;
 pub mod fft;
 pub mod filter;

@@ -44,6 +44,7 @@ pub mod tempo;
 pub mod ui;
 pub mod variation;
 pub mod vault;
+pub mod vocal;
 
 /// Counts heap allocations per thread in tests, to prove the audio
 /// thread allocates nothing.

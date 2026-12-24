@@ -704,9 +704,25 @@ impl App {
                 if ch {
                     self.slots[0].full = true;
                 }
+                // 1.5.1 vocal
+                self.tool_sends(false);
             }
         }
         0
+    }
+
+    // 1.5.1 vocal
+    /// What the tool dialog sends while open (a vocal tool's PLAY); the
+    /// audition it started stops when it closes.
+    fn tool_sends(&mut self, closing: bool) {
+        let Some(d) = self.tools.as_mut() else { return };
+        let mut v = d.take_sends();
+        if closing && d.played() {
+            v.push(Action::Send(ToEngine::Audition { path: None }));
+        }
+        if !v.is_empty() {
+            self.act(v);
+        }
     }
 
     /// Milliseconds poll may wait (-1: until something happens).
@@ -1440,6 +1456,8 @@ impl App {
                 let ctx = ctx!(self);
                 self.tools.as_mut().and_then(|d| d.key(&k, &ctx))
             };
+            // 1.5.1 vocal
+            self.tool_sends(done.is_some());
             if let Some(out) = done {
                 self.tools = None;
                 self.act(out);
@@ -1879,6 +1897,8 @@ impl App {
                 let ctx = ctx!(self);
                 self.tools.as_mut().and_then(|d| d.mouse(&m, area, &ctx))
             };
+            // 1.5.1 vocal
+            self.tool_sends(done.is_some());
             if let Some(out) = done {
                 self.tools = None;
                 self.act(out);

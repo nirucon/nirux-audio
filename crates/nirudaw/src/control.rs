@@ -611,6 +611,8 @@ pub struct Engine {
     need_sync: bool,
     /// Clip effects rendering on worker threads.
     clipfx_rx: Vec<mpsc::Receiver<ClipFxDone>>,
+    // 1.5.1 vocal
+    vocal_rx: Vec<mpsc::Receiver<VocalDone>>,
     /// Range edits across clips waiting for their renders (1.4.1): by
     /// group, the count still out and the ops so far.
     fx_groups: HashMap<u32, (usize, Vec<Op>)>,
@@ -703,6 +705,15 @@ pub struct Engine {
 }
 
 /// A track rendered to a file (`ToEngine::Render`).
+// 1.5.1 vocal
+/// A vocal tool rendered: frames f0..f1 of the clip into a new file.
+struct VocalDone {
+    clip: u32,
+    range: (u64, u64),
+    name: &'static str,
+    result: Result<(String, u64), String>,
+}
+
 /// A clip effect rendered (audio): the new file and its frames.
 struct ClipFxDone {
     clip: u32,
@@ -815,6 +826,7 @@ impl Engine {
             need_sync: false,
             audition_rx: None,
             clipfx_rx: Vec::new(),
+            vocal_rx: Vec::new(),
             fx_groups: HashMap::new(),
             fx_group: 0,
             inst_rx: Vec::new(),
@@ -4892,6 +4904,8 @@ impl Engine {
             ToEngine::RangeFxs { sels, fx } => self.range_fxs(&sels, fx),
             ToEngine::PasteSection { from, section, to } => self.paste_section(&from, *section, to),
             ToEngine::ClipFx { clip, fx } => self.clip_fx(clip, fx),
+            // 1.5.1 vocal
+            ToEngine::VocalFx { clip, f0, f1, fx } => self.vocal_fx(clip, f0, f1, *fx),
             ToEngine::MakeInstrument { clip, from, to } => self.make_instrument(clip, from, to),
             ToEngine::VaryPreset { slot, amount, seed } => self.vary_preset(slot, amount, seed),
             ToEngine::Reference { path } => self.load_reference(path),
@@ -6503,6 +6517,114 @@ impl Engine {
         }
     }
 
+    // 1.5.1 vocal
+    /// A vocal tool (TAME ESSES, TAME PLOSIVES, REMOVE CLICKS, CLEAN
+    /// VOCAL) on frames f0..f1 of audio clip `id`, rendered on a worker
+    /// thread into a new take of that piece (the original file is never
+    /// written); one undo step when it is in.
+    fn vocal_fx(&mut self, id: u32, f0: u64, f1: u64, fx: crate::vocal::VocalFx) {
+        let Some(c) = self.project.find_clip(id).map(|(_, c)| (**c).clone()) else {
+            return self.message("No such clip", true);
+        };
+        let name = fx.name();
+        let (ClipData::Audio { frames, .. }, Some(take)) = (&c.data, c.audio().cloned()) else {
+            return self.message(&format!("{name}: an audio clip"), true);
+        };
+        if !c.comp.is_empty() || crate::audioedit::audio_loop(&c).is_some() {
+            return self.message(
+                &format!("{name}: flatten the comp or unloop the clip first (RENDER CLIP)"),
+                true,
+            );
+        }
+        if fx.is_empty() {
+            return self.message(&format!("{name}: nothing to do"), false);
+        }
+        let (f0, f1) = (f0.min(*frames), f1.min(*frames));
+        if f1 <= f0 {
+            return self.message("Select some audio first", true);
+        }
+        let piece = crate::model::AudioTake {
+            file: take.file.clone(),
+            src: take.src + f0,
+        };
+        let n = f1 - f0;
+        let dir = self.dir.clone();
+        let (tx, rx) = mpsc::channel();
+        let (ptx, prx) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("nirudaw-vocal".into())
+            .spawn(move || {
+                let mut last = Instant::now();
+                let mut progress = |f: f32| {
+                    if last.elapsed() > Duration::from_millis(100) {
+                        last = Instant::now();
+                        let _ = ptx.send(FromEngine::Progress {
+                            what: name.to_string(),
+                            done: f.min(0.999),
+                        });
+                    }
+                };
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    render_vocal(&dir, &piece, n, &fx, &mut progress)
+                }))
+                .unwrap_or_else(|_| Err("the tool failed".into()));
+                let _ = ptx.send(FromEngine::Progress {
+                    what: name.to_string(),
+                    done: 1.0,
+                });
+                let _ = tx.send(VocalDone {
+                    clip: id,
+                    range: (f0, f1),
+                    name,
+                    result,
+                });
+            })
+            .ok();
+        self.workers.push(prx);
+        self.vocal_rx.push(rx);
+        self.message(&format!("{name} ..."), false);
+    }
+
+    /// Rendered vocal tools in: the clip's piece plays the new take.
+    fn vocal_tick(&mut self) {
+        let mut done = Vec::new();
+        self.vocal_rx.retain(|rx| match rx.try_recv() {
+            Ok(r) => {
+                done.push(r);
+                false
+            }
+            Err(mpsc::TryRecvError::Empty) => true,
+            Err(mpsc::TryRecvError::Disconnected) => false,
+        });
+        for r in done {
+            let (file, nf) = match r.result {
+                Ok(x) => x,
+                Err(e) => {
+                    self.message(&format!("{}: {e}", r.name), true);
+                    continue;
+                }
+            };
+            let Some(c) = self.project.find_clip(r.clip).map(|(_, c)| (**c).clone()) else {
+                continue;
+            };
+            if let Some(l) = &self.mirror.leader {
+                l.media(&file);
+            }
+            self.broadcast(&FromEngine::Media { file: file.clone() });
+            // The same length: neither mirrored nor stretched.
+            let ops = self.range_fx_ops(
+                &c,
+                r.range,
+                file,
+                nf,
+                crate::clipfx::ClipFx::Transpose { semitones: 0.0 },
+            );
+            if !ops.is_empty() && self.apply(Op::Batch { ops }, None) {
+                self.message(&format!("{}: a new take", r.name), false);
+            }
+        }
+    }
+
     fn clipfx_tick(&mut self) {
         let mut done = Vec::new();
         self.clipfx_rx.retain(|rx| match rx.try_recv() {
@@ -7407,6 +7529,7 @@ impl Engine {
         self.editors_tick();
         self.renders_tick();
         self.clipfx_tick();
+        self.vocal_tick();
         self.inst_tick();
         self.ref_tick();
         self.test_tick();
@@ -8705,7 +8828,7 @@ fn render_clip_fx(
     fit: Option<TempoFit>,
     progress: &mut dyn FnMut(f32),
 ) -> Result<(String, u64), String> {
-    use crate::engine::media::{write_wav_f32, Media, Peaks};
+    use crate::engine::media::Media;
     let m = Media::open(&dir.join(&take.file))?;
     let n = frames.min(m.frames.saturating_sub(take.src));
     if n == 0 {
@@ -8733,14 +8856,27 @@ fn render_clip_fx(
         }
         None => crate::clipfx::process(fx, &chans, m.rate, progress)?,
     };
+    write_take(dir, &take.file, &fx.tag(), m.rate, &out)
+}
+
+/// A rendered take written as a new file in media/ named after its source
+/// and `tag` (taken with create_new, so two renders at once never share
+/// one): its project path and frames.
+fn write_take(
+    dir: &Path,
+    source: &str,
+    tag: &str,
+    rate: u32,
+    out: &[Vec<f32>],
+) -> Result<(String, u64), String> {
+    use crate::engine::media::{write_wav_f32, Peaks};
     let media = dir.join("media");
     std::fs::create_dir_all(&media).map_err(|e| format!("{}: {e}", media.display()))?;
-    let stem = Path::new(&take.file)
+    let stem = Path::new(source)
         .file_stem()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| "take".into());
-    let tag: String = fx
-        .tag()
+    let tag: String = tag
         .to_lowercase()
         .chars()
         .map(|c| {
@@ -8771,7 +8907,7 @@ fn render_clip_fx(
         }
     }
     let refs: Vec<&[f32]> = out.iter().map(|c| c.as_slice()).collect();
-    if let Err(e) = write_wav_f32(&media.join(&name), m.rate, &refs) {
+    if let Err(e) = write_wav_f32(&media.join(&name), rate, &refs) {
         let _ = std::fs::remove_file(media.join(&name));
         return Err(e);
     }
@@ -8779,6 +8915,28 @@ fn render_clip_fx(
     // The waveform overview, ready before the clip shows it.
     let _ = Peaks::for_file(&media.join(&name));
     Ok((format!("media/{name}"), len))
+}
+
+// 1.5.1 vocal
+/// A vocal tool over `frames` of `take` into a new file.
+fn render_vocal(
+    dir: &Path,
+    take: &crate::model::AudioTake,
+    frames: u64,
+    fx: &crate::vocal::VocalFx,
+    progress: &mut dyn FnMut(f32),
+) -> Result<(String, u64), String> {
+    use crate::engine::media::Media;
+    let m = Media::open(&dir.join(&take.file))?;
+    let n = frames.min(m.frames.saturating_sub(take.src));
+    if n == 0 {
+        return Err("the take has no audio here".into());
+    }
+    let chans: Vec<Vec<f32>> = (0..m.channels.clamp(1, 2))
+        .map(|ch| (0..n).map(|f| m.sample(take.src + f, ch)).collect())
+        .collect();
+    let done = crate::vocal::run(&chans, m.rate, fx, progress);
+    write_take(dir, &take.file, fx.tag(), m.rate, &done.chans)
 }
 
 /// Decode a reference song at `rate` (the first 20 minutes) and measure

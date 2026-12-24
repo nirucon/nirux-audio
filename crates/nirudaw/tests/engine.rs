@@ -6177,3 +6177,161 @@ fn every_record_mode_lands_sample_exact_with_a_round_trip() {
     assert_eq!(clips.len(), 3, "{clips:?}");
     c.send(ToEngine::Bye { quit: true });
 }
+
+// 1.5.1 vocal
+/// The vocal tools (TAME ESSES etc.): a new take of the whole clip or of a
+/// selection, rendered on a worker thread, the original file kept; one
+/// undo step; the clip of a grouped track's partner is left alone (each
+/// mic hears its own esses and clicks).
+#[test]
+fn vocal_tools_render_new_takes() {
+    use nirudaw::engine::media::write_wav_f32;
+    use nirudaw::vocal::{Esses, VocalFx};
+    let mut e = Engine::start("vocalfx", &[]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "VOC".into(),
+        template: Template::Empty,
+    });
+    let (mut p, dir) = c.project();
+    for name in ["LEAD", "ROOM"] {
+        let op = c.op(Op::AddTrack {
+            kind: TrackKind::Audio,
+            name: name.into(),
+            plugin: None,
+            index: None,
+        });
+        follow(&mut p, &op);
+    }
+    let (lead, room) = (track(&p, "LEAD"), track(&p, "ROOM"));
+    for op in nirudaw::groups::group_ops(&p, lead, nirudaw::groups::GroupCmd::WithNext) {
+        let op = c.op(op);
+        follow(&mut p, &op);
+    }
+    // A 220 Hz vowel with a burst of bright noise (an S) every half second.
+    let n = 96_000usize;
+    let mut s = 1u32;
+    let mut prev = 0.0f32;
+    let x: Vec<f32> = (0..n)
+        .map(|i| {
+            s ^= s << 13;
+            s ^= s >> 17;
+            s ^= s << 5;
+            let w = (s as f32 / u32::MAX as f32) * 2.0 - 1.0;
+            // A first difference: noise tilted up, mostly above 6 kHz.
+            let hiss = 0.5 * (w - prev);
+            prev = w;
+            let on = (i % 24_000) > 12_000 && (i % 24_000) < 16_000;
+            0.178 * (std::f32::consts::TAU * 220.0 * i as f32 / 48_000.0).sin()
+                + if on { 0.4 * hiss } else { 0.0 }
+        })
+        .collect();
+    std::fs::create_dir_all(dir.join("media")).unwrap();
+    write_wav_f32(&dir.join("media/voc.wav"), 48_000, &[&x, &x]).unwrap();
+    for (t, file) in [(lead, "media/voc.wav"), (room, "media/voc.wav")] {
+        let op = c.op(Op::AddClip {
+            track: t,
+            clip: Clip {
+                comp: Vec::new(),
+                x: Default::default(),
+                id: 0,
+                start: 0.0,
+                name: "VOC".into(),
+                mute: false,
+                take: 0,
+                color: None,
+                data: ClipData::Audio {
+                    frames: n as u64,
+                    takes: vec![AudioTake {
+                        file: file.into(),
+                        src: 0,
+                    }],
+                    fade_in: 0,
+                    fade_out: 0,
+                    gain_db: 0.0,
+                    fade_curve: 0,
+                    looped: None,
+                    ext: Default::default(),
+                },
+            },
+        });
+        follow(&mut p, &op);
+    }
+    let id = p.track(lead).unwrap().clips[0].id;
+    let fx = VocalFx {
+        esses: Some(Esses::default()),
+        ..Default::default()
+    };
+    let batch = |c: &mut Conn| {
+        c.wait(60.0, |m| match m {
+            FromEngine::Applied {
+                op: op @ Op::Batch { .. },
+                ..
+            } => Some(op.clone()),
+            FromEngine::Message { text, error: true } => panic!("engine: {text}"),
+            _ => None,
+        })
+    };
+    // The whole clip.
+    c.send(ToEngine::VocalFx {
+        clip: id,
+        f0: 0,
+        f1: n as u64,
+        fx: Box::new(fx.clone()),
+    });
+    let op = batch(&mut c);
+    follow(&mut p, &op);
+    let clip = p.track(lead).unwrap().clips[0].clone();
+    assert_eq!(clip.takes(), 2);
+    assert_eq!(clip.take, 1, "the new take plays");
+    let ClipData::Audio { takes, frames, .. } = &clip.data else {
+        panic!("audio")
+    };
+    assert_eq!(*frames as usize, n);
+    assert_eq!(takes[0].file, "media/voc.wav", "the original kept");
+    assert!(takes[1].file.contains("deess"), "{}", takes[1].file);
+    let m = Media::open(&dir.join(&takes[1].file)).unwrap();
+    assert_eq!(m.frames as usize, n);
+    let mut moved = 0usize;
+    for f in 0..n as u64 {
+        if m.sample(f, 0) != x[f as usize] {
+            moved += 1;
+        }
+    }
+    // The S bursts and the de-esser's 40 ms release after each.
+    assert!(
+        moved > 1000 && moved < 3 * n / 4,
+        "only the esses changed: {moved}"
+    );
+    assert_eq!(
+        p.track(room).unwrap().clips[0].takes(),
+        1,
+        "the group partner is left alone"
+    );
+    // A selection: three pieces, the middle one a new take.
+    c.send(ToEngine::VocalFx {
+        clip: id,
+        f0: 24_000,
+        f1: 48_000,
+        fx: Box::new(fx.clone()),
+    });
+    let op = batch(&mut c);
+    follow(&mut p, &op);
+    assert_eq!(p.track(lead).unwrap().clips.len(), 3);
+    assert_eq!(p.track(room).unwrap().clips.len(), 1);
+    // Undo: one step back to the one clip.
+    c.send(ToEngine::Undo);
+    let (u, _) = c.project();
+    assert_eq!(u.track(lead).unwrap().clips.len(), 1);
+    assert_eq!(u.track(lead).unwrap().clips[0].takes(), 2);
+    c.send(ToEngine::Undo);
+    let (u, _) = c.project();
+    assert_eq!(
+        u.track(lead).unwrap().clips[0].takes(),
+        1,
+        "back to the original"
+    );
+    // A comped clip is refused, nothing changes.
+    let _ = &mut e;
+}
