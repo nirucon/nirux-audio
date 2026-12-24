@@ -43,6 +43,10 @@ pub enum Tool {
     // 1.5.1 tune
     /// TUNING CHECK: marks where a take is out of tune.
     Tuning,
+    // 1.5.2 toms
+    /// CLEAN TOMS: the bleed between a close mic's hits turned down with
+    /// the gain envelope, every tail kept (`cleanmic`).
+    Toms,
 }
 
 impl Tool {
@@ -59,6 +63,7 @@ impl Tool {
             Tool::Quantize => "QUANTIZE AUDIO",
             Tool::Beats => "TEMPO FROM PLAYING",
             Tool::Tuning => "TUNING CHECK",
+            Tool::Toms => "CLEAN TOMS",
         }
     }
 }
@@ -127,6 +132,8 @@ pub fn rows<A>(clip: &Clip, ctx: &Ctx, wrap: impl Fn(ToolAct) -> A) -> Vec<Row<A
         Row::Sep,
         o(Tool::Breaths),
         o(Tool::Ride),
+        // 1.5.2 toms
+        o(Tool::Toms),
         Row::when(
             "CLEAR GAIN ENVELOPE",
             !ext.env.is_empty(),
@@ -347,6 +354,10 @@ struct Loaded {
     // 1.5.1 tune
     /// TUNING CHECK: the pitch of each take read (as `feats`).
     pitch: Vec<std::sync::Arc<crate::tuning::Pitch>>,
+    // 1.5.2 toms
+    /// CLEAN TOMS: the edit group's other mics, the same frames (bleed
+    /// references).
+    refs: Vec<Vec<f32>>,
 }
 
 /// The result of the settings, shown and applied.
@@ -375,6 +386,9 @@ enum Preview {
     // 1.5.1 tune
     /// TUNING CHECK: what each take read holds (frames of the range).
     Tune(Vec<crate::tuning::Found>),
+    // 1.5.2 toms
+    /// CLEAN TOMS: the envelope (frames of the range) and the hits.
+    Toms(Vec<(u64, f32)>, crate::cleanmic::Found),
 }
 
 // 1.5.1 tune
@@ -398,6 +412,9 @@ enum Hit {
     /// QUANTIZE AUDIO: PREVIEW (play or stop) and A/B.
     Listen,
     Ab,
+    // 1.5.2 toms
+    /// CLEAN TOMS: a hit's mark (a click opens or closes it).
+    Mark(usize),
 }
 
 pub struct Dialog {
@@ -437,6 +454,11 @@ pub struct Dialog {
     // 1.5.1 tune
     /// TUNING CHECK: the SOURCE the tolerance and length were set for.
     source: usize,
+    // 1.5.2 toms
+    /// CLEAN TOMS: the clip read for a SOURCE (read again when it changes).
+    toms: Option<crate::cleanmic::Levels>,
+    /// CLEAN TOMS: the marks clicked (attack, open).
+    toms_forced: Vec<(u64, bool)>,
 }
 
 /// The settings each tool has.
@@ -472,6 +494,17 @@ fn params_of(t: Tool, ctx: &Ctx) -> Vec<Param> {
             Param::new("CENTS", "", -50.0, 50.0, 0.0),
         ],
         Tool::Instrument | Tool::BestTake => Vec::new(),
+        // 1.5.2 toms
+        Tool::Toms => {
+            let d = crate::cleanmic::Settings::of(0);
+            vec![
+                Param::choice("SOURCE", &crate::cleanmic::SOURCES, 0),
+                Param::new("SENSITIVITY", "%", 0.0, 100.0, d.sens),
+                Param::new("FLOOR", "dB", -80.0, -6.0, d.floor_db),
+                Param::new("FADE", "ms", 20.0, 600.0, d.fade_ms).steps(10.0, 1.0, 0),
+                Param::new("LOOKAHEAD", "ms", 0.0, 10.0, d.look_ms).steps(0.5, 0.1, 1),
+            ]
+        }
         // 1.5.1 tune
         Tool::Tuning => {
             let d = crate::tuning::Source::Voice.check();
@@ -573,7 +606,7 @@ impl Dialog {
         if files.is_empty() {
             return None;
         }
-        if r.tool == Tool::Quantize {
+        if r.tool == Tool::Quantize || r.tool == Tool::Toms {
             let comped = !c.comp.is_empty();
             let looped = matches!(
                 &c.data,
@@ -599,7 +632,7 @@ impl Dialog {
         // every mic gets the same cuts (`groove`).
         let mut files = files;
         let mut partners = 0;
-        if r.tool == Tool::Quantize && !ctx.status.groups_off {
+        if (r.tool == Tool::Quantize || r.tool == Tool::Toms) && !ctx.status.groups_off {
             for m in crate::groups::mates(ctx.project, t.id) {
                 if let Some(x) = crate::groups::partner(ctx.project, c, m, false) {
                     if let Some(k) = x.audio() {
@@ -635,6 +668,15 @@ impl Dialog {
         if tool == Tool::Tuning && takes.len() >= 2 {
             params.push(Param::choice("TAKES", &TUNE_TAKES, 0));
         }
+        // 1.5.2 toms: the SOURCE the track's name suggests.
+        let mut source = 0;
+        if tool == Tool::Toms {
+            source = crate::cleanmic::source_for(&t.name);
+            let d = crate::cleanmic::Settings::of(source);
+            params[0].set(source as f32);
+            params[3].set(d.fade_ms);
+            params[4].set(d.look_ms);
+        }
         Some(Dialog {
             tool,
             clip: r.clip,
@@ -656,7 +698,9 @@ impl Dialog {
             partners,
             listen: None,
             sends: Vec::new(),
-            source: 0,
+            source,
+            toms: None,
+            toms_forced: Vec::new(),
         })
     }
 
@@ -724,6 +768,55 @@ impl Dialog {
         }
     }
 
+    // 1.5.2 toms
+    /// CLEAN TOMS' settings.
+    fn toms_settings(&self) -> crate::cleanmic::Settings {
+        let v = |i: usize| self.params.get(i).map(|p| p.value).unwrap_or(0.0);
+        crate::cleanmic::Settings {
+            source: v(0).round().max(0.0) as usize,
+            sens: v(1),
+            floor_db: v(2),
+            fade_ms: v(3),
+            look_ms: v(4),
+        }
+    }
+
+    /// CLEAN TOMS' preview: the clip read for the SOURCE (again only when
+    /// it changes, which also brings that SOURCE's FADE and LOOKAHEAD),
+    /// the hits and the envelope.
+    fn update_toms(&mut self) {
+        let src = self.params[0].value.round().max(0.0) as usize;
+        if src != self.source {
+            self.source = src;
+            let d = crate::cleanmic::Settings::of(src);
+            self.params[3].set(d.fade_ms);
+            self.params[4].set(d.look_ms);
+        }
+        let Some(d) = &self.data else { return };
+        let rate = d.feats.first().map(|f| f.rate).unwrap_or(48_000);
+        if self.toms.as_ref().map(|l| l.source) != Some(src) {
+            self.toms = Some(crate::cleanmic::levels(&d.mono, &d.refs, rate, src));
+        }
+        let Some(lv) = &self.toms else { return };
+        let s = self.toms_settings();
+        let found = crate::cleanmic::find(lv, &d.mono, &s, &self.toms_forced);
+        let env = crate::cleanmic::envelope(&found, &s, rate, d.mono.len() as u64);
+        self.preview = Preview::Toms(env, found);
+    }
+
+    /// CLEAN TOMS: candidate `i`'s mark clicked: an open hit closes, a
+    /// closed one opens.
+    fn toggle_mark(&mut self, i: usize) {
+        let Preview::Toms(_, f) = &self.preview else {
+            return;
+        };
+        let Some(c) = f.cands.get(i) else { return };
+        let (at, open) = (c.attack, !c.open());
+        self.toms_forced.retain(|x| x.0 != at);
+        self.toms_forced.push((at, open));
+        self.update_toms();
+    }
+
     fn ms_frames(&self, ctx: &Ctx, ms: f32) -> u64 {
         (ms as f64 * ctx.project.sample_rate as f64 / 1000.0)
             .round()
@@ -741,6 +834,11 @@ impl Dialog {
                 self.params[1].set(def.cents);
                 self.params[2].set(def.min_ms);
             }
+        }
+        // 1.5.2 toms
+        if self.tool == Tool::Toms {
+            self.update_toms();
+            return;
         }
         let Some(d) = &self.data else {
             return;
@@ -783,6 +881,7 @@ impl Dialog {
                 ),
                 Vec::new(),
             ),
+            Tool::Toms => Preview::None,
             Tool::BestTake => {
                 let keep: Vec<usize> = match &self.preview {
                     Preview::Phrases(p) => p.iter().map(|x| x.pick).collect(),
@@ -1078,6 +1177,23 @@ impl Dialog {
                     e.len()
                 )
             }
+            // 1.5.2 toms
+            (Preview::Toms(_, f), _) => {
+                let hits = f.hits();
+                if hits == 0 {
+                    "No hits found (more SENSITIVITY finds more, or click a mark to open it)".into()
+                } else {
+                    format!(
+                        "{} {} kept with their tails, {} bleed {} closed; between hits {:.0} dB (bleed at {:.0} dB). Click a mark to open or close it",
+                        hits,
+                        if hits == 1 { "hit" } else { "hits" },
+                        f.cands.len() - hits,
+                        if f.cands.len() - hits == 1 { "hit" } else { "hits" },
+                        self.params[2].value,
+                        f.floor_db
+                    )
+                }
+            }
             (Preview::Phrases(p), _) => {
                 let names: Vec<String> = p
                     .iter()
@@ -1330,6 +1446,22 @@ impl Dialog {
                 }
             }
         }
+        // 1.5.2 toms
+        if let Preview::Toms(_, f) = &self.preview {
+            if l.preview.contains(x, y) {
+                let near = f
+                    .cands
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| (i, (self.x_of(l.preview, c.attack) - x).abs()))
+                    .filter(|(_, d)| *d <= 5.0)
+                    .min_by(|a, b| a.1.total_cmp(&b.1));
+                return Some(match near {
+                    Some((i, _)) => Hit::Mark(i),
+                    None => Hit::Preview,
+                });
+            }
+        }
         if let Preview::Beats(b) = &self.preview {
             if l.preview.contains(x, y) {
                 let near = b
@@ -1523,6 +1655,12 @@ impl Dialog {
                             self.beat_drag = Some(i);
                         }
                     }
+                    // 1.5.2 toms
+                    Some(Hit::Mark(i)) => {
+                        if button == 1 {
+                            self.toggle_mark(i);
+                        }
+                    }
                     Some(Hit::Preview) if double && button == 1 && self.tool == Tool::Beats => {
                         let f = self.frame_at(l.preview, m.x);
                         self.add_beat(f);
@@ -1694,6 +1832,39 @@ impl Dialog {
                 out.push(Action::Say(format!(
                     "{}: the gain envelope (Ctrl+Z undoes, edit it in F2)",
                     self.tool.name()
+                )));
+            }
+            // 1.5.2 toms
+            Preview::Toms(env, found) => {
+                if found.hits() == 0 {
+                    out.push(Action::Say("Clean toms: no hits found".into()));
+                    return Some(out);
+                }
+                let old = match &c.data {
+                    ClipData::Audio { ext, .. } => ext.env.clone(),
+                    _ => Vec::new(),
+                };
+                let shifted: Vec<(u64, f32)> = env.iter().map(|p| (p.0 + a, p.1)).collect();
+                // A selection keeps the rest of the clip as it was.
+                let base = if old.is_empty() && part {
+                    vec![(0, 0.0)]
+                } else {
+                    old
+                };
+                let merged = if part {
+                    merge_env(&base, &shifted, self.range)
+                } else {
+                    shifted
+                };
+                out.push(Action::Op(Op::SetGainEnv {
+                    clip: self.clip,
+                    env: merged,
+                }));
+                out.push(Action::Say(format!(
+                    "Clean toms: {} {} kept, the bleed between them down {:.0} dB (the gain envelope: edit it in F2, Ctrl+Z undoes)",
+                    found.hits(),
+                    if found.hits() == 1 { "hit" } else { "hits" },
+                    -self.params[2].value
                 )));
             }
             // 1.5.1 tune
@@ -2018,6 +2189,72 @@ impl Dialog {
                     .collect();
                 c.polyline(&pts, pal.text, 0.95, 1.5);
             }
+            // 1.5.2 toms
+            Preview::Toms(env, f) => {
+                // Closed (at the floor) is shaded; the envelope on a dB
+                // scale (0 dB at the top, FLOOR at the bottom).
+                let floor = self.params[2].value.min(-6.0);
+                let n = (pr.w as usize).max(2);
+                let at = |i: usize| {
+                    self.view.0
+                        + ((i as f64 / n as f64) * (self.view.1 - self.view.0) as f64) as u64
+                };
+                let mut run: Option<f32> = None;
+                for i in 0..=n {
+                    let x = pr.x + i as f32 * pr.w / n as f32;
+                    let shut = crate::model::env_at(env, at(i)) <= floor + 0.5;
+                    match (shut, run) {
+                        (true, None) => run = Some(x),
+                        (false, Some(x0)) => {
+                            c.rect(R::new(x0, pr.y, x - x0, pr.h), Rgb::BLACK, 0.3);
+                            run = None;
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(x0) = run {
+                    c.rect(R::new(x0, pr.y, pr.right() - x0, pr.h), Rgb::BLACK, 0.3);
+                }
+                let y_of = |db: f32| pr.y + 4.0 + (db / floor).clamp(0.0, 1.0) * (pr.h - 8.0);
+                let pts: Vec<(f32, f32)> = (0..=n)
+                    .map(|i| {
+                        let x = pr.x + i as f32 * pr.w / n as f32;
+                        (x, y_of(crate::model::env_at(env, at(i))))
+                    })
+                    .collect();
+                c.polyline(&pts, pal.text, 0.95, 1.5);
+                // The marks: hits bright, bleed dim; one clicked has a dot.
+                for (i, m) in f.cands.iter().enumerate() {
+                    let x = xf(m.attack).round() + 0.5;
+                    if x < pr.x || x > pr.right() {
+                        continue;
+                    }
+                    let hot = self.hover == Some(Hit::Mark(i));
+                    let (colr, a) = if m.open() {
+                        (col, 1.0)
+                    } else {
+                        (pal.text, 0.6)
+                    };
+                    c.line(
+                        x,
+                        pr.y + 2.0,
+                        x,
+                        pr.bottom() - 2.0,
+                        colr,
+                        if hot { 1.0 } else { a * 0.6 },
+                        if hot { 2.0 } else { 1.0 },
+                    );
+                    let tri = [
+                        (x - 4.0, pr.y + 1.0),
+                        (x + 4.0, pr.y + 1.0),
+                        (x, pr.y + 7.0),
+                    ];
+                    c.polygon(&tri, colr, a);
+                    if m.forced.is_some() {
+                        c.rrect(R::new(x - 2.5, pr.bottom() - 7.0, 5.0, 5.0), 2.5, colr, a);
+                    }
+                }
+            }
             // 1.5.1 tune
             Preview::Tune(found) => {
                 let plays = ctx
@@ -2329,6 +2566,55 @@ fn load(
             tempo: None,
             beats,
             pitch: Vec::new(),
+            refs: Vec::new(),
+        });
+    }
+    // 1.5.2 toms: the clip (the first file) and the group's other mics.
+    if tool == Tool::Toms {
+        let mut monos: Vec<Vec<f32>> = Vec::new();
+        let mut rate = 0;
+        let mut feats = Vec::new();
+        for (i, (file, src)) in files.iter().enumerate() {
+            let m = Media::open(&dir.join(file))?;
+            if rate == 0 {
+                rate = m.rate;
+            }
+            let s = (src + a).min(m.frames);
+            let e = (src + b).min(m.frames);
+            let chans: Vec<Vec<f32>> = (0..m.channels.clamp(1, 2))
+                .map(|ch| (s..e).map(|f| m.sample(f, ch)).collect())
+                .collect();
+            if i == 0 {
+                let mut p =
+                    |f: f32| prog.store((f * 800.0) as u32, std::sync::atomic::Ordering::Relaxed);
+                feats.push(at::analyze(&chans, m.rate, &mut p));
+            }
+            let k = chans.len().max(1) as f32;
+            monos.push(
+                (0..chans[0].len())
+                    .map(|j| {
+                        let v = chans.iter().map(|c| c[j]).sum::<f32>() / k;
+                        if v.is_finite() {
+                            v
+                        } else {
+                            0.0
+                        }
+                    })
+                    .collect(),
+            );
+        }
+        let mono = if monos.is_empty() {
+            Vec::new()
+        } else {
+            monos.remove(0)
+        };
+        return Ok(Loaded {
+            feats,
+            mono,
+            tempo: None,
+            beats: None,
+            pitch: Vec::new(),
+            refs: monos,
         });
     }
     let n = files.len().max(1) as f32;
@@ -2392,6 +2678,7 @@ fn load(
         tempo,
         beats: None,
         pitch,
+        refs: Vec::new(),
     })
 }
 
@@ -3457,5 +3744,254 @@ mod tests {
         let z = zero_before(&x, 50, 20);
         assert!((30..=50).contains(&z));
         assert!((x[z - 1] <= 0.0) != (x[z] <= 0.0));
+    }
+    // 1.5.2 toms
+    /// The demo with a FLOOR TOM (clip 501) and a SNARE mic (clip 511) in
+    /// edit group 1: the synthetic kit of `cleanmic`'s tests.
+    fn toms_fx(dir: &std::path::Path) -> Fx {
+        let mut fx = demo(dir);
+        let k = crate::cleanmic::tests::kit();
+        let rate = fx.p.sample_rate;
+        crate::engine::media::write_wav_f32(&dir.join("media/tom-001.wav"), rate, &[&k.mic])
+            .unwrap();
+        crate::engine::media::write_wav_f32(
+            &dir.join("media/snare-001.wav"),
+            rate,
+            &[&k.snare_mic],
+        )
+        .unwrap();
+        let voice = fx.clip(AUDIO);
+        let make = |id: u32, file: &str| {
+            let mut c = voice.clone();
+            c.id = id;
+            c.name = if id == 501 { "floor tom" } else { "snare" }.into();
+            c.start = 0.0;
+            c.comp.clear();
+            if let ClipData::Audio {
+                frames, takes, ext, ..
+            } = &mut c.data
+            {
+                *frames = k.mic.len() as u64;
+                takes.truncate(1);
+                takes[0].file = file.into();
+                takes[0].src = 0;
+                ext.env.clear();
+            }
+            c
+        };
+        for (tid, name, cid, file) in [
+            (50, "FLOOR TOM", 501, "media/tom-001.wav"),
+            (51, "SNARE", 511, "media/snare-001.wav"),
+        ] {
+            let mut t = crate::model::Track::new(tid, name, crate::model::TrackKind::Audio);
+            t.x.group = Some(1);
+            t.clips.push(std::sync::Arc::new(make(cid, file)));
+            fx.p.tracks.push(std::sync::Arc::new(t));
+        }
+        fx.version += 1;
+        fx
+    }
+
+    /// CLEAN TOMS on clip 501 (`toms_fx`), its analysis done.
+    fn toms_dialog(fx: &Fx, range: Option<(u64, u64)>) -> Dialog {
+        let ctx = fx.ctx();
+        let mut out = Vec::new();
+        let mut d = Dialog::new(
+            Req {
+                clip: 501,
+                tool: Tool::Toms,
+                range,
+            },
+            &ctx,
+            &mut out,
+        )
+        .expect("a dialog");
+        let t = std::time::Instant::now();
+        while d.busy() {
+            d.poll(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            assert!(t.elapsed().as_secs() < 30, "the analysis hangs");
+        }
+        assert!(d.err.is_none(), "{:?}", d.err);
+        d
+    }
+
+    /// CLEAN TOMS' pictures (1.5.2): NIRUDAW_SHOTS=DIR writes them.
+    #[test]
+    fn clean_toms_pictures() {
+        use crate::ui::peaks::PeakCache;
+        use crate::ui::record::RecordView;
+        use crate::ui::view::View;
+        use niruaudio::gui::canvas::Fonts;
+        let Some(dir_out) = std::env::var_os("NIRUDAW_SHOTS") else {
+            return;
+        };
+        let outd = std::path::PathBuf::from(dir_out);
+        std::fs::create_dir_all(&outd).unwrap();
+        let dir = tmpdir("toms-shots");
+        let mut fx = toms_fx(&dir);
+        let shot = |fx: &Fx, d: Option<&Dialog>, w: f32, h: f32, name: &str| {
+            let mut pm = tiny_skia::Pixmap::new(w as u32, h as u32).unwrap();
+            let mut fonts = Fonts::new();
+            let mut c = Canvas::new(&mut pm, 1.0, &mut fonts);
+            c.rect(R::new(0.0, 0.0, w, h), fx.pal.chassis, 1.0);
+            let r = R::new(0.0, 41.0, w, h - 65.0);
+            let pc = std::rc::Rc::new(RefCell::new(PeakCache::new()));
+            let mut rv = RecordView::new(Default::default(), pc.clone());
+            let ctx = fx.ctx();
+            rv.draw(&mut c, r, &ctx);
+            for _ in 0..200 {
+                if pc.borrow_mut().collect() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            c.rect(R::new(0.0, 0.0, w, h), fx.pal.chassis, 1.0);
+            rv.draw(&mut c, r, &ctx);
+            if let Some(d) = d {
+                d.draw(&mut c, r, &ctx);
+            }
+            pm.save_png(outd.join(name)).unwrap();
+        };
+        for theme in ["niru-noir", "niru-carl-larsson"] {
+            fx.theme(theme);
+            let d = toms_dialog(&fx, None);
+            shot(
+                &fx,
+                Some(&d),
+                1920.0,
+                1080.0,
+                &format!("clean-toms-1920-{theme}.png"),
+            );
+            shot(
+                &fx,
+                Some(&d),
+                1280.0,
+                720.0,
+                &format!("clean-toms-1280-{theme}.png"),
+            );
+        }
+        fx.theme("niru-noir");
+        // A bleed mark opened by hand (a dot under it).
+        let mut d = toms_dialog(&fx, None);
+        let i = match &d.preview {
+            Preview::Toms(_, f) => {
+                // The last bleed mark before the second hit.
+                let second = f.cands.iter().filter(|c| c.open()).nth(1).unwrap().attack;
+                f.cands
+                    .iter()
+                    .rposition(|c| !c.open() && c.attack < second)
+                    .unwrap()
+            }
+            _ => panic!(),
+        };
+        d.toggle_mark(i);
+        d.hover = Some(Hit::Mark(i));
+        shot(
+            &fx,
+            Some(&d),
+            1920.0,
+            1080.0,
+            "clean-toms-mark-clicked-1920.png",
+        );
+        let mut d = toms_dialog(&fx, None);
+        let enter = KeyEvent {
+            key: Some(Key::Enter),
+            ..Default::default()
+        };
+        let out = d.key(&enter, &fx.ctx()).unwrap();
+        fx.apply(&out);
+        shot(
+            &fx,
+            None,
+            1920.0,
+            1080.0,
+            "clean-toms-envelope-record-1920.png",
+        );
+    }
+
+    // 1.5.2 toms
+    /// CLEAN TOMS on a tom mic grouped with a snare mic: the hits are
+    /// found, a mark click closes one, APPLY is one SetGainEnv on the tom
+    /// clip only (the group's snare keeps its envelope), undo brings the
+    /// clip back, and a selection leaves the rest of the clip at 0 dB.
+    #[test]
+    fn clean_toms_writes_one_envelope_on_the_tom_clip_only() {
+        use crate::model::{clip_env, env_at};
+        let dir = tmpdir("cliptools-toms");
+        let voice_before = demo(&dir).clip(AUDIO);
+        let mut fx = toms_fx(&dir);
+        let rate = fx.p.sample_rate;
+        assert_eq!(rate, 48_000);
+        let open = toms_dialog;
+        let mut d = open(&fx, None);
+        // The SOURCE from the track's name, the snare mic as a reference.
+        assert_eq!(d.params[0].value, 0.0);
+        assert_eq!(d.data.as_ref().unwrap().refs.len(), 1);
+        let Preview::Toms(env, f) = d.preview.clone() else {
+            panic!("{:?}", d.preview)
+        };
+        assert_eq!(f.hits(), 3, "{:?}", f.cands);
+        assert!(env.len() <= 12);
+        assert!(d.summary(&fx.ctx()).starts_with("3 hits kept"));
+        // A mark click closes the second hit, another opens it again.
+        let i = f
+            .cands
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.open())
+            .nth(1)
+            .unwrap()
+            .0;
+        d.toggle_mark(i);
+        let Preview::Toms(_, f2) = d.preview.clone() else {
+            panic!()
+        };
+        assert_eq!(f2.hits(), 2);
+        d.toggle_mark(i);
+        let Preview::Toms(env, _) = d.preview.clone() else {
+            panic!()
+        };
+        // APPLY: one op, the tom clip's envelope, not mirrored.
+        let enter = KeyEvent {
+            key: Some(Key::Enter),
+            ..Default::default()
+        };
+        let out = d.key(&enter, &fx.ctx()).expect("applied");
+        let o = ops(&out);
+        assert_eq!(o.len(), 1);
+        assert!(
+            matches!(o[0], Op::SetGainEnv { clip: 501, .. }),
+            "{:?}",
+            o[0]
+        );
+        assert_eq!(crate::groups::expand(&fx.p, o[0].clone()).len(), 1);
+        let mut h = crate::ops::History::default();
+        let before = fx.p.clone();
+        h.apply(&mut fx.p, o[0]).unwrap();
+        assert_eq!(clip_env(&fx.clip(501)), env);
+        assert!(
+            clip_env(&fx.clip(511)).is_empty(),
+            "the snare keeps its own"
+        );
+        assert_eq!(fx.clip(AUDIO), voice_before, "other clips unchanged");
+        // Serialized and back.
+        let js = serde_json::to_string(o[0]).unwrap();
+        let back: Op = serde_json::from_str(&js).unwrap();
+        assert_eq!(&back, o[0]);
+        h.undo(&mut fx.p).expect("undo");
+        assert_eq!(fx.p.tracks, before.tracks);
+        // PROCESS SELECTION: the second hit only; the rest stays at 0 dB.
+        let (a, b) = (rate as u64 * 2, rate as u64 * 5);
+        let mut d = open(&fx, Some((a, b)));
+        let out = d.key(&enter, &fx.ctx()).expect("applied");
+        fx.apply(&out);
+        let e = clip_env(&fx.clip(501)).to_vec();
+        assert_eq!(env_at(&e, rate as u64), 0.0, "{e:?}");
+        assert_eq!(env_at(&e, rate as u64 * 6), 0.0);
+        assert!(
+            env_at(&e, a + rate as u64 * 2 + rate as u64 / 2) < -30.0,
+            "{e:?}"
+        );
     }
 }

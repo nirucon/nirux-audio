@@ -334,7 +334,7 @@ the key that does the same, where there is one:
   MIDI clips get velocities scaled so the loudest note is 127.
 - REVERSE and CLIP FX: the clip effects (a new take, see Clip effects).
 - PROCESS (audio): the audio tools (STRIP SILENCE, SLICE AT TRANSIENTS,
-  QUANTIZE AUDIO, STRETCH TO TEMPO, TEMPO FROM PLAYING, PITCH, LOWER BREATHS, EVEN OUT VOCALS, MAKE AN
+  QUANTIZE AUDIO, STRETCH TO TEMPO, TEMPO FROM PLAYING, PITCH, LOWER BREATHS, EVEN OUT VOCALS, CLEAN TOMS, MAKE AN
   INSTRUMENT, TUNING CHECK, BEST TAKE PER PHRASE), the CHANNELS, POLARITY and the
   crossfades (see Audio tools).
 - TAKES: every take has its own row (play it, give it stars and a
@@ -1202,6 +1202,31 @@ step.
   as quickly as SPEED. The quiet gaps keep the gain of the singing before
   them, so the room noise is not pulled up. It writes the gain envelope
   too (it replaces the envelope in the clip or the range).
+- CLEAN TOMS: on a close mic (a tom, the kick, the snare) the rest of the
+  kit bleeds in between its own hits. CLEAN TOMS turns that bleed down
+  and keeps every hit with its whole natural tail. It does not cut like a
+  gate: each hit's decay is followed and the envelope closes only where
+  the tail has sunk into the bleed, where nobody can hear it go, then it
+  fades slowly over FADE. A gate closes at a fixed level and cuts a
+  ringing tom while it can still be heard. Choose the SOURCE (TOM, KICK,
+  SNARE or OTHER; the track's name picks it, TOM when the name says
+  nothing): it sets the band the hits are found in, FADE and LOOKAHEAD.
+  SENSITIVITY finds more or fewer hits, FLOOR is how far down the bleed
+  goes (-40 dB by default; -80 is silent), LOOKAHEAD opens the envelope
+  that early before each attack (with a 1 ms fade in, so the attack is
+  never cut). When the track is in an edit group, the other mics of the
+  group are used to tell a hit from bleed: a hit that is much louder on
+  the snare mic than on this one is the snare. The window shows the
+  envelope over the waveform, the closed parts shaded, and a mark on
+  every hit found: bright marks open, dim ones are bleed. Click a mark to
+  close a hit or open one it missed (a dot shows what you changed).
+  APPLY writes the clip's gain envelope (four points a hit), one undo
+  step. No new take is made and no audio changes: the envelope can be
+  edited by hand (see The gain envelope) or cleared (CLEAR GAIN
+  ENVELOPE). Only this mic gets it; the other mics of the edit group keep
+  their own envelopes. On a selection (PROCESS SELECTION) the rest of
+  the clip keeps its envelope. Comped and looped clips: render them
+  first.
 - MAKE AN INSTRUMENT: the clip becomes a NIRUSAMPLE track: NIRUDAW finds
   its root key and, when the sound is long enough and has a steady part,
   a loop with a seamless crossfade, so a held key sustains without a

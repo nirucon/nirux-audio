@@ -1179,3 +1179,58 @@ ends the audition and removes the files when it closes.
   marked inside a phrase, at most `TUNE_MAX` (4.5).
 - Not grouped: tuning is per take (a DI and its amp mic would get the same
   marks, which says nothing new).
+
+## 23. CLEAN TOMS (1.5.2)
+
+Merge note: numbered 23 in the toms branch; renumber if another 1.5.2
+section lands first.
+
+- What: the bleed between a close mic's own hits turned down with the
+  clip's gain envelope (`AudioExt::env`), every hit's tail kept. It is
+  non-destructive (no take, no render), so the result stays editable in
+  F2 and Record.
+- `cleanmic::levels`: 1 ms frames of the SOURCE band's peak (RBJ high
+  pass and low pass from `niruaudio::dsp::Biquad`: TOM 55 to 450 Hz, KICK
+  30 to 160, SNARE 150 to 6000, OTHER 40 to 12000) and the full-band mean
+  square; the same band peaks for each reference (the edit group's other
+  mics, `groups::partner`, read in the dialog's worker thread). 3 minutes
+  with one reference: about 140 ms on othala.
+- `cleanmic::find`: a candidate is a band peak 10 dB above a peak hold
+  that falls 0.3 dB per ms (a tone's own wobble is never a rise), 25 ms
+  dead time; its attack is the first sample at a quarter of the peak that
+  follows. Hit or bleed: a 1-D 2-means split of the candidates' peaks
+  (threshold midway when the groups are at least 6 dB apart),
+  SENSITIVITY moving it up to 10 dB either way; with references, a
+  candidate whose lead over the loudest reference is more than 9 dB below
+  the hits' median lead is bleed. A click sets `Cand::forced` (kept by
+  attack, within 5 ms, while the settings change).
+- Floor: the median 10 ms power outside the open hits' first 150 ms.
+- Tail: a least-squares line on the 10 ms power in dB (an exponential
+  decay) from 5 ms after the tail's top while it is more than 6 dB above
+  the floor; the envelope closes where the line reaches the floor, at
+  least 30 ms after the attack and never past the next hit. No clean
+  decay: the first point where the level stays within 1 dB of the floor
+  for 20 ms.
+- `cleanmic::envelope`: per hit (floor, open - 1 ms), (0 dB, attack -
+  LOOKAHEAD), (0 dB, close), (floor, close + FADE); a hit that opens
+  before the last one's fade ends extends it. Linear in dB between
+  points, which is an exponential fade in gain.
+- Op: `Op::SetGainEnv { clip, env }`, its own op and not `SetClip`,
+  because `groups::expand` copies a changed envelope to the group's
+  partners (right for LOWER BREATHS on doubled vocals, wrong here: every
+  mic needs its own hits). It is not in `groups::allowed`, so it is never
+  mirrored; `links::edits_music` lists it so linked parts follow. One
+  undo step. A selection merges with `merge_env` (an empty envelope
+  counts as 0 dB outside the range).
+- Measured (synthetic 48 kHz tom, 95 to 115 Hz falling, tau 250 ms, three
+  hits, a snare every 0.5 s bleeding at about -26 dB plus a noise wash,
+  the snare mic as reference): every tail kept within 0.02 dB down to
+  where it meets the bleed, bleed between hits -40 dB (FLOOR -40), no
+  sample step larger than the input's own. A gate at -24 dBFS with 50 ms
+  hold and release on the same mic loses 15.4 dB of the last third of
+  the audible tail (closed 369 ms before the tail meets the bleed).
+- UI: `cliptools::Tool::Toms` in PROCESS and PROCESS SELECTION,
+  `Preview::Toms(env, Found)`, `Hit::Mark(i)`; the band levels are cached
+  per SOURCE (`Dialog::toms`), so the other settings only re-run `find`
+  and `envelope`.
+

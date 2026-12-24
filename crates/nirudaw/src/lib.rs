@@ -5,6 +5,8 @@ pub mod audiotools;
 pub mod autowrite;
 pub mod ccshape;
 pub mod clipfx;
+// 1.5.2 toms
+pub mod cleanmic;
 pub mod comp;
 pub mod control;
 pub mod controllers;
