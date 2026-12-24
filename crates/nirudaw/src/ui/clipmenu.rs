@@ -551,6 +551,11 @@ pub fn rows_across(
         Tool::Phase,
         Tool::BestTake,
         Tool::Instrument,
+        // 1.5.1 vocal
+        Tool::TameEss,
+        Tool::TamePlosives,
+        Tool::RemoveClicks,
+        Tool::CleanVocal,
     ]
     .into_iter()
     .filter(|t| *t != Tool::BestTake || clip.takes() > 1)

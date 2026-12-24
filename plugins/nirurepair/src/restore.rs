@@ -83,6 +83,10 @@ pub struct Restorer {
     /// Repairs done (for the display).
     pub clicks: u32,
     pub clips: u32,
+    /// Every click redrawn, (first, last) input sample, when set (NIRUDAW's
+    /// REMOVE CLICKS shows and can skip each one). None in the plugin,
+    /// which never allocates on the audio thread.
+    pub log: Option<Vec<(u64, u64)>>,
 }
 
 impl Restorer {
@@ -100,6 +104,7 @@ impl Restorer {
             queued: 0,
             clicks: 0,
             clips: 0,
+            log: None,
         }
     }
 
@@ -251,6 +256,11 @@ impl Restorer {
     /// Replace samples s..=e by the cubic through s-2, s-1, e+1, e+2. A
     /// clipped run only grows (never below the flat top), at most 12 dB.
     fn redraw(&mut self, s: u64, e: u64, clip: bool) {
+        if !clip {
+            if let Some(l) = self.log.as_mut() {
+                l.push((s, e));
+            }
+        }
         let xs = [-2.0f64, -1.0, (e - s + 1) as f64, (e - s + 2) as f64];
         let ys = [
             self.at(s - 2) as f64,

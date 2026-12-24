@@ -735,6 +735,15 @@ impl App {
                 if ch {
                     self.slots[0].full = true;
                 }
+                // 1.5.1 vocal: what a dialog wants heard after a poll.
+                let sends = self
+                    .tools
+                    .as_mut()
+                    .map(|d| d.take_sends())
+                    .unwrap_or_default();
+                if !sends.is_empty() {
+                    self.act(sends);
+                }
             }
         }
         0

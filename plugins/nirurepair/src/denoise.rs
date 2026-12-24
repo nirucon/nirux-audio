@@ -72,6 +72,10 @@ pub struct Denoise {
     plosive_rel: f32,
     /// The de-plosive gain on the lows (1: nothing).
     pub plosive: f32,
+    /// When set, the next frames use this de-plosive gain instead of the
+    /// detector's (NIRUDAW's TAME PLOSIVES skips a pop with 1.0); the
+    /// detector's slow average goes on as always. None in the plugin.
+    pub plosive_hold: Option<f32>,
     ch: [Chan; 2],
     pos: usize,
     k: usize,
@@ -123,6 +127,7 @@ impl Denoise {
             slow_a: 1.0 - (-(HOP as f32) / (0.4 * sr)).exp(),
             plosive_rel: 1.0 - (-(HOP as f32) / (0.06 * sr)).exp(),
             plosive: 1.0,
+            plosive_hold: None,
             ch: [Chan::new(), Chan::new()],
             pos: 0,
             k: 0,
@@ -241,13 +246,17 @@ impl Denoise {
             let over = (ratio - thr).max(0.0) * ((onset - 2.0) / 4.0).clamp(0.0, 1.0);
             target = 10f32.powf(-over.min(deepest) / 20.0);
         }
-        self.plosive = if target < self.plosive {
-            target
+        if let Some(g) = self.plosive_hold {
+            self.plosive = g;
         } else {
-            self.plosive + self.plosive_rel * (target - self.plosive)
-        };
-        if self.plosive > 0.9999 && target == 1.0 {
-            self.plosive = 1.0;
+            self.plosive = if target < self.plosive {
+                target
+            } else {
+                self.plosive + self.plosive_rel * (target - self.plosive)
+            };
+            if self.plosive > 0.9999 && target == 1.0 {
+                self.plosive = 1.0;
+            }
         }
         for d in self.disp.iter_mut() {
             d.iter_mut().for_each(|v| *v = 0.0);

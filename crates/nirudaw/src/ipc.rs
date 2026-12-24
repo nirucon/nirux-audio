@@ -713,6 +713,16 @@ pub enum ToEngine {
     /// ARCHIVE: the project packed (FLAC where lossless, only what it
     /// uses, no versions or undo history) into a new project folder.
     Archive,
+    // 1.5.1 vocal
+    /// A vocal tool (TAME ESSES, TAME PLOSIVES, REMOVE CLICKS, CLEAN
+    /// VOCAL) on frames `f0..f1` of audio clip `clip` (the whole clip or
+    /// a selection), rendered into a new take: one undo step when done.
+    VocalFx {
+        clip: u32,
+        f0: u64,
+        f1: u64,
+        fx: Box<crate::vocal::VocalFx>,
+    },
     /// An edit of frames `f0..f1` of audio clip `clip` that reads the
     /// audio (normalize, reverse): one undo step when it is done.
     RangeFx {

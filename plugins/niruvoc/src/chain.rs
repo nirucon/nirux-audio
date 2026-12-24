@@ -16,6 +16,7 @@
 //! Work is done in chunks of 32 samples: parameters are smoothed and
 //! filters redesigned per chunk (only while they move), the rest is per
 //! sample. No allocation after `new`.
+use crate::deess::{DeEss, Times};
 use crate::filter::Biquad;
 use crate::params::*;
 use crate::suppressor::{Settings, Suppressor, BANDS};
@@ -73,22 +74,22 @@ pub fn fast_exp2(x: f32) -> f32 {
 }
 
 #[inline]
-fn db_fast(x: f32) -> f32 {
+pub(crate) fn db_fast(x: f32) -> f32 {
     6.020_6 * fast_log2(x)
 }
 
 #[inline]
-fn gain_fast(db: f32) -> f32 {
+pub(crate) fn gain_fast(db: f32) -> f32 {
     fast_exp2(db * (1.0 / 6.020_6))
 }
 
 #[inline]
-fn coef(sr: f32, ms: f32) -> f32 {
+pub(crate) fn coef(sr: f32, ms: f32) -> f32 {
     niruaudio::dsp::time_coef(sr, ms)
 }
 
 #[inline]
-fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+pub(crate) fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
@@ -177,12 +178,7 @@ pub struct Chain {
     air: [Biquad; 2],
     // De-esser: a 4th-order high-pass detector on the undelayed signal,
     // a dynamic state-variable high shelf on the delayed one.
-    ds_det: [[Biquad; 2]; 2],
-    ds_g0: f32,
-    ds_ic: [[f32; 2]; 2],
-    ds_band: f32,
-    ds_full: f32,
-    ds_red: f32,
+    ds: DeEss,
     xd: [[f32; DELAY]; 2],
     dpos: usize,
     /// How much of the de-esser's Listen signal is heard (0..1): Listen
@@ -238,12 +234,7 @@ impl Chain {
             body: [Biquad::default(); 2],
             presence: [Biquad::default(); 2],
             air: [Biquad::default(); 2],
-            ds_det: [[Biquad::default(); 2]; 2],
-            ds_g0: 0.5,
-            ds_ic: [[0.0; 2]; 2],
-            ds_band: 0.0,
-            ds_full: 0.0,
-            ds_red: 0.0,
+            ds: DeEss::default(),
             xd: [[0.0; DELAY]; 2],
             dpos: 0,
             listen_mix: 0.0,
@@ -295,7 +286,7 @@ impl Chain {
 
     pub fn reset(&mut self) {
         self.fresh = true;
-        for st in self.hpf.iter_mut().chain(self.ds_det.iter_mut()) {
+        for st in self.hpf.iter_mut() {
             for b in st.iter_mut() {
                 b.reset();
             }
@@ -324,10 +315,7 @@ impl Chain {
         self.lev_ms = 0.0;
         self.lev_db = 0.0;
         self.lev_gain = 1.0;
-        self.ds_band = 0.0;
-        self.ds_full = 0.0;
-        self.ds_red = 0.0;
-        self.ds_ic = [[0.0; 2]; 2];
+        self.ds.reset();
         self.xd = [[0.0; DELAY]; 2];
         self.dpos = 0;
         self.listen_mix = 0.0;
@@ -416,15 +404,7 @@ impl Chain {
             d.air = self.s.air;
         }
         if force || d.ds_freq != self.s.ds_freq {
-            let f = self.s.ds_freq.exp2();
-            for ch in 0..2 {
-                self.ds_det[0][ch].design(Shape::HighPass, sr, f, 0.541_2, 0.0);
-                self.ds_det[1][ch].design(Shape::HighPass, sr, f, 1.306_6, 0.0);
-            }
-            // The shelf's midpoint sits a little below the frequency so
-            // the full range is reached at it.
-            let fc = (0.75 * f).min(0.45 * sr);
-            self.ds_g0 = (std::f32::consts::PI * fc / sr).tan();
+            self.ds.design(sr, self.s.ds_freq.exp2());
             d.ds_freq = self.s.ds_freq;
         }
         self.fresh = false;
@@ -465,10 +445,7 @@ impl Chain {
         // De-esser.
         let ds_thr = v[DEESS_THRESHOLD];
         let ds_range = v[DEESS_RANGE];
-        let ds_det_att = coef(sr, 0.3);
-        let ds_det_rel = coef(sr, 25.0);
-        let ds_att = coef(sr, 0.5);
-        let ds_rel = coef(sr, 40.0);
+        let ds_times = Times::new(sr);
         let listen_to = if v[DEESS_LISTEN] >= 0.5 { 1.0 } else { 0.0 };
         let listen_step = 1.0 / (0.01 * sr);
         // Consonant tamer.
@@ -587,42 +564,11 @@ impl Chain {
                 let mut hi = [0.0f32; 2];
                 let mut ct = [0.0f32; 2];
                 for ch in 0..2 {
-                    let t = self.ds_det[0][ch].tick(x[ch]);
-                    hi[ch] = self.ds_det[1][ch].tick(t);
+                    hi[ch] = self.ds.high(ch, x[ch]);
                     let t = self.ct_hp[ch].tick(x[ch]);
                     ct[ch] = self.ct_lp[ch].tick(t);
                 }
-                let band = (hi[0] * hi[0]).max(hi[1] * hi[1]);
-                let full = (x[0] * x[0]).max(x[1] * x[1]);
-                self.ds_band += if band > self.ds_band {
-                    ds_det_att
-                } else {
-                    ds_det_rel
-                } * (band - self.ds_band);
-                self.ds_full += if full > self.ds_full {
-                    ds_det_att
-                } else {
-                    ds_det_rel
-                } * (full - self.ds_full);
-                let mut ds_t = 0.0;
-                if ds_range > 0.01 {
-                    let band_db = 0.5 * db_fast(self.ds_band + 1e-20);
-                    let full_db = 0.5 * db_fast(self.ds_full + 1e-20);
-                    // Only when the band carries the sound (an S), not
-                    // when it is the bright edge of a loud vowel.
-                    let w = smoothstep(-15.0, -6.0, band_db - full_db);
-                    let over = band_db - ds_thr;
-                    let soft = if over <= -3.0 {
-                        0.0
-                    } else if over < 3.0 {
-                        (over + 3.0) * (over + 3.0) / 12.0
-                    } else {
-                        over
-                    };
-                    ds_t = (0.8 * soft).min(ds_range) * w;
-                }
-                self.ds_red +=
-                    if ds_t > self.ds_red { ds_att } else { ds_rel } * (ds_t - self.ds_red);
+                self.ds.detect(hi, x, ds_thr, ds_range, &ds_times);
                 // Consonant tamer detector: a fast against a slow energy
                 // in 2-9 kHz; a jump is a T, K or P.
                 let mut ct_t = 0.0;
@@ -645,32 +591,19 @@ impl Chain {
                 let q = (p + DELAY - la) % DELAY;
                 let mut heard = [0.0f32; 2];
                 let ctg = gain_fast(-self.ct_red);
-                // Simper's high shelf, A = 10^(-red/40); exactly the input
-                // when nothing is reduced.
-                let sqa = gain_fast(-0.25 * self.ds_red);
-                let a = sqa * sqa;
-                const K: f32 = std::f32::consts::SQRT_2;
-                let g = self.ds_g0 * sqa;
-                let a1 = 1.0 / (1.0 + g * (g + K));
-                let a2 = g * a1;
-                let a3 = g * a2;
-                let (m0, m1, m2) = (a * a, K * (1.0 - a) * a, 1.0 - a * a);
+                // The de-esser's shelf (exactly the input when nothing is
+                // reduced).
+                let shelf = self.ds.shelf();
                 for ch in 0..2 {
                     self.xd[ch][p] = x[ch];
                     let v0 = self.xd[ch][q];
-                    let ic = &mut self.ds_ic[ch];
-                    let v3 = v0 - ic[1];
-                    let v1 = a1 * ic[0] + a2 * v3;
-                    let v2 = ic[1] + a2 * ic[0] + a3 * v3;
-                    ic[0] = 2.0 * v1 - ic[0];
-                    ic[1] = 2.0 * v2 - ic[1];
-                    let y = m0 * v0 + m1 * v1 + m2 * v2;
+                    let y = self.ds.tick(ch, v0, &shelf);
                     heard[ch] = v0 - y;
                     let bp = 0.5 * (y - self.ct_ap[ch].tick(y));
                     x[ch] = y - (1.0 - ctg) * bp;
                 }
                 self.dpos = (p + 1) % DELAY;
-                let dsr = self.ds_red.max(self.ct_red);
+                let dsr = self.ds.red.max(self.ct_red);
                 max_ds = max_ds.max(dsr);
                 // Compressor.
                 let mut cr = 0.0;

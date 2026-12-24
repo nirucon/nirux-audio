@@ -50,6 +50,15 @@ pub enum Tool {
     Tighten,
     /// ALIGN PHASE: other mics of the same sound moved into phase.
     Phase,
+    // 1.5.1 vocal
+    /// TAME ESSES: each S's band turned down (NIRUVOC's de-esser).
+    TameEss,
+    /// TAME PLOSIVES: the lows of each P and B pop (NIRUREPAIR).
+    TamePlosives,
+    /// REMOVE CLICKS: mouth and lip clicks redrawn (NIRUREPAIR).
+    RemoveClicks,
+    /// CLEAN VOCAL: clicks, plosives, breaths, esses and the level.
+    CleanVocal,
 }
 
 // 1.5.1 align
@@ -81,6 +90,11 @@ impl Tool {
             Tool::Align => "VOCAL ALIGN",
             Tool::Tighten => "TIGHTEN DOUBLES",
             Tool::Phase => "ALIGN PHASE",
+            // 1.5.1 vocal
+            Tool::TameEss => "TAME ESSES",
+            Tool::TamePlosives => "TAME PLOSIVES",
+            Tool::RemoveClicks => "REMOVE CLICKS",
+            Tool::CleanVocal => "CLEAN VOCAL",
         }
     }
 }
@@ -154,6 +168,11 @@ pub fn rows<A>(clip: &Clip, ctx: &Ctx, wrap: impl Fn(ToolAct) -> A) -> Vec<Row<A
         Row::Sep,
         o(Tool::Breaths),
         o(Tool::Ride),
+        // 1.5.1 vocal
+        o(Tool::TameEss),
+        o(Tool::TamePlosives),
+        o(Tool::RemoveClicks),
+        o(Tool::CleanVocal),
         Row::when(
             "CLEAR GAIN ENVELOPE",
             !ext.env.is_empty(),
@@ -394,6 +413,9 @@ struct Loaded {
     // 1.5.1 align
     /// The align tools' measurements against every candidate track.
     align: Option<super::aligntools::Found>,
+    // 1.5.1 vocal
+    /// The vocal tools: the range's audio (one or two channels) and rate.
+    vocal: Option<(Vec<Vec<f32>>, u32)>,
 }
 
 /// The result of the settings, shown and applied.
@@ -442,6 +464,11 @@ enum Hit {
     Cell(usize, usize),
     /// A beat of TEMPO FROM PLAYING's preview.
     Beat(usize),
+    // 1.5.1 vocal
+    /// A vocal tool's mark (a hit): a click skips it.
+    Mark(usize),
+    /// A vocal tool's PLAY.
+    Play,
     /// The preview's empty area.
     Preview,
     // 1.5.1 time
@@ -490,12 +517,18 @@ pub struct Dialog {
     // 1.5.1 align
     /// The align tools' candidate tracks.
     al: Option<super::aligntools::Spec>,
+    // 1.5.1 vocal
+    voc: Option<Voc>,
 }
 
 /// The settings each tool has.
 fn params_of(t: Tool, ctx: &Ctx) -> Vec<Param> {
     let d = at::Strip::default();
     match t {
+        // 1.5.1 vocal
+        Tool::TameEss | Tool::TamePlosives | Tool::RemoveClicks | Tool::CleanVocal => {
+            vocal_params(t)
+        }
         Tool::Strip => vec![
             Param::new("THRESHOLD", "dB", -80.0, -6.0, d.threshold_db),
             Param::new("MIN SILENCE", "ms", 20.0, 3000.0, d.min_ms),
@@ -666,7 +699,8 @@ impl Dialog {
         if files.is_empty() {
             return None;
         }
-        if r.tool == Tool::Quantize {
+        // 1.5.1 vocal: the vocal tools too (they render the piece).
+        if r.tool == Tool::Quantize || r.tool.is_vocal() {
             let comped = !c.comp.is_empty();
             let looped = matches!(
                 &c.data,
@@ -753,18 +787,21 @@ impl Dialog {
             sends: Vec::new(),
             source: 0,
             al,
+            voc: None,
         })
     }
 
     /// Still measuring (the frame polls it).
     pub fn busy(&self) -> bool {
-        self.rx.is_some()
+        // 1.5.1 vocal
+        self.rx.is_some() || self.vocal_running()
     }
 
     /// Take the worker's result: true when the look changed.
     pub fn poll(&mut self, ctx: &Ctx) -> bool {
         let Some(rx) = &self.rx else {
-            return false;
+            // 1.5.1 vocal
+            return self.vocal_poll();
         };
         match rx.try_recv() {
             Ok(Ok(d)) => {
@@ -837,6 +874,11 @@ impl Dialog {
                 self.params[1].set(def.cents);
                 self.params[2].set(def.min_ms);
             }
+        }
+        // 1.5.1 vocal
+        if self.tool.is_vocal() {
+            self.vocal_update();
+            return;
         }
         let Some(d) = &self.data else {
             return;
@@ -1001,6 +1043,10 @@ impl Dialog {
                 }
                 _ => Preview::None,
             },
+            // 1.5.1 vocal (their marks are in `voc`)
+            Tool::TameEss | Tool::TamePlosives | Tool::RemoveClicks | Tool::CleanVocal => {
+                Preview::None
+            }
         };
         if self.listen.is_some() {
             self.play(ctx);
@@ -1011,18 +1057,25 @@ impl Dialog {
 
     /// What the engine should hear now while the dialog stays open.
     pub fn take_sends(&mut self) -> Vec<Action> {
-        std::mem::take(&mut self.sends)
+        let mut out = std::mem::take(&mut self.sends);
+        out.extend(self.vocal_sends());
+        out
     }
 
     /// The dialog closes: the preview stops and its files go.
     pub fn stop(&mut self) -> Vec<Action> {
         let mut out = self.take_sends();
-        if self.listen.take().is_some() {
+        let vocal = self.vocal_played();
+        if let Some(v) = self.voc.as_mut() {
+            v.played = false;
+        }
+        if self.listen.take().is_some() || vocal {
             out.push(Action::Send(ToEngine::Audition { path: None }));
         }
         for q in [false, true] {
             let _ = std::fs::remove_file(self.listen_path(q));
         }
+        let _ = std::fs::remove_file(Self::vocal_listen_path());
         out
     }
 
@@ -1146,6 +1199,10 @@ impl Dialog {
 
     /// A line under the preview: what APPLY will do.
     fn summary(&self, ctx: &Ctx) -> String {
+        // 1.5.1 vocal
+        if self.tool.is_vocal() && self.err.is_none() && self.data.is_some() {
+            return self.vocal_summary();
+        }
         let rate = ctx.project.sample_rate.max(1) as f64;
         let secs = |f: u64| f as f64 / rate;
         if let Some(e) = &self.err {
@@ -1437,6 +1494,18 @@ impl Dialog {
                 return Some(Hit::Ab);
             }
         }
+        // 1.5.1 vocal
+        if self.tool.is_vocal() {
+            if Self::vocal_play_rect(&l).contains(x, y) {
+                return Some(Hit::Play);
+            }
+            if l.preview.contains(x, y) {
+                return Some(match self.vocal_hit_at(l.preview, x) {
+                    Some(i) => Hit::Mark(i),
+                    None => Hit::Preview,
+                });
+            }
+        }
         for (i, r) in l.rows.iter().enumerate() {
             if r.contains(x, y) {
                 let (_, m, bar, p, _) = Self::row_parts(*r);
@@ -1549,6 +1618,15 @@ impl Dialog {
         match k.key {
             Some(Key::Escape) => return Some(Vec::new()),
             Some(Key::Enter) => return self.apply(ctx),
+            // 1.5.1 vocal
+            _ if self.tool.is_vocal()
+                && !k.ctrl
+                && !k.alt
+                && k.key.is_none()
+                && k.text.as_deref() == Some(" ") =>
+            {
+                self.vocal_play()
+            }
             Some(Key::Up) if n > 0 => self.sel = (self.sel + n - 1) % n,
             Some(Key::Down) | Some(Key::Tab) if n > 0 => self.sel = (self.sel + 1) % n,
             Some(Key::Left) | Some(Key::Right) if n > 0 => {
@@ -1636,6 +1714,9 @@ impl Dialog {
                         }
                     }
                     Some(Hit::Row(i)) => self.sel = i,
+                    // 1.5.1 vocal
+                    Some(Hit::Mark(i)) => self.vocal_toggle(i),
+                    Some(Hit::Play) => self.vocal_play(),
                     Some(Hit::Cell(i, k)) => {
                         if let Preview::Phrases(ph) = &mut self.preview {
                             if let Some(p) = ph.get_mut(i) {
@@ -1712,6 +1793,10 @@ impl Dialog {
 
     /// What APPLY does (None: nothing to apply yet).
     fn apply(&mut self, ctx: &Ctx) -> Option<Vec<Action>> {
+        // 1.5.1 vocal
+        if self.tool.is_vocal() {
+            return self.data.is_some().then(|| self.vocal_apply());
+        }
         let mut out = Vec::new();
         let Some((t, c)) = ctx.project.find_clip(self.clip) else {
             return Some(out);
@@ -2009,6 +2094,22 @@ impl Dialog {
             );
         }
         let ready = self.data.is_some() || matches!(self.tool, Tool::Tempo | Tool::Pitch);
+        // 1.5.1 vocal
+        if self.tool.is_vocal() {
+            let label = if self.vocal_listen_removed() {
+                "LISTEN"
+            } else {
+                "PLAY"
+            };
+            w::button(
+                c,
+                Self::vocal_play_rect(&l),
+                pal,
+                label,
+                self.hover == Some(Hit::Play),
+                false,
+            );
+        }
         w::button(
             c,
             l.cancel,
@@ -2385,6 +2486,10 @@ impl Dialog {
                 }
             }
         }
+        // 1.5.1 vocal
+        if self.tool.is_vocal() {
+            self.vocal_draw(c, pr, ctx);
+        }
     }
 }
 
@@ -2445,6 +2550,8 @@ fn load(
     let mut feats = Vec::new();
     let mut mono = Vec::new();
     let mut tempo = None;
+    // 1.5.1 vocal
+    let mut vocal = None;
     if tool == Tool::Quantize || tool == Tool::Beats {
         // One sum of the clip and its grouped partners (the same frames).
         let mut rate = 0;
@@ -2475,6 +2582,7 @@ fn load(
             beats,
             pitch: Vec::new(),
             align: None,
+            vocal: None,
         });
     }
     let n = files.len().max(1) as f32;
@@ -2519,6 +2627,10 @@ fn load(
                 &mut p,
             )?);
         }
+        // 1.5.1 vocal
+        if i == 0 && tool.is_vocal() {
+            vocal = Some((chans.clone(), m.rate));
+        }
         if i == 0 {
             if tool == Tool::Slice {
                 let k = chans.len().max(1) as f32;
@@ -2539,6 +2651,7 @@ fn load(
         beats: None,
         pitch,
         align: None,
+        vocal,
     })
 }
 
@@ -2580,6 +2693,7 @@ fn load_align(
         beats: None,
         align: Some(found),
         pitch: Vec::new(),
+        vocal: None,
     })
 }
 
@@ -2924,6 +3038,456 @@ pub fn draw_env_on_clip(c: &mut Canvas, cr: R, clip: &Clip, tl: R, ctx: &Ctx) {
         let r = R::new((px - 2.5).round(), (py - 2.5).round(), 5.0, 5.0);
         c.rect(r, Rgb::BLACK, 0.6);
         c.rect(r.shrink(1.0), ctx.pal.text, 0.95);
+    }
+}
+
+// 1.5.1 vocal
+// ------------------------------------------------------------------ vocal tools
+
+/// The vocal tools' state in the dialog: the audio of the range, the hits
+/// the last run found and the hits skipped. A change of a setting runs
+/// the tool again on a worker thread (one at a time; a change while it
+/// runs starts the next run when it is done).
+pub(crate) struct Voc {
+    chans: std::sync::Arc<Vec<Vec<f32>>>,
+    rate: u32,
+    hits: Vec<crate::vocal::Hit>,
+    skip: Vec<(crate::vocal::Kind, u64)>,
+    /// The audio with the tool applied (the last run).
+    out: Option<std::sync::Arc<Vec<Vec<f32>>>>,
+    rx: Option<mpsc::Receiver<crate::vocal::Done>>,
+    /// What the last run (or the one running) was asked.
+    asked: Option<crate::vocal::VocalFx>,
+    dirty: bool,
+    /// PLAY pressed while a run was going: play when it is in.
+    want_play: bool,
+    played: bool,
+    /// EVEN OUT VOCALS' target in CLEAN VOCAL (the singing level).
+    target: f32,
+    sends: Vec<Action>,
+}
+
+/// The vocal tools' OFF / ON switches.
+const OFF_ON: [&str; 2] = ["OFF", "ON"];
+
+/// The longest stretch PLAY plays (seconds; the zoomed view from its start).
+const PLAY_MAX_S: f64 = 30.0;
+
+impl Tool {
+    /// A vocal tool (1.5.1): renders a new take, marks every hit.
+    pub fn is_vocal(self) -> bool {
+        matches!(
+            self,
+            Tool::TameEss | Tool::TamePlosives | Tool::RemoveClicks | Tool::CleanVocal
+        )
+    }
+}
+
+/// The settings of the vocal tools (the last one is LISTEN).
+fn vocal_params(t: Tool) -> Vec<Param> {
+    let e = crate::vocal::Esses::default();
+    let listen = Param::choice("LISTEN", &["ALL", "REMOVED"], 0);
+    match t {
+        Tool::TameEss => vec![
+            Param::new("FREQUENCY", "Hz", 2000.0, 12000.0, e.freq).steps(100.0, 10.0, 0),
+            Param::new("THRESHOLD", "dB", -60.0, 0.0, e.thr).steps(1.0, 0.5, 1),
+            Param::new("RANGE", "dB", 0.0, 20.0, e.range).steps(0.5, 0.1, 1),
+            listen,
+        ],
+        Tool::TamePlosives => vec![Param::new("AMOUNT", "%", 0.0, 100.0, 60.0), listen],
+        Tool::RemoveClicks => vec![Param::new("AMOUNT", "%", 1.0, 100.0, 50.0), listen],
+        _ => vec![
+            Param::choice("CLICKS", &OFF_ON, 1),
+            Param::choice("PLOSIVES", &OFF_ON, 1),
+            Param::choice("BREATHS", &OFF_ON, 1),
+            Param::choice("ESSES", &OFF_ON, 1),
+            Param::choice("EVEN OUT", &OFF_ON, 1),
+            listen,
+        ],
+    }
+}
+
+impl Dialog {
+    /// The vocal tool the settings ask for (the skips included).
+    fn vocal_fx(&self) -> crate::vocal::VocalFx {
+        use crate::vocal::*;
+        let v = |i: usize| self.params.get(i).map(|p| p.value).unwrap_or(0.0);
+        let on = |i: usize| v(i) >= 0.5;
+        let skip = self
+            .voc
+            .as_ref()
+            .map(|s| s.skip.clone())
+            .unwrap_or_default();
+        match self.tool {
+            Tool::TameEss => VocalFx {
+                esses: Some(Esses {
+                    freq: v(0),
+                    thr: v(1),
+                    range: v(2),
+                }),
+                skip,
+                ..Default::default()
+            },
+            Tool::TamePlosives => VocalFx {
+                plosives: Some(v(0)),
+                skip,
+                ..Default::default()
+            },
+            Tool::RemoveClicks => VocalFx {
+                clicks: Some(v(0)),
+                skip,
+                ..Default::default()
+            },
+            _ => {
+                let target = self.voc.as_ref().map(|s| s.target).unwrap_or(-18.0);
+                VocalFx {
+                    clicks: on(0).then_some(50.0),
+                    plosives: on(1).then_some(60.0),
+                    breaths: on(2).then_some(Breaths {
+                        db: -10.0,
+                        ramp_ms: 15.0,
+                        sens: 0.5,
+                    }),
+                    esses: on(3).then(Esses::default),
+                    level: on(4).then_some(Level {
+                        target_db: target,
+                        range_db: 6.0,
+                        speed_ms: 300.0,
+                    }),
+                    skip,
+                }
+            }
+        }
+    }
+
+    /// LISTEN set to what is removed.
+    fn vocal_listen_removed(&self) -> bool {
+        self.params.last().is_some_and(|p| p.value >= 0.5)
+    }
+
+    /// The settings changed (or the analysis is in): run the tool again
+    /// unless it was just asked the same.
+    fn vocal_update(&mut self) {
+        if self.voc.is_none() {
+            let Some(d) = self.data.as_mut() else { return };
+            let Some((chans, rate)) = d.vocal.take() else {
+                return;
+            };
+            let target = d.feats.first().map(at::singing_level).unwrap_or(-18.0);
+            self.voc = Some(Voc {
+                chans: std::sync::Arc::new(chans),
+                rate,
+                hits: Vec::new(),
+                skip: Vec::new(),
+                out: None,
+                rx: None,
+                asked: None,
+                dirty: false,
+                want_play: false,
+                played: false,
+                target,
+                sends: Vec::new(),
+            });
+        }
+        let fx = self.vocal_fx();
+        let Some(s) = self.voc.as_mut() else { return };
+        if s.asked.as_ref() == Some(&fx) {
+            return;
+        }
+        if s.rx.is_some() {
+            s.dirty = true;
+            return;
+        }
+        s.dirty = false;
+        s.asked = Some(fx.clone());
+        let (tx, rx) = mpsc::channel();
+        let (chans, rate) = (s.chans.clone(), s.rate);
+        let ok = std::thread::Builder::new()
+            .name("nirudaw-vocal-preview".into())
+            .spawn(move || {
+                let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    crate::vocal::run(&chans, rate, &fx, &mut |_| {})
+                }))
+                .unwrap_or_default();
+                let _ = tx.send(done);
+            })
+            .is_ok();
+        if ok {
+            s.rx = Some(rx);
+        }
+    }
+
+    /// The worker's run in: true when the look changed.
+    fn vocal_poll(&mut self) -> bool {
+        let Some(s) = self.voc.as_mut() else {
+            return false;
+        };
+        let Some(rx) = &s.rx else { return false };
+        match rx.try_recv() {
+            Ok(d) => {
+                s.rx = None;
+                s.hits = d.hits;
+                s.out = Some(std::sync::Arc::new(d.chans));
+                let again = s.dirty;
+                let play = std::mem::take(&mut s.want_play);
+                if again {
+                    self.vocal_update();
+                }
+                if play && !again {
+                    self.vocal_play();
+                } else if play {
+                    if let Some(s) = self.voc.as_mut() {
+                        s.want_play = true;
+                    }
+                }
+                true
+            }
+            Err(mpsc::TryRecvError::Empty) => true,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                s.rx = None;
+                true
+            }
+        }
+    }
+
+    fn vocal_running(&self) -> bool {
+        self.voc.as_ref().is_some_and(|s| s.rx.is_some())
+    }
+
+    /// Hit `i` skipped or taken again.
+    fn vocal_toggle(&mut self, i: usize) {
+        let Some(s) = self.voc.as_mut() else { return };
+        let Some(h) = s.hits.get_mut(i) else { return };
+        h.skip = !h.skip;
+        let key = (h.kind, h.start);
+        if h.skip {
+            s.skip.push(key);
+        } else {
+            s.skip.retain(|k| *k != key);
+        }
+        self.vocal_update();
+    }
+
+    /// PLAY: the zoomed view (at most 30 s from its start) as it will
+    /// sound, or only what is removed (LISTEN), through the engine.
+    fn vocal_play(&mut self) {
+        let removed = self.vocal_listen_removed();
+        let view = self.view;
+        let Some(s) = self.voc.as_mut() else { return };
+        if s.rx.is_some() || s.out.is_none() {
+            s.want_play = true;
+            return;
+        }
+        let Some(out) = s.out.clone() else { return };
+        let n = s.chans.first().map(|c| c.len()).unwrap_or(0);
+        let a = (view.0 as usize).min(n);
+        let b = (view.1 as usize)
+            .min(n)
+            .min(a + (PLAY_MAX_S * s.rate as f64) as usize);
+        if b <= a {
+            return;
+        }
+        let part: Vec<Vec<f32>> = s
+            .chans
+            .iter()
+            .zip(out.iter())
+            .map(|(o, y)| {
+                (a..b)
+                    .map(|m| if removed { o[m] - y[m] } else { y[m] })
+                    .collect()
+            })
+            .collect();
+        let path = Self::vocal_listen_path();
+        let refs: Vec<&[f32]> = part.iter().map(|c| c.as_slice()).collect();
+        if crate::engine::media::write_wav_f32(&path, s.rate, &refs).is_ok() {
+            s.played = true;
+            s.sends
+                .push(Action::Send(ToEngine::Audition { path: Some(path) }));
+            s.sends.push(Action::Say(if removed {
+                "Playing only what the tool removes".into()
+            } else {
+                "Playing the result".into()
+            }));
+        }
+    }
+
+    /// The vocal tools' actions to send now without closing (PLAY).
+    fn vocal_sends(&mut self) -> Vec<Action> {
+        self.voc
+            .as_mut()
+            .map(|s| std::mem::take(&mut s.sends))
+            .unwrap_or_default()
+    }
+
+    /// Whether the vocal tools' PLAY was used (stopped on close).
+    fn vocal_played(&self) -> bool {
+        self.voc.as_ref().is_some_and(|s| s.played)
+    }
+
+    /// The vocal tools' preview file.
+    fn vocal_listen_path() -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("nirudaw-listen-{}-vocal.wav", std::process::id()))
+    }
+
+    /// The PLAY button (left of CANCEL).
+    fn vocal_play_rect(l: &Layout) -> R {
+        R::new(l.cancel.x - 10.0 - 96.0, l.cancel.y, 96.0, l.cancel.h)
+    }
+
+    /// The hit under x in the preview (within 4 px of its mark).
+    fn vocal_hit_at(&self, pr: R, x: f32) -> Option<usize> {
+        let s = self.voc.as_ref()?;
+        s.hits
+            .iter()
+            .enumerate()
+            .filter_map(|(i, h)| {
+                let (xa, xb) = (self.x_of(pr, h.start), self.x_of(pr, h.end));
+                let d = if x < xa {
+                    xa - x
+                } else if x > xb {
+                    x - xb
+                } else {
+                    0.0
+                };
+                (d <= 4.0).then_some((i, d))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i)
+    }
+
+    /// APPLY: the engine renders the tool into a new take.
+    fn vocal_apply(&self) -> Vec<Action> {
+        let fx = self.vocal_fx();
+        if fx.is_empty() {
+            return vec![Action::Say(format!(
+                "{}: every step is off",
+                self.tool.name()
+            ))];
+        }
+        let mut out = Vec::new();
+        if self.vocal_played() {
+            out.push(Action::Send(ToEngine::Audition { path: None }));
+        }
+        out.push(Action::Send(ToEngine::VocalFx {
+            clip: self.clip,
+            f0: self.range.0,
+            f1: self.range.1,
+            fx: Box::new(fx),
+        }));
+        out
+    }
+
+    /// The summary line of a vocal tool.
+    fn vocal_summary(&self) -> String {
+        let Some(s) = &self.voc else {
+            return "Reading the audio ...".into();
+        };
+        if s.out.is_none() {
+            return "Finding the hits ...".into();
+        }
+        let mut by: Vec<(crate::vocal::Kind, usize, usize, f32)> = Vec::new();
+        for h in &s.hits {
+            match by.iter_mut().find(|b| b.0 == h.kind) {
+                Some(b) => {
+                    b.1 += 1;
+                    b.2 += h.skip as usize;
+                    if h.kind != crate::vocal::Kind::Click {
+                        b.3 = b.3.max(h.db);
+                    }
+                }
+                None => by.push((
+                    h.kind,
+                    1,
+                    h.skip as usize,
+                    if h.kind == crate::vocal::Kind::Click {
+                        0.0
+                    } else {
+                        h.db
+                    },
+                )),
+            }
+        }
+        let what = if by.is_empty() {
+            "Nothing found with these settings".to_string()
+        } else {
+            by.iter()
+                .map(|(k, n, sk, db)| {
+                    let mut t = format!("{n} {}{}", k.name(), if *n == 1 { "" } else { "s" });
+                    if *db > 0.05 {
+                        t += &format!(" (up to {db:.1} dB)");
+                    }
+                    if *sk > 0 {
+                        t += &format!(", {sk} skipped");
+                    }
+                    t
+                })
+                .collect::<Vec<_>>()
+                .join(" · ")
+        };
+        let busy = if self.vocal_running() {
+            " · updating"
+        } else {
+            ""
+        };
+        format!("{what}{busy} · click a mark to skip it · SPACE plays · a new take")
+    }
+
+    /// The marks: one per hit, with its amount; a skipped one hollow.
+    fn vocal_draw(&self, c: &mut Canvas, pr: R, ctx: &Ctx) {
+        let pal = ctx.pal;
+        let Some(s) = &self.voc else { return };
+        let band = R::new(pr.x, pr.y + 3.0, pr.w, 12.0);
+        let mut last_label = f32::MIN;
+        for (i, h) in s.hits.iter().enumerate() {
+            let xa = self.x_of(pr, h.start);
+            let xb = self.x_of(pr, h.end).max(xa + 3.0);
+            if xb < pr.x || xa > pr.right() {
+                continue;
+            }
+            let col = match h.kind {
+                crate::vocal::Kind::Ess => pal.accent,
+                crate::vocal::Kind::Plosive => pal.warn,
+                crate::vocal::Kind::Breath => pal.label,
+                crate::vocal::Kind::Click => pal.text,
+            };
+            let hot = self.hover == Some(Hit::Mark(i));
+            if !h.skip {
+                c.rect(
+                    R::new(
+                        xa,
+                        band.bottom(),
+                        xb - xa,
+                        pr.bottom() - band.bottom() - 2.0,
+                    ),
+                    col,
+                    if hot { 0.28 } else { 0.14 },
+                );
+            }
+            let m = R::new(xa.round(), band.y, (xb - xa).round().max(3.0), band.h);
+            if h.skip {
+                c.rrect_stroke(m, 1.0, col, 0.9, 1.0);
+            } else {
+                c.rect(m, col, if hot { 1.0 } else { 0.85 });
+            }
+            if xa > last_label + 34.0 && xa + 30.0 < pr.right() {
+                let t = match h.kind {
+                    crate::vocal::Kind::Click => "×".to_string(),
+                    _ if h.skip => "skip".to_string(),
+                    _ => format!("-{:.1}", h.db),
+                };
+                c.text(
+                    Face::Sans,
+                    8.0,
+                    m.x + 1.0,
+                    band.bottom() + 2.0,
+                    Align::Left,
+                    if h.skip { pal.label } else { pal.text },
+                    1.0,
+                    &t,
+                );
+                last_label = xa;
+            }
+        }
     }
 }
 
@@ -3817,6 +4381,216 @@ mod tests {
             };
             pm.save_png(outd.join(format!("record-xfade-env-{short}.png")))
                 .unwrap();
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // 1.5.1 vocal
+    /// A synthetic vocal: a 220 Hz vowel with S hiss, P pops and lip
+    /// clicks, 4 seconds at 48 kHz.
+    fn vocal_sound() -> Vec<f32> {
+        let n = 4 * 48_000usize;
+        let mut s = 9u32;
+        let (mut p1, mut p2) = (0.0f32, 0.0f32);
+        let mut x: Vec<f32> = (0..n)
+            .map(|i| {
+                s ^= s << 13;
+                s ^= s >> 17;
+                s ^= s << 5;
+                let w = (s as f32 / u32::MAX as f32) * 2.0 - 1.0;
+                // A second difference: hiss mostly above 8 kHz.
+                let hiss = 0.25 * (w - 2.0 * p1 + p2);
+                p2 = p1;
+                p1 = w;
+                let t = i as f32 / 48_000.0;
+                let swell = 0.6 + 0.4 * (std::f32::consts::TAU * 0.5 * t).sin();
+                let s_on = (i % 48_000) > 30_000 && (i % 48_000) < 34_800;
+                0.2 * swell * (std::f32::consts::TAU * 220.0 * t).sin()
+                    + if s_on { 0.5 * hiss } else { 0.0 }
+            })
+            .collect();
+        for k in 0..4 {
+            let a = 6_000 + k * 48_000;
+            for j in 0..1_920 {
+                let t = j as f32 / 48_000.0;
+                let w = (std::f32::consts::PI * j as f32 / 1_920.0).sin();
+                x[a + j] += 0.5 * w * (std::f32::consts::TAU * 60.0 * t).sin();
+            }
+            let c = 20_000 + k * 48_000;
+            x[c] += 0.35;
+            x[c + 1] -= 0.2;
+        }
+        x
+    }
+
+    #[test]
+    fn vocal_tools_mark_hits_skip_play_and_apply_one_step() {
+        let dir = tmpdir("vocal-dialog");
+        let mut fx = demo(&dir);
+        with_sound(&mut fx, &vocal_sound());
+        let enter = KeyEvent {
+            key: Some(Key::Enter),
+            ..Default::default()
+        };
+        let space = KeyEvent {
+            text: Some(" ".into()),
+            ..Default::default()
+        };
+        use crate::vocal::Kind;
+        for (tool, kind) in [
+            (Tool::TameEss, Kind::Ess),
+            (Tool::TamePlosives, Kind::Plosive),
+            (Tool::RemoveClicks, Kind::Click),
+            (Tool::CleanVocal, Kind::Ess),
+        ] {
+            let mut d = ready(&fx, tool);
+            let ctx = fx.ctx();
+            let hits = d.voc.as_ref().unwrap().hits.clone();
+            assert!(hits.iter().any(|h| h.kind == kind), "{tool:?}: {hits:?}");
+            assert!(
+                d.summary(&ctx).contains("click a mark"),
+                "{}",
+                d.summary(&ctx)
+            );
+            // A click on the first mark skips it (and runs it again).
+            let i = hits.iter().position(|h| h.kind == kind).unwrap();
+            d.vocal_toggle(i);
+            while d.busy() {
+                d.poll(&ctx);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let h = d.voc.as_ref().unwrap().hits[i];
+            assert!(h.skip, "{tool:?}: {h:?}");
+            assert!(d.summary(&ctx).contains("1 skipped"), "{}", d.summary(&ctx));
+            // SPACE plays the view through the engine, nothing closes.
+            assert!(d.key(&space, &ctx).is_none());
+            let sends = d.take_sends();
+            let path = sends
+                .iter()
+                .find_map(|a| match a {
+                    Action::Send(ToEngine::Audition { path: Some(p) }) => Some(p.clone()),
+                    _ => None,
+                })
+                .expect("PLAY auditions");
+            assert!(path.exists());
+            let _ = std::fs::remove_file(&path);
+            assert!(d.vocal_played());
+            // APPLY: one message to the engine (one undo step there), the
+            // skip in it, the audition stopped; nothing changed here.
+            let out = d.key(&enter, &ctx).expect("applied");
+            assert!(ops(&out).is_empty());
+            let fxs: Vec<&crate::vocal::VocalFx> = out
+                .iter()
+                .filter_map(|a| match a {
+                    Action::Send(ToEngine::VocalFx { fx, f0, .. }) => {
+                        assert_eq!(*f0, 0);
+                        Some(&**fx)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(fxs.len(), 1, "{tool:?}");
+            assert_eq!(fxs[0].skip, vec![(h.kind, h.start)]);
+            assert!(out
+                .iter()
+                .any(|a| matches!(a, Action::Send(ToEngine::Audition { path: None }))));
+        }
+        // CLEAN VOCAL: every step has a switch; all off applies nothing.
+        let mut d = ready(&fx, Tool::CleanVocal);
+        for p in d.params.iter_mut().take(5) {
+            p.set(0.0);
+        }
+        d.update(&fx.ctx());
+        let out = d.key(&enter, &fx.ctx()).expect("closes");
+        assert!(!out
+            .iter()
+            .any(|a| matches!(a, Action::Send(ToEngine::VocalFx { .. }))));
+        // PROCESS SELECTION: the range goes to the engine as it is.
+        let ctx = fx.ctx();
+        let mut out = Vec::new();
+        let mut d = Dialog::new(
+            Req {
+                clip: AUDIO,
+                tool: Tool::TameEss,
+                range: Some((48_000, 96_000)),
+            },
+            &ctx,
+            &mut out,
+        )
+        .unwrap();
+        while d.busy() {
+            d.poll(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let hits = &d.voc.as_ref().unwrap().hits;
+        assert!(
+            hits.iter().all(|h| h.end <= 48_000),
+            "range frames: {hits:?}"
+        );
+        let out = d.key(&enter, &ctx).unwrap();
+        assert!(out.iter().any(|a| matches!(
+            a,
+            Action::Send(ToEngine::VocalFx {
+                f0: 48_000,
+                f1: 96_000,
+                ..
+            })
+        )));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Pictures of the vocal tools' dialogs with their marks, one hit
+    /// skipped (`NIRUDAW_SHOTS=<dir>`).
+    #[test]
+    fn vocal_tool_pictures() {
+        use crate::ui::peaks::PeakCache;
+        use crate::ui::record::RecordView;
+        use crate::ui::view::View;
+        use niruaudio::gui::canvas::Fonts;
+        let Some(dir_out) = std::env::var_os("NIRUDAW_SHOTS") else {
+            return;
+        };
+        let outd = std::path::PathBuf::from(dir_out);
+        std::fs::create_dir_all(&outd).unwrap();
+        let dir = tmpdir("vocal-shots");
+        let mut fx = demo(&dir);
+        with_sound(&mut fx, &vocal_sound());
+        for theme in ["niru-noir", "niru-carl-larsson"] {
+            fx.theme(theme);
+            for t in [
+                Tool::TameEss,
+                Tool::TamePlosives,
+                Tool::RemoveClicks,
+                Tool::CleanVocal,
+            ] {
+                let mut d = ready(&fx, t);
+                d.vocal_toggle(1);
+                let ctx = fx.ctx();
+                while d.busy() {
+                    d.poll(&ctx);
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                let (w, h) = (1280.0f32, 720.0f32);
+                let mut pm = tiny_skia::Pixmap::new(w as u32, h as u32).unwrap();
+                let mut fonts = Fonts::new();
+                let mut c = Canvas::new(&mut pm, 1.0, &mut fonts);
+                c.rect(R::new(0.0, 0.0, w, h), fx.pal.chassis, 1.0);
+                let r = R::new(0.0, 41.0, w, h - 65.0);
+                let mut rv = RecordView::new(
+                    Default::default(),
+                    std::rc::Rc::new(RefCell::new(PeakCache::new())),
+                );
+                rv.draw(&mut c, r, &ctx);
+                d.draw(&mut c, r, &ctx);
+                let short = if theme == "niru-noir" {
+                    "noir"
+                } else {
+                    "light"
+                };
+                let name = t.name().to_lowercase().replace(' ', "-");
+                pm.save_png(outd.join(format!("vocal-{name}-{short}.png")))
+                    .unwrap();
+            }
         }
         let _ = std::fs::remove_dir_all(dir);
     }

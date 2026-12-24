@@ -334,7 +334,8 @@ the key that does the same, where there is one:
   MIDI clips get velocities scaled so the loudest note is 127.
 - REVERSE and CLIP FX: the clip effects (a new take, see Clip effects).
 - PROCESS (audio): the audio tools (STRIP SILENCE, SLICE AT TRANSIENTS,
-  QUANTIZE AUDIO, STRETCH TO TEMPO, TEMPO FROM PLAYING, PITCH, VOCAL ALIGN, TIGHTEN DOUBLES, ALIGN PHASE, LOWER BREATHS, EVEN OUT VOCALS, MAKE AN
+  QUANTIZE AUDIO, STRETCH TO TEMPO, TEMPO FROM PLAYING, PITCH, VOCAL ALIGN, TIGHTEN DOUBLES, ALIGN PHASE, LOWER BREATHS, EVEN OUT VOCALS,
+  TAME ESSES, TAME PLOSIVES, REMOVE CLICKS, CLEAN VOCAL, MAKE AN
   INSTRUMENT, TUNING CHECK, BEST TAKE PER PHRASE), the CHANNELS, POLARITY and the
   crossfades (see Audio tools).
 - TAKES: every take has its own row (play it, give it stars and a
@@ -1243,6 +1244,46 @@ step.
   as quickly as SPEED. The quiet gaps keep the gain of the singing before
   them, so the room noise is not pulled up. It writes the gain envelope
   too (it replaces the envelope in the clip or the range).
+- TAME ESSES: finds every S and SH in a vocal and turns down only the
+  band they sit in, not the whole sound, so the vowel under and around
+  an S stays as it was. It is NIRUVOC's de-esser (the same detector and
+  the same split-band shelf, run over the whole clip). FREQUENCY is where
+  the S sits (6500 Hz to start with; lower for a dark voice), THRESHOLD
+  the level of that band where it starts, RANGE the most it turns it
+  down. Each S is a mark over the waveform with how many dB it gets.
+- TAME PLOSIVES: finds the pops of P and B (a burst of lows at the start
+  of a word) and turns down only the lows of each one, the rest of the
+  voice untouched. It is NIRUREPAIR's de-plosive. AMOUNT finds more and
+  takes more off. Each pop is a mark with its dB.
+- REMOVE CLICKS: mouth and lip clicks redrawn from the sound around
+  them, with NIRUREPAIR's de-click. AMOUNT finds smaller clicks. Each
+  click is a mark.
+- CLEAN VOCAL: one window for the whole vocal clean-up in the order that
+  works: REMOVE CLICKS, TAME PLOSIVES, LOWER BREATHS, TAME ESSES, then
+  EVEN OUT VOCALS (clicks and pops first, so the breath finder and the
+  de-esser do not hear them; the breaths before the esses, so a breath's
+  hiss is not taken for an S; the level last, on the cleaned voice). Each
+  step has a switch; each runs with its usual settings (EVEN OUT VOCALS
+  toward the level the singing mostly has). The marks of every step show
+  together.
+
+The four vocal tools work alike. Every hit they find is a small mark at
+the top of the preview with its own amount; click a mark to skip that
+hit (it turns hollow and that place keeps its sound), click it again to
+take it back. The line under the preview counts the hits and the
+skipped ones. `Space` (or PLAY) plays what is in the preview, at most
+30 seconds from its left edge, as it will sound; set LISTEN to REMOVED
+to hear only what the tool takes away (a good way to check that a
+de-esser takes S and nothing else). The wheel zooms the preview,
+`Shift`+wheel scrolls it. APPLY renders a new take, like the clip
+effects: the original file is never changed and is one click away under
+TAKES, and the whole change is one undo step. On a selection (PROCESS
+SELECTION) only the selection gets the new take, and the clip is cut at
+its edges. Outside the hits the new take is the original sound, sample
+for sample. They work on the clip you chose only, not on the other
+tracks of an edit group: each microphone hears its own esses, pops and
+clicks, so a cut found on one would be wrong on another. A comped or
+looped clip has to be rendered first (RENDER CLIP).
 - MAKE AN INSTRUMENT: the clip becomes a NIRUSAMPLE track: NIRUDAW finds
   its root key and, when the sound is long enough and has a steady part,
   a loop with a seamless crossfade, so a held key sustains without a

@@ -1226,3 +1226,81 @@ render (`control.rs`, `render_align`).
   bit for bit, and the moved sound is the same in every render, freeze
   and bounce. Each new take keeps a second of handle on both sides.
 - Pitch alignment of harmonies is not part of VOCAL ALIGN (deferred).
+## 24. Vocal tools (1.5.1)
+
+TAME ESSES, TAME PLOSIVES, REMOVE CLICKS and CLEAN VOCAL are PROCESS
+dialogs (`ui/cliptools.rs`, the `Tool::TameEss` ... `Tool::CleanVocal`
+blocks marked `1.5.1 vocal`) over `src/vocal.rs`. The DSP is the plugins'
+own, shared and not copied:
+
+- `niruvoc::deess::DeEss` is the de-esser the chain always had, moved out
+  of `Chain::process` into a struct (the detector `high` and `detect`,
+  the shelf coefficients `shelf`, the shelf `tick`) with the same float
+  operations in the same order. NIRUVOC's golden renders match.
+- NIRUREPAIR's de-plosive is its STFT `Denoise` with the noise reduction
+  off (`floor` 1.0), and its de-click is `Restorer`. Two hooks were added,
+  both off in the plugin, so its sound and its real-time safety are
+  unchanged: `Restorer::log` (None: no allocation) records each click
+  redrawn, `Denoise::plosive_hold` holds the de-plosive gain of the next
+  frames (a skipped pop runs with 1.0).
+
+`vocal::run(chans, rate, &VocalFx)` is deterministic and returns the
+audio and the hits (`Hit { kind, start, end, db, skip }`). The dialog runs
+it on a worker thread (one run at a time; a change while one runs starts
+the next when it is in) for its marks and for PLAY, and the engine runs
+it again on the same frames for the take, so the marks the user saw are
+the hits that are rendered. A skipped hit is named by its kind and first
+frame (`VocalFx::skip`, a 2 ms slack for a step before it that moved
+it a little).
+
+**Esses.** The detector runs over the whole range first and gives a
+reduction per sample; the plugin's 1 ms look-ahead becomes an exact
+alignment (sample `m` gets the reduction found at `m + la`). A hit is a
+run where the reduction is over 0.05 dB (runs closer than 10 ms join).
+Outside the hits, and in a skipped one, the reduction is 0 and the
+sample is copied, so the output is the input bit for bit there. LISTEN
+plays `input - output`, the plugin's "heard" signal.
+
+**Plosives.** The STFT runs over the range padded with zeros so every
+frame is whole; a frame whose de-plosive gain is under 0.97 (a cut of
+more than 0.26 dB) is part of a pop, and a pop's samples are the frames'
+windows: the pop and most of the plugin's 60 ms release, about 250 ms.
+Only those samples take the STFT's output, crossfaded in and out over
+5 ms; the rest is copied. A vowel under about 320 Hz is lowered with the
+pop there (the de-plosive's gain fades over the octave above 160 Hz), as
+in the plugin. With a skipped pop a second pass
+holds that pop's frames at no cut.
+
+**Clicks.** One `Restorer` per channel, primed on an odd mirror of the
+first 2048 samples (its running level settles there and the clip's
+first sample is not taken for a click; a repair inside the mirror is
+dropped). The logged runs of both channels merge into one hit when they
+are within 1 ms. In dense hiss (an S) the plugin's detector also fires
+on the hiss itself, so a run is only kept when its peak second
+difference stands 6 times over the RMS of the 5 ms around it; the rest
+get their input back and are not shown. A skipped click gets the input
+samples back.
+
+**CLEAN VOCAL** runs clicks, plosives, breaths, esses, then the level.
+LOWER BREATHS and EVEN OUT VOCALS are `audiotools::breaths`/`dips` and
+`audiotools::ride`, and their gain curves are rendered into the take
+(not written to the clip's envelope as their own dialogs do), so the
+whole clean-up is one take and one undo step; the clip's own envelope
+stays on top.
+
+**Engine.** `ToEngine::VocalFx { clip, f0, f1, fx }` renders on a worker
+thread (`Controller::vocal_fx`, `render_vocal`, the WAV written by
+`write_take`, shared with the clip effects) and `vocal_tick` applies it
+through `range_fx_ops`: the whole clip is one `SetClip` with a new take,
+a selection is cut into pieces and the middle one gets the take, one
+`Op::Batch`, one undo step. It is applied with `apply`, not
+`apply_grouped`: the tools work on the chosen clip only, since each mic
+of an edit group has its own esses, pops and clicks. Comped and looped
+clips are refused (as QUANTIZE AUDIO does). The dialog's PLAY writes the
+view (at most 30 s) to a WAV in the temp folder and sends
+`ToEngine::Audition`; the frame (`App::tool_sends`) takes the dialog's
+sends while it is open and stops the audition when it closes.
+
+**Cost.** On othala (Xeon W-1250, other builds running), three minutes
+of stereo vocal: TAME ESSES 0.5 s, TAME PLOSIVES 2.3 s, REMOVE CLICKS
+0.2 s, CLEAN VOCAL 5.0 s (`cargo test --release --lib vocal_time -- --ignored --nocapture`).
