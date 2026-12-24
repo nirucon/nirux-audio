@@ -1065,3 +1065,40 @@ ops, so `groups::expand` passes the batch through as it is.
   into its own project. `missing_media` (UI) and `copy_section_media`
   (engine) refuse a section whose recordings are gone, naming the file.
 
+## 21. TUNING CHECK (1.5.1)
+
+- `src/tuning.rs`. The pitch comes from NIRUTUNER's detector
+  (`nirutuner::detect::Detector`, the header tuner's), about 50 readings a
+  second. Each reading is the mean of a window that ends at it, so it
+  lags by part of the window; `read` runs the detector forward and over
+  the reversed take, and `check` puts an edge found by both passes
+  halfway between them (the lag cancels; no window length is assumed).
+  Where sound begins after silence only the forward pass's level reading
+  is on time, where it ends only the backward one's, so those edges come
+  from that pass alone.
+- `check`: MIDI from Hz at A4, vibrato averaged over `smooth_ms` (only
+  readings within 0.6 semitone of each other), a run is a stretch past
+  the tolerance on one note and one side with dropouts of up to two
+  readings bridged; its edges are where a lightly smoothed (50 ms) pitch
+  crosses halfway between the stretch and the pitch around it on the
+  same note. Measured on synthetic sung tones (6 partials, 5 Hz vibrato):
+  a 35-cent stretch between in-tune parts within 1 ms, a flat note after
+  silence within 10 ms, +-20 cent vibrato not flagged, 3 minutes read in
+  1.3 to 1.5 s (two passes, a loaded othala) and checked in 1 ms.
+- Chords: the detector reads one pitch; a chord reads unvoiced, so it is
+  not checked (`Found::unchecked`, shown in the summary).
+- Cache: `pitch_of` keeps the last 16 reads keyed by path, size, mtime and
+  the frames read; the dialog's settings only re-run `check`.
+- Model: `TakeInfo::tune: Vec<TuneMark{a, b, note, cents}>`, frames of the
+  take's file like `TakeInfo::clips` (serde default and skipped when
+  empty: older projects are byte-identical); `taketools::clip_info` gives
+  clip frames, `tuning::timeline` beats.
+- UI: `cliptools::Tool::Tuning` (PROCESS, PROCESS SELECTION), SOURCE sets
+  TOLERANCE and MIN LENGTH (`Source::check`); APPLY is one `Op::SetClip`
+  replacing the marks inside the range on the take that plays or every
+  take. Record draws an amber strip and a tooltip (`RecordView::tune_tip`);
+  the clip menu's CLIP MARKS row has the TUNING rows (`MarkAct::Tune*`).
+- BEST TAKE: `taketools::suggest` subtracts `TUNE_POINTS` (1.5) per second
+  marked inside a phrase, at most `TUNE_MAX` (4.5).
+- Not grouped: tuning is per take (a DI and its amp mic would get the same
+  marks, which says nothing new).

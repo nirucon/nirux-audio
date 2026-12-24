@@ -589,6 +589,24 @@ pub struct TakeInfo {
     /// slipped; `taketools::clip_info` gives clip frames).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub clips: Vec<f64>,
+    // 1.5.1 tune
+    /// TUNING CHECK: where the take sang or played out of tune (frames of
+    /// the take's file, like `clips`; `taketools::clip_info` gives clip
+    /// frames).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tune: Vec<TuneMark>,
+}
+
+// 1.5.1 tune
+/// A stretch of a take out of tune (`TakeInfo::tune`): from frame `a` to
+/// frame `b`, around MIDI note `note`, `cents` off it (the median; plus
+/// is sharp).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TuneMark {
+    pub a: f64,
+    pub b: f64,
+    pub note: i32,
+    pub cents: f32,
 }
 
 impl Clip {
