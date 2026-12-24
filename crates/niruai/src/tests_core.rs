@@ -54,6 +54,7 @@ fn convo() -> Exchange {
         role: Role::Assistant,
         content: "Measuring.".into(),
         tool_call_id: None,
+        attachments: Vec::new(),
         tool_calls: vec![
             ToolCall {
                 id: "c1".into(),
@@ -711,4 +712,77 @@ fn opencode_json_events_are_read_from_a_recorded_run() {
     let err = r#"{"type":"error","error":{"name":"ProviderAuthError","data":{"message":"No API key for deepseek"}}}"#;
     let e = agent::parse_opencode_events(err).unwrap_err();
     assert!(e.message.contains("No API key"));
+}
+
+#[test]
+fn audio_attachments_on_the_wire() {
+    let wav = vec![b'R', b'I', b'F', b'F', 1, 2, 3];
+    let ex = Exchange::new("mix", "sys")
+        .user("listen")
+        .with_audio("audio/wav", wav.clone());
+    assert!(ex.needs().audio_in, "audio needs audio_in");
+    assert!(!Exchange::new("mix", "sys").user("x").needs().audio_in);
+    assert_eq!(
+        ex.outgoing_bytes(),
+        3 + 6 + wav.len().div_ceil(3) * 4,
+        "the base64 size counts"
+    );
+    let b64 = crate::base64::encode(&wav);
+    // OpenAI family: text and input_audio parts.
+    for api in [Api::OpenAi, Api::DeepSeek, Api::Mistral] {
+        let b = body(&chat::exchange_request(&cfg(api, "k"), &ex));
+        let msgs = b.get("messages").and_then(Value::as_arr).unwrap();
+        let parts = msgs[1].get("content").and_then(Value::as_arr).unwrap();
+        assert_eq!(parts[0].get("text").and_then(Value::as_str), Some("listen"));
+        assert_eq!(
+            parts[1].get("type").and_then(Value::as_str),
+            Some("input_audio")
+        );
+        let ia = parts[1].get("input_audio").unwrap();
+        assert_eq!(ia.get("data").and_then(Value::as_str), Some(b64.as_str()));
+        assert_eq!(ia.get("format").and_then(Value::as_str), Some("wav"));
+    }
+    // Google: inline_data.
+    let b = body(&chat::exchange_request(&cfg(Api::Google, "k"), &ex));
+    let c = b.get("contents").and_then(Value::as_arr).unwrap();
+    let parts = c[0].get("parts").and_then(Value::as_arr).unwrap();
+    let inline = parts[1].get("inline_data").unwrap();
+    assert_eq!(
+        inline.get("mime_type").and_then(Value::as_str),
+        Some("audio/wav")
+    );
+    assert_eq!(
+        inline.get("data").and_then(Value::as_str),
+        Some(b64.as_str())
+    );
+    // Anthropic: refused before any transport.
+    let called = Arc::new(AtomicBool::new(false));
+    let c2 = called.clone();
+    let client = ApiClient::with_transport(
+        "a",
+        cfg(Api::Anthropic, "k"),
+        Caps::default(),
+        Box::new(move |_| {
+            c2.store(true, Ordering::SeqCst);
+            Ok((200, String::new()))
+        }),
+    );
+    let e = client.send(&ex).unwrap_err();
+    assert_eq!(e.kind, ErrorKind::Unsupported);
+    assert!(!called.load(Ordering::SeqCst));
+    // with_audio with no user message makes one.
+    let ex = Exchange::new("mix", "sys").with_audio("audio/wav", vec![1]);
+    assert_eq!(ex.messages.len(), 1);
+    assert_eq!(ex.attachments().count(), 1);
+}
+
+#[test]
+fn the_mock_sees_attachments() {
+    let f = crate::Fixture::parse(r#"{"schema_version":1,"replies":[{"text":"heard"}]}"#).unwrap();
+    let m = crate::MockProvider::new("m", Caps::default(), f);
+    let ex = Exchange::new("mix", "s")
+        .user("x")
+        .with_audio("audio/wav", vec![0; 10]);
+    assert_eq!(m.send(&ex).unwrap().text, "heard");
+    assert_eq!(m.attachments_seen(), (1, 10));
 }

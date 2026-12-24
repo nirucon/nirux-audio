@@ -8,6 +8,7 @@
 //! user opted in to names, plugin settings or lyrics. Keys stay in their
 //! own 0600 files (niruai), never in settings, projects, logs or argv.
 pub mod cards;
+pub mod excerpt;
 pub mod mcp;
 pub mod measure;
 pub mod recipes;

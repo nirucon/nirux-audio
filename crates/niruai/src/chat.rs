@@ -7,7 +7,9 @@
 //! The request goes out through [`crate::http::send`] (curl, key on
 //! standard input). [`ApiClient`] takes another transport in tests, so
 //! recorded answers are replayed without a network.
-use crate::exchange::{Client, Error, ErrorKind, Exchange, Reply, Role, ToolCall, Usage};
+use crate::exchange::{
+    Attachment, Client, Error, ErrorKind, Exchange, Reply, Role, ToolCall, Usage,
+};
 use crate::http::{Api, ApiConfig, Request};
 use crate::json::{self, Value};
 use crate::models::Caps;
@@ -154,6 +156,19 @@ fn is_tool_results(o: &[(String, Value)]) -> bool {
         && matches!(content, Some(Value::Arr(a)) if a.iter().all(|b| b.get("type") == Some(&s("tool_result"))))
 }
 
+fn openai_audio(a: &Attachment) -> Value {
+    obj(vec![
+        ("type", s("input_audio")),
+        (
+            "input_audio",
+            obj(vec![
+                ("data", s(&crate::base64::encode(&a.data))),
+                ("format", s(a.format())),
+            ]),
+        ),
+    ])
+}
+
 fn openai_request(cfg: &ApiConfig, ex: &Exchange, max_tokens: u32) -> Request {
     let mut messages: Vec<Value> = Vec::new();
     if !ex.system.is_empty() {
@@ -161,6 +176,14 @@ fn openai_request(cfg: &ApiConfig, ex: &Exchange, max_tokens: u32) -> Request {
     }
     for m in &ex.messages {
         messages.push(match m.role {
+            Role::User if !m.attachments.is_empty() => {
+                // Text and audio parts (input_audio, base64).
+                let mut parts = vec![obj(vec![("type", s("text")), ("text", s(&m.content))])];
+                for a in &m.attachments {
+                    parts.push(openai_audio(a));
+                }
+                obj(vec![("role", s("user")), ("content", Value::Arr(parts))])
+            }
             Role::User => obj(vec![("role", s("user")), ("content", s(&m.content))]),
             Role::Assistant => {
                 let mut kv = vec![
@@ -269,7 +292,19 @@ fn google_request(cfg: &ApiConfig, ex: &Exchange, max_tokens: u32) -> Request {
     let mut contents: Vec<Value> = Vec::new();
     for m in &ex.messages {
         let (role, part) = match m.role {
-            Role::User => ("user", vec![obj(vec![("text", s(&m.content))])]),
+            Role::User => {
+                let mut parts = vec![obj(vec![("text", s(&m.content))])];
+                for a in &m.attachments {
+                    parts.push(obj(vec![(
+                        "inline_data",
+                        obj(vec![
+                            ("mime_type", s(&a.mime)),
+                            ("data", s(&crate::base64::encode(&a.data))),
+                        ]),
+                    )]));
+                }
+                ("user", parts)
+            }
             Role::Assistant => {
                 let mut parts = Vec::new();
                 if !m.content.is_empty() {
@@ -575,6 +610,12 @@ impl Client for ApiClient {
                     format!("this request may cost ${est:.3}, over its limit of ${max:.3}"),
                 ));
             }
+        }
+        if self.cfg.provider == Api::Anthropic && ex.attachments().next().is_some() {
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                "this provider takes no audio",
+            ));
         }
         let req = exchange_request(&self.cfg, ex);
         let (status, body) =

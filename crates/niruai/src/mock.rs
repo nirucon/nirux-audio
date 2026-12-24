@@ -131,6 +131,13 @@ impl MockProvider {
         self.sent.lock().map(|s| s.clone()).unwrap_or_default()
     }
 
+    /// Attachments received so far: how many, and their bytes in all.
+    pub fn attachments_seen(&self) -> (usize, usize) {
+        let sent = self.sent();
+        let all: Vec<_> = sent.iter().flat_map(|e| e.attachments()).collect();
+        (all.len(), all.iter().map(|a| a.data.len()).sum())
+    }
+
     /// Replies not used yet.
     pub fn left(&self) -> usize {
         self.replies.lock().map(|r| r.len()).unwrap_or(0)

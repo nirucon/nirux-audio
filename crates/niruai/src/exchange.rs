@@ -28,6 +28,34 @@ impl Role {
     }
 }
 
+/// A file sent with a user message (an audio excerpt): its MIME type
+/// ("audio/wav") and bytes. Only models with the matching capability get
+/// one (`Exchange::needs`), and only after the user approved it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Attachment {
+    pub mime: String,
+    pub data: Vec<u8>,
+}
+
+impl Attachment {
+    pub fn is_audio(&self) -> bool {
+        self.mime.starts_with("audio/")
+    }
+
+    /// The bytes it takes on the wire (base64).
+    pub fn wire_bytes(&self) -> usize {
+        self.data.len().div_ceil(3) * 4
+    }
+
+    /// The format name the OpenAI family takes ("wav", "mp3").
+    pub fn format(&self) -> &str {
+        match self.mime.as_str() {
+            "audio/mpeg" | "audio/mp3" => "mp3",
+            _ => "wav",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Message {
     pub role: Role,
@@ -36,6 +64,8 @@ pub struct Message {
     pub tool_call_id: Option<String>,
     /// For `Role::Assistant`: the calls the model made in this turn.
     pub tool_calls: Vec<ToolCall>,
+    /// For `Role::User`: files sent with the text (audio excerpts).
+    pub attachments: Vec<Attachment>,
 }
 
 impl Message {
@@ -45,6 +75,7 @@ impl Message {
             content: text.to_string(),
             tool_call_id: None,
             tool_calls: Vec::new(),
+            attachments: Vec::new(),
         }
     }
 
@@ -54,6 +85,7 @@ impl Message {
             content: text.to_string(),
             tool_call_id: Some(id.to_string()),
             tool_calls: Vec::new(),
+            attachments: Vec::new(),
         }
     }
 }
@@ -122,11 +154,40 @@ impl Exchange {
         self
     }
 
+    /// Attach audio (`mime`, e.g. "audio/wav") to the last user message
+    /// (a new, empty one when there is none).
+    pub fn with_audio(mut self, mime: &str, data: Vec<u8>) -> Exchange {
+        let a = Attachment {
+            mime: mime.to_string(),
+            data,
+        };
+        match self
+            .messages
+            .iter_mut()
+            .rev()
+            .find(|m| m.role == Role::User)
+        {
+            Some(m) => m.attachments.push(a),
+            None => {
+                let mut m = Message::user("");
+                m.attachments.push(a);
+                self.messages.push(m);
+            }
+        }
+        self
+    }
+
+    /// Every attachment, in order.
+    pub fn attachments(&self) -> impl Iterator<Item = &Attachment> {
+        self.messages.iter().flat_map(|m| m.attachments.iter())
+    }
+
     /// The capabilities a model needs for this exchange.
     pub fn needs(&self) -> Caps {
         Caps {
             text: true,
             tools: !self.tools.is_empty(),
+            audio_in: self.attachments().any(Attachment::is_audio),
             ..Caps::default()
         }
     }
@@ -153,6 +214,10 @@ impl Exchange {
                         + m.tool_calls
                             .iter()
                             .map(|c| c.arguments.to_json().len())
+                            .sum::<usize>()
+                        + m.attachments
+                            .iter()
+                            .map(Attachment::wire_bytes)
                             .sum::<usize>()
                 })
                 .sum::<usize>()

@@ -22,7 +22,9 @@
 //! - [`fetch`]: model list answers, merged without touching user edits.
 //! - [`ledger`]: the monthly spend behind the cost cap.
 //! - [`probe`]: "test this model".
+//! - [`base64`]: the encoder for attachments (audio excerpts).
 pub mod agent;
+pub mod base64;
 pub mod chat;
 pub mod connect;
 pub mod exchange;
@@ -39,8 +41,8 @@ pub use agent::{AgentClient, AgentSetup};
 pub use chat::ApiClient;
 pub use connect::{client, fetch_models};
 pub use exchange::{
-    Budget, Client, Error, ErrorKind, Exchange, Message, Reply, Role, ToolCall, ToolSpec, Usage,
-    SCHEMA_VERSION,
+    Attachment, Budget, Client, Error, ErrorKind, Exchange, Message, Reply, Role, ToolCall,
+    ToolSpec, Usage, SCHEMA_VERSION,
 };
 pub use http::{Api, ApiConfig, Request};
 pub use ledger::Ledger;
