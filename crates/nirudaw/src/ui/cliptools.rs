@@ -5583,9 +5583,9 @@ mod tests {
                 &mut rv,
                 &pc,
                 Some(&d),
-                1280.0,
-                720.0,
-                &format!("sync-lyrics-1280-{theme}.png"),
+                1366.0,
+                768.0,
+                &format!("sync-lyrics-1366-{theme}.png"),
             );
         }
         fx.theme("niru-noir");
@@ -5637,6 +5637,15 @@ mod tests {
             1080.0,
             "lyrics-lane-after-sync-1920.png",
         );
+        shot(
+            &fx,
+            &mut rv,
+            &pc,
+            None,
+            1366.0,
+            768.0,
+            "lyrics-lane-after-sync-1366.png",
+        );
         rv.open_comp_lanes(tid);
         let r = R::new(0.0, 41.0, 1920.0, 1080.0 - 65.0);
         let l2 =
@@ -5656,6 +5665,15 @@ mod tests {
             1920.0,
             1080.0,
             "comp-lanes-lines-1920.png",
+        );
+        shot(
+            &fx,
+            &mut rv,
+            &pc,
+            None,
+            1366.0,
+            768.0,
+            "comp-lanes-lines-1366.png",
         );
         let (x, y) = rv.comp_lane_point(r, &ctx, AUDIO, l2 + 0.5, 1);
         let mut out = Vec::new();
@@ -5806,9 +5824,9 @@ mod tests {
             shot(
                 &fx,
                 Some(&d),
-                1280.0,
-                720.0,
-                &format!("clean-toms-1280-{theme}.png"),
+                1366.0,
+                768.0,
+                &format!("clean-toms-1366-{theme}.png"),
             );
         }
         fx.theme("niru-noir");

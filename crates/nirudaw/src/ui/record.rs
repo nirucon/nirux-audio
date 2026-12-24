@@ -3251,18 +3251,25 @@ impl RecordView {
                     continue;
                 }
                 c.rect(R::new(x, inner.y, 1.0, inner.h), pal.text, 0.35);
-                if x > last + 16.0 {
+                // 1.5.2 integ: on a dark plate (it read faintly over a
+                // light take colour), clear of the first lane's T1 plate.
+                let label = format!("L{}", l.number);
+                let tw = c.text_width(Face::Mono, 7.5, &label, 0.0) + 4.0;
+                let t1 = c.text_width(Face::Mono, 8.0, "T1", 0.0) + 8.0;
+                let lx = line_label_x(x, inner.x, t1);
+                if lx > last + 2.0 && lx + tw <= vr.right() {
+                    c.rrect(R::new(lx, inner.y + 1.0, tw, 10.0), 2.0, Rgb::BLACK, 0.82);
                     c.text(
-                        Face::Sans,
+                        Face::Mono,
                         7.5,
-                        x + 2.0,
-                        inner.y + 1.0,
+                        lx + 2.0,
+                        inner.y + 1.5,
                         Align::Left,
                         pal.text,
-                        0.8,
-                        &format!("L{}", l.number),
+                        0.95,
+                        &label,
                     );
-                    last = x;
+                    last = lx + tw;
                 }
             }
         }
@@ -7859,8 +7866,26 @@ fn draw_tuner(c: &mut Canvas, r: R, tr: &crate::ipc::TunerRead, pal: &Palette) {
     c.rect(R::new(x - 1.0, r.y + 2.0, 3.0, r.h - 4.0), col, 1.0);
 }
 
+// 1.5.2 integ
+/// Where a lyric line's L label starts: just right of its mark, but
+/// never on the first lane's T1 plate (from `lane_x + 4`, `plate_w`
+/// wide).
+fn line_label_x(mark_x: f32, lane_x: f32, plate_w: f32) -> f32 {
+    (mark_x + 2.0).max(lane_x + 4.0 + plate_w + 2.0)
+}
+
 #[cfg(test)]
 mod tests {
+
+    // 1.5.2 integ
+    #[test]
+    fn a_lyric_lines_label_keeps_off_the_take_label() {
+        // A line far in: right of its mark.
+        assert_eq!(line_label_x(300.0, 100.0, 22.0), 302.0);
+        // A line at the clip's start: past the T1 plate, not on it.
+        let x = line_label_x(100.0, 100.0, 22.0);
+        assert!(x >= 100.0 + 4.0 + 22.0, "{x}");
+    }
     use super::*;
 
     #[test]

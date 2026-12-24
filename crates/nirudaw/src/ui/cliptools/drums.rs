@@ -999,17 +999,17 @@ mod tests {
             shot(
                 &fx,
                 Some(&d),
-                1280.0,
-                720.0,
-                &format!("drums-snare-zoom-1280-{short}.png"),
+                1366.0,
+                768.0,
+                &format!("drums-snare-zoom-1366-{short}.png"),
             );
             let d = open(&fx, KICK_CLIP, None);
             shot(
                 &fx,
                 Some(&d),
-                1280.0,
-                720.0,
-                &format!("drums-kick-1280-{short}.png"),
+                1366.0,
+                768.0,
+                &format!("drums-kick-1366-{short}.png"),
             );
         }
         // After: kick and snare on the NIRUDRUMS track.
