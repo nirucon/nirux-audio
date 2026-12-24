@@ -20,6 +20,9 @@ use std::time::{Duration, Instant};
 // 1.5.0 loop
 mod loopback_page;
 mod soundcheck_page;
+// 1.6.0 ui
+mod assist_page;
+pub use assist_page::{assist_outs, AHit};
 
 /// What a panel wants done.
 #[derive(Clone, Debug, PartialEq)]
@@ -34,6 +37,8 @@ pub enum PanelOut {
     ResetKeys(Option<&'static str>),
     /// 1.5.2 perf-ui: Settings > Device: RE-MEASURE this machine.
     Remeasure,
+    /// 1.6.0 ui: OPEN ASSIST in Settings > ASSIST.
+    OpenAssist,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +49,8 @@ enum Field {
     Addr,
     TrackName,
     Artist,
+    /// 1.6.0 ui: the ASSIST question (or a recipe's goal).
+    Ask,
 }
 
 /// Export REGION's range index of song 0 (parts count from 0).
@@ -55,6 +62,8 @@ enum Hit {
     /// The greyed MP3 option (no libmp3lame).
     NoMp3,
     Tab(u8),
+    // 1.6.0 ui
+    Assist(AHit),
     Field(Field),
     Save,
     SaveAs,
@@ -202,6 +211,9 @@ pub struct Panels {
     /// 1.5.2 perf-ui: "This machine: 2 cores (4 threads), AVX2, LIGHT
     /// profile" (empty while it is measured).
     pub machine_line: String,
+    /// 1.6.0 ui: ASSIST (off by default).
+    pub assist: super::assist_ui::AssistUi,
+    ask: TextEdit,
     open: Option<PanelKind>,
     /// A panel just closed, sliding out (drawn only, never hit).
     leaving: Option<(PanelKind, Instant)>,
@@ -442,6 +454,8 @@ impl Panels {
     pub fn new() -> Panels {
         Panels {
             machine_line: String::new(),
+            assist: super::assist_ui::AssistUi::new(),
+            ask: TextEdit::new("").with_max_len(400),
             open: None,
             leaving: None,
             first_start: false,
@@ -532,6 +546,14 @@ impl Panels {
     pub fn close(&mut self) {
         if !self.modal() {
             self.end_test();
+            // 1.6.0 ui: a card heard as B goes back to A.
+            if matches!(self.open, Some(PanelKind::Assist)) {
+                for o in self.assist.end_compare() {
+                    if let super::assist_ui::Out::Send(m) = o {
+                        self.sends.push(m);
+                    }
+                }
+            }
             // 1.5.1 di: a SOUNDCHECK stops with its panel.
             if matches!(self.open, Some(PanelKind::Soundcheck { .. })) {
                 self.sends.push(ToEngine::Soundcheck { tracks: None });
@@ -669,7 +691,8 @@ impl Panels {
             let wd = 300.0f32.min(area.w);
             return R::new(area.x - wd + wd * shown, area.y, wd, area.h);
         }
-        let wide = self.open == Some(PanelKind::Settings) && self.tab == KEYS_TAB;
+        let wide = (self.open == Some(PanelKind::Settings) && self.tab == KEYS_TAB)
+            || self.open == Some(PanelKind::Assist);
         let wd = if wide {
             (area.w * 0.6).clamp(560.0, 820.0).min(area.w)
         } else {
@@ -696,6 +719,7 @@ impl Panels {
             Field::Addr => &self.addr,
             Field::TrackName => &self.track_name,
             Field::Artist => &self.artist,
+            Field::Ask => &self.ask,
         };
         draw_text_field(
             c,
@@ -718,6 +742,7 @@ impl Panels {
             Field::Addr => &mut self.addr,
             Field::TrackName => &mut self.track_name,
             Field::Artist => &mut self.artist,
+            Field::Ask => &mut self.ask,
         }
     }
 
@@ -764,6 +789,7 @@ impl Panels {
             PanelKind::Disk => "DISK AND MEDIA",
             PanelKind::Reamp { .. } => "REAMP",
             PanelKind::Soundcheck { .. } => "SOUNDCHECK",
+            PanelKind::Assist => "ASSIST",
         };
         c.retro_dots(r.x + 16.0, r.y + 14.0, 1.6, 1.0, pal.text, None, title);
         if matches!(kind, PanelKind::Settings) {
@@ -810,6 +836,7 @@ impl Panels {
             PanelKind::Disk => self.draw_disk(c, body, st, ctx),
             PanelKind::Reamp { track } => self.draw_reamp(c, body, track, st, ctx),
             PanelKind::Soundcheck { track } => self.draw_soundcheck(c, body, track, st, ctx),
+            PanelKind::Assist => self.draw_assist(c, body, st, ctx),
         }
     }
 
@@ -1811,7 +1838,7 @@ impl Panels {
             c,
             b,
             pal,
-            &["DEVICE", "CONTROLLERS", "MIRROR", "TIME", "KEYS"],
+            &["DEVICE", "CONTROLLERS", "MIRROR", "TIME", "KEYS", "ASSIST"],
         );
         let mut y = b.y + 36.0;
         let s = &st.status;
@@ -2294,6 +2321,7 @@ impl Panels {
                 }
             }
             KEYS_TAB => self.draw_keys(c, b, y, st, ctx),
+            assist_page::ASSIST_TAB => self.draw_assist_settings(c, b, y, ctx),
             _ => {
                 let p = ctx.project;
                 Self::section(c, b.x, y, pal, "Time");
@@ -4099,6 +4127,15 @@ impl Panels {
                 }
                 true
             }
+            MouseEv::Wheel { dy, .. } if self.open == Some(PanelKind::Assist) => {
+                // 1.6.0 ui: the preview scrolls.
+                if dy > 0.0 {
+                    self.assist.preview_scroll = self.assist.preview_scroll.saturating_sub(3);
+                } else {
+                    self.assist.preview_scroll += 3;
+                }
+                true
+            }
             MouseEv::Wheel { dy, .. } => {
                 if dy > 0.0 {
                     self.sel = self.sel.saturating_sub(3);
@@ -4142,6 +4179,47 @@ impl Panels {
                 }
             }
             return true;
+        }
+        // 1.6.0 ui: the ASSIST preview: Ctrl+Enter sends, Escape cancels;
+        // Settings > ASSIST: Up and Down pick a model.
+        if kind == PanelKind::Assist && self.assist.prepared.is_some() {
+            match k.key {
+                Some(Key::Enter) if k.ctrl => {
+                    self.activate(Hit::Assist(AHit::Send), st, ctx, out);
+                    return true;
+                }
+                Some(Key::Escape) => {
+                    self.assist.cancel();
+                    return true;
+                }
+                Some(Key::Down) | Some(Key::PageDown) => {
+                    self.assist.preview_scroll += if k.key == Some(Key::Down) { 1 } else { 20 };
+                    return true;
+                }
+                Some(Key::Up) | Some(Key::PageUp) => {
+                    let n = if k.key == Some(Key::Up) { 1 } else { 20 };
+                    self.assist.preview_scroll = self.assist.preview_scroll.saturating_sub(n);
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        if kind == PanelKind::Settings
+            && self.tab == assist_page::ASSIST_TAB
+            && self.assist.enabled()
+        {
+            match k.key {
+                Some(Key::Down) => {
+                    let n = self.assist.shown_models().len();
+                    self.assist.sel_model = (self.assist.sel_model + 1).min(n.saturating_sub(1));
+                    return true;
+                }
+                Some(Key::Up) => {
+                    self.assist.sel_model = self.assist.sel_model.saturating_sub(1);
+                    return true;
+                }
+                _ => {}
+            }
         }
         if k.key == Some(Key::Escape) {
             if self.focus.is_some()
@@ -4228,6 +4306,9 @@ impl Panels {
                     (_, Some(Field::SaveAs)) => Some(Hit::SaveAs),
                     (_, Some(Field::NewName)) => Some(Hit::Template(Template::Empty)),
                     (_, Some(Field::Addr)) => Some(Hit::Follow),
+                    (PanelKind::Assist, _) if self.assist.page == super::assist_ui::Page::Ask => {
+                        Some(Hit::Assist(AHit::Ask))
+                    }
                     (PanelKind::Project, _) if list_len > 0 => Some(Hit::Open(self.sel, false)),
                     (PanelKind::Devices, _) if self.first_start && self.first_step == 1 => {
                         Some(Hit::FirstGo)
@@ -4288,6 +4369,13 @@ impl Panels {
             PanelKind::NewTrack => Some(Field::TrackName),
             PanelKind::Picker { .. } | PanelKind::Presets { .. } => Some(Field::Filter),
             PanelKind::Settings if self.tab == KEYS_TAB => Some(Field::Filter),
+            // 1.6.0 ui
+            PanelKind::Assist
+                if self.assist.page != super::assist_ui::Page::Cards
+                    && self.assist.prepared.is_none() =>
+            {
+                Some(Field::Ask)
+            }
             _ => None,
         });
         if let Some(f) = f {
@@ -4401,6 +4489,7 @@ impl Panels {
                 self.focus = None;
             }
             Hit::Field(f) => self.focus = Some(f),
+            Hit::Assist(h) => self.assist_hit(h, st, ctx, out),
             Hit::Save => send(out, ToEngine::Save),
             Hit::SaveAs => {
                 let name = self.save_as.text().trim().to_string();

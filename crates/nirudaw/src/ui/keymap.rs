@@ -253,6 +253,14 @@ pub const ACTIONS: &[ActionDef] = &[
         &["Ctrl+Alt+O"],
         None,
     ),
+    // 1.6.0 ui
+    a(
+        "assist",
+        G,
+        "ASSIST panel (when ASSIST is on in Settings)",
+        &["Ctrl+Alt+A"],
+        None,
+    ),
     a("save", G, "Save", &["Ctrl+S"], None),
     a("projects", G, "Projects", &["Ctrl+O"], None),
     a("export", G, "Export", &["Ctrl+E"], None),

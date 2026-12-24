@@ -1821,3 +1821,63 @@ proposal parser is fuzzed.
 - assist-ui: the ASSIST panel (levels, chat, recipes, action cards with
   A/B), the model list in Settings (shown only when ASSIST is on), the
   preview before SEND, the manual chapter.
+
+### 30.x ui: the ASSIST panel and Settings > ASSIST
+
+`ui/assist_ui.rs` holds the state and logic (tested without a window,
+`ui/assist_ui_tests.rs`); `ui/panels/assist_page.rs` draws it. `Panels`
+owns one `AssistUi`; the app calls `load` at start, which reads only
+settings.json's `assist`. The model list, the recipes and `spend.txt` are
+read when ASSIST is turned on or the panel opens, never while it is off.
+
+- **Off is invisible.** Off, the only change in the window is Settings'
+  sixth tab, ASSIST, with OFF/ON. `busy()` is false, so the frame loop
+  never wakes for ASSIST; `Ctrl+Alt+A` opens Settings at that tab. Every
+  view draws pixel for pixel as 1.5.2 (checked with screenshots).
+- **The panel** (`PanelKind::Assist`, the wide panel width): the level
+  and the model that answers, then ASK, RECIPES and CARDS. The question
+  field is `Field::Ask`; Enter or ASK builds the request.
+- **Preview first.** `prepare` builds the `Exchange` (the base system
+  text, then the manual excerpt for help, the project from
+  `assist::outgoing`, the recipe's filled prompt; the tool specs when the
+  recipe's output is actions) and shows it; nothing is sent there.
+  `exact_text` is what the preview shows and `Exchange::outgoing_bytes`
+  its size. Only SEND (or Ctrl+Enter) calls `assist::send` on a
+  `nirudaw-assist` thread; `poll` (from the frame loop's `requests`)
+  takes the answer.
+- **Help from the manual.** `MANUAL` is docs/NIRUDAW.md built in;
+  `manual_excerpt` scores its `##`/`###` sections by the question's words
+  (a heading hit counts more, long sections less) and sends the best whole
+  sections up to 9000 bytes.
+- **Cost.** `estimate` uses the entry's prices (input from the size,
+  output a quarter of the budget); `blocked` refuses SEND when this
+  month's spend plus the estimate passes `monthly_cap`. Spend is kept in
+  `assist/spend.txt` ("YYYY-MM USD"), from `Reply::cost` or the estimate;
+  agent programs are never counted.
+- **Cards.** `cards_from` makes one card per `propose_ops` call (or per
+  proposal JSON in the answer's text, for agent programs that answer in
+  text). `Proposal::plan` gives the ops or the reasons a card cannot be
+  applied. APPLY sends the planned ops as one `Op::Batch` (one undo step)
+  and each plugin parameter as `SetParam` (a step of its own); the first
+  card applied from a set sends `ToEngine::Save` first, so the mix before
+  is a version. FULL's APPLY ALL puts every card into one batch ("AI mix
+  N"); UNDO on any of its cards takes the whole batch back.
+- **Level-matched A/B.** B applies the card for the comparison; A takes
+  it back with `UndoSteps`. While playing, each side's short-term
+  loudness counts after 3 s (`SETTLE`); once both are known, B is heard
+  again with a master trim of A minus B (at most 12 dB) and the card says
+  LEVEL MATCHED. APPLY takes the comparison back and applies without the
+  trim; closing the panel goes back to A. After APPLY the loudness and
+  true peak 3 s later are shown beside the ones before.
+- **Models in Settings.** Every API entry is listed; an AGENT CLI entry
+  only when `ModelEntry::available` finds its program. `agent_suggestion`
+  offers an installed agent first when no API entry has its key file (USE
+  ...); TEST THIS MODEL sends only "reply OK" (refused on MANUAL);
+  FETCH MODELS calls `fetch_model_ids`, which the provider adapters fill
+  in; FOR HELP/MIX/MASTER write `[defaults]` to models.toml.
+- **Seams for the other 1.6 parts.** One `assist::send` per request (the
+  tool loop of read_project, measure and the rest belongs to the
+  adapters); `fetch_model_ids`; audio excerpts (WITH AUDIO EXCERPTS only
+  marks the request); the re-measure after APPLY uses the engine's
+  loudness until `measure` gives masking numbers; the version before an
+  AI mix is a plain save until named versions exist.
