@@ -2080,6 +2080,7 @@ mod tests {
                     beat: 4.0,
                     kind: LyricKind::Chord,
                     text: "Am".into(),
+                    words: Vec::new(),
                 }],
             },
             Op::SetMaster {

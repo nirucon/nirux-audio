@@ -304,6 +304,13 @@ enum Drag {
         beat: f64,
         off: f64,
     },
+    // 1.5.2 lyrics
+    /// A synced word moving (line, word, its beat now).
+    LyricWord {
+        id: u32,
+        k: usize,
+        beat: f64,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1076,6 +1083,54 @@ impl RecordView {
             }
         }
         out
+    }
+
+    // 1.5.2 lyrics
+    /// Tests: show beats a..b over about w pixels.
+    #[cfg(test)]
+    pub(crate) fn show_beats(&mut self, a: f64, b: f64, w: f32) {
+        self.scroll_x = a.max(0.0);
+        self.ppb = (w as f64 / (b - a).max(1e-6)) as f32;
+        self.glide = None;
+    }
+
+    // 1.5.2 lyrics
+    /// Tests: open a track's comp lanes.
+    #[cfg(test)]
+    pub(crate) fn open_comp_lanes(&mut self, track: u32) {
+        self.comp_open.insert(track);
+    }
+
+    // 1.5.2 lyrics
+    /// Tests: the point on clip `clip`'s comp lane `take` at `beat`.
+    #[cfg(test)]
+    pub(crate) fn comp_lane_point(
+        &self,
+        r: R,
+        ctx: &Ctx,
+        clip: u32,
+        beat: f64,
+        take: usize,
+    ) -> (f32, f32) {
+        let g = self.geo(r, ctx);
+        let (t, c) = ctx.project.find_clip(clip).expect("clip");
+        let ti = ctx.project.track_index(t.id).expect("track");
+        let row = *g
+            .rows
+            .iter()
+            .find(|row| row.kind == RowKind::Track(ti))
+            .expect("row");
+        let cr = self.clip_rect(&g, &row, c, ctx.tm);
+        let n = c.takes().min(8);
+        let lh = ((cr.h - 17.0) / n as f32).floor().max(6.0);
+        (self.x_of(&g, beat), cr.y + 16.0 + lh * (take as f32 + 0.5))
+    }
+
+    // 1.5.2 lyrics
+    /// Tests: whether the clip menu is open, and its first row's act.
+    #[cfg(test)]
+    pub(crate) fn clip_menu_open(&self) -> Option<u32> {
+        self.clip_menu.as_ref().map(|m| m.0)
     }
 
     fn clip_rect(&self, g: &Geo, row: &Row, c: &Clip, tm: &TempoMap) -> R {
@@ -3161,6 +3216,32 @@ impl RecordView {
                 let _ = st;
             }
         }
+        // 1.5.2 lyrics: where the lyric lines start, numbered (right
+        // click a lane there: that line from a take).
+        if !clip.is_midi() {
+            let spans = crate::lyricsync::line_spans(&ctx.project.lyrics, clip, ctx.tm);
+            let mut last = f32::MIN;
+            for l in &spans {
+                let x = self.comp_x(cr, clip, l.a, ctx).round();
+                if x < vr.x || x > vr.right() {
+                    continue;
+                }
+                c.rect(R::new(x, inner.y, 1.0, inner.h), pal.text, 0.35);
+                if x > last + 16.0 {
+                    c.text(
+                        Face::Sans,
+                        7.5,
+                        x + 2.0,
+                        inner.y + 1.0,
+                        Align::Left,
+                        pal.text,
+                        0.8,
+                        &format!("L{}", l.number),
+                    );
+                    last = x;
+                }
+            }
+        }
         self.draw_xf(c, cr, inner, vr, clip, ctx, fg);
     }
 
@@ -4837,6 +4918,8 @@ fn lyric_rename(what: &Rename, text: &str, ctx: &Ctx) -> Option<Op> {
             if text.is_empty() {
                 lyrics.retain(|l| l.id != *id);
             } else if let Some(l) = lyrics.iter_mut().find(|l| l.id == *id) {
+                // 1.5.2 lyrics: synced words follow the edit.
+                l.words = lyrics_lane::words_after_edit(&l.words, &l.text, text);
                 l.text = text.to_string();
             }
         }
@@ -5847,6 +5930,34 @@ impl RecordView {
                         return true;
                     }
                 }
+                // 1.5.2 lyrics: right click on a comp lane under a lyric
+                // line: that line from a take.
+                if self.comp_view(t, clip)
+                    && button == 3
+                    && !m.mods.alt
+                    && !m.mods.ctrl
+                    && y > cr.y + 16.0
+                {
+                    let u = Self::comp_units(clip, self.beat_of(g, x), ctx);
+                    let spans = crate::lyricsync::line_spans(&ctx.project.lyrics, clip, ctx.tm);
+                    if let Some(l) = spans.iter().find(|l| u >= l.a && u < l.b) {
+                        self.menu = None;
+                        self.track_menu = None;
+                        let rows = super::clipmenu::line_take_rows(clip, l);
+                        self.clip_menu = Some((
+                            clip.id,
+                            super::menu::Menu::titled(
+                                &super::clipmenu::line_label(l),
+                                rows,
+                                x + 2.0,
+                                y + 2.0,
+                                self.last_r.get(),
+                            ),
+                        ));
+                        out.push(Action::Redraw);
+                        return true;
+                    }
+                }
                 if button == 3 {
                     // The clip menu (the selection when the clip is in
                     // it), anywhere on the clip.
@@ -6719,6 +6830,20 @@ impl RecordView {
                 let b = snap((beat - off).max(0.0), ctx, free);
                 self.drag = Some(Drag::Lyric { id, beat: b, off });
             }
+            // 1.5.2 lyrics: a word moves freely between its neighbours.
+            Drag::LyricWord { id, k, .. } => {
+                if let Some(l) = ctx.project.lyrics.iter().find(|l| l.id == id) {
+                    let lo = l.beat + if k > 1 { l.words[k - 1] } else { 0.0 } + 0.02;
+                    let hi = l
+                        .words
+                        .get(k + 1)
+                        .map(|w| l.beat + w - 0.02)
+                        .unwrap_or(f64::MAX);
+                    let b = beat.clamp(lo, hi.max(lo));
+                    self.drag = Some(Drag::LyricWord { id, k, beat: b });
+                    out.push(Action::Redraw);
+                }
+            }
             Drag::Part { id, mode, grab, .. } => {
                 let d = snap(beat - grab, ctx, free);
                 let d = if free {
@@ -7074,6 +7199,20 @@ impl RecordView {
                     }
                 }
             }
+            // 1.5.2 lyrics
+            Drag::LyricWord { id, k, beat } => {
+                self.lyrics.word_moving.set(None);
+                let mut lyrics = ctx.project.lyrics.clone();
+                if let Some(l) = lyrics.iter_mut().find(|l| l.id == id) {
+                    if let Some(w) = l.words.get_mut(k) {
+                        let off = (beat - l.beat).max(0.0);
+                        if (*w - off).abs() > 1e-9 {
+                            *w = off;
+                            out.push(Action::Op(Op::SetLyrics { lyrics }));
+                        }
+                    }
+                }
+            }
             Drag::Marker { id, beat } => {
                 let mut markers = ctx.project.markers.clone();
                 if let Some(m) = markers.iter_mut().find(|m| m.id == id) {
@@ -7330,6 +7469,11 @@ impl RecordView {
             Some((Rename::Lyric(id), _, _)) => Some(*id),
             _ => None,
         };
+        // 1.5.2 lyrics
+        self.lyrics.word_moving.set(match self.drag {
+            Some(Drag::LyricWord { id, k, beat }) => Some((id, k, beat)),
+            _ => None,
+        });
         let x_of = |b: f64| self.x_of(g, b);
         // No playhead light here: the lane is drawn with the view, not
         // with every frame.
@@ -7370,7 +7514,22 @@ impl RecordView {
         let (x, y) = (m.x, m.y);
         let raw = self.beat_of(g, x).max(0.0);
         let beat = snap(raw, ctx, free);
-        match self.lyrics.hit(g.lyrics, ctx.project, x, y) {
+        let hit = match self.lyrics.hit(g.lyrics, ctx.project, x, y) {
+            // 1.5.2 lyrics: a word drags on its own; double/right-click
+            // works on its line.
+            Some(lyrics_lane::Hit::Word(id, k)) => {
+                if button == 1 && !double {
+                    if let Some(l) = ctx.project.lyrics.iter().find(|l| l.id == id) {
+                        let b = l.beat + l.words.get(k).copied().unwrap_or(0.0);
+                        self.drag = Some(Drag::LyricWord { id, k, beat: b });
+                    }
+                    return true;
+                }
+                Some(lyrics_lane::Hit::Item(id))
+            }
+            h => h,
+        };
+        match hit {
             Some(lyrics_lane::Hit::Item(id)) => {
                 let Some(l) = ctx.project.lyrics.iter().find(|l| l.id == id).cloned() else {
                     return true;
@@ -7450,7 +7609,7 @@ impl RecordView {
                     out.push(Action::Redraw);
                 }
             }
-            None => {}
+            Some(lyrics_lane::Hit::Word(..)) | None => {}
         }
         true
     }

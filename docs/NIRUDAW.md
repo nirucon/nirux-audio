@@ -1535,6 +1535,51 @@ large and bright, the next ones under it, the chords above their words at
 their place in the line. It scrolls on in the last eighth of each line.
 It shows whenever the project has lyrics; `T` turns it off and on.
 
+### Sync lyrics to a vocal take
+
+**SYNC LYRICS...** (a vocal clip's right-click menu, PROCESS) listens to
+the take and lays the lyric lines, and each of their words, onto it in
+the LYRICS & CHORDS lane. The words are heard on this machine only: by
+the installed NIRUDICTATE and its speech models (Swedish and English),
+nothing is sent anywhere. Without NIRUDICTATE the dialog says so
+(`nirux extras install nirudictate`), and without a model for the
+language it names the one to install (`nirudictate models install
+sv-small`).
+
+| Setting | What |
+| --- | --- |
+| LANGUAGE | SWEDISH or ENGLISH (guessed from the lane's words, else from the desktop language); a change hears the take again |
+| LINES | THE LANE'S, AS TYPED: your own lines (in the take's span, or with none there every line not synced yet) are matched to the words heard, and keep your spelling; AS HEARD: one line per sung phrase, the words as heard |
+
+The preview shows each line's start on the take, the words under it and
+the phrases found; the summary says how many lines and words land.
+APPLY puts them in the lane in one undo step; chords and lines outside
+the take stay. A word that was heard wrong, missed or extra does not
+throw the rest off: the lines start where their phrases start, and a
+missed word is placed between the words around it. The words are
+placed on the sung syllables, which is close for clear singing; long
+held notes, melisma and backing vocals in the same take make word times
+less exact, and a drag fixes a word that landed wrong.
+
+A synced line shows each word at its own place in the lane (when there
+is room; zoomed out it shows the line as one text). Corrections by hand:
+
+| Do | What |
+| --- | --- |
+| drag a line (its first word) | move the whole line, its words follow |
+| drag a later word | move only that word, between its neighbours |
+| double-click a line | edit its text; the word times stay when the number of words stays, else they are spread over the line |
+
+### Comp per lyric line
+
+With the comp lanes open (a clip with two takes or more), a thin mark and
+**L1, L2, ...** show where each lyric line starts. Right-click a comp
+lane under a line for **LINE 3  ...** with **FROM TAKE n** rows: that
+line's span (from just before its first word to just before the next
+line) is swiped from the take, with the usual crossfades, in one undo
+step. The take that plays the whole line now is ticked. The same rows are
+in the clip menu under **LYRIC LINES**, one submenu per line.
+
 ### Voice cues
 
 With the click on, a voice says the **next part's name a bar before it**

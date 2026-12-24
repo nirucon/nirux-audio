@@ -1285,6 +1285,11 @@ pub struct LyricItem {
     #[serde(default)]
     pub kind: LyricKind,
     pub text: String,
+    // 1.5.2 lyrics
+    /// LYRICS SYNC: where each word of the line starts, in beats from
+    /// the line (none: not synced).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub words: Vec<f64>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
