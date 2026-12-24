@@ -4,7 +4,7 @@ exclude = ["crates/nirudaw"]
 members = ["crates/niruapp", "crates/niruaudio", "crates/niruhost", "crates/niruio", "crates/nirumasterlab-core", "plugins/*", "xtask"]
 
 [workspace.package]
-version = "0.43.0"
+version = "0.44.0"
 edition = "2021"
 rust-version = "1.85"
 license = "MIT"

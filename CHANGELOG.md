@@ -1,5 +1,67 @@
 # Changelog
 
+## 0.44.0 (2026-12-24)
+
+- NIRUDAW 1.5.0: record modes, tempo and signature changes anywhere, a
+  cable loopback self-test, reamp, linked parts, audio quantize, tempo
+  from playing and media tools.
+- Record modes: a REC MODE chip next to REC (click or Ctrl+Shift+R
+  cycles) chooses FROM CURSOR (default), PUNCH RANGE (the ruler range)
+  or PUNCH CLIP (the selected clips' span, like an item auto-punch). The
+  REC button and the status line say which. FROM CURSOR keeps the
+  count-in as a hidden handle, so the clip's start can be dragged earlier
+  when the player came in early. Each mode has its own pre-roll; the
+  punch modes have a post-roll and stop by themselves. The punch range's
+  edges drag, Alt+click on the ruler removes it, and the ruler menu sets
+  it from the loop, the selected clips or a selection. REHEARSE
+  (Ctrl+Shift+E) plays the punch pass with tape monitoring and records
+  nothing; AUTO REVIEW (off by default) plays a punch back once. Mode,
+  rehearse and punch in/out/clear are learnable for controllers. Older
+  projects with a punch range record as before.
+- Tempo and signature changes: right-click the TEMPO row or the ruler at
+  a bar for ADD TEMPO CHANGE, ADD TEMPO RAMP TO BAR n or ADD SIGNATURE
+  CHANGE, each with a small field; the wheel steps a change, Alt+click
+  deletes it. Audio now stays at its time when the tempo changes (MIDI,
+  parts, markers and the loop follow the bars as before). The count-in
+  counts the tempo and meter where recording starts; the top bar reads
+  RAMP inside a ramp and the SONGS row shows a ramp's range. MIDI file
+  export keeps time on ramps; .RPP export keeps a ramp across a
+  signature change.
+- Loopback test: Settings > DEVICE > LOOPBACK TEST, or
+  `nirudaw loopback-test`, plays known signals out of an output and
+  records them back through a cable: round-trip latency, level, record
+  alignment, polarity, group phase, reamp alignment, punch placement,
+  grouped punch and crossfades, each PASS/FAIL/WARN/SKIP with the number
+  and the limit, saved as text and JSON. USE THIS ROUND TRIP stores the
+  latency as the device's record offset. Recordings are also no longer
+  late by the mix's own delay (the master limiter look-ahead and plugin
+  latency).
+- Reamp: REAMP... in an audio track's menu plays the DI clips out of a
+  chosen output and records the return as a new track grouped with the
+  DI, lined up with the measured round trip; takes and punch work on it.
+- Linked parts: DUPLICATE LINKED and LINK WITH... in the part menu; an
+  edit inside one linked part is made in all of them in one undo step.
+  Edits that would make them differ are refused with a message, never
+  made silently. The part clipboard survives a restart.
+- QUANTIZE AUDIO (PROCESS, or Q in Edit): hits found and moved to the
+  grid with strength, swing and crossfades, one shared set of cuts for an
+  edit group so the mics stay in phase, one undo step.
+- TEMPO FROM PLAYING: play without a click, then build the tempo map from
+  the beats found in the take (drag, add or remove beats, double or half
+  time, bar line); the music stays where it was played and lines up with
+  the bars.
+- Media: a DISK AND MEDIA panel (space per track, take, version and
+  unused file), COLLECT (copy outside files into the project) and ARCHIVE
+  (a copy with only the used audio, as FLAC where lossless, no undo
+  history); `nirudaw disk`, `collect` and `archive`.
+- DELETE UNUSED TAKES now offers to forget only autosave versions; a
+  version you saved is never touched. Every choice shows the files and
+  space it frees first.
+- Also: crossfade boxes in Edit's comp lanes, a CLIP MARKS row in the clip
+  menu, group tags in Mix COMPACT and CONSOLE, the delete-files confirm in
+  Mix and Live, and exports on the worker threads (bit-identical; projects
+  with plugins that load in the background still export on one thread).
+
 ## 0.43.0 (2026-12-23)
 
 - NIRUDAW 1.4.1: tape-style punch with take lanes, edit groups, safer
