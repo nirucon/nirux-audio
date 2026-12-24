@@ -845,7 +845,9 @@ impl Panels {
                 CardState::Stale => "STALE".into(),
                 CardState::Dismissed => "SKIPPED".into(),
             };
-            let from = if card.model.is_empty() {
+            let from = if state.is_empty() {
+                card.model.clone()
+            } else if card.model.is_empty() {
                 String::new()
             } else {
                 format!("{}  ·  ", card.model)
