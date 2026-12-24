@@ -59,6 +59,8 @@ impl Fx {
                     UiChange::Ghosts(v) => self.ui.ghosts = v,
                     UiChange::Strength(v) => self.ui.strength = v,
                     UiChange::MixMode(_) => {}
+                    UiChange::TimeRow(v) => self.ui.time_row = v,
+                    UiChange::Follow(v) => self.ui.follow = v,
                 },
                 _ => {}
             }

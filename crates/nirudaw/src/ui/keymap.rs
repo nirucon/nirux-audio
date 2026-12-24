@@ -119,6 +119,22 @@ pub const ACTIONS: &[ActionDef] = &[
         &["Alt+R"],
         None,
     ),
+    // 1.5.1 clock
+    a("go_to", G, "GO TO a bar or a time", &["Ctrl+G"], None),
+    a(
+        "time_row",
+        G,
+        "The TIME row (minutes and seconds under the bars) on or off",
+        &["Ctrl+Alt+T"],
+        None,
+    ),
+    a(
+        "follow",
+        G,
+        "Follow the playhead while playing, on or off",
+        &["Ctrl+Shift+F"],
+        None,
+    ),
     a(
         "low_latency",
         G,

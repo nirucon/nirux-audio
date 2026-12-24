@@ -586,6 +586,22 @@ in Record and Mix fall like a needle, by time (about 40 dB a second, the
 same at any frame rate), not by a factor per frame; the CONSOLE needles
 keep their springs. Nothing animates when nothing moves.
 
+- Bars and real time (1.5.1 clock, ui/clock.rs): plain functions over the
+  TempoMap (`bbt`, `time`, `bars_len`, `length`, `pos_info`,
+  `time_ticks`, `parse_goto`, `HINTS`). The TIME row is `TopRow::Time`
+  under the ruler (`Stack::with_rows(.., form, time)`; `with_form` keeps
+  the old rows), 14 px, drawn in the full draw only (the ruler stack is
+  never drawn per frame). Its ticks come from seconds mapped through
+  `secs_to_beat`, with the label step chosen for the fewest pixels per
+  second across the view (16 samples of the tempo), so labels never come
+  closer than 56 px even inside a ramp. UiState `time_row` and `follow`
+  come from ui.json (`hide_time_row`, `no_follow`, both false by default)
+  and change through `UiChange::TimeRow` / `Follow`. The counter draws the
+  chosen unit with the seven-segment figures and the other in Mono under
+  it; `TopHit::LcdAlt` (that line) swaps, `TopHit::Lcd` opens
+  `TopField::GoTo`. Bars before bar 1 count back from 0 (`bbt`). The
+  one-time hints live in ui.json `hints_seen`; one is shown per start.
+
 
 ### Keys (the same in every view where they apply)
 

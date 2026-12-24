@@ -81,6 +81,7 @@ impl RecordView {
                 TopRow::Mini => self.draw_mini(c, g, ctx),
                 TopRow::Form => self.draw_form(c, g, ctx),
                 TopRow::Ruler => self.draw_ruler(c, g, ctx),
+                TopRow::Time => self.draw_time_row(c, g, ctx),
                 TopRow::Tempo => self.draw_tempo(c, g, ctx),
                 TopRow::Songs => self.draw_songs(c, g, ctx),
                 TopRow::Parts => self.draw_parts(c, g, ctx),
@@ -89,6 +90,44 @@ impl RecordView {
             }
         }
         self.draw_section_drag(c, g, ctx);
+    }
+
+    /// 1.5.1 clock: the TIME row: minutes and seconds where they fall
+    /// under the bars (ramps too), labels never closer than 56 px.
+    fn draw_time_row(&mut self, c: &mut Canvas, g: &Geo, ctx: &Ctx) {
+        let pal = ctx.pal;
+        let r = g.time;
+        c.gradient(
+            r,
+            0.0,
+            pal.panel.mix(Rgb::BLACK, 0.16),
+            pal.panel.mix(Rgb::BLACK, 0.26),
+        );
+        c.rect(R::new(r.x, r.bottom() - 1.0, r.w, 1.0), Rgb::BLACK, 0.5);
+        let b0 = self.scroll_x.max(0.0);
+        let b1 = self.beat_of(g, r.right());
+        for t in crate::ui::clock::time_ticks(ctx.tm, b0, b1, r.w as f64, 56.0) {
+            let x = self.x_of(g, t.beat).floor();
+            if x < r.x - 1.0 || x > r.right() {
+                continue;
+            }
+            match &t.label {
+                Some(label) => {
+                    c.rect(R::new(x, r.y + 2.0, 1.0, r.h - 3.0), pal.label, 0.55);
+                    c.text(
+                        Face::Mono,
+                        8.0,
+                        x + 3.0,
+                        r.y + 2.0,
+                        Align::Left,
+                        pal.label,
+                        0.95,
+                        label,
+                    );
+                }
+                None => c.rect(R::new(x, r.bottom() - 4.0, 1.0, 3.0), pal.label, 0.3),
+            }
+        }
     }
 
     // ------------------------------------------------------------ SONG
@@ -1099,8 +1138,17 @@ impl RecordView {
     pub(super) fn stack_tip(&self, g: &Geo, ctx: &Ctx, x: f32, y: f32) -> Option<(String, R)> {
         let at = R::new(x - 4.0, y - 4.0, 8.0, 8.0);
         let say = |s: &str| Some((s.to_string(), at));
+        // 1.5.1 clock: the position under the mouse as bar and time with
+        // the tempo and signature there.
+        if g.ruler.contains(x, y) || g.time.contains(x, y) {
+            return say(&crate::ui::clock::pos_info(ctx.tm, self.beat_of(g, x)));
+        }
         if g.mini.contains(x, y) {
-            return say("The whole song: click or drag to go there, double-click shows it all, right-click: the FORM row");
+            let end = ctx.project.end_beat(ctx.tm);
+            return say(&format!(
+                "The song: {}. Click or drag to go there, double-click shows it all, right-click: the FORM row",
+                crate::ui::clock::length(ctx.tm, 0.0, end)
+            ));
         }
         if g.form.contains(x, y) {
             return self.form_tip(g, ctx, x, y);
@@ -1126,7 +1174,11 @@ impl RecordView {
                     if self.part_loop_rect(pr, p).is_some_and(|l| l.contains(x, y)) {
                         say("Loop this part (again: loop off)")
                     } else {
-                        say("Drag moves the section and its music, Alt+drag copies it, Ctrl+drag moves only the part; edges resize; click selects (Ctrl+C, Ctrl+D, Delete); right-click: duplicate, repeat, names, loop, delete")
+                        say(&format!(
+                            "{}: {}. Drag moves the section and its music, Alt+drag copies it, Ctrl+drag moves only the part; edges resize; click selects (Ctrl+C, Ctrl+D, Delete); right-click: duplicate, repeat, names, loop, delete",
+                            p.name,
+                            crate::ui::clock::length(ctx.tm, p.start, p.end)
+                        ))
                     }
                 }
                 None if ctx.project.parts.is_empty() => None,

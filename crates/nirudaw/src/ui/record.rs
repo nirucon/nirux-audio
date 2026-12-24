@@ -75,6 +75,8 @@ struct Geo {
     mini: R,
     /// The FORM row (songform.rs; empty when hidden).
     form: R,
+    /// 1.5.1 clock: the TIME row (empty when hidden).
+    time: R,
     tempo: R,
     /// The SONGS row (songs_lane).
     songs: R,
@@ -370,6 +372,8 @@ enum MenuAct {
     Stack(StackAct),
     /// The ruler in bars or in time.
     RulerTime,
+    /// 1.5.1 clock: the TIME row on or off.
+    TimeRow,
     /// Edit a lyric or chord; write a new one at a beat.
     LyricEdit(u32),
     LyricNew(f64, LyricKind),
@@ -466,6 +470,8 @@ pub struct RecordView {
     hover: Option<(f32, f32)>,
     /// The tooltip shown: its text and the control it explains.
     tip: Option<(String, R)>,
+    /// 1.5.1 clock: the GO TO already shown.
+    goto_seen: u64,
     /// While drawing a growing clip: its peaks (timeline sample of the
     /// first, frames per peak, the peaks) and the record header.
     live_wave: Option<(i64, u32, Vec<[f32; 2]>)>,
@@ -822,6 +828,7 @@ impl RecordView {
             drag: None,
             hover: None,
             tip: None,
+            goto_seen: 0,
             live_wave: None,
             live_head: false,
             lanes_open: HashSet::new(),
@@ -864,15 +871,17 @@ impl RecordView {
     fn geo(&self, r: R, ctx: &Ctx) -> Geo {
         let hw = if r.w < 900.0 { 186.0 } else { 232.0 };
         let lh = lyrics_lane::height(ctx.project);
-        let stack = super::lanes::Stack::with_form(
+        let stack = super::lanes::Stack::with_rows(
             r.x + hw,
             r.y,
             r.w - hw,
             ctx.project.free_time(),
             lh,
             self.form_shown(ctx),
+            ctx.ui.time_row,
         );
         let form = stack.get(TopRow::Form);
+        let time = stack.get(TopRow::Time);
         let tool = R::new(r.x, r.y, hw, stack.h);
         let ruler = stack.get(TopRow::Ruler);
         let parts = stack.get(TopRow::Parts);
@@ -923,6 +932,7 @@ impl RecordView {
             stack,
             mini,
             form,
+            time,
             tempo,
             lyrics,
             body,
@@ -3490,14 +3500,20 @@ impl RecordView {
         let pal = ctx.pal;
         let mut g = self.geo(r, ctx);
         self.glide_step(g.ruler.w);
-        // Follow the playhead by pages while playing.
-        if self.follow.replace(false)
-            || (ctx.status.playing && {
+        // Follow the playhead by pages while playing (unless switched
+        // off: 1.5.1 clock).
+        if (self.follow.replace(false) && ctx.ui.follow)
+            || (ctx.status.playing && ctx.ui.follow && {
                 let x = self.x_of(&g, ctx.status.beat);
                 x < g.ruler.x || x > g.ruler.right()
             })
         {
             self.ensure_visible(&g, ctx.status.beat);
+        }
+        // 1.5.1 clock: GO TO shows where it went.
+        if ctx.ui.goto.0 != self.goto_seen {
+            self.goto_seen = ctx.ui.goto.0;
+            self.ensure_visible(&g, ctx.ui.goto.1);
         }
         // Keep the vertical scroll in range.
         let max_y = (g.total - g.body.h + 40.0).max(0.0);
@@ -3945,7 +3961,7 @@ impl RecordView {
     fn body_overlay_look(&self, r: R, ctx: &Ctx) -> u64 {
         let g = self.geo(r, ctx);
         let x = self.x_of(&g, ctx.status.beat);
-        if ctx.status.playing && (x > g.ruler.right() || x < g.ruler.x) {
+        if ctx.status.playing && ctx.ui.follow && (x > g.ruler.right() || x < g.ruler.x) {
             self.follow.set(true);
         }
         let mut h = x.round() as i64 as u64;
@@ -4451,7 +4467,20 @@ impl RecordView {
         self.rename.is_some()
     }
 
-    fn body_hint(&self, _ctx: &Ctx) -> String {
+    fn body_hint(&self, ctx: &Ctx) -> String {
+        // 1.5.1 clock: a range in a clip says how long it is.
+        if let Some(sel) = &self.sel {
+            if let Some(clip) = ctx.project.tracks.iter().find_map(|t| t.clip(sel.clip)) {
+                let tm = ctx.tm;
+                let rate = ctx.project.sample_rate.max(1) as f64;
+                let s0 = tm.beat_to_secs(clip.start) + sel.f0 as f64 / rate;
+                let s1 = tm.beat_to_secs(clip.start) + sel.f1 as f64 / rate;
+                return format!(
+                    "Range {}  ·  Delete, Ctrl+C/X, S split, right-click: the range menu",
+                    super::clock::length(tm, tm.secs_to_beat(s0), tm.secs_to_beat(s1))
+                );
+            }
+        }
         "Drag clips to move  ·  Enter edit  ·  drag an empty instrument lane: new clip  ·  E record  ·  ? all keys".into()
     }
 
@@ -5206,6 +5235,8 @@ impl RecordView {
                         self.song_menu_act(id, what, ctx, out);
                     } else if let Some((_, MenuAct::RulerTime)) = menu.items.get(i) {
                         self.ruler_time = !self.ruler_time;
+                    } else if let Some((_, MenuAct::TimeRow)) = menu.items.get(i) {
+                        out.push(Action::Ui(UiChange::TimeRow(!ctx.ui.time_row)));
                     } else if let Some((_, MenuAct::Lane(tg))) = menu.items.get(i) {
                         let v = match tg {
                             Target::Volume | Target::Send(_) => 0.0,
@@ -5293,6 +5324,28 @@ impl RecordView {
         if g.tempo.contains(x, y) {
             return self.tempo_down(m, button, double, g, ctx, out);
         }
+        // 1.5.1 clock: the TIME row: a click goes to that time (a drag
+        // follows the mouse), a right click hides the row.
+        if g.time.contains(x, y) {
+            if button == 3 {
+                self.open_menu(
+                    vec![(
+                        "HIDE THE TIME ROW  (CTRL+ALT+T)".to_string(),
+                        MenuAct::TimeRow,
+                    )],
+                    (x, y, 240.0),
+                    out,
+                );
+            } else {
+                out.push(Action::Send(ToEngine::Transport {
+                    cmd: TransportCmd::Locate {
+                        beat: self.beat_of(g, x).max(0.0),
+                    },
+                }));
+                self.drag = Some(Drag::Locate);
+            }
+            return true;
+        }
         // Ruler.
         if g.ruler.contains(x, y) {
             let beat = self.beat_of(g, x).max(0.0);
@@ -5374,6 +5427,16 @@ impl RecordView {
                         }
                         .to_string(),
                         MenuAct::RulerTime,
+                    ),
+                    // 1.5.1 clock
+                    (
+                        if ctx.ui.time_row {
+                            "HIDE THE TIME ROW  (CTRL+ALT+T)"
+                        } else {
+                            "SHOW THE TIME ROW  (CTRL+ALT+T)"
+                        }
+                        .to_string(),
+                        MenuAct::TimeRow,
                     ),
                     (
                         format!("INSERT 1 BAR BEFORE BAR {n}"),
@@ -9009,6 +9072,65 @@ mod tests {
         std::sync::Arc::make_mut(&mut fx.p.tracks[audio]).arm = true;
         v.overlay(&mut c, r, &fx.ctx());
         assert!(v.animating());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // 1.5.1 clock
+    #[test]
+    fn the_time_row_sits_under_the_ruler_goes_to_its_time_and_stays_still() {
+        use niruaudio::gui::canvas::{Canvas, Fonts};
+        let dir = crate::ui::edit_tests::tmpdir("timerow");
+        let mut fx = crate::ui::edit_tests::demo(&dir);
+        let r = R::new(0.0, 0.0, 1366.0, 700.0);
+        let mut pm = tiny_skia::Pixmap::new(1366, 700).unwrap();
+        let mut fonts = Fonts::new();
+        let mut c = Canvas::new(&mut pm, 1.0, &mut fonts);
+        let mut v = RecordView::new(Default::default(), Rc::new(RefCell::new(PeakCache::new())));
+        assert!(fx.ui.time_row, "the TIME row is on by default");
+        let g = v.geo(r, &fx.ctx());
+        assert_eq!(g.time.y, g.ruler.bottom());
+        assert!(g.time.h > 0.0);
+        // Stopped: drawing it asks for no frames, and the moving layer
+        // looks the same twice (nothing per frame).
+        v.draw(&mut c, r, &fx.ctx());
+        v.overlay(&mut c, r, &fx.ctx());
+        assert!(!v.animating(), "the TIME row keeps the frame ticking");
+        assert_eq!(v.overlay_look(r, &fx.ctx()), v.overlay_look(r, &fx.ctx()));
+        // A click goes to the exact time under the mouse (no snap).
+        let x = v.x_of(&g, 5.37);
+        let mut out = Vec::new();
+        v.mouse(
+            &mouse(
+                MouseEv::Down {
+                    button: 1,
+                    double: false,
+                },
+                x,
+                g.time.cy(),
+                false,
+            ),
+            r,
+            &fx.ctx(),
+            &mut out,
+        );
+        let beat = out.iter().find_map(|a| match a {
+            Action::Send(ToEngine::Transport {
+                cmd: TransportCmd::Locate { beat },
+            }) => Some(*beat),
+            _ => None,
+        });
+        assert!((beat.expect("locates") - 5.37).abs() < 0.05, "{beat:?}");
+        // The tooltip names the bar and the time there.
+        let tip = v
+            .stack_tip(&g, &fx.ctx(), x, g.ruler.cy())
+            .expect("a tip")
+            .0;
+        assert!(tip.starts_with("BAR 2.2") && tip.contains("BPM"), "{tip}");
+        // Switched off, the row is gone and the tracks move up.
+        fx.ui.time_row = false;
+        let g2 = v.geo(r, &fx.ctx());
+        assert_eq!(g2.time.h, 0.0);
+        assert_eq!(g2.body.y, g.body.y - g.time.h);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

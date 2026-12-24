@@ -16,6 +16,10 @@ pub enum TopRow {
     Form,
     /// Bars (or time), loop and punch, markers.
     Ruler,
+    /// 1.5.1 clock: minutes and seconds under the bars (ui/clock.rs),
+    /// following the tempo map; hidden in free time (the ruler is in
+    /// time there) and when switched off.
+    Time,
     /// Tempo points (and ramps) and meter changes.
     Tempo,
     /// The songs of a set (songs_lane.rs).
@@ -27,10 +31,11 @@ pub enum TopRow {
 }
 
 /// Top to bottom.
-pub const ORDER: [TopRow; 7] = [
+pub const ORDER: [TopRow; 8] = [
     TopRow::Mini,
     TopRow::Form,
     TopRow::Ruler,
+    TopRow::Time,
     TopRow::Tempo,
     TopRow::Songs,
     TopRow::Parts,
@@ -45,6 +50,8 @@ impl TopRow {
             TopRow::Mini => 14.0,
             TopRow::Form => 24.0,
             TopRow::Ruler => 26.0,
+            TopRow::Time if free => 0.0,
+            TopRow::Time => 14.0,
             TopRow::Tempo if free => 0.0,
             TopRow::Tempo => 22.0,
             TopRow::Songs => super::songs_lane::H,
@@ -59,6 +66,7 @@ impl TopRow {
             TopRow::Mini => "SONG",
             TopRow::Form => "FORM",
             TopRow::Ruler => "",
+            TopRow::Time => "TIME",
             TopRow::Tempo => "TEMPO",
             TopRow::Parts => "PARTS",
             TopRow::Songs | TopRow::Lyrics => "",
@@ -83,10 +91,24 @@ impl Stack {
 
     /// The rows, the FORM row among them when `form`.
     pub fn with_form(x: f32, y: f32, w: f32, free: bool, lyrics: f32, form: bool) -> Stack {
+        Stack::with_rows(x, y, w, free, lyrics, form, false)
+    }
+
+    /// The rows, the FORM row among them when `form` and the TIME row
+    /// when `time` (1.5.1 clock).
+    pub fn with_rows(
+        x: f32,
+        y: f32,
+        w: f32,
+        free: bool,
+        lyrics: f32,
+        form: bool,
+        time: bool,
+    ) -> Stack {
         let mut rows = Vec::with_capacity(ORDER.len());
         let mut h = 0.0;
         for row in ORDER {
-            if row == TopRow::Form && !form {
+            if (row == TopRow::Form && !form) || (row == TopRow::Time && !time) {
                 continue;
             }
             let rh = row.height(free, lyrics);
@@ -188,13 +210,29 @@ mod tests {
     fn the_stack_lays_rows_out_in_order_and_drops_tempo_in_free_time() {
         let s = Stack::new(100.0, 10.0, 500.0, false, 18.0);
         let order: Vec<TopRow> = s.rows.iter().map(|r| r.0).collect();
-        let no_form: Vec<TopRow> = ORDER.into_iter().filter(|r| *r != TopRow::Form).collect();
+        let no_form: Vec<TopRow> = ORDER
+            .into_iter()
+            .filter(|r| *r != TopRow::Form && *r != TopRow::Time)
+            .collect();
         assert_eq!(order, no_form);
         let sf = Stack::with_form(100.0, 10.0, 500.0, false, 18.0, true);
         assert_eq!(
             sf.rows.iter().map(|r| r.0).collect::<Vec<_>>(),
-            ORDER.to_vec()
+            ORDER
+                .into_iter()
+                .filter(|r| *r != TopRow::Time)
+                .collect::<Vec<_>>()
         );
+        // 1.5.1 clock: the TIME row sits right under the ruler, and not
+        // in free time.
+        let st = Stack::with_rows(100.0, 10.0, 500.0, false, 18.0, false, true);
+        assert_eq!(st.get(TopRow::Time).y, s.get(TopRow::Ruler).bottom());
+        assert_eq!(st.get(TopRow::Time).h, 14.0);
+        assert_eq!(st.h, s.h + 14.0);
+        assert_eq!(st.get(TopRow::Tempo).y, s.get(TopRow::Tempo).y + 14.0);
+        let ft = Stack::with_rows(100.0, 10.0, 500.0, true, 18.0, false, true);
+        assert_eq!(ft.get(TopRow::Time).h, 0.0);
+        assert_eq!(st.row_at_y(st.get(TopRow::Time).cy()), Some(TopRow::Time));
         assert_eq!(sf.get(TopRow::Form).y, 24.0);
         assert_eq!(sf.get(TopRow::Ruler).y, 48.0);
         assert_eq!(sf.h, s.h + 24.0);
