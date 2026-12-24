@@ -1165,6 +1165,9 @@ step.
   guesses it from the audio; a loop of 4, 8, 16 or 32 beats snaps
   exactly). The result follows the tempo map from the clip's start, ramps
   too, and is a new take (the original is one click away under TAKES).
+  From 1.5.1 new STRETCH TO TEMPO and PITCH takes land on time; until
+  1.5.0 they came out about 21 ms late. Takes made earlier keep their
+  timing (render again to get the corrected one).
 - TEMPO FROM PLAYING: record without a click, then let the music set
   the tempo. NIRUDAW follows the beat of the clip (it may speed up, slow
   down or jump) and shows each beat it found as a line over the waveform,

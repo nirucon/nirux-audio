@@ -375,14 +375,18 @@ pub fn stretch_map(
 
 /// The phase vocoder with a time map (identity phase locking: the bins
 /// round a spectral peak keep their phase relation to it, so voices and
-/// chords stay clear instead of phasey).
+/// chords stay clear instead of phasey). Output sample `o` is centred on
+/// input `map(o)` (1.5.1: until 1.5.0 every render through here came out
+/// a quarter window, 1024 samples, late; takes rendered then keep that).
 fn vocoder_map(
     x: &[f32],
     out_len: usize,
     map: &dyn Fn(f64) -> f64,
     progress: &mut dyn FnMut(f32),
 ) -> Vec<f32> {
-    vocoder_map_win(x, out_len, map, 4096, progress)
+    const WIN: usize = 4096;
+    let centred = |o: f64| map(o + (WIN / 2) as f64) - (WIN / 4) as f64;
+    vocoder_map_win(x, out_len, &centred, WIN, progress)
 }
 
 // 1.5.1 align
@@ -559,6 +563,82 @@ fn rev_lane(l: &mut CcLane, len: f64) {
 mod tests {
     use super::*;
     use crate::model::Note;
+
+    // 1.5.1 integ
+    /// Where a click lands after the phase-vocoder tools: STRETCH TO TEMPO
+    /// (ratio 1.0, 0.9, 1.1), the tempo-map stretch and PITCH keep an
+    /// attack at its time (1 ms at ratio 1, 3 ms of smear otherwise), not
+    /// a quarter window (21 ms) late as until 1.5.0.
+    #[test]
+    fn vocoder_tools_keep_an_attack_on_time() {
+        let rate = 48_000u32;
+        let at = 30_000usize;
+        let mut x = vec![0.0f32; 3 * rate as usize];
+        // A short decaying burst (a click with some body).
+        for k in 0..2400 {
+            let e = (-(k as f32) / 300.0).exp();
+            x[at + k] = 0.8 * e * (std::f32::consts::TAU * 1500.0 * k as f32 / rate as f32).sin();
+        }
+        // The attack: where the burst first reaches half its peak (a
+        // stretch smears a little energy ahead of it, far below that).
+        let onset = |y: &[f32]| {
+            let pk = y.iter().fold(0.0f32, |a, v| a.max(v.abs()));
+            y.iter().position(|v| v.abs() > 0.5 * pk).unwrap() as f64
+        };
+        let ms = |d: f64| d * 1000.0 / rate as f64;
+        for r in [1.0f32, 0.9, 1.1] {
+            let y = process(
+                ClipFx::Tempo {
+                    from_bpm: 120.0,
+                    ratio: r,
+                },
+                std::slice::from_ref(&x),
+                rate,
+                &mut |_| {},
+            )
+            .unwrap();
+            let want = at as f64 * r as f64;
+            let got = onset(&y[0]);
+            eprintln!(
+                "tempo {r}: onset {got} want {want} ({:+.2} ms)",
+                ms(got - want)
+            );
+            // A stretched attack smears a little (the window is 85 ms).
+            let tol = if r == 1.0 { 1.0 } else { 3.0 };
+            assert!(
+                ms(got - want).abs() < tol,
+                "tempo {r}: {:+.2} ms",
+                ms(got - want)
+            );
+        }
+        let y = stretch_map(std::slice::from_ref(&x), x.len(), &|o| o, &mut |_| {});
+        let got = onset(&y[0]);
+        eprintln!("map: onset {got} ({:+.2} ms)", ms(got - at as f64));
+        assert!(
+            ms(got - at as f64).abs() < 1.0,
+            "map {:+.2} ms",
+            ms(got - at as f64)
+        );
+        for st in [0.0f32, 5.0, -7.0] {
+            let y = process(
+                ClipFx::Transpose { semitones: st },
+                std::slice::from_ref(&x),
+                rate,
+                &mut |_| {},
+            )
+            .unwrap();
+            let got = onset(&y[0]);
+            eprintln!("pitch {st}: onset {got} ({:+.2} ms)", ms(got - at as f64));
+            // Down, the vocoder's own smear is stretched by the resampler
+            // (-7 semitones: about 7 ms early at half the peak).
+            let tol = if st < 0.0 { 8.0 } else { 3.0 };
+            assert!(
+                ms(got - at as f64).abs() < tol,
+                "pitch {st}: {:+.2} ms",
+                ms(got - at as f64)
+            );
+        }
+    }
 
     fn sine(f: f32, secs: f32, rate: u32) -> Vec<f32> {
         (0..(secs * rate as f32) as usize)
