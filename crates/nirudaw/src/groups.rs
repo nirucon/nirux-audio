@@ -580,6 +580,25 @@ pub fn expand(p: &Project, op: Op) -> Vec<Op> {
     if !flat.iter().all(allowed) || !flat.iter().any(|o| touches(p, o)) {
         return vec![op];
     }
+    // 1.5.2 integ: notes written from one mic (DRUMS TO MIDI: a MIDI clip
+    // added or rewritten on a track outside the groups, the mic's own
+    // clip split and muted) are that mic's edit only: each close mic is
+    // converted on its own, the group's other mics keep their sound.
+    let midi_out = |o: &Op| match o {
+        Op::AddClip { track, clip } => clip.is_midi() && !grouped(p, *track),
+        Op::SetClip { clip } => {
+            clip.is_midi()
+                && p.find_clip(clip.id)
+                    .is_some_and(|(t, _)| t.x.group.is_none())
+        }
+        _ => false,
+    };
+    let adds_grouped = flat
+        .iter()
+        .any(|o| matches!(o, Op::AddClip { track, .. } if grouped(p, *track)));
+    if flat.iter().any(midi_out) && !adds_grouped {
+        return vec![op];
+    }
     let pre = p;
     let mut plain = p.clone();
     let mut real = p.clone();

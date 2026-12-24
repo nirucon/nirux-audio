@@ -517,6 +517,22 @@ fn edits_music(op: &Op) -> bool {
     }
 }
 
+// 1.5.2 integ
+/// Whether the only part, time or track edits in `op` are new tracks
+/// (always empty) next to music edits, like DRUMS TO MIDI's NEW TRACK
+/// and its notes: that is a music edit, mirrored into the linked parts,
+/// not a form edit that unlinks them.
+fn new_tracks_with_music(op: &Op) -> bool {
+    fn form_only_new_tracks(op: &Op) -> bool {
+        match op {
+            Op::AddTrack { .. } => true,
+            Op::Batch { ops } => ops.iter().all(form_only_new_tracks),
+            o => !edits_form(o),
+        }
+    }
+    matches!(op, Op::Batch { .. }) && form_only_new_tracks(op) && edits_music(op)
+}
+
 /// Whether `op` changes parts, time or tracks (afterwards the sets are
 /// checked and a part that no longer matches is unlinked).
 fn edits_form(op: &Op) -> bool {
@@ -608,7 +624,7 @@ pub fn hook(pre: &Project, post: &Project, op: &Op, live: bool) -> Hook {
     if matches!(op, Op::LinkParts { .. } | Op::FillPart { .. }) {
         return Hook::Keep;
     }
-    if edits_form(op) {
+    if edits_form(op) && !new_tracks_with_music(op) {
         let bad = misfits(post);
         if bad.is_empty() {
             return Hook::Keep;

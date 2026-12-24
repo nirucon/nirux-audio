@@ -1037,4 +1037,128 @@ mod tests {
             .unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    // 1.5.2 integ
+    /// DRUMS TO MIDI on an edit group (kick, snare and tom mics grouped),
+    /// through the engine: REPLACE mutes the kick's audio only, the
+    /// group's snare and tom clips stay as they were (each mic is
+    /// converted on its own), a selection splits only the kick, and the
+    /// notes are the same as without the group.
+    #[test]
+    fn drums_to_midi_on_an_edit_group_touches_only_its_mic() {
+        let dir = tmpdir("drums-integ-group");
+        let (mut fx, k) = kit_fx(&dir);
+        for id in [4, KICK_TRACK, TOM_TRACK] {
+            let i = fx.p.tracks.iter().position(|t| t.id == id).unwrap();
+            Arc::make_mut(&mut fx.p.tracks[i]).x.group = Some(1);
+        }
+        fx.version += 1;
+        let snare = fx.clip(AUDIO);
+        let tom = fx.clip(TOM_CLIP);
+        let mut h = crate::ops::History::default();
+        let mut d = open(&fx, KICK_CLIP, None);
+        d.params[MODE].set(1.0);
+        let out = enter(&mut d, &fx);
+        fx.apply_engine(&out, &mut h).expect("applied");
+        assert!(fx.clip(KICK_CLIP).mute, "the kick's audio muted");
+        assert_eq!(fx.clip(AUDIO), snare, "the grouped snare mic untouched");
+        assert_eq!(fx.clip(TOM_CLIP), tom, "the grouped tom mic untouched");
+        assert!(
+            midi_on(&fx, BEAT)
+                .iter()
+                .any(|c| notes(c).iter().filter(|n| n.key() == 36).count() == k.kicks.len()),
+            "the kick's notes, as without the group"
+        );
+        // A selection on the snare: only the snare is split and muted.
+        let rate = fx.p.sample_rate as u64;
+        let tracks = |fx: &Fx, id: u32| fx.p.track(id).unwrap().clips.len();
+        let (nk, nt) = (tracks(&fx, KICK_TRACK), tracks(&fx, TOM_TRACK));
+        let mut d = open(&fx, AUDIO, Some((rate * 2, rate * 4)));
+        d.params[MODE].set(1.0);
+        let out = enter(&mut d, &fx);
+        fx.apply_engine(&out, &mut h).expect("applied");
+        assert_eq!(tracks(&fx, 4), 3, "the snare split out");
+        assert_eq!(tracks(&fx, KICK_TRACK), nk, "the kick not split");
+        assert_eq!(tracks(&fx, TOM_TRACK), nt, "the tom not split");
+        assert_eq!(fx.clip(TOM_CLIP), tom);
+        // Both undo steps take it all back.
+        h.undo(&mut fx.p).unwrap();
+        h.undo(&mut fx.p).unwrap();
+        assert_eq!(fx.clip(AUDIO), snare);
+        assert!(!fx.clip(KICK_CLIP).mute);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // 1.5.2 integ
+    /// DRUMS TO MIDI inside a linked part, through the engine: the notes
+    /// come in the linked copy too (NEW TRACK and DRUM TRACK alike), the
+    /// parts stay linked, one undo step takes it all back.
+    #[test]
+    fn drums_to_midi_in_a_linked_part_comes_in_its_copy() {
+        let dir = tmpdir("drums-integ-link");
+        let (mut fx, k) = kit_fx(&dir);
+        let c = fx.clip(KICK_CLIP);
+        let end = crate::model::clip_end(&c, &fx.tm);
+        let a = 0.0;
+        assert!(c.start >= a);
+        let b = fx.tm.next_bar_line(end + 1e-6);
+        let to = fx.link_copy(a, b, b);
+        let copy_kick = |fx: &Fx| {
+            fx.p.track(KICK_TRACK)
+                .unwrap()
+                .clips
+                .iter()
+                .find(|x| (x.start - (c.start + to - a)).abs() < 1e-6)
+                .map(|x| (**x).clone())
+                .expect("the kick in the copy")
+        };
+        let kicks_at = |fx: &Fx, tid: u32, from: f64, until: f64| -> usize {
+            fx.p.track(tid)
+                .map(|t| {
+                    t.clips
+                        .iter()
+                        .filter(|x| x.is_midi() && x.start >= from - 1e-6 && x.start < until)
+                        .map(|x| notes(x).iter().filter(|n| n.key() == 36).count())
+                        .sum()
+                })
+                .unwrap_or(0)
+        };
+        // NEW TRACK, REPLACE.
+        let mut h = crate::ops::History::default();
+        let before = fx.p.clone();
+        let mut d = open(&fx, KICK_CLIP, None);
+        d.params[MODE].set(1.0);
+        if let Some(p) = d.params.get_mut(TO) {
+            p.set(0.0);
+        }
+        let out = enter(&mut d, &fx);
+        let said = fx.apply_engine(&out, &mut h).expect("applied");
+        assert_eq!(fx.linked(), 2, "still linked: {said:?}");
+        let new =
+            fx.p.tracks
+                .iter()
+                .find(|t| t.name == "NIRUDRUMS" && !before.tracks.iter().any(|x| x.id == t.id))
+                .expect("a new NIRUDRUMS track")
+                .id;
+        assert_eq!(kicks_at(&fx, new, a, b), k.kicks.len());
+        assert_eq!(
+            kicks_at(&fx, new, to, to + b - a),
+            k.kicks.len(),
+            "{said:?}"
+        );
+        assert!(fx.clip(KICK_CLIP).mute && copy_kick(&fx).mute);
+        h.undo(&mut fx.p).unwrap();
+        assert_eq!(fx.p.tracks, before.tracks);
+        assert_eq!(fx.linked(), 2);
+        // DRUM TRACK, LAYER.
+        let mut d = open(&fx, KICK_CLIP, None);
+        let out = enter(&mut d, &fx);
+        let said = fx.apply_engine(&out, &mut h).expect("applied");
+        assert_eq!(fx.linked(), 2, "still linked: {said:?}");
+        let here = kicks_at(&fx, BEAT, a, b);
+        assert!(here >= k.kicks.len());
+        assert_eq!(kicks_at(&fx, BEAT, to, to + b - a), here, "{said:?}");
+        assert!(!copy_kick(&fx).mute);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

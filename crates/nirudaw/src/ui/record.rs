@@ -1133,6 +1133,30 @@ impl RecordView {
         self.clip_menu.as_ref().map(|m| m.0)
     }
 
+    // 1.5.2 integ
+    /// Tests: the clip menu closed.
+    #[cfg(test)]
+    pub(crate) fn close_clip_menu(&mut self) {
+        self.clip_menu = None;
+    }
+
+    // 1.5.2 integ
+    /// Tests: the open clip menu's title and the acts of its rows.
+    #[cfg(test)]
+    pub(crate) fn clip_menu_acts(&self) -> Option<(String, Vec<super::clipmenu::ClipAct>)> {
+        self.clip_menu.as_ref().map(|(_, m)| {
+            let acts = m
+                .rows
+                .iter()
+                .filter_map(|r| match r {
+                    super::menu::Row::Item { act: Some(a), .. } => Some(a.clone()),
+                    _ => None,
+                })
+                .collect();
+            (m.title.clone(), acts)
+        })
+    }
+
     fn clip_rect(&self, g: &Geo, row: &Row, c: &Clip, tm: &TempoMap) -> R {
         let x0 = self.x_of(g, c.start);
         let x1 = self.x_of(g, clip_end(c, tm));

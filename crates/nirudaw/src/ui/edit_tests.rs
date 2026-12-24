@@ -68,6 +68,91 @@ impl Fx {
         self.version += 1;
     }
 
+    // 1.5.2 integ
+    /// What the engine does with the actions' ops (control.rs
+    /// `apply_grouped`, `link_hook`, `apply`): the edit group's copies,
+    /// then the linked parts' copies, one undo step each in `h`. The
+    /// messages, or the refusal.
+    pub fn apply_engine(
+        &mut self,
+        out: &[Action],
+        h: &mut crate::ops::History,
+    ) -> Result<Vec<String>, String> {
+        use crate::links::{hook, Hook};
+        let mut said = Vec::new();
+        for a in out {
+            let Action::Op(op) = a else { continue };
+            for o in crate::groups::expand(&self.p, op.clone()) {
+                let mut post = self.p.clone();
+                crate::ops::apply(&mut post, &o)?;
+                let o = match hook(&self.p, &post, &o, false) {
+                    Hook::Keep => o,
+                    Hook::Also(more, text) => {
+                        said.push(text);
+                        let mut ops = vec![o];
+                        ops.extend(more);
+                        Op::Batch { ops }
+                    }
+                    Hook::Refuse(t) => return Err(t),
+                };
+                h.apply(&mut self.p, &o)?;
+                self.tm = TempoMap::new(&self.p.time, self.p.sample_rate);
+            }
+        }
+        self.version += 1;
+        Ok(said)
+    }
+
+    // 1.5.2 integ
+    /// A part over the bars `a..b`, copied to bar line `to` and linked
+    /// with its copy (one engine edit). The copy's start in beats.
+    /// The demo's own parts go, and so do its clips across `a` or `b`
+    /// (a linked part's edges must cut the same music).
+    pub fn link_copy(&mut self, a: f64, b: f64, to: f64) -> f64 {
+        self.p.parts.clear();
+        let tm = self.tm.clone();
+        for t in self.p.tracks.iter_mut() {
+            Arc::make_mut(t).clips.retain(|c| {
+                let e = clip_end(c, &tm);
+                let across = |x: f64| c.start < x - 1e-9 && e > x + 1e-9;
+                !across(a) && !across(b)
+            });
+        }
+        self.p.parts.push(Part {
+            id: 7700,
+            name: "CHORUS".into(),
+            start: a,
+            end: b,
+            hold: false,
+            change: Change::Bar,
+            fade_ms: 0,
+            color: 0,
+        });
+        let mut h = crate::ops::History::default();
+        let op = Op::Batch {
+            ops: vec![
+                Op::CopyTime {
+                    start: a,
+                    end: b,
+                    to,
+                },
+                Op::LinkParts {
+                    from: 7700,
+                    starts: vec![to],
+                },
+            ],
+        };
+        self.apply_engine(&[Action::Op(op)], &mut h)
+            .expect("linked");
+        assert_eq!(crate::links::members(&self.p, 7700).len(), 2, "linked");
+        to
+    }
+
+    /// The parts linked with part 7700 (`link_copy`), it included.
+    pub fn linked(&self) -> usize {
+        crate::links::members(&self.p, 7700).len()
+    }
+
     pub fn theme(&mut self, name: &str) {
         self.pal = Palette::from_theme(&builtin(name).expect("theme").theme());
     }
