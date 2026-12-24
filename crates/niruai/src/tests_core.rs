@@ -481,7 +481,7 @@ fn agent_runs_time_out_and_cancel_and_report_failures() {
     let t0 = std::time::Instant::now();
     let c = AgentClient::new("Slow", Caps::default(), s.clone());
     let e = c.send(&Exchange::new("help", "").user("q")).unwrap_err();
-    assert!(e.message.contains("no answer within"));
+    assert!(e.message.contains("no answer within"), "{}", e.message);
     assert!(t0.elapsed() < Duration::from_secs(5));
     s.timeout = Duration::from_secs(30);
     let c = Arc::new(AgentClient::new("Slow", Caps::default(), s));

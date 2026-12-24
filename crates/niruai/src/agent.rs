@@ -539,12 +539,25 @@ pub fn run_program(
     for (k, v) in &inv.env {
         cmd.env(k, v);
     }
-    let mut child = cmd.spawn().map_err(|e| {
-        Error::new(
-            ErrorKind::Program,
-            format!("cannot start {}: {e}", path.display()),
-        )
-    })?;
+    // A program that was just written (an update in progress, or a test
+    // helper while another thread forks) can briefly fail with ETXTBSY
+    // ("text file busy"); try again for a moment before giving up.
+    let mut tries = 0;
+    let mut child = loop {
+        match cmd.spawn() {
+            Ok(c) => break c,
+            Err(e) if e.raw_os_error() == Some(26) && tries < 50 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(e) => {
+                return Err(Error::new(
+                    ErrorKind::Program,
+                    format!("cannot start {}: {e}", path.display()),
+                ))
+            }
+        }
+    };
     let mut stdin = child.stdin.take();
     let input = inv.stdin.clone();
     let writer = std::thread::spawn(move || {
