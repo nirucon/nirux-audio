@@ -240,6 +240,13 @@ pub struct Settings {
     /// thread), absent = automatic (one less than the cores, at most 7).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dsp_threads: Option<u32>,
+    // 1.6.0 assist
+    /// ASSIST, the optional AI module: off until turned on.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::assist::AssistSettings::is_default"
+    )]
+    pub assist: crate::assist::AssistSettings,
 }
 
 fn retro_secs() -> u32 {
@@ -267,6 +274,7 @@ impl Default for Settings {
             clock_in_port: String::new(),
             retro_secs: retro_secs(),
             dsp_threads: None,
+            assist: Default::default(),
         }
     }
 }

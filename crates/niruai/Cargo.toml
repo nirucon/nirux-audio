@@ -1,0 +1,12 @@
+[package]
+name = "niruai"
+description = "NIRUAI: the suite's shared, optional AI client (providers, model list, key files, curl without secrets in argv, mock provider) used by NIRUMIX and NIRUDAW ASSIST"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# std only, on purpose: the plugins that use it stay free of extra
+# dependencies, and nothing here runs unless a user sends a request.
+[dependencies]

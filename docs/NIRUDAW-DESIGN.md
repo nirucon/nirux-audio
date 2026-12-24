@@ -1472,3 +1472,102 @@ section lands first.
   per SOURCE (`Dialog::toms`), so the other settings only re-run `find`
   and `envelope`.
 
+
+## 28. ASSIST (1.6.0) architecture
+
+ASSIST is the optional AI module for usage help, mixing and mastering.
+It is off by default. While it is off, or on MANUAL, no network code runs,
+no agent program is started and the UI is unchanged.
+
+**Layout.**
+- `crates/niruai` (shared, std only, also used by NIRUMIX): `json` (reader
+  and writer), `http` (the API providers: Anthropic, OpenAI, Google,
+  DeepSeek, Mistral, openai-compatible; curl with its config on standard
+  input, so keys never reach argv; a 0600 body file), `models` (the model
+  list), `exchange` (the provider-neutral request and answer, the `Client`
+  trait, `SCHEMA_VERSION`), `mock` (scripted answers) and `net` (the one
+  counter every network call goes through). NIRUMIX's ASK AI moved onto
+  it unchanged: its own `ai.toml`, prompt and advice parsing stay in
+  `plugins/nirumix/src/ai.rs`.
+- `crates/nirudaw/src/assist/`: `mod.rs` (levels, settings, the privacy
+  gate `outgoing`, `client_for`, `send`), `tools.rs` (the tool list and
+  the proposal schema), `recipes.rs` (prompt files), `mcp.rs` (`nirudaw
+  mcp`). Shipped data in `crates/nirudaw/assist/`: `models.default.toml`
+  and `recipes/*.recipe`.
+
+**Settings.** settings.json `assist` = `{enabled, level, allow, monthly_cap}`,
+left out of the file while it is the default, so settings written by 1.6.0
+for users who never turn ASSIST on are byte-identical with 1.5.x. Levels:
+MANUAL (nothing), STEP (single tasks, one card at a time), FULL (a whole
+mix setup proposed as a set of cards).
+
+**Model list.** `$NIRUDAW_CONFIG/assist/models.toml`; the shipped list is
+used until the user saves one. Entries: name, provider, model id, key file,
+base URL, capabilities (text, audio in, image in, tools, context) and an
+optional price per million tokens, plus a default per task (`help`, `mix`,
+`master`). Model ids are data only; no code names a model. AGENT CLI
+entries (`provider = "agent-cli"`, `program = "claude" | "opencode" |
+"codex" | PATH`) run a coding agent the user is already logged in to;
+they are offered only when the program is found, and NIRUDAW never reads
+their credential files. With no API key and an agent installed, the agent
+is suggested first (`ModelList::suggest`). The UI states plainly that an
+agent entry uses the user's own subscription.
+
+**Data flow.** A recipe (or a chat question) becomes an `Exchange`: task,
+system text, messages, the tools on offer, a budget and the schema
+version. `assist::send` refuses unless ASSIST is on and not MANUAL, checks
+the model's capabilities against `Exchange::needs`, then hands it to the
+entry's adapter (`client_for`). The adapter translates to its wire format
+and back to a `Reply` (text, tool calls, usage, cost). Tool calls are
+answered by `tools.rs` and the answers go back as `Role::Tool` messages.
+
+**Privacy gate.** Every byte of project data that leaves the machine is
+made by `assist::outgoing(scopes, project, caps) -> Outgoing {text,
+bytes, preview_text, est_cost}`. Numbers always (levels, pans, sends,
+plugin slugs, measurements); names, plugin settings and lyrics only when
+the user allowed them (`allow`) or approved a recipe's scope for that
+request. Audio excerpts are never in the text: they are a separate
+attachment the user approves on each request, for audio-capable models
+only. The preview shows the size, what is in it and the cost estimate
+before SEND; the monthly cap stops a request that would pass it.
+
+**Proposals and AI versions.** A model never edits the project. It calls
+`propose_ops` with a `Proposal {schema_version, reason, ops}`; unknown
+ops, unknown fields and other schema versions fail to parse, and
+`Proposal::validate` rejects missing tracks or slots, values out of range,
+instruments where an effect belongs and sends to non-busses. Only the
+allow-listed ops map to real `Op`s (`ProposedOp::plan`; plugin parameters
+go through the engine's plugin state). Applied cards land in their own
+project version named "AI mix N" (the user's version is never touched),
+as one undo step per card, and the result is measured again so the card
+shows the change (for example masking 6 dB to 2 dB).
+
+**Recipes.** Files with a small header (name, scope, task, output: answer,
+advice or actions, variables) and the prompt after a `---` line. Built-in
+ones ship in the binary; `$NIRUDAW_CONFIG/assist/recipes/` and
+`PROJECT/assist/recipes/` add to them and win by file name.
+
+**MCP.** `nirudaw mcp` serves the same tools over JSON-RPC on standard
+input and output, on top of the `nirudaw ctl` socket, so an agent program
+started by ASSIST (or by the user) can read and measure the project and
+propose ops. Proposals from MCP become action cards like any other.
+
+**Tests.** The mock provider and recorded fixtures stand in for every
+API; `niruai::net::calls` proves that off and MANUAL never call out; the
+proposal parser is fuzzed.
+
+**Ownership in 1.6.0 (parallel forks).**
+- assist-core: niruai adapters behind `Client` (HTTP with messages, tools
+  and tool calls per provider; AGENT CLI for `claude -p`,
+  `opencode run -m provider/model`, `codex exec`, each with `nirudaw mcp`
+  attached), fetching a provider's model list and `opencode models`,
+  "test this model", the cost cap and monthly ledger, the "what will be
+  sent" preview data.
+- assist-tools: the tool implementations (read_project through
+  `outgoing`, measure, plugin params, render preview, compare versions),
+  `nirudaw mcp` tools/call on the ctl socket, AI versions with apply,
+  undo and re-measure, the rest of the built-in recipes, the style
+  profile, mastering through NIRUMASTERLAB targets.
+- assist-ui: the ASSIST panel (levels, chat, recipes, action cards with
+  A/B), the model list in Settings (shown only when ASSIST is on), the
+  preview before SEND, the manual chapter.

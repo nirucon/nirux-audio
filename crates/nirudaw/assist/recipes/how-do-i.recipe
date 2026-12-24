@@ -1,0 +1,9 @@
+name = "How do I..."
+scope = "numbers"
+task = "help"
+output = "answer"
+variables = "question"
+---
+Answer a question about using NIRUDAW, from its manual and the current
+project. Give the keys and menu rows to use, step by step, in short lines.
+The question: {question}

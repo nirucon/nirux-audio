@@ -603,6 +603,7 @@ fn cfg(provider: Provider) -> Config {
         Provider::Compatible => {
             "provider = \"openai-compatible\"\nmodel = \"local\"\nbase_url = \"http://127.0.0.1:8080/v1/\"\n"
         }
+        Provider::Google | Provider::Mistral => unreachable!(),
     };
     ai::parse_config(text, base).unwrap()
 }

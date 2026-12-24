@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
 exclude = ["crates/nirudaw"]
-members = ["crates/niruapp", "crates/niruaudio", "crates/niruhost", "crates/niruio", "crates/nirumasterlab-core", "plugins/*", "xtask"]
+members = ["crates/niruai", "crates/niruapp", "crates/niruaudio", "crates/niruhost", "crates/niruio", "crates/nirumasterlab-core", "plugins/*", "xtask"]
 
 [workspace.package]
 version = "0.45.0"
@@ -12,6 +12,7 @@ repository = "https://github.com/nirucon/nirux-audio"
 
 [workspace.dependencies]
 niruaudio = { path = "crates/niruaudio" }
+niruai = { path = "crates/niruai" }
 
 [profile.release]
 opt-level = 3

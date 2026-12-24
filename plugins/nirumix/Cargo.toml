@@ -12,6 +12,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 niruaudio.workspace = true
+niruai.workspace = true
 
 [dev-dependencies]
 niruaudio = { workspace = true, features = ["snap"] }

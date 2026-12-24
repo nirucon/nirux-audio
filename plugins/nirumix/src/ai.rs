@@ -9,39 +9,20 @@
 //! list; the body goes through a private temporary file (mode 0600) that is
 //! deleted afterwards.
 use crate::analysis::{band_freq, BANDS};
-use crate::json::{self, quote, Value};
+use crate::json::{self, Value};
 use crate::mix::{fmt_hz, Action, Report, Suggestion};
 use crate::params::*;
 use crate::registry::fix;
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Provider {
-    Anthropic,
-    OpenAi,
-    DeepSeek,
-    Compatible,
-}
-
-impl Provider {
-    pub fn name(self) -> &'static str {
-        match self {
-            Provider::Anthropic => "anthropic",
-            Provider::OpenAi => "openai",
-            Provider::DeepSeek => "deepseek",
-            Provider::Compatible => "openai-compatible",
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Config {
-    pub provider: Provider,
-    pub model: String,
-    pub api_key: String,
-    pub base_url: String,
-    pub max_tokens: u32,
-}
+// The provider code (requests, curl without secrets in argv, the private
+// body file, the answer's text) lives in the shared niruai crate since
+// NIRUDAW 1.6.0; NIRUMIX keeps its own ai.toml and its prompt.
+use niruai::http::expand_path as expand;
+pub use niruai::http::{
+    build_request, curl_config, extract_text, send, Request, TempBody, CURL_ARGS,
+};
+pub use niruai::{Api as Provider, ApiConfig as Config};
 
 pub const DEFAULT_ANTHROPIC_MODEL: &str = "claude-sonnet-5-5";
 pub const DEFAULT_OPENAI_MODEL: &str = "gpt-4o-mini";
@@ -92,20 +73,6 @@ pub fn write_example() -> Option<PathBuf> {
     Some(p)
 }
 
-fn expand(p: &str, base: &Path) -> PathBuf {
-    if let Some(rest) = p.strip_prefix("~/") {
-        if let Some(h) = std::env::var_os("HOME") {
-            return PathBuf::from(h).join(rest);
-        }
-    }
-    let pb = PathBuf::from(p);
-    if pb.is_absolute() {
-        pb
-    } else {
-        base.join(pb)
-    }
-}
-
 /// Read a config text. `base` resolves a relative `api_key_file`.
 pub fn parse_config(text: &str, base: &Path) -> Result<Config, String> {
     let pairs = niruaudio::gui::theme::flat_toml(text, "");
@@ -134,7 +101,7 @@ pub fn parse_config(text: &str, base: &Path) -> Result<Config, String> {
         (None, Provider::Anthropic) => DEFAULT_ANTHROPIC_MODEL.into(),
         (None, Provider::OpenAi) => DEFAULT_OPENAI_MODEL.into(),
         (None, Provider::DeepSeek) => DEFAULT_DEEPSEEK_MODEL.into(),
-        (None, Provider::Compatible) => return Err("set model in ai.toml".into()),
+        (None, _) => return Err("set model in ai.toml".into()),
     };
     let mut api_key = get("api_key").unwrap_or_default();
     if api_key.is_empty() {
@@ -162,7 +129,7 @@ pub fn parse_config(text: &str, base: &Path) -> Result<Config, String> {
         (None, Provider::Anthropic) => "https://api.anthropic.com".into(),
         (None, Provider::OpenAi) => "https://api.openai.com/v1".into(),
         (None, Provider::DeepSeek) => "https://api.deepseek.com".into(),
-        (None, Provider::Compatible) => return Err("set base_url in ai.toml".into()),
+        (None, _) => return Err("set base_url in ai.toml".into()),
     };
     if !(base_url.starts_with("https://") || base_url.starts_with("http://")) {
         return Err("base_url must start with https:// or http://".into());
@@ -185,219 +152,6 @@ pub fn load_config() -> Result<Config, String> {
     let p = config_path();
     let text = std::fs::read_to_string(&p).map_err(|_| "no ai.toml".to_string())?;
     parse_config(&text, &config_dir())
-}
-
-/// An HTTP request, ready for curl.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Request {
-    pub url: String,
-    pub headers: Vec<(String, String)>,
-    pub body: String,
-}
-
-pub fn build_request(cfg: &Config, prompt: &str) -> Request {
-    let messages = format!("[{{\"role\":\"user\",\"content\":{}}}]", quote(prompt));
-    match cfg.provider {
-        Provider::Anthropic => Request {
-            url: if cfg.base_url.ends_with("/v1/messages") {
-                cfg.base_url.clone()
-            } else {
-                format!("{}/v1/messages", cfg.base_url)
-            },
-            headers: vec![
-                ("x-api-key".into(), cfg.api_key.clone()),
-                ("anthropic-version".into(), "2023-06-01".into()),
-                ("content-type".into(), "application/json".into()),
-            ],
-            body: format!(
-                "{{\"model\":{},\"max_tokens\":{},\"messages\":{messages}}}",
-                quote(&cfg.model),
-                cfg.max_tokens
-            ),
-        },
-        _ => {
-            let url = if cfg.base_url.ends_with("/chat/completions") {
-                cfg.base_url.clone()
-            } else {
-                format!("{}/chat/completions", cfg.base_url)
-            };
-            let mut headers = vec![("content-type".into(), "application/json".into())];
-            if !cfg.api_key.is_empty() {
-                headers.push(("authorization".into(), format!("Bearer {}", cfg.api_key)));
-            }
-            // OpenAI's newer models take max_completion_tokens.
-            let limit = if cfg.provider == Provider::OpenAi {
-                "max_completion_tokens"
-            } else {
-                "max_tokens"
-            };
-            Request {
-                url,
-                headers,
-                body: format!(
-                    "{{\"model\":{},\"{limit}\":{},\"messages\":{messages}}}",
-                    quote(&cfg.model),
-                    cfg.max_tokens
-                ),
-            }
-        }
-    }
-}
-
-/// A string for a curl config file (double quotes, backslash escapes).
-fn curl_quote(s: &str) -> String {
-    let mut o = String::from("\"");
-    for c in s.chars() {
-        match c {
-            '"' => o.push_str("\\\""),
-            '\\' => o.push_str("\\\\"),
-            c if c.is_control() => {}
-            c => o.push(c),
-        }
-    }
-    o.push('"');
-    o
-}
-
-/// The config curl reads on its standard input: the URL, the headers
-/// (with the key) and the body file.
-pub fn curl_config(req: &Request, body_file: &Path) -> String {
-    let mut c = String::new();
-    c.push_str(&format!("url = {}\n", curl_quote(&req.url)));
-    c.push_str("request = \"POST\"\n");
-    for (k, v) in &req.headers {
-        c.push_str(&format!("header = {}\n", curl_quote(&format!("{k}: {v}"))));
-    }
-    c.push_str(&format!(
-        "data-binary = {}\n",
-        curl_quote(&format!("@{}", body_file.display()))
-    ));
-    c.push_str("silent\nshow-error\nconnect-timeout = 15\nmax-time = 180\n");
-    c.push_str("write-out = \"\\n%{http_code}\"\n");
-    c
-}
-
-/// The whole argument list curl is started with: nothing secret.
-pub const CURL_ARGS: [&str; 2] = ["--config", "-"];
-
-/// A temporary file only we can read, deleted on drop.
-pub(crate) struct TempBody(pub(crate) PathBuf);
-
-impl TempBody {
-    pub(crate) fn new(body: &str) -> std::io::Result<TempBody> {
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        let dir = std::env::var_os("XDG_RUNTIME_DIR")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute() && p.is_dir())
-            .unwrap_or_else(std::env::temp_dir);
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let path = dir.join(format!("nirumix-ai-{}-{nanos}.json", std::process::id()));
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)?;
-        let t = TempBody(path);
-        f.write_all(body.as_bytes())?;
-        Ok(t)
-    }
-}
-
-impl Drop for TempBody {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-
-/// Send the request with curl and return (HTTP status, response body).
-/// Blocking: call it on a background thread.
-pub fn send(req: &Request) -> Result<(u32, String), String> {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-    let body = TempBody::new(&req.body).map_err(|e| format!("temporary file: {e}"))?;
-    let mut child = Command::new("curl")
-        .args(CURL_ARGS)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|_| "curl is not installed".to_string())?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(curl_config(req, &body.0).as_bytes())
-            .map_err(|e| format!("curl: {e}"))?;
-    }
-    let out = child.wait_with_output().map_err(|e| format!("curl: {e}"))?;
-    drop(body);
-    let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    let (resp, code) = text.rsplit_once('\n').unwrap_or(("", text.as_str()));
-    let code = code.trim().parse::<u32>().unwrap_or(0);
-    if code == 0 {
-        let err = String::from_utf8_lossy(&out.stderr);
-        let err = err.trim().trim_start_matches("curl: ");
-        return Err(if err.is_empty() {
-            "no answer".into()
-        } else {
-            err.chars().take(120).collect()
-        });
-    }
-    Ok((code, resp.to_string()))
-}
-
-/// The model's text from a provider's response.
-pub fn extract_text(provider: Provider, status: u32, body: &str) -> Result<String, String> {
-    let v = json::parse(body).map_err(|_| {
-        if status >= 400 {
-            format!("HTTP {status}")
-        } else {
-            "the answer is not JSON".to_string()
-        }
-    })?;
-    if let Some(e) = v.get("error") {
-        let msg = e
-            .get("message")
-            .and_then(Value::as_str)
-            .or_else(|| e.as_str())
-            .unwrap_or("error");
-        return Err(format!(
-            "{}: {}",
-            status,
-            msg.chars().take(140).collect::<String>()
-        ));
-    }
-    if status >= 400 {
-        return Err(format!("HTTP {status}"));
-    }
-    let text = match provider {
-        Provider::Anthropic => {
-            if v.get("stop_reason").and_then(Value::as_str) == Some("refusal") {
-                return Err("the model declined to answer".into());
-            }
-            let blocks = v.get("content").and_then(Value::as_arr).unwrap_or(&[]);
-            blocks
-                .iter()
-                .filter(|b| b.get("type").and_then(Value::as_str) == Some("text"))
-                .filter_map(|b| b.get("text").and_then(Value::as_str))
-                .collect::<Vec<_>>()
-                .join("\n")
-        }
-        _ => v
-            .get("choices")
-            .and_then(|c| c.at(0))
-            .and_then(|c| c.get("message"))
-            .and_then(|m| m.get("content"))
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string(),
-    };
-    if text.trim().is_empty() {
-        return Err("an empty answer".into());
-    }
-    Ok(text)
 }
 
 /// The AI's advice: its explanation and its suggestions.

@@ -2,6 +2,7 @@
 // 1.5.1 align
 pub mod align;
 pub mod arrange;
+pub mod assist; // 1.6.0 assist
 pub mod audioedit;
 pub mod audiotools;
 pub mod autowrite;

@@ -25,6 +25,8 @@ const HELP: &str = "nirudaw: the lean DAW of the NIRUX audio suite
                              a cable from output N to input N: round trip, record
                              alignment, reamp, punch, crossfades, polarity, groups
                              (exit 0 PASS, 1 FAIL, 3 nothing came back, 2 cannot run)
+  nirudaw mcp                an MCP server on standard input and output for agent
+                             programs (Claude Code, OpenCode, Codex): ASSIST tools
   nirudaw ctl CMD...         talk to the running engine: play, stop, toggle,
                              record, stoprecord, retake, locate BEAT, undo, redo,
                              save, status, project, projects, capture, panic,
@@ -59,6 +61,7 @@ fn main() {
         Some("archive") => cmd_archive(&rest),
         Some("devices") => cmd_devices(),
         Some("ctl") => control::ctl(&rest),
+        Some("mcp") => nirudaw::assist::mcp::run(&rest),
         Some("loopback-test") => control::loopback::cli(&rest),
         Some(a) if a.starts_with('-') => nirudaw::ui::run(&args),
         Some(a) => {

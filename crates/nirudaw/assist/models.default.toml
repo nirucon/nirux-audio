@@ -1,0 +1,55 @@
+# NIRUDAW ASSIST: the model list. Copied to ~/.config/nirudaw/assist/
+# models.toml when you first change it in Settings. Every entry is data:
+# add future models here, no update needed.
+#
+# API models read their key from key_file (one line, chmod 600). Agent
+# programs (provider = "agent-cli") use your own Claude Code, OpenCode or
+# Codex login and need no key; they are shown only when installed.
+schema = 1
+
+[defaults]
+help = "Claude Haiku 5.5"
+mix = "Claude Sonnet 5.5"
+master = "Claude Sonnet 5.5"
+
+[[model]]
+name = "Claude Sonnet 5.5"
+provider = "anthropic"
+model_id = "claude-sonnet-5-5"
+key_file = "~/.config/nirudaw/assist/anthropic.key"
+tools = true
+image_in = true
+
+[[model]]
+name = "Claude Haiku 5.5"
+provider = "anthropic"
+model_id = "claude-haiku-5-5"
+key_file = "~/.config/nirudaw/assist/anthropic.key"
+tools = true
+image_in = true
+
+[[model]]
+name = "Claude Opus 5.5"
+provider = "anthropic"
+model_id = "claude-opus-5-5"
+key_file = "~/.config/nirudaw/assist/anthropic.key"
+tools = true
+image_in = true
+
+[[model]]
+name = "Claude Code"
+provider = "agent-cli"
+program = "claude"
+tools = true
+
+[[model]]
+name = "OpenCode"
+provider = "agent-cli"
+program = "opencode"
+tools = true
+
+[[model]]
+name = "Codex"
+provider = "agent-cli"
+program = "codex"
+tools = true

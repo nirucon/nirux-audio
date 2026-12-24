@@ -1,0 +1,9 @@
+name = "Explain a plugin"
+scope = "numbers"
+task = "help"
+output = "answer"
+variables = "slot"
+---
+Explain what this plugin does and what its main controls are for, using
+get_plugin_params on slot {slot}. Say which settings matter most for the
+track it is on, in plain words.

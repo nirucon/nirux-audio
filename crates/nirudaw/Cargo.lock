@@ -211,6 +211,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "niruai"
+version = "0.45.0"
+
+[[package]]
 name = "niruapp"
 version = "0.45.0"
 dependencies = [
@@ -276,6 +280,7 @@ dependencies = [
  "claxon",
  "libc",
  "niru4tdarkness",
+ "niruai",
  "niruaudio",
  "nirubeat",
  "nirucomp",
@@ -445,6 +450,7 @@ dependencies = [
 name = "nirumix"
 version = "0.45.0"
 dependencies = [
+ "niruai",
  "niruaudio",
 ]
 
