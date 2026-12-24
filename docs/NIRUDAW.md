@@ -1426,6 +1426,45 @@ the WAV and MP3 export, the MIDI file export (a ramp is written as a
 tempo every 16th that keeps time with the project), the .RPP export (a
 ramp is a linear tempo point, signatures are on the tempo envelope)
 and the MIDI clock out all follow the map.
+### Bars and real time together
+
+From 1.5.1 a song in bars also shows real time, so you always see both.
+
+- **The TIME row** sits under the bars in Record and shows minutes and
+  seconds where they fall, following the tempo map (ramps too). The labels
+  get closer or wider as you zoom. A click on it goes to that exact time
+  (no snap), a drag follows the mouse. `Ctrl+Alt+T` (or the ruler's right
+  click menu, or a right click on the row) hides it and shows it again;
+  NIRUDAW remembers your choice. In a free-time project the ruler itself
+  is in minutes and seconds, so there is no TIME row.
+- **The counter** in the top bar shows the position large in one unit and
+  small in the other underneath: bar.beat.tick (`12.3.240`) and
+  minutes:seconds.milliseconds (`1:02.345`). Click the small line to swap
+  which one is large (remembered). Before bar 1 (a count-in or pre-roll)
+  the bars count back from 0: `0.4.000` is the last beat before the song.
+- **GO TO**: `Ctrl+G`, or a click on the large number, opens a field in the
+  counter. Type a bar (`17`, `17.3`, `17.3.240`) or a time (`2:35`,
+  `1:02.500`, `95s`) and press Return: the play position goes there and
+  Record scrolls to show it. Escape closes the field. A wrong entry
+  says what it expects and the field stays open. In free time it takes
+  times only.
+- **Lengths in both units**: the status line shows the loop
+  (`LOOP 5.1 TO 9.1 · 4 BARS · 0:08.000`), the punch range in the punch
+  modes, and the selected clips (`2 CLIPS · 3 BARS 2 BEATS · 0:07.000`). A
+  range in an audio clip shows its length in the hint line, and the
+  tooltip of a part says how long it is. Lengths count whole bars with the
+  signature of each bar, so a length across a signature change is right.
+- **The position under the mouse**: rest the mouse on the ruler or the
+  TIME row and a tooltip shows the bar, the time, the tempo (with "ramp"
+  inside one) and the signature there. The SONG strip's tooltip says how
+  long the whole song is.
+- **Follow the playhead**: Record pages along with the playhead while it
+  plays. `Ctrl+Shift+F` turns that off (the status line says FOLLOW OFF)
+  so the view stays where you are working, and on again.
+- **What is new**: after an update, NIRUDAW shows one short hint per start
+  about a new feature (the REC MODE chip, the TEMPO row's menu, the TIME
+  row and GO TO, the loopback test), each only once.
+
 ### Songs: a whole tape reel in one project
 
 One project can hold several songs side by side, like a reel of tape: an

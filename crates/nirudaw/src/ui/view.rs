@@ -108,6 +108,13 @@ pub struct UiState {
     pub wood: Option<niruaudio::gui::cheeks::Wood>,
     /// Splits and trims of audio snap to zero crossings.
     pub zero: bool,
+    /// 1.5.1 clock: the TIME row under the bars (minutes and seconds).
+    pub time_row: bool,
+    /// 1.5.1 clock: Record pages along with the playhead while playing.
+    pub follow: bool,
+    /// 1.5.1 clock: the last GO TO (a count and the beat), so Record
+    /// scrolls to show it.
+    pub goto: (u64, f64),
 }
 
 impl Default for UiState {
@@ -126,6 +133,9 @@ impl Default for UiState {
             view: ViewId::Record,
             keys: Default::default(),
             wood: None,
+            time_row: true,
+            follow: true,
+            goto: (0, 0.0),
         }
     }
 }
@@ -173,6 +183,9 @@ pub enum UiChange {
     Strength(f32),
     /// The Mix view's look (kept per screen setup).
     MixMode(super::mix::MixMode),
+    /// 1.5.1 clock: the TIME row on or off, following the playhead.
+    TimeRow(bool),
+    Follow(bool),
 }
 
 /// What a view reads while drawing and handling events.

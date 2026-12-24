@@ -32,6 +32,15 @@ pub struct UiConfig {
     /// The Mix view's look per screen setup (`win::setup_key`).
     #[serde(default)]
     pub mix_modes: BTreeMap<String, super::mix::MixMode>,
+    /// 1.5.1 clock: the TIME row under the bars is switched off.
+    #[serde(default)]
+    pub hide_time_row: bool,
+    /// 1.5.1 clock: Record does not page along with the playhead.
+    #[serde(default)]
+    pub no_follow: bool,
+    /// 1.5.1 clock: the one-time hints already shown (ui/clock.rs HINTS).
+    #[serde(default)]
+    pub hints_seen: Vec<String>,
 }
 
 pub fn dir() -> PathBuf {
@@ -79,11 +88,18 @@ mod tests {
             }],
         );
         c.lcd_time = true;
+        c.hide_time_row = true;
+        c.no_follow = true;
+        c.hints_seen = vec!["rec_mode_150".into()];
         let t = serde_json::to_string(&c).unwrap();
         let back: UiConfig = serde_json::from_str(&t).unwrap();
         assert_eq!(back, c);
         // An old or empty file still loads.
         let e: UiConfig = serde_json::from_str("{}").unwrap();
         assert!(e.setups.is_empty());
+        // A 1.5.0 file: the TIME row on, following on, no hint seen.
+        let old: UiConfig = serde_json::from_str(r#"{"lcd_time":true,"split":0.5}"#).unwrap();
+        assert!(old.lcd_time && !old.hide_time_row && !old.no_follow);
+        assert!(old.hints_seen.is_empty());
     }
 }

@@ -153,6 +153,9 @@ enum TopHit {
     /// 1.5.0 recmode: the REC MODE chip next to REC.
     RecMode,
     Lcd,
+    /// 1.5.1 clock: the counter's second line (the other unit): a click
+    /// swaps which one is large.
+    LcdAlt,
     Tempo,
     Meter,
     Count,
@@ -181,6 +184,8 @@ struct TopL {
     click: R,
     lowlat: R,
     lcd: R,
+    /// 1.5.1 clock: the counter's second line.
+    lcd_alt: R,
     tempo: R,
     meter: R,
     count: R,
@@ -231,6 +236,14 @@ fn top_layout(wd: f32) -> TopL {
     let meter = R::new(tempo.right(), lcd.y, 44.0, lcd.h);
     let count = R::new(meter.right(), lcd.y, 44.0, lcd.h);
     let pre = R::new(count.right(), lcd.y, lcd.right() - count.right(), lcd.h);
+    // 1.5.1 clock: the position's second line (the other unit) along the
+    // bottom of the position cell.
+    let lcd_alt = R::new(
+        lcd.x + 4.0,
+        lcd.bottom() - 14.0,
+        tempo.x - lcd.x - 8.0,
+        12.0,
+    );
     x = lcd.right() + 10.0;
     let undo = R::new(x, y + 4.0, 26.0, h - 8.0);
     let redo = R::new(x + 29.0, y + 4.0, 26.0, h - 8.0);
@@ -251,6 +264,7 @@ fn top_layout(wd: f32) -> TopL {
         click,
         lowlat,
         lcd,
+        lcd_alt,
         tempo,
         meter,
         count,
@@ -285,6 +299,7 @@ fn top_hit(l: &TopL, x: f32, y: f32) -> Option<TopHit> {
         (l.meter, TopHit::Meter),
         (l.count, TopHit::Count),
         (l.pre, TopHit::Pre),
+        (l.lcd_alt, TopHit::LcdAlt),
         (l.lcd, TopHit::Lcd),
         (l.undo, TopHit::Undo),
         (l.redo, TopHit::Redo),
@@ -300,6 +315,8 @@ fn top_hit(l: &TopL, x: f32, y: f32) -> Option<TopHit> {
 enum TopField {
     Tempo,
     Meter,
+    /// 1.5.1 clock: GO TO a bar or a time.
+    GoTo,
 }
 
 /// The keysyms of F1..F4.
@@ -459,6 +476,15 @@ impl App {
             first_frame: true,
         };
         app.open_main()?;
+        // 1.5.1 clock: the TIME row and following, and one hint per start
+        // for what is new in 1.5 (each shown once).
+        app.ui.time_row = !app.cfg.hide_time_row;
+        app.ui.follow = !app.cfg.no_follow;
+        if let Some((id, text)) = super::clock::next_hint(&app.cfg.hints_seen) {
+            app.cfg.hints_seen.push(id.to_string());
+            let _ = app.cfg.save();
+            app.say(text, false);
+        }
         app.setup = win::setup_key(&app.d.monitors());
         app.views.mix.mode = app
             .cfg
@@ -1310,6 +1336,16 @@ impl App {
     }
 
     fn hint_text(&mut self, regions: &[(ViewId, R)]) -> String {
+        // 1.5.1 clock: what the counter's two parts do.
+        match self.hover {
+            Some(TopHit::Lcd) => {
+                return "Click: GO TO a bar or a time (Ctrl+G)  ·  click the small line: swap bars and time".into()
+            }
+            Some(TopHit::LcdAlt) => {
+                return "Click: swap which one is large, bars or time  ·  GO TO: Ctrl+G".into()
+            }
+            _ => {}
+        }
         let v = regions
             .iter()
             .map(|(v, _)| *v)
@@ -1623,6 +1659,10 @@ impl App {
             (Some(Key::Home), _) => self.transport(TransportCmd::Start),
             (Some(Key::End), _) => self.transport(TransportCmd::End),
             (_, Some(' ')) if plain => self.transport(TransportCmd::Toggle),
+            // 1.5.1 clock: GO TO, the TIME row, following the playhead.
+            (_, Some('g')) if k.ctrl && !k.alt && !k.shift => self.open_goto(),
+            (_, Some('t')) if k.ctrl && k.alt && !k.shift => self.set_time_row(!self.ui.time_row),
+            (_, Some('f')) if k.ctrl && k.shift && !k.alt => self.set_follow(!self.ui.follow),
             // Ctrl+Alt+G: group editing off for a while, and on again.
             (_, Some('g')) if k.ctrl && k.alt && !k.shift => {
                 if p.tracks.iter().any(|t| t.x.group.is_some()) {
@@ -2178,7 +2218,13 @@ impl App {
                 };
                 self.op(Op::SetClick { click: c });
             }
-            TopHit::Lcd => {
+            // 1.5.1 clock: the position opens GO TO; its second line swaps
+            // which unit is large.
+            TopHit::Lcd => self.open_goto(),
+            TopHit::LcdAlt if p.free_time() => {
+                self.say("free time: the counter shows minutes and seconds", false)
+            }
+            TopHit::LcdAlt => {
                 self.cfg.lcd_time = !self.cfg.lcd_time;
                 let _ = self.cfg.save();
             }
@@ -2238,6 +2284,29 @@ impl App {
         };
         match k.key {
             Some(Key::Escape) => return,
+            // 1.5.1 clock: GO TO; a wrong entry says why and stays open.
+            Some(Key::Enter) | Some(Key::Tab) if f == TopField::GoTo => {
+                match super::clock::parse_goto(e.text(), &self.conn.st.tm) {
+                    Ok(beat) => {
+                        self.transport(TransportCmd::Locate { beat });
+                        self.ui.goto = (self.ui.goto.0 + 1, beat);
+                        self.all_full();
+                        let tm = &self.conn.st.tm;
+                        let at = if tm.free {
+                            super::clock::time(tm, beat)
+                        } else {
+                            format!(
+                                "bar {}  ·  {}",
+                                super::clock::bbt(tm, beat),
+                                super::clock::time(tm, beat)
+                            )
+                        };
+                        self.say(&format!("went to {at}"), false);
+                        return;
+                    }
+                    Err(m) => self.say(&m, true),
+                }
+            }
             Some(Key::Enter) | Some(Key::Tab) => {
                 let p = &self.conn.st.project;
                 let beat = self.conn.st.status.beat;
@@ -2274,6 +2343,7 @@ impl App {
                             _ => self.say("meter: like 4/4, 3/4, 6/8 or 7/8", true),
                         }
                     }
+                    TopField::GoTo => {}
                 }
                 return;
             }
@@ -2282,6 +2352,56 @@ impl App {
             }
         }
         self.top_edit = Some((f, e));
+    }
+
+    // 1.5.1 clock: GO TO, the TIME row and following the playhead.
+
+    /// GO TO: a field over the position, filled with where it is now.
+    fn open_goto(&mut self) {
+        let st = &self.conn.st;
+        let (tm, b) = (&st.tm, st.status.beat);
+        let text = if self.cfg.lcd_time || st.project.free_time() {
+            super::clock::time(tm, b)
+        } else {
+            super::clock::bbt(tm, b)
+        };
+        let mut e = TextEdit::new(&text).with_max_len(16);
+        e.select_all();
+        self.top_edit = Some((TopField::GoTo, e));
+        self.say(
+            "GO TO: a bar (17, 17.3, 17.3.240) or a time (2:35, 1:02.500, 95s), Return goes there",
+            false,
+        );
+    }
+
+    fn set_time_row(&mut self, on: bool) {
+        self.ui.time_row = on;
+        self.cfg.hide_time_row = !on;
+        let _ = self.cfg.save();
+        self.say(
+            if on {
+                "TIME row on: minutes and seconds under the bars (Ctrl+Alt+T)"
+            } else {
+                "TIME row off (Ctrl+Alt+T shows it)"
+            },
+            false,
+        );
+        self.all_full();
+    }
+
+    fn set_follow(&mut self, on: bool) {
+        self.ui.follow = on;
+        self.cfg.no_follow = !on;
+        let _ = self.cfg.save();
+        self.say(
+            if on {
+                "follow the playhead: on (Ctrl+Shift+F)"
+            } else {
+                "follow the playhead: off, the view stays where it is (Ctrl+Shift+F)"
+            },
+            false,
+        );
+        self.all_full();
     }
 
     // ------------------------------------------------------------ actions
@@ -2335,6 +2455,9 @@ impl App {
                         UiChange::ScaleLock(b) => self.ui.scale_lock = b,
                         UiChange::Ghosts(b) => self.ui.ghosts = b,
                         UiChange::Strength(s) => self.ui.strength = s,
+                        // 1.5.1 clock
+                        UiChange::TimeRow(on) => self.set_time_row(on),
+                        UiChange::Follow(on) => self.set_follow(on),
                         UiChange::MixMode(m) => {
                             self.views.mix.mode = m;
                             if m == Default::default() {
@@ -3218,24 +3341,65 @@ fn draw_lcd(
         l.lcd.h - 4.0,
     );
     c.rect(pos_r, pal.lcd_bg, 1.0);
-    let time = cfg.lcd_time || conn.st.project.free_time();
-    let text = if time {
-        crate::tempo::format_secs(tm.beat_to_secs(st.beat))
+    let free = conn.st.project.free_time();
+    let time = cfg.lcd_time || free;
+    // 1.5.1 clock: the position in both units, the chosen one large and
+    // the other on a small line under it; GO TO types in its place.
+    let goto = matches!(_edit, Some((TopField::GoTo, _)));
+    if let Some((TopField::GoTo, e)) = _edit {
+        niruaudio::gui::textfield::draw_text_field(
+            c,
+            R::new(pos_r.x + 4.0, pos_r.y + 4.0, pos_r.w - 40.0, pos_r.h - 8.0),
+            Some(e),
+            "",
+            true,
+            true,
+            Default::default(),
+            pal,
+        );
     } else {
-        tm.format(st.beat)
-    };
-    let h = (pos_r.h - 11.0)
-        .min((pos_r.w - 16.0) / (super::seg::width("88.8.888", 1.0) + 0.5))
-        .clamp(10.0, 22.0);
-    super::seg::text(
-        c,
-        pos_r.x + 8.0,
-        pos_r.cy() - h * 0.5 + 1.0,
-        h,
-        pal.lcd_on,
-        Some((pal.lcd_on, 0.09)),
-        &text,
-    );
+        let (big, small) = if time {
+            (
+                super::clock::time(tm, st.beat),
+                (!free).then(|| super::clock::bbt(tm, st.beat)),
+            )
+        } else {
+            (
+                super::clock::bbt(tm, st.beat),
+                Some(super::clock::time(tm, st.beat)),
+            )
+        };
+        let room = if small.is_some() { 14.0 } else { 11.0 };
+        let h = (pos_r.h - room)
+            .min((pos_r.w - 40.0) / (super::seg::width("88.8.888", 1.0) + 0.5))
+            .clamp(10.0, 22.0);
+        let top = if small.is_some() {
+            pos_r.y + 2.0
+        } else {
+            pos_r.cy() - h * 0.5 + 1.0
+        };
+        super::seg::text(
+            c,
+            pos_r.x + 8.0,
+            top,
+            h,
+            pal.lcd_on,
+            Some((pal.lcd_on, 0.09)),
+            &big,
+        );
+        if let Some(small) = small {
+            c.text(
+                Face::Mono,
+                8.5,
+                pos_r.x + 8.0,
+                l.lcd_alt.y + 0.5,
+                Align::Left,
+                pal.lcd_on,
+                0.7,
+                &small,
+            );
+        }
+    }
     let tag = if st.counting_in {
         "COUNT IN"
     } else if st.recording {
@@ -3244,6 +3408,8 @@ fn draw_lcd(
         "REHEARSE"
     } else if st.reviewing {
         "REVIEW"
+    } else if goto {
+        "GO TO"
     } else if time {
         "TIME"
     } else {
@@ -3665,7 +3831,12 @@ fn draw_status_right(c: &mut Canvas, r: R, conn: &Conn, pal: &Palette, ui: &UiSt
             }
         };
         chips.push((
-            format!("LOOP {} TO {}", at(p.looping.start), at(p.looping.end)),
+            format!(
+                "LOOP {} TO {}  ·  {}",
+                at(p.looping.start),
+                at(p.looping.end),
+                super::clock::length(tm, p.looping.start, p.looping.end).to_uppercase()
+            ),
             pal.text,
             false,
         ));
@@ -3701,6 +3872,47 @@ fn draw_status_right(c: &mut Canvas, r: R, conn: &Conn, pal: &Palette, ui: &UiSt
             pal.text,
             false,
         ));
+    }
+    // 1.5.1 clock: lengths in bars and time (the punch range, the
+    // selected clips) and following the playhead off.
+    {
+        let tm = &conn.st.tm;
+        let m = crate::recmode::mode(p);
+        let punch = match m {
+            crate::recmode::RecMode::Range if p.punch.end > p.punch.start => {
+                Some((p.punch.start, p.punch.end))
+            }
+            crate::recmode::RecMode::Clip => crate::recmode::clips_span(p, &ui.clips, tm),
+            _ => None,
+        };
+        if let Some((a, b)) = punch {
+            chips.push((
+                format!("PUNCH {}", super::clock::length(tm, a, b).to_uppercase()),
+                Rgb(236, 64, 48),
+                false,
+            ));
+        }
+        if !ui.clips.is_empty() {
+            if let Some((a, b)) = crate::recmode::clips_span(p, &ui.clips, tm) {
+                let n = ui.clips.len();
+                chips.push((
+                    format!(
+                        "{}  ·  {}",
+                        if n == 1 {
+                            "CLIP".to_string()
+                        } else {
+                            format!("{n} CLIPS")
+                        },
+                        super::clock::length(tm, a, b).to_uppercase()
+                    ),
+                    pal.text,
+                    false,
+                ));
+            }
+        }
+        if !ui.follow {
+            chips.push(("FOLLOW OFF".into(), pal.label, false));
+        }
     }
     chips.push(if conn.st.dirty {
         ("NOT SAVED".into(), pal.label, false)
