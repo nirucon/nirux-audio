@@ -966,7 +966,7 @@ pub fn read_info(path: &Path) -> Option<Info> {
             let channels = ((b[12] >> 1) & 7) as u16 + 1;
             let bits = ((((b[12] & 1) << 4) | (b[13] >> 4)) + 1) as u16;
             let total = (((b[13] & 0x0f) as u64) << 32) | be32(&b, 14)? as u64;
-            (rate > 0).then(|| Info {
+            (rate > 0).then_some(Info {
                 seconds: total as f64 / rate as f64,
                 rate,
                 channels,

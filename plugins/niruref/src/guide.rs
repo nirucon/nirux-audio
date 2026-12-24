@@ -72,7 +72,7 @@ pub fn region_diff(mix: &[f32; BANDS], reference: &[f32; BANDS], lo: f32, hi: f3
             n += 1;
         }
     }
-    (n > 0).then(|| sum / n as f32)
+    (n > 0).then_some(sum / n as f32)
 }
 
 /// Everything the guidance looks at.
