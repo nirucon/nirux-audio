@@ -20,7 +20,9 @@ pub mod groups;
 pub mod ipc;
 pub mod keepdi;
 pub mod links;
+// 1.5.2 perf-ui
 pub mod loopback;
+pub mod machine;
 pub mod mediatools;
 pub mod midiedit;
 pub mod mirror;

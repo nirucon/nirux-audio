@@ -2,6 +2,8 @@
 //! 8 and 9). (Owner: the UI work; the Edit and Live views: the editor
 //! work.)
 pub mod app;
+// 1.5.2 perf-ui
+pub mod bench;
 pub mod checklist;
 pub mod clipmenu;
 // 1.5.1 align

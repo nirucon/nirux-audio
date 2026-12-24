@@ -334,10 +334,15 @@ pub fn delete_files(dir: &Path, files: &[String]) -> (u32, u64) {
         if std::fs::remove_file(&p).is_ok() {
             n += 1;
             b += size;
-            let pk = crate::engine::media::Peaks::path_for(&p);
-            if let Ok(m) = std::fs::metadata(&pk) {
-                if std::fs::remove_file(&pk).is_ok() {
-                    b += m.len();
+            // 1.5.2 perf-ui: the cache, and where 1.5.1 kept it.
+            for pk in [
+                crate::engine::media::Peaks::path_for(&p),
+                crate::engine::media::Peaks::legacy_path_for(&p),
+            ] {
+                if let Ok(m) = std::fs::metadata(&pk) {
+                    if std::fs::remove_file(&pk).is_ok() {
+                        b += m.len();
+                    }
                 }
             }
         }

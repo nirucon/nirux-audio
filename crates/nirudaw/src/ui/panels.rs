@@ -32,6 +32,8 @@ pub enum PanelOut {
     /// it get the old keys), or reset one or every action.
     BindKey(&'static str, Chord, bool),
     ResetKeys(Option<&'static str>),
+    /// 1.5.2 perf-ui: Settings > Device: RE-MEASURE this machine.
+    Remeasure,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,6 +92,8 @@ enum Hit {
     ClockPort,
     ClockInMode(&'static str),
     Retro(u32),
+    // 1.5.2 perf-ui
+    Remeasure,
     ClockInPort,
     TimeMode(TimeMode),
     ClickOut(ClickOut),
@@ -195,6 +199,9 @@ enum Hit {
 }
 
 pub struct Panels {
+    /// 1.5.2 perf-ui: "This machine: 2 cores (4 threads), AVX2, LIGHT
+    /// profile" (empty while it is measured).
+    pub machine_line: String,
     open: Option<PanelKind>,
     /// A panel just closed, sliding out (drawn only, never hit).
     leaving: Option<(PanelKind, Instant)>,
@@ -434,6 +441,7 @@ impl Default for Panels {
 impl Panels {
     pub fn new() -> Panels {
         Panels {
+            machine_line: String::new(),
             open: None,
             leaving: None,
             first_start: false,
@@ -1939,6 +1947,35 @@ impl Panels {
                         Hit::Retro(*secs),
                     );
                 }
+                // 1.5.2 perf-ui: what this machine is, and the profile
+                // chosen from it.
+                y += 34.0;
+                Self::section(c, b.x, y, pal, "Performance");
+                y += 16.0;
+                let line = if self.machine_line.is_empty() {
+                    "This machine: measuring...".to_string()
+                } else {
+                    self.machine_line.clone()
+                };
+                c.text(
+                    Face::Sans,
+                    10.0,
+                    b.x,
+                    y + 5.0,
+                    Align::Left,
+                    pal.text,
+                    1.0,
+                    &line,
+                );
+                let bw = 120.0;
+                self.btn(
+                    c,
+                    R::new(b.right() - bw, y, bw, 22.0),
+                    pal,
+                    "RE-MEASURE",
+                    false,
+                    Hit::Remeasure,
+                );
             }
             1 => {
                 // MIDI clock out (to a drum machine or sampler).
@@ -4549,6 +4586,7 @@ impl Panels {
                 send(out, ToEngine::ClockPorts);
             }
             Hit::Retro(secs) => send(out, ToEngine::SetRetro { secs }),
+            Hit::Remeasure => out.push(PanelOut::Remeasure),
             Hit::ClockInMode(m) => {
                 send(out, ToEngine::SetClockIn { mode: m.into() });
                 send(out, ToEngine::ClockPorts);

@@ -104,6 +104,10 @@ struct Slot {
     ov_look: u64,
     ov_frame_rects: Vec<R>,
     ov_frame_look: u64,
+    // 1.5.2 perf-ui: the status corner is its own group (its chips change
+    // seldom; the LCD next to it changes with every frame while playing).
+    ov_status_rects: Vec<R>,
+    ov_status_look: u64,
     /// What the last full draw put on top (menus, tooltips, fields, a
     /// sliding panel): the moving parts never paint over it.
     covers: Vec<R>,
@@ -363,6 +367,11 @@ pub struct App {
     devices_shown: bool,
     started: Instant,
     first_frame: bool,
+    /// 1.5.2 perf-ui: the frame rate (see `Pace`), when the moving parts
+    /// were last drawn and when input last came.
+    pace: Pace,
+    last_frame: Instant,
+    input_at: Instant,
 }
 
 /// A view's context from the App's fields (separate borrows).
@@ -383,7 +392,7 @@ macro_rules! ctx {
     };
 }
 
-fn palette() -> Palette {
+pub(crate) fn palette() -> Palette {
     use niruaudio::gui::theme;
     if let Some(b) = std::env::var("NIRUDAW_THEME")
         .ok()
@@ -474,7 +483,15 @@ impl App {
             devices_shown: false,
             started,
             first_frame: true,
+            pace: Pace::new(),
+            last_frame: Instant::now(),
+            input_at: Instant::now(),
         };
+        // 1.5.2 perf-ui: the machine's profile, measured at the first start.
+        match crate::machine::stored() {
+            Some(m) => app.set_machine(m, false),
+            None => app.pace.measure(Duration::from_secs(3)),
+        }
         app.open_main()?;
         // 1.5.1 clock: the TIME row and following, and one hint per start
         // for what is new in 1.5 (each shown once).
@@ -555,6 +572,8 @@ impl App {
             ov_look: 0,
             ov_frame_rects: Vec::new(),
             ov_frame_look: 0,
+            ov_status_rects: Vec::new(),
+            ov_status_look: 0,
             covers: Vec::new(),
         });
         Ok(())
@@ -686,6 +705,8 @@ impl App {
             unsafe {
                 libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, t);
             }
+            // 1.5.2 perf-ui: the time awake (everything but the poll).
+            let t_wake = Instant::now();
             // The engine.
             if !self.conn.connected() && self.conn.retry_in().is_some_and(|d| d.is_zero()) {
                 if self.conn.connect() {
@@ -721,12 +742,16 @@ impl App {
                 }
             }
             let t_ev = Instant::now();
+            if !evs.is_empty() {
+                self.input_at = t_ev;
+            }
             for ev in evs {
                 self.event(ev);
             }
             if let Some(p) = &mut self.prof {
                 p.events += t_ev.elapsed();
             }
+            let t_other = Instant::now();
             self.requests();
             self.sync_clip_selection();
             if self.tools.is_some() {
@@ -745,6 +770,11 @@ impl App {
                     self.act(sends);
                 }
             }
+            if let Some(p) = &mut self.prof {
+                p.other += t_other.elapsed();
+                p.awake += t_wake.elapsed();
+                p.wakes += 1;
+            }
         }
         0
     }
@@ -759,7 +789,14 @@ impl App {
         };
         let st = &self.conn.st.status;
         if st.playing || self.views.record.animating() || self.views.mix.animating() {
-            at_most(33);
+            // 1.5.2 perf-ui: the profile's rate, lower on battery or when
+            // frames are slow, never below what the meters need: the next
+            // frame is due one interval after the last.
+            let iv = self.pace.interval_ms() as i64;
+            at_most(iv - (self.last_frame.elapsed().as_millis() as i64).min(iv));
+        }
+        if self.pace.measuring() {
+            at_most(250);
         }
         if self.panels.sliding() {
             at_most(16);
@@ -1018,6 +1055,8 @@ impl App {
 
     fn render(&mut self) {
         let t_pre = Instant::now();
+        let c_pre = self.prof.as_ref().map(|_| thread_cpu());
+        let c_render = thread_cpu();
         self.perf_tick();
         let look = self.frame_look();
         if look != self.last_frame_look() {
@@ -1046,6 +1085,17 @@ impl App {
         if self.panels.sliding() {
             self.slots[0].full = true;
         }
+        // 1.5.2 perf-ui: while playing, the moving parts are drawn at the
+        // pace's rate (the engine's status comes more often than a weak
+        // machine should draw); a full draw or input goes at once.
+        if !self.slots.iter().any(|s| s.full)
+            && self.conn.st.status.playing
+            && self.input_at.elapsed() > Duration::from_millis(150)
+            && self.last_frame.elapsed() < Duration::from_millis(self.pace.interval_ms() as u64)
+        {
+            return;
+        }
+        self.last_frame = Instant::now();
         let t0 = Instant::now();
         if let Some(p) = &mut self.prof {
             p.pre += t0 - t_pre;
@@ -1062,21 +1112,36 @@ impl App {
         }
         let t1 = Instant::now();
         self.d.flush();
+        let spent = thread_cpu().saturating_sub(c_render);
+        self.pace.frame(spent, self.conn.st.status.playing);
+        if let Some(m) = self.pace.measured() {
+            self.set_machine(m, true);
+        }
         if let Some(p) = &mut self.prof {
+            if c_pre.is_some() {
+                p.cpu_render += spent;
+            }
             p.renders += 1;
             p.fulls += fulls;
             p.draw += t1 - t0;
             p.flush += t1.elapsed();
             if p.since.elapsed() >= Duration::from_secs(5) {
                 eprintln!(
-                    "nirudaw prof 5 s: {} renders, {} full, look {} ms, draw {} ms, flush {} ms, engine {} ms, events {} ms",
+                    "nirudaw prof 5 s: {} renders, {} full, look {} ms, draw {} ms, flush {} ms, engine {} ms, events {} ms, other {} ms, awake {} ms, {} wakes; cpu render {} ms (views {} frame {}); {} fps",
                     p.renders,
                     p.fulls,
                     p.pre.as_millis(),
                     p.draw.as_millis(),
                     p.flush.as_millis(),
                     p.engine.as_millis(),
-                    p.events.as_millis()
+                    p.events.as_millis(),
+                    p.other.as_millis(),
+                    p.awake.as_millis(),
+                    p.wakes,
+                    p.cpu_render.as_millis(),
+                    p.cpu_views.as_millis(),
+                    p.cpu_frame.as_millis(),
+                    1000 / self.pace.interval_ms().max(1)
                 );
                 *p = Prof::new();
             }
@@ -1235,6 +1300,7 @@ impl App {
         win.dirty_all();
         self.slots[i].ov_rects.clear();
         self.slots[i].ov_frame_rects.clear();
+        self.slots[i].ov_status_rects.clear();
         self.draw_overlay(i, true);
     }
 
@@ -1268,11 +1334,21 @@ impl App {
         let modal = kind == Kind::Main && (self.panels.modal() || self.help);
         let views = !modal && (force || look != self.slots[i].ov_look);
         let frame = kind == Kind::Main && (force || flook != self.slots[i].ov_frame_look);
-        if !views && !frame {
+        let chips = if kind == Kind::Main && !self.panels.modal() {
+            status_chips(&self.conn, &self.pal, &self.ui)
+        } else {
+            Vec::new()
+        };
+        let slook = chips_look(&chips, self.conn.st.dirty);
+        let status = kind == Kind::Main
+            && !self.panels.modal()
+            && (force || slook != self.slots[i].ov_status_look);
+        if !views && !frame && !status {
             return;
         }
         self.slots[i].ov_look = look;
         self.slots[i].ov_frame_look = flook;
+        self.slots[i].ov_status_look = slook;
         // A panel, menus, tooltips and fields stay on top of the moving
         // parts: the base is put back wherever these drew into them.
         let mut tops = self.slots[i].covers.clone();
@@ -1292,17 +1368,25 @@ impl App {
                 win.restore(r);
             }
         }
+        if status {
+            for r in std::mem::take(&mut self.slots[i].ov_status_rects) {
+                win.restore(r);
+            }
+        }
         let mut rects = Vec::new();
         let mut frects = Vec::new();
+        let mut srects = Vec::new();
         {
             let scale = win.scale;
             let mut c = Canvas::new(&mut win.pm, scale, &mut self.fonts);
+            let c0 = self.prof.as_ref().map(|_| thread_cpu());
             if views {
                 for (v, r) in &regions {
                     let ctx = ctx!(self);
                     rects.extend(self.views.get(*v).overlay(&mut c, *r, &ctx));
                 }
             }
+            let c1 = self.prof.as_ref().map(|_| thread_cpu());
             if frame {
                 let l = top_layout(size.0);
                 frects.extend(draw_lcd(
@@ -1313,17 +1397,21 @@ impl App {
                     &self.cfg,
                     &self.top_edit,
                 ));
-                // Under the first-start chooser's shade nothing moves.
-                if !self.panels.modal() {
-                    let sw = (size.0 * 0.5).clamp(330.0, 760.0);
-                    let sr = R::new(size.0 - sw, size.1 - STATUS, sw, STATUS);
-                    draw_status_right(&mut c, sr, &self.conn, &self.pal, &self.ui);
-                    frects.push(sr);
-                }
+            }
+            // Under the first-start chooser's shade nothing moves.
+            if status {
+                let sw = (size.0 * 0.5).clamp(330.0, 760.0);
+                let sr = R::new(size.0 - sw, size.1 - STATUS, sw, STATUS);
+                draw_status_right(&mut c, sr, &chips, &self.pal);
+                srects.push(sr);
+            }
+            if let (Some(p), Some(c0), Some(c1)) = (&mut self.prof, c0, c1) {
+                p.cpu_views += c1.saturating_sub(c0);
+                p.cpu_frame += thread_cpu().saturating_sub(c1);
             }
         }
         for pr in &tops {
-            for r in rects.iter().chain(frects.iter()) {
+            for r in rects.iter().chain(frects.iter()).chain(srects.iter()) {
                 if r.intersects(pr) {
                     let x0 = r.x.max(pr.x);
                     let y0 = r.y.max(pr.y);
@@ -1333,7 +1421,7 @@ impl App {
                 }
             }
         }
-        for r in rects.iter().chain(frects.iter()) {
+        for r in rects.iter().chain(frects.iter()).chain(srects.iter()) {
             win.dirty_rect(*r);
         }
         if views {
@@ -1341,6 +1429,9 @@ impl App {
         }
         if frame {
             self.slots[i].ov_frame_rects = frects;
+        }
+        if status {
+            self.slots[i].ov_status_rects = srects;
         }
     }
 
@@ -2523,6 +2614,11 @@ impl App {
                     self.ui.keys.bind(id, chord, swap);
                     self.save_keys(&what);
                 }
+                PanelOut::Remeasure => {
+                    self.panels.machine_line.clear();
+                    self.pace.measure(Duration::ZERO);
+                    self.say("measuring this machine...", false);
+                }
                 PanelOut::ResetKeys(id) => {
                     self.ui.keys.reset(id);
                     self.save_keys(if id.is_some() {
@@ -2639,6 +2735,8 @@ impl App {
             ov_look: 0,
             ov_frame_rects: Vec::new(),
             ov_frame_look: 0,
+            ov_status_rects: Vec::new(),
+            ov_status_look: 0,
             covers: Vec::new(),
         });
         let was_main = self.main_view == Some(v);
@@ -2796,6 +2894,150 @@ impl App {
     }
 }
 
+// ------------------------------------------------------------ 1.5.2 perf-ui
+
+impl App {
+    /// The machine measured (or read from settings.json): its profile
+    /// sets the frame rate; Settings shows the line.
+    fn set_machine(&mut self, m: crate::machine::Machine, fresh: bool) {
+        let t = crate::machine::tuning(m.profile, &m.cpu);
+        self.pace.set_fps(t.ui_fps);
+        self.panels.machine_line = crate::machine::line(&m);
+        if fresh {
+            if let Err(e) = crate::machine::store(&m) {
+                eprintln!("nirudaw: settings.json: {e}");
+            }
+            self.say(&self.panels.machine_line.clone(), false);
+            self.slots[0].full = true;
+        }
+    }
+}
+
+/// The UI's frame rate while playing: the profile's (30 by default), or
+/// `NIRUDAW_FPS`; 20 on battery; lower while frames cost more than half
+/// their time (a weak machine under load), back up when they are cheap
+/// again. Never below `machine::MIN_FPS`.
+struct Pace {
+    fps: u32,
+    /// The user's rate (`NIRUDAW_FPS`): nothing changes it.
+    fixed: Option<u32>,
+    /// The rate now (adapted).
+    now: u32,
+    /// The drawing cost of a frame, smoothed (ms of CPU).
+    cost: f64,
+    /// Frames left before the rate may change again.
+    settle: u32,
+    battery: bool,
+    battery_at: Instant,
+    /// A measurement running: (when it starts, its result).
+    job: Option<(
+        Instant,
+        Option<std::sync::mpsc::Receiver<crate::machine::Machine>>,
+    )>,
+}
+
+impl Pace {
+    fn new() -> Pace {
+        let fixed = std::env::var("NIRUDAW_FPS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .map(|f| f.clamp(crate::machine::MIN_FPS, 120));
+        let fps = fixed.unwrap_or(30);
+        Pace {
+            fps,
+            fixed,
+            now: fps,
+            cost: 0.0,
+            settle: 0,
+            battery: crate::machine::on_battery(),
+            battery_at: Instant::now(),
+            job: None,
+        }
+    }
+
+    fn set_fps(&mut self, fps: u32) {
+        if self.fixed.is_none() {
+            self.fps = fps.max(crate::machine::MIN_FPS);
+            self.now = self.fps;
+        }
+    }
+
+    /// The time between frames while playing.
+    fn interval_ms(&self) -> u32 {
+        let mut f = self.now;
+        if self.battery && self.fixed.is_none() {
+            f = f.min(crate::machine::MIN_FPS);
+        }
+        1000 / f.max(crate::machine::MIN_FPS)
+    }
+
+    /// A frame was drawn at `spent` CPU time.
+    fn frame(&mut self, spent: Duration, playing: bool) {
+        if self.battery_at.elapsed() > Duration::from_secs(30) {
+            self.battery_at = Instant::now();
+            self.battery = crate::machine::on_battery();
+        }
+        if !playing || self.fixed.is_some() {
+            return;
+        }
+        let ms = spent.as_secs_f64() * 1000.0;
+        self.cost = self.cost * 0.9 + ms * 0.1;
+        // A second or so between changes, so the rate does not hunt.
+        if self.settle > 0 {
+            self.settle -= 1;
+            return;
+        }
+        let budget = 1000.0 / self.now as f64;
+        if self.cost > budget * 0.5 && self.now > crate::machine::MIN_FPS {
+            self.now = (self.now * 4 / 5).max(crate::machine::MIN_FPS);
+            self.settle = 30;
+        } else if self.cost < budget * 0.2 && self.now < self.fps {
+            self.now = (self.now + 2).min(self.fps);
+            self.settle = 30;
+        }
+    }
+
+    /// Measure the machine after `delay` (on its own thread: the first
+    /// frames are not held up).
+    fn measure(&mut self, delay: Duration) {
+        self.job = Some((Instant::now() + delay, None));
+    }
+
+    fn measuring(&self) -> bool {
+        self.job.is_some()
+    }
+
+    /// The measurement, once it is done.
+    fn measured(&mut self) -> Option<crate::machine::Machine> {
+        let (at, rx) = self.job.as_mut()?;
+        if rx.is_none() {
+            if Instant::now() < *at {
+                return None;
+            }
+            let (tx, r) = std::sync::mpsc::channel();
+            let _ = std::thread::Builder::new()
+                .name("nirudaw-measure".into())
+                .spawn(move || {
+                    let ui = super::bench::reference_frame_ms();
+                    let _ = tx.send(crate::machine::measure(ui));
+                });
+            *rx = Some(r);
+            return None;
+        }
+        match rx.as_ref()?.try_recv() {
+            Ok(m) => {
+                self.job = None;
+                Some(m)
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(_) => {
+                self.job = None;
+                None
+            }
+        }
+    }
+}
+
 /// Drawing time, printed every 5 s with `NIRUDAW_PROF=1`.
 struct Prof {
     since: Instant,
@@ -2806,6 +3048,28 @@ struct Prof {
     pre: Duration,
     engine: Duration,
     events: Duration,
+    // 1.5.2 perf-ui
+    other: Duration,
+    awake: Duration,
+    wakes: u32,
+    /// Thread CPU time of the overlay's two groups and of whole renders.
+    cpu_views: Duration,
+    cpu_frame: Duration,
+    cpu_render: Duration,
+}
+
+/// 1.5.2 perf-ui: this thread's CPU time (not wall time, so a busy
+/// machine does not make drawing look slower than it is).
+pub(crate) fn thread_cpu() -> Duration {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: clock_gettime fills our timespec.
+    unsafe {
+        libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts);
+    }
+    Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32)
 }
 
 impl Prof {
@@ -2819,6 +3083,12 @@ impl Prof {
             pre: Duration::ZERO,
             engine: Duration::ZERO,
             events: Duration::ZERO,
+            other: Duration::ZERO,
+            awake: Duration::ZERO,
+            wakes: 0,
+            cpu_views: Duration::ZERO,
+            cpu_frame: Duration::ZERO,
+            cpu_render: Duration::ZERO,
         }
     }
 }
@@ -3723,18 +3993,28 @@ fn draw_status(
 /// The right of the status line: what is going on, as small chips (the
 /// recording time, MIDI learn, automation writing, the loop, where MIDI
 /// goes, whether the project is saved).
-fn draw_status_right(c: &mut Canvas, r: R, conn: &Conn, pal: &Palette, ui: &UiState) {
+/// A chip of the status corner: (text, colour, lit).
+type Chip = (String, Rgb, bool);
+
+/// 1.5.2 perf-ui: a value that changes when the status corner looks
+/// different (it is drawn again only then).
+fn chips_look(chips: &[Chip], dirty: bool) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for (t, c, lit) in chips {
+        t.hash(&mut h);
+        (c.0, c.1, c.2).hash(&mut h);
+        lit.hash(&mut h);
+    }
+    dirty.hash(&mut h);
+    h.finish() | 1
+}
+
+/// The status corner's chips, from the left (SAVED or NOT SAVED last).
+fn status_chips(conn: &Conn, pal: &Palette, ui: &UiState) -> Vec<Chip> {
     let st = &conn.st.status;
     let p = &conn.st.project;
-    c.gradient(
-        r,
-        0.0,
-        pal.panel.mix(Rgb::BLACK, 0.05),
-        pal.panel.mix(Rgb::BLACK, 0.2),
-    );
-    c.rect(R::new(r.x, r.y, r.w, 1.0), Rgb::BLACK, 0.5);
-    // (text, colour, lit)
-    let mut chips: Vec<(String, Rgb, bool)> = Vec::new();
+    let mut chips: Vec<Chip> = Vec::new();
     if st.show {
         chips.push(("SHOW".into(), pal.accent, true));
     }
@@ -3928,6 +4208,17 @@ fn draw_status_right(c: &mut Canvas, r: R, conn: &Conn, pal: &Palette, ui: &UiSt
     } else {
         ("SAVED".into(), pal.label, false)
     });
+    chips
+}
+
+fn draw_status_right(c: &mut Canvas, r: R, chips: &[Chip], pal: &Palette) {
+    c.gradient(
+        r,
+        0.0,
+        pal.panel.mix(Rgb::BLACK, 0.05),
+        pal.panel.mix(Rgb::BLACK, 0.2),
+    );
+    c.rect(R::new(r.x, r.y, r.w, 1.0), Rgb::BLACK, 0.5);
     let size = 8.5;
     // The version, quiet at the far right.
     let ver = format!("NIRUDAW {VERSION}");
@@ -3947,8 +4238,8 @@ fn draw_status_right(c: &mut Canvas, r: R, conn: &Conn, pal: &Palette, ui: &UiSt
         x -= vw + 12.0;
     }
     let y = r.y + 4.0;
-    for (text, col, lit) in chips {
-        let tw = c.text_width(Face::Sans, size, &text, 0.0) + 14.0;
+    for (text, col, lit) in chips.iter().map(|(t, c, l)| (t.as_str(), *c, *l)) {
+        let tw = c.text_width(Face::Sans, size, text, 0.0) + 14.0;
         if x - tw < r.x + 6.0 {
             break;
         }
@@ -3973,7 +4264,7 @@ fn draw_status_right(c: &mut Canvas, r: R, conn: &Conn, pal: &Palette, ui: &UiSt
             Align::Center,
             if lit { col } else { pal.label },
             1.0,
-            &text,
+            text,
         );
         x = cr.x - 6.0;
     }
@@ -4011,6 +4302,68 @@ pub fn show_locked_key(k: &KeyEvent) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // 1.5.2 perf-ui
+    fn pace(fps: u32) -> Pace {
+        let mut p = Pace::new();
+        p.fixed = None;
+        p.battery = false;
+        p.set_fps(fps);
+        p
+    }
+
+    /// The frame rate follows the profile, drops to 20 on battery, steps
+    /// down while frames are slow and back up when they are cheap, and
+    /// never goes under what the meters need.
+    #[test]
+    fn the_frame_rate_adapts_but_not_below_the_meters() {
+        let mut p = pace(30);
+        assert_eq!(p.interval_ms(), 33);
+        p.battery = true;
+        assert_eq!(p.interval_ms(), 50);
+        p.battery = false;
+        // Slow frames (25 ms of CPU each at 30 fps) while playing.
+        for _ in 0..400 {
+            p.frame(Duration::from_millis(25), true);
+        }
+        assert_eq!(p.now, crate::machine::MIN_FPS);
+        assert_eq!(p.interval_ms(), 50);
+        // Stopped frames do not count.
+        p.frame(Duration::from_millis(1), false);
+        assert_eq!(p.now, crate::machine::MIN_FPS);
+        // Cheap again: back up to the profile's rate, not past it.
+        for _ in 0..400 {
+            p.frame(Duration::from_micros(500), true);
+        }
+        assert_eq!(p.now, 30);
+        // A profile can not set a rate under the meters' either.
+        let p = pace(5);
+        assert_eq!(p.fps, crate::machine::MIN_FPS);
+        // NIRUDAW_FPS: nothing changes it.
+        let mut p = pace(30);
+        p.fixed = Some(60);
+        p.now = 60;
+        p.set_fps(24);
+        p.battery = true;
+        for _ in 0..100 {
+            p.frame(Duration::from_millis(40), true);
+        }
+        assert_eq!(p.interval_ms(), 16);
+    }
+
+    /// The status corner is drawn again only when what it shows changes.
+    #[test]
+    fn the_status_corner_look_follows_its_chips() {
+        let pal = Palette::from_theme(&niruaudio::gui::theme::resolve("").colors);
+        let a = vec![("SAVED".to_string(), pal.label, false)];
+        let mut b = a.clone();
+        assert_eq!(chips_look(&a, false), chips_look(&b, false));
+        assert_ne!(chips_look(&a, false), chips_look(&a, true));
+        b[0].2 = true;
+        assert_ne!(chips_look(&a, false), chips_look(&b, false));
+        b = vec![("NOT SAVED".to_string(), pal.label, false)];
+        assert_ne!(chips_look(&a, false), chips_look(&b, false));
+    }
 
     #[test]
     fn the_top_bar_fits_a_small_laptop() {

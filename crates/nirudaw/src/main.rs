@@ -20,6 +20,9 @@ const HELP: &str = "nirudaw: the lean DAW of the NIRUX audio suite
   nirudaw collect DIR        copy files plugins use from outside into DIR/media/collected
   nirudaw archive DIR [OUT]  pack the project (FLAC, only what it uses) into a new folder
   nirudaw devices
+  nirudaw --bench [DIR] [--json]
+                             how NIRUDAW runs here: processor, DSP load per
+                             track, UI frame times, start (DIR: that project)
   nirudaw loopback-test [--device ID] [--out N] [--in N] [--second OUT,IN | --one-cable]
                         [--latency FRAMES] [--runs N] [--report FILE] [--json] [--no-save]
                              a cable from output N to input N: round trip, record
@@ -41,6 +44,8 @@ fn main() {
     let code = match args.first().map(String::as_str) {
         None => nirudaw::ui::run(&args),
         Some("--engine") => control::run_engine(&rest),
+        // 1.5.2 perf-ui
+        Some("--bench" | "bench") => cmd_bench(&rest),
         Some("--version" | "-V") => {
             println!("nirudaw {}", env!("CARGO_PKG_VERSION"));
             0
@@ -67,6 +72,25 @@ fn main() {
         }
     };
     std::process::exit(code);
+}
+
+// 1.5.2 perf-ui
+fn cmd_bench(args: &[String]) -> i32 {
+    let dir = positional(args).first().map(PathBuf::from);
+    match nirudaw::ui::bench::run(dir.as_deref()) {
+        Ok(r) => {
+            if args.iter().any(|a| a == "--json") {
+                match serde_json::to_string_pretty(&r) {
+                    Ok(t) => println!("{t}"),
+                    Err(e) => return fail(e),
+                }
+            } else {
+                print!("{}", nirudaw::ui::bench::text(&r));
+            }
+            0
+        }
+        Err(e) => fail(e),
+    }
 }
 
 fn fail(e: impl std::fmt::Display) -> i32 {
