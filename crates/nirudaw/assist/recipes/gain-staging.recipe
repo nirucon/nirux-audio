@@ -1,0 +1,12 @@
+name = "Gain staging"
+scope = "numbers"
+task = "mix"
+output = "actions"
+variables = ""
+---
+Check the gain staging: measure every track and the mix. Tracks whose
+peaks are near 0 dBTP before the fader, faders far below or above unity,
+and a master that only works because the limiter catches it are the
+problems. Propose gain (not fader) changes with propose_ops so the faders
+sit near 0 dB and the mix peaks around -6 dBTP before the master, keeping
+the balance as it is.

@@ -1,0 +1,12 @@
+name = "Master for a target"
+scope = "numbers"
+task = "master"
+output = "actions"
+variables = "target"
+---
+Master this song for {target}. Use measure with target "{target}" to get
+NIRUMASTERLAB's checks (loudness, true peak ceiling, what the platform
+does to it). Propose the master changes with propose_ops (master volume,
+ceiling, limiter, a NIRUMASTER or NIRUMASTERLAB insert on the master) so
+the checks pass, keeping the dynamics the style profile shows, and say
+what NIRUMASTERLAB should be used for after.

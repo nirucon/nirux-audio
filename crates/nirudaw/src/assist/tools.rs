@@ -108,6 +108,10 @@ pub enum ProposedOp {
         plugin: String,
         #[serde(default)]
         index: Option<usize>,
+        /// Parameter values it starts with (key: plain value), on top of
+        /// the plugin's defaults (1.6.0 assist-tools).
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        params: std::collections::BTreeMap<String, f32>,
     },
     BypassPlugin {
         slot: u32,
@@ -207,7 +211,10 @@ impl ProposedOp {
                 track(&mut e, *t)
             }
             ProposedOp::AddPlugin {
-                track: t, plugin, ..
+                track: t,
+                plugin,
+                params,
+                ..
             } => {
                 if *t != 0 {
                     track(&mut e, *t);
@@ -217,7 +224,14 @@ impl ProposedOp {
                     Some(en) if en.kind != niruaudio::plugin::PluginKind::Effect => {
                         e.push(format!("{plugin} is not an effect"))
                     }
-                    _ => {}
+                    Some(en) => {
+                        for (k, v) in params {
+                            match en.params.iter().find(|q| q.key == k) {
+                                None => e.push(format!("{plugin} has no parameter {k:?}")),
+                                Some(q) => range(&mut e, k, *v, q.min, q.max),
+                            }
+                        }
+                    }
                 }
             }
             ProposedOp::BypassPlugin { slot, .. } | ProposedOp::RemovePlugin { slot } => {
@@ -281,13 +295,28 @@ impl ProposedOp {
                 track,
                 plugin,
                 index,
-            } => Planned::Op(Box::new(Op::AddSlot {
-                track,
-                plugin,
-                instrument: false,
-                index,
-                state: String::new(),
-            })),
+                params,
+            } => {
+                let state = match crate::plugins::find(&plugin) {
+                    Some(en) if !params.is_empty() => en.with_values(&en.default_state(), |v| {
+                        let mut v = v.to_vec();
+                        for (k, x) in &params {
+                            if let Some(i) = en.param(k).filter(|i| *i < v.len()) {
+                                v[i] = *x;
+                            }
+                        }
+                        v
+                    }),
+                    _ => String::new(),
+                };
+                Planned::Op(Box::new(Op::AddSlot {
+                    track,
+                    plugin,
+                    instrument: false,
+                    index,
+                    state,
+                }))
+            }
             ProposedOp::BypassPlugin { slot, on } => {
                 Planned::Op(Box::new(Op::BypassSlot { id: slot, on }))
             }

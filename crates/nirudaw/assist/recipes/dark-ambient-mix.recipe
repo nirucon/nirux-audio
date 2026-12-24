@@ -1,0 +1,13 @@
+name = "Dark ambient mix"
+scope = "numbers"
+task = "mix"
+output = "actions"
+variables = ""
+---
+This is a dark ambient song: slow, deep, wide, with space and a low
+loudness. Measure the mix and the main layers. Keep the lows big but mono,
+the highs soft, the reverbs long, and leave the dynamics alone (a quiet
+master is right here). Find what clouds the space or pokes out (masking in
+the low mid, harsh presence, a dry element) and propose at most five ops
+with propose_ops, each with a reason. Never push it toward a loud, bright
+pop balance.

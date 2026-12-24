@@ -152,6 +152,9 @@ fn version_name(n: &str) -> Option<bool> {
         Some(true)
     } else if n.starts_with("auto-") {
         Some(false)
+    } else if n.starts_with(crate::assist::cards::PREFIX) {
+        // 1.6.0: an ASSIST version ("AI mix N"), kept like a save.
+        Some(true)
     } else {
         None
     }
@@ -218,7 +221,11 @@ pub fn write_version(dir: &Path, text: &[u8], now: u64) -> Result<Option<String>
 /// older; then the oldest go until they fit in `max_bytes`. The newest
 /// `VERSIONS_MIN` always stay.
 pub fn prune_policy(vdir: &Path, now: u64, max_bytes: u64) {
-    let files = version_files(vdir);
+    // 1.6.0: AI versions are never thinned out (the user deletes them).
+    let files: Vec<(String, u64, u64)> = version_files(vdir)
+        .into_iter()
+        .filter(|f| !f.0.starts_with(crate::assist::cards::PREFIX))
+        .collect();
     let mut keep = vec![false; files.len()];
     let mut seen_bucket: Vec<(u8, u64)> = Vec::new();
     for (i, (_, t, _)) in files.iter().enumerate() {
@@ -277,6 +284,7 @@ pub fn versions(dir: &Path) -> Vec<crate::ipc::VersionInfo> {
                 .and_then(|t| serde_json::from_slice::<Head>(&t).ok())
                 .map(|h| h.tracks.len() as u32);
             crate::ipc::VersionInfo {
+                label: crate::assist::cards::ai_label(&file),
                 saved: version_name(&file) == Some(true),
                 file,
                 modified,

@@ -1960,3 +1960,120 @@ needs `assist.enabled`. Keys are never printed.
   in 6.4 s, with the MCP tool call made.
 - The API providers are tested only against recorded answers, since no
   keys exist.
+
+### 30.2 tools (assist-tools)
+
+**Where.** `assist/run.rs` answers the six tools for a `Ctx {project,
+dir, scopes}`; `assist/measure.rs` measures; `assist/cards.rs` holds the
+action cards and the AI versions; `assist/style.rs` the style profile;
+`assist/wire.rs` the socket messages; `control/assist_engine.rs` the
+engine's side. The engine keeps `Engine::assist: Option<Box<AssistState>>`,
+None until the first `ToEngine::Assist`: with ASSIST off nothing is
+allocated, no thread starts and every command is refused (settings.json
+is read at each command, so the panel's switch counts at once).
+
+**Socket.** `ToEngine::Assist {cmd}` with `AssistCmd::{Tool {call, name,
+args, source, model}, Cards, Apply {card}, ApplyAll, Dismiss {card},
+UserMix}`; answers `FromEngine::Assist {ev}` with `AssistEvent::{Result
+{call, ok, json}, Cards {list, ai_mix, user_mix}}`. Tool answers go to the
+caller only; cards go to every client, so a card an agent program proposed
+shows in the panel. The UI keeps them in `EngineState::assist`
+(`wire::Inbox`, `result(call)` takes an answer).
+
+**The tools.**
+- `read_project`: the privacy gate's text (`assist::outgoing`) plus the
+  song's end, the mastering target names and the style profile (numbers).
+- `measure {tracks, from_beat, to_beat, target}`: the mix and up to 16
+  stems rendered offline (`export::render_range`, nothing written) over at
+  most 240 s, analysed with NIRUMASTERLAB's `analysis::analyze`: LUFS,
+  true peak, crest, LRA, correlation, low side, sibilance and eight bands
+  (sub 20-60, bass 60-150, low mid 150-400, mid 400-1k, upper mid 1-2.5k,
+  presence 2.5-6k, brilliance 6-12k, air 12-20k Hz, power sums of the
+  third octaves). Masking between two stems: in the bands within 18 dB of
+  each track's loudest, 12 dB minus their level difference (0 to 12; 12 is
+  equally loud there); pairs of 3 dB and more, worst first, busses left
+  out. `target` (a streaming platform from `deliver::STREAMING`, CD,
+  Vinyl) adds NIRUMASTERLAB's level checks and what the platform does to
+  the master.
+- `get_plugin_params {slot}`: the automatable parameters (key, name,
+  range, default, unit, choices); the values only with the plugin settings
+  scope.
+- `propose_ops`: parsed and validated (`Proposal::parse`, `validate`); an
+  invalid one comes back as an error the model can read and correct, a
+  valid one becomes a pending card (its id). From an agent program
+  (`source = "mcp"`) on FULL it is applied at once.
+- `render_preview {proposal, from_beat, to_beat}`: the card rendered before
+  and after over at most 30 s, the after level matched to the before (the
+  gain is in the answer), written to `PROJECT/assist/preview-N-before.wav`
+  and `-after.wav` for the panel's A/B; the model gets the numbers.
+- `compare_versions {a, b}`: "current", "AI mix N" or a version file;
+  both mixes measured, and the change.
+
+Rendering tools run on a thread named `nirudaw-assist` and answer when
+done; the others answer at once.
+
+**Proposals.** `add_plugin` takes `params {key: value}` (plain values,
+checked against the plugin's ranges) on top of the plugin's defaults.
+`cards::resolve` turns a proposal into real ops on a scratch copy, in
+order: a plugin parameter is a `SetSlotState` made from the slot's state
+as it is after the ops before (`Entry::with_values`), so several changes
+to one plugin add up, and every op is applied to the copy, so what the
+real apply gets has been applied once already.
+
+**AI versions.** The first APPLY keeps the user's mix as a version (the
+newest version file when it is the same) and picks the next free N. Every
+applied card is one undo step (`Op::Batch`), and the project after it is
+written as `versions/ai-mix-N-STAMP.json`, listed as "AI mix N"
+(`VersionInfo::label`), kept like a save and never thinned out. Undo, or
+`AssistCmd::UserMix` (restores the kept version, itself an undo step),
+gives the user's mix back exactly. After APPLY the before and after
+projects are measured on a thread (the mix and the tracks the card
+touches) and the card gets `before`, `after` and `change`
+(`measure::diff`: loudness, peak, crest, LRA, correlation, bands, the
+masking of the pairs measured). Cards of another project are dropped;
+pending cards that no longer validate become stale.
+
+**Second opinion.** `run::second_opinion(settings, entry, card)` sends the
+card's reason, ops and before/after numbers (no names) to another model
+entry through `assist::send`, so it is refused while ASSIST is off.
+
+**The loop.** `run::drive(client, exchange, tool, max_turns)` sends, answers
+the model's tool calls with `tool`, sends again until the model answers
+without tool calls; it returns the reply and every call made.
+
+**Recipes.** Built in: mix check, vocal placement, low end, gain staging,
+harshness, mono and width, prepare for mastering, master for a target,
+dark ambient mix, compare to a reference, explain a plugin, how do I,
+session cleanup, and full mix setup (FULL: one proposal per concern, in
+order).
+
+**Style profile.** `style::rebuild()` measures the newest mix export
+(`PROJECT/export/*.wav|flac`, not region or stem exports) of every project
+in `~/Music/NIRUDAW` and keeps the mean loudness and its spread, true peak,
+crest, LRA, correlation, low side and the eight-band balance relative to
+the mid band in `$NIRUDAW_CONFIG/assist/style.json`. read_project sends it
+as numbers (no names, no paths).
+
+**nirudaw mcp.** `tools/call` sends `AssistCmd::Tool` (source "mcp") to the
+running engine and waits for its answer (at most 600 s). With no engine,
+the read-only tools (read_project, measure, get_plugin_params,
+compare_versions) answer from `--project DIR` or `NIRUDAW_PROJECT`;
+`--model NAME` names the cards. Every call is refused while ASSIST is off
+or on MANUAL.
+
+**Tests.** `assist::tools_tests`: bands, masking, a measured project with a
+master check, targets, scopes in read_project and plugin params, parameter
+resolution adding up, add_plugin with settings, cards going stale, AI
+version names, listing and thinning, propose, preview and compare, the
+style profile, the second opinion through the mock and refused while off,
+`drive`, and 10,000 random proposals (random ops, ids, edge values, wrong
+types, unknown ops and fields, other schema versions, mangled text) that
+never panic and never plan a value out of range, a send to a non-bus, an
+instrument where an effect belongs or a routing cycle. `tests/assist.rs`
+(engine process, null audio): a FULL mix from a scripted model through the
+engine's tools lands in AI mix 1 with three measured cards and three undos
+give the user's mix back byte for byte; STEP cards wait, are turned down
+or applied, USER MIX restores; ASSIST off refuses every tool, starts no
+thread and writes no settings; `nirudaw mcp` over standard input and
+output against the engine and from a folder. `NIRUDAW_ASSIST_E2E_PROJECT`
+runs the FULL mix on a copy of a real project (ignored test).

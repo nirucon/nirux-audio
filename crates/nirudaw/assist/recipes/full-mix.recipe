@@ -1,0 +1,13 @@
+name = "Full mix setup"
+scope = "numbers"
+task = "mix"
+output = "actions"
+variables = "goal"
+---
+Set up a whole mix (ASSIST FULL). Read the project, measure every track
+and the mix, and use the style profile when there is one. Propose the mix
+as several small proposals with propose_ops, one per concern, in this
+order: gain staging, the low end, the vocal or lead, masking between the
+rest, space (sends to the reverb and delay busses), the master. Give each
+a reason. After each one is applied, measure again and adjust. Keep the
+user's style. The goal: {goal}

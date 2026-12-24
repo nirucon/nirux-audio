@@ -1,0 +1,12 @@
+name = "Vocal placement"
+scope = "numbers"
+task = "mix"
+output = "actions"
+variables = "vocal"
+---
+Place the lead vocal (track {vocal}) in the mix. Use measure with the
+vocal and the tracks around it in the upper mid and presence bands, and
+find what masks it. Prefer turning the masking tracks down or cutting them
+in the vocal's band over turning the vocal up. Propose at most four ops
+with propose_ops, each with a short reason, and keep the vocal's own
+character.

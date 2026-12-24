@@ -1,0 +1,10 @@
+name = "Session cleanup"
+scope = "numbers"
+task = "help"
+output = "advice"
+variables = ""
+---
+Look over the project with read_project: muted or empty tracks, plugins
+that are bypassed everywhere, sends at -144 dB, busses nothing goes to,
+tracks with many clips but no level. List what can be removed or tidied,
+in short lines. Do not propose ops.
