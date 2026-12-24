@@ -786,6 +786,9 @@ pub struct Rt {
     mdirty: bool,
     /// Worker threads for the tracks (None: this thread does all).
     pool: Option<super::pool::Pool>,
+    /// 1.5.2 perf-dsp: the CPUs for the audio thread, applied (once) at
+    /// the next block of a live device (engine/topo.rs).
+    pin: Option<super::topo::Mask>,
     /// Whether this (the calling) thread is real time: 0 not known yet,
     /// 1 no, 2 yes.
     caller_rt: u8,
@@ -946,6 +949,7 @@ impl Rt {
             mtotal: 0,
             mdirty: false,
             pool: None,
+            pin: None,
             caller_rt: 0,
             switch: ParSwitch::default(),
         }
@@ -957,6 +961,13 @@ impl Rt {
     /// thread would be short of time (`PAR_ON`, until under `PAR_OFF`).
     pub fn set_pool(&mut self, pool: Option<super::pool::Pool>, always: bool) {
         self.pool = pool;
+        // 1.5.2 perf-dsp: a live device's audio thread keeps to the fast
+        // cores (made here, off the audio thread).
+        self.pin = if always {
+            None
+        } else {
+            super::topo::audio_mask()
+        };
         self.switch = ParSwitch {
             always,
             ..ParSwitch::default()
@@ -1361,6 +1372,9 @@ impl Rt {
     pub fn process(&mut self, inputs: &[&[f32]], mut outs: Outs) {
         let t0 = mono_ns();
         let _guard = niruaudio::dsp::DenormalGuard::new();
+        if let Some(m) = self.pin.take() {
+            m.apply(); // 1.5.2 perf-dsp: one system call, once
+        }
         self.undefer_live();
         self.commands();
         self.status.set_clock(self.pos, t0 as i64);

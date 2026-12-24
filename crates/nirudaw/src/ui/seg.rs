@@ -97,6 +97,13 @@ pub fn text(
     let t = (h * 0.15).max(1.6);
     let gap = (t * 0.12).max(0.3);
     let sk = |px: f32, py: f32| (px + (y + h - py) * SLANT, py);
+    // 1.5.2 perf-ui: the segments are gathered per colour and filled as
+    // three paths, not one fill per segment (the LCD runs at the frame
+    // rate while playing: about 50 fills a frame were most of its cost).
+    let mut lit_p: Vec<[(f32, f32); 6]> = Vec::new();
+    let mut ghost_p: Vec<[(f32, f32); 6]> = Vec::new();
+    let mut other_p: Vec<[(f32, f32); 6]> = Vec::new();
+    let skew = |pts: [(f32, f32); 6]| pts.map(|(px, py)| sk(px, py));
     for ch in text.chars() {
         match ch {
             '.' => {
@@ -131,27 +138,25 @@ pub fn text(
                 if let Some(bits) = segments(ch) {
                     for (k, bit) in [A, B, C, D, E, F, G].iter().enumerate() {
                         let lit = bits & bit != 0;
-                        let (col, a) = if lit {
-                            (on, 1.0)
-                        } else if let Some((g, ga)) = ghost {
-                            (g, ga)
-                        } else {
-                            continue;
-                        };
-                        let pts = segment(k, pen, y, w, h, t, gap);
-                        let pts: Vec<(f32, f32)> = pts.iter().map(|&(px, py)| sk(px, py)).collect();
-                        c.polygon(&pts, col, a);
+                        if lit {
+                            lit_p.push(skew(segment(k, pen, y, w, h, t, gap)));
+                        } else if ghost.is_some() {
+                            ghost_p.push(skew(segment(k, pen, y, w, h, t, gap)));
+                        }
                     }
                 } else if ch != ' ' {
                     // Anything else: the middle bar, so nothing is blank.
-                    let pts = segment(6, pen, y, w, h, t, gap);
-                    let pts: Vec<(f32, f32)> = pts.iter().map(|&(px, py)| sk(px, py)).collect();
-                    c.polygon(&pts, on, 0.6);
+                    other_p.push(skew(segment(6, pen, y, w, h, t, gap)));
                 }
             }
         }
         pen += advance(ch, h);
     }
+    if let Some((g, ga)) = ghost {
+        c.polygons(&ghost_p, g, ga);
+    }
+    c.polygons(&lit_p, on, 1.0);
+    c.polygons(&other_p, on, 0.6);
     pen - x - h * 0.12
 }
 

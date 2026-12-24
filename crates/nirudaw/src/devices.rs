@@ -82,6 +82,20 @@ pub struct Profile {
     pub bluetooth: bool,
 }
 
+/// 1.5.2 perf-ui: a LIGHT machine starts a new device at 512 or more
+/// (a buffer the user chose is kept as it is).
+fn suggested_buffer(default: u32) -> u32 {
+    if cfg!(test) {
+        return default;
+    }
+    match crate::machine::stored() {
+        Some(m) if m.profile == crate::machine::Profile::Light => {
+            default.max(crate::machine::tuning(m.profile, &m.cpu).buffer)
+        }
+        _ => default,
+    }
+}
+
 /// The safe buffer for a device: Bluetooth 1024, a computer's built-in
 /// audio 512, an interface 256.
 pub fn default_buffer(name: &str, bluetooth: bool) -> u32 {
@@ -123,7 +137,7 @@ impl Profile {
             name: d.name.clone(),
             backend: backend_name(d.backend).into(),
             rate: 48_000,
-            buffer: default_buffer(&d.name, d.bluetooth),
+            buffer: suggested_buffer(default_buffer(&d.name, d.bluetooth)),
             inputs: d.capture.iter().map(|p| short_port(p)).collect(),
             outputs: d.playback.iter().map(|p| short_port(p)).collect(),
             cue: None,
@@ -247,6 +261,10 @@ pub struct Settings {
         skip_serializing_if = "crate::assist::AssistSettings::is_default"
     )]
     pub assist: crate::assist::AssistSettings,
+    /// 1.5.2 perf-ui: what this machine measured at the first start (the
+    /// profile and its suggestions, `crate::machine`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<crate::machine::Machine>,
 }
 
 fn retro_secs() -> u32 {
@@ -275,6 +293,7 @@ impl Default for Settings {
             retro_secs: retro_secs(),
             dsp_threads: None,
             assist: Default::default(),
+            machine: None,
         }
     }
 }
@@ -309,7 +328,13 @@ impl Settings {
     }
 
     pub fn save(&self) -> Result<(), String> {
-        let text = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
+        // 1.5.2 perf-ui: a copy loaded before the machine was measured
+        // (the engine's) keeps the measurement on disk.
+        let mut me = self.clone();
+        if me.machine.is_none() {
+            me.machine = Settings::load().machine;
+        }
+        let text = serde_json::to_vec_pretty(&me).map_err(|e| e.to_string())?;
         write_atomic(&Self::path(), &text)
     }
 }

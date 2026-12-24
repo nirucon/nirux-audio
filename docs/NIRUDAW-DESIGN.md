@@ -310,10 +310,59 @@ probe is not risked while it is over 85 % (`PROBE_SAFE`). If the RT
 thread is real time but a worker did not get the real-time class, the
 pool is not used. Offline export renders on one thread.
 
-`dsp_threads` in settings.json (absent: automatic, one less than the
-cores, at most 7; 0: off) and `NIRUDAW_DSP_THREADS` (a number, `auto`, 0)
+`dsp_threads` in settings.json (absent: automatic, one per physical
+fast core of one cache group less one, at most 7, see below; 0: off) and `NIRUDAW_DSP_THREADS` (a number, `auto`, 0)
 set the pool. A project under the threshold never wakes the workers, so
 it costs what one thread costs.
+
+### Processor and threads (1.5.2)
+
+`engine::topo` reads the processor's layout once from sysfs, limited to
+the CPUs the process may use (so `taskset` is honoured): each logical
+CPU's physical core (`topology/thread_siblings_list`), its L3 group
+(`cache/index3/shared_cpu_list`) and how fast it is. Intel hybrid parts
+list their performance cores in `/sys/devices/cpu_core/cpus`; AMD and
+others are ranked by `acpi_cppc/highest_perf`, else by
+`cpufreq/cpuinfo_max_freq`. The fast cores are those within 15 % of the
+fastest, and of them the L3 group with the most physical cores is used
+(one CCX or CCD). The automatic worker count is one per physical core of
+that group less one for the audio thread, at most 7: othala (6 cores, 12
+threads) gets 5, an X240 (2 cores, 4 threads) 1, a Ryzen AI 9 HX 375 3
+(its four Zen5 cores; the Zen5c cores rank lower), Arrow Lake 7 on the
+P-cores. Asking for more takes the other fast cores first, never more
+than the physical cores less one.
+
+Only NIRUDAW's own threads are pinned, with `sched_setaffinity` on the
+calling thread (never a system or PipeWire setting): the audio thread
+keeps to the chosen group (applied once, at the first block of a live
+device; the mask is made off the audio thread), a real-time worker to its
+own physical core with its SMT sibling, a worker without the real-time
+class to the group. `NIRUDAW_PIN=0` turns pinning off. Every thread that
+renders (the audio thread, the workers, offline export through
+`Rt::process`) runs with FTZ and DAZ set (`dsp::DenormalGuard`). The
+engine logs the layout once per device, for example `cpu: 6 cores / 12
+threads, 6 fast cores in one cache group, audio on cpus 0-11, 5
+workers; 5 dsp workers, pinned; simd avx2`.
+
+Vector code: the release builds the x86-64 baseline (SSE2), so it runs on
+any 64-bit PC, and ships a second NIRUDAW built with `-C
+target-cpu=x86-64-v3` (AVX2, FMA, BMI1/2: Haswell and later, every Zen)
+as `nirudaw-v3` next to it (`xtask bundle`, a helper). `nirudaw` starts
+it with `exec` when the processor has v3 (`niruaudio::simd`), passing
+its version; a v3 build of another version goes back to the baseline.
+`NIRUAUDIO_SIMD=sse2` keeps the baseline. Rust never contracts a
+multiply and add into FMA on its own and does not reorder float sums,
+so both builds give the same samples: `engine::simd_tests` (ignored,
+run by hand) renders every plugin that loads on the audio thread's
+terms and prints a hash of the samples and the time, and the hashes of
+the two builds match for all of them (1.5.2: 22 plugins; NIRUSTRIP
+differs run to run in either build). The v3 build was 2 to 8 % faster
+per plugin on othala, NIRUMASTER 30 % and NIRUVERB 12 %. One binary for
+everything was chosen over hand-written kernels per hot path because
+the DSP is spread over 37 plugin crates: the wider build speeds all of
+it at once with no second copy of any algorithm to keep in step.
+AVX-512 (x86-64-v4) is not shipped: no fleet machine to measure it on
+but niruxwork, and Zen5 already runs AVX2 at full width.
 
 ### Sleeping while stopped (1.3.0)
 
@@ -1472,8 +1521,209 @@ section lands first.
   per SOURCE (`Dialog::toms`), so the other settings only re-run `find`
   and `envelope`.
 
+## 28. Anticipative processing (design for 1.6, not built)
 
-## 28. ASSIST (1.6.0) architecture
+1.5.2 measured anticipative processing and did not ship it. The probe
+`engine::ahead_tests::ahead_probe` (`#[ignore]`, run by hand) plays a
+project block by block and splits each block's DSP time into what could be
+rendered ahead and what must stay on the audio thread. The numbers are in
+the 1.5.2 perf report. This section is the plan for 1.6.
+
+**Why it was not built in 1.5.2.** The requirement is output that is the
+same bit for bit with it on and off. Steady playback can meet that. The
+events that end a track's run ahead cannot, with the plugins as they are:
+
+- A seek, a loop jump and a part jump keep every plugin's state (`Rt::jump`
+  only flushes notes, so tails ring on across the jump). A worker that has
+  rendered `d` frames ahead has fed its plugins audio the normal path never
+  feeds them. When the jump comes, the worker's state is `d` frames past
+  the jump point and there is no way back. The first block after the jump
+  is then not the normal path's.
+- A track that becomes live (armed, monitored, touched) at block `T` must
+  continue from its plugin state at `T`. The worker holds the state at
+  `T + d`.
+- `Slot` (and `niruaudio::plugin::Plugin`) has no real-time-safe state
+  snapshot. `save` is a JSON string of the parameters, not the DSP state
+  (delay lines, envelopes, filter memories, voices).
+
+Deferring the switch by the ring depth would keep the output exact in
+itself. But an arm would then act `d` frames later than with it off, so
+the result is not the normal path either.
+
+**What 1.6 needs, in order.**
+
+1. *Checkpointable DSP.* `Plugin::checkpoint(&self, &mut Arena)` and
+   `restore(&mut self, &Arena)` copy the DSP state into preallocated
+   memory, with no allocation. The memory is sized at `instantiate` by
+   `Plugin::checkpoint_size()`. A plugin without it (third party, or the
+   `LOADS_IN_BACKGROUND` plugins, whose state also depends on their loader
+   thread) keeps its track live always. The engine's own per-track state
+   joins it: `TrackRt` gain ramps `gl`/`gr`, the PDC delay line, HEAT
+   channel, `held` notes, `quiet`, `chase`. A proptest proves restore,
+   then a render, equals an uninterrupted render, bit for bit, for every
+   built-in plugin.
+2. *Live set.* `program.rs` computes `PTrack::live` at `sync`: armed,
+   monitoring (`Monitor::On`, or `Auto` with arm), the input track when
+   instruments are not armed, any slot with a held parameter (`touched`),
+   tape punch monitoring, and every track that hears a live track. That
+   last case is the closure over sends and outputs to busses, and over
+   track inputs (`route_out`, resampling). Busses and the master always
+   run on the audio thread. Clock follow (`follow_clock`), nudge, Live
+   mode and the heat compare mode make every track live: their timing
+   cannot be known ahead.
+3. *Block plan.* The worker renders the same slices the audio thread will
+   have. Those slices are the device block cut by `BLOCK` and
+   `limit_len`: the loop end, parts, the record start and the cue. The
+   plan is a pure function of (pos, device block, Program, transport
+   state) and is computed on both sides from the same code. The audio
+   thread checks at every slice that its (pos, len, pass) is the head of
+   the ring. Any mismatch counts as a miss: live fallback from the
+   checkpoint (5).
+4. *Rings.* Per track, preallocated at `sync`: post-fader `l`/`r`,
+   pre-fader `pl`/`pr` when it has pre sends, peaks, `track_ns`, and the
+   (pos, len, pass) of each slice. `mix_track` reads the ring instead of
+   `trt.l`/`trt.r`. Sends and the mix stay on the audio thread in track
+   order, so the sums are the same. Depth is 4096 frames by default
+   (about 85 ms at 48 kHz). The worker stops at the depth or at the next
+   known discontinuity (loop end), whichever comes first.
+5. *Checkpoints and switching.* The worker writes a checkpoint at every
+   ring slice the audio thread may switch at. To keep the copy cost
+   bounded it writes one every `K` slices and keeps the inputs of the
+   slices between. To switch at `T` (a jump, a track becoming live, a
+   parameter change, an edit through `sync`), the audio thread restores
+   the newest checkpoint at or before `T` and replays up to `K` slices.
+   The inputs are known: clips, automation and notes. Then it runs the
+   track live. The replay is the one cost spike, so `K` is chosen against
+   the measured per-track cost (`K = 1` for heavy tracks, a copy each
+   slice). Re-entry into ahead mode is free: the worker takes the state at
+   a slice boundary and starts at depth 0.
+6. *Ownership.* A track's slots belong to the worker or to the audio
+   thread, never both. The handover is an atomic state word per track
+   (`Ahead`, `Handing`, `Live`), flipped only at slice boundaries.
+   `Pool` (`engine/pool.rs`) is not used for ahead work. A separate
+   low-priority worker set renders ahead, so a late ahead worker never
+   delays the audio thread, which only reads rings.
+7. *Counters and setting.* `Status::ahead_depth` (the shallowest ring,
+   frames) and `Status::ahead_miss`, shown in the CPU popover. Settings,
+   PERFORMANCE: ANTICIPATIVE, off until the gates below pass.
+
+**Gates before it may be on by default.** For each case, the master and
+every track are rendered with it on and off and compared sample for
+sample:
+
+- NIRUX TEST (copy) without the `LOADS_IN_BACKGROUND` plugins;
+- synthetic projects: automation ramps, tempo ramps, a loop, sends, pre
+  sends, busses into busses, frozen tracks;
+- arm, monitor and touch toggled mid-play at random slices;
+- a seek storm (a jump every 1 to 20 blocks);
+- block sizes 32, 64, 128, 480 and 1024;
+- `the_audio_thread_never_allocates` with it on;
+- zero xruns in 10 minutes on the simulated X240 at 64 frames.
+## 29. A responsive UI on weak machines, the waveform cache and the machine profile (1.5.2)
+
+The goal: NIRUDAW feels as quick as REAPER on any NIRUX machine, down to
+the owner's ThinkPad X240 (Haswell, 2 cores and 4 threads, AVX2, 1366x768
+or 1080p). Everything here is in the UI process and its files; the
+engine's sound is not touched (the DSP side is the 1.5.2 SIMD work).
+
+**Measuring.** `NIRUDAW_PROF=1` prints every 5 s: renders, full draws,
+the wall time of drawing and flushing, and now the thread's CPU time of
+whole renders and of the overlay's groups (`thread_cpu`, so a busy
+machine does not make drawing look slower than it is), the time awake
+outside drawing and the frame rate. `nirudaw --bench` (`ui::bench`)
+draws Record, Edit, Mix and Live offscreen at 1920x1080 and 1366x768, 31
+frames each while the playhead moves, and reports the 50th and 95th
+percentile and the worst of a whole frame (what scrolling, zooming or an
+edit costs) and of the playing overlay; plus the processor, a DSP load
+per kind of track (four tracks of a kind rendered offline, 8 s at 48 kHz
+in 256-frame blocks, the best of three, less an empty project), the
+offscreen start and the project load. `--json` prints the same.
+
+**Why Live cost more in 1.5.1.** The overlay draws two groups that move
+on their own: the views' moving parts and the frame's (the LCD and the
+status corner). The frame group changed with every frame while playing
+(the counter's ticks), so the whole status corner (a 760 px gradient and
+every chip, which 1.5.1 grew with LOOP and PUNCH lengths and the clip
+readouts) and the LCD's second line (the other unit, new in 1.5.1) were
+drawn 30 times a second, and every seven-segment digit was 7 separate
+path fills. Now the status corner is its own group (`status_chips` and
+`chips_look`: drawn again only when a chip's text, colour or light
+changes), and `seg::text` gathers the segments per colour into three
+paths (`Canvas::polygons`). The frame group's CPU while playing fell from
+about 12 ms a second to about 5.
+
+**Filling.** tiny-skia rasterises every fill as an anti-aliased path,
+which costs about 4 ns a pixel and over 100 us for a single 1 px line 900
+px tall (Record's beat lines: about 9 ms of an 18 ms frame). `Canvas`
+(niruaudio) now fills rectangles as spans: on whole pixels as they are,
+with fractional edges at their exact coverage (the path rasteriser's was
+quantised; within a few levels); rounded rectangles as three bands of
+spans and four corner paths; vertical gradients one colour per row
+written straight into the pixmap (they are opaque), the corners as
+gradient paths. Alpha spans are blended two channels at a time with an
+exact /255 (`span_fill`). `rect_tests` holds the new fills to the old
+paths: the same pixels on whole pixels (within one level of rounding),
+the corners and gradients within 2 and 3 levels. The costs
+(`cargo test --release --lib prim_bench -- --ignored --nocapture` in
+niruaudio): a 1 px line 900 px tall 116 us to 6, a 110x800 gradient 500
+us to 37, a 110x800 alpha rectangle 320 us to 200.
+
+**The waveform cache.** `engine::media::Peaks` has a mipmap: above the
+finest level (a min and max every 256 frames) every level is 16 times
+coarser, down to a few dozen points, and `Peaks::range` reads a span
+from the coarsest levels that fit whole (the same values as reading
+every point, `peak_levels_read_the_same_as_every_point`), so a song
+zoomed out to a window reads a few points per pixel instead of hundreds.
+It is cached in `.peaks/NAME.npk` beside the media file (`NPKC`, version
+2, the source's size and modification time in nanoseconds, channels,
+step, then each level), checked against the file when loaded and built
+on the UI's peaks thread when it does not match (`for_file`). 1.5.1's
+`NAME.peaks` beside the file is removed when the new cache is written;
+deleting media removes both; DISK AND MEDIA counts both.
+
+**The machine profile.** `machine.rs`: `cpu()` (the model; physical
+cores from sysfs topology over the CPUs this process may use, so a
+`taskset` is honoured; threads; AVX2, FMA and AVX-512 from
+`is_x86_feature_detected!`), `dsp_ns` (a stereo strip-like kernel, two
+biquads, a soft clipper and a smoother, nanoseconds per sample on one
+core, the best of three), `ui::bench::reference_frame_ms` (a busy Record
+like frame at 1920x1080, the median of five) and `on_battery`
+(`/sys/class/power_supply`: a discharging battery and no mains online).
+`choose`: LIGHT for two cores or two threads, a kernel over 16 ns or a
+frame over 60 ms; FULL for six cores with AVX2, under 12 ns and 40 ms;
+STANDARD between (othala: about 7 ns and 28 ms, FULL). `tuning` gives the
+suggestions. The UI measures 3 s after its first start (on a thread,
+`Pace::measured`), stores the result in settings.json (`"machine"`,
+`VERSION` 1; `Settings::save` keeps it when an older copy saves) and
+shows `machine::line` in Settings > Device with RE-MEASURE. Applied: the
+UI's frame rate, and a LIGHT machine starts a new device profile at a
+512 buffer (`suggested_buffer`); a buffer the user chose, `dsp_threads`
+and `NIRUDAW_FPS` are never changed. The worker suggestion is reported
+only (the engine's thread count is the DSP work's).
+
+**Adaptive frame rate.** `Pace`: the profile's rate (30, LIGHT 24), 20 on
+battery (checked every 30 s), and while playing the drawing CPU per
+frame smoothed: over half the frame time steps the rate down by a fifth,
+under a fifth steps it back up by 2, at most once a second, never below
+`machine::MIN_FPS` (20, what the meters and clip lamps need).
+`NIRUDAW_FPS` fixes it. The engine's status arrives about 30 times a
+second and every message used to draw the moving parts; now a render
+that would only redraw them waits until the frame is due (`last_frame`,
+and the poll's timeout wakes exactly then), while a full draw or input
+(for 150 ms after it) draws at once.
+
+**The local perf check.** `tools/perfcheck.sh [BIN] [--update]` runs
+`nirudaw --bench --json` and compares it with this host's baseline,
+`tools/perf-baseline-HOST.json` (written on the first run or with
+`--update`): every view's p95 (whole frame and playing), each track's
+DSP load, the start and the open may grow to 1.5 times the baseline
+(`PERF_TOLERANCE`) plus a small slack (0.5 ms, 0.5 %, 40 ms) before it
+fails. It belongs in the local gates on othala only, never in CI (shared
+runners are too noisy to compare times); run it on an idle machine (it
+prints the load).
+
+
+## 30. ASSIST (1.6.0) architecture
 
 ASSIST is the optional AI module for usage help, mixing and mastering.
 It is off by default. While it is off, or on MANUAL, no network code runs,

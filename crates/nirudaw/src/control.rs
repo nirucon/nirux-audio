@@ -1086,6 +1086,19 @@ impl Engine {
             false,
         );
         self.dsp_workers = rt.workers();
+        // 1.5.2 perf-dsp: the layout, once per device.
+        eprintln!(
+            "nirudaw engine: cpu: {}; {} dsp workers{}; simd {} (this build {})",
+            crate::engine::topo::machine().plan(None).summary(),
+            self.dsp_workers,
+            if crate::engine::topo::pinning() {
+                ", pinned"
+            } else {
+                ", not pinned (NIRUDAW_PIN=0)"
+            },
+            niruaudio::simd::level().name(),
+            niruaudio::simd::compiled().name(),
+        );
         let (meas_tx, meas_rx) = queue::<Box<Measure>>(2);
         let (back_tx, meas_back) = queue::<Box<Measure>>(2);
         let src = EngineSource {

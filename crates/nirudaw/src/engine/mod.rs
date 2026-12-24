@@ -8,11 +8,15 @@ pub mod pool;
 pub mod program;
 pub mod queue;
 pub mod rt;
+pub mod topo; // 1.5.2 perf-dsp
 pub mod tuner;
 pub mod voice;
 
 #[cfg(test)]
 mod tests;
+// 1.5.2 perf-dsp
+#[cfg(test)]
+mod simd_tests;
 
 #[cfg(test)]
 mod punch_tests;
@@ -22,3 +26,6 @@ mod tempo_tests;
 // 1.5.0 groove
 #[cfg(test)]
 mod groove_tests;
+// 1.5.2 perf-ahead
+#[cfg(test)]
+mod ahead_tests;

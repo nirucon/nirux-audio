@@ -81,15 +81,29 @@ impl Pool {
         let rt_ok = Arc::new(AtomicUsize::new(0));
         let tried = Arc::new(AtomicUsize::new(0));
         let mut threads = Vec::new();
+        // 1.5.2 perf-dsp: one worker per physical core of the fast cache
+        // group (engine/topo.rs). A real-time worker keeps to its own
+        // core; one in the normal class may move within the group, so a
+        // busy core never holds it up.
+        let plan = super::topo::pinning().then(|| super::topo::machine().plan(Some(n)));
         for k in 0..n {
             let s = shared.clone();
             let ok = rt_ok.clone();
             let tr = tried.clone();
+            let own = plan
+                .as_ref()
+                .and_then(|p| p.workers.get(k))
+                .and_then(|w| super::topo::Mask::new(w));
+            let group = plan.as_ref().and_then(|p| super::topo::Mask::new(&p.audio));
             let h = std::thread::Builder::new()
                 .name(format!("nirudaw-dsp{}", k + 1))
                 .spawn(move || {
-                    if realtime(priority) {
+                    let rt = realtime(priority);
+                    if rt {
                         ok.fetch_add(1, Ordering::Relaxed);
+                    }
+                    if let Some(m) = if rt { own.or(group) } else { group } {
+                        m.apply();
                     }
                     tr.fetch_add(1, Ordering::Release);
                     worker(&s, k)
@@ -320,12 +334,11 @@ pub fn this_thread_realtime() -> bool {
     p == libc::SCHED_FIFO || p == libc::SCHED_RR
 }
 
-/// Worker threads by default: one less than the cores, at most 7.
+/// Worker threads by default: one per physical fast core of one cache
+/// group, less one for the audio thread, at most 7 (engine/topo.rs;
+/// 1.5.2 perf-dsp, was one less than the logical CPUs).
 pub fn auto_workers() -> usize {
-    std::thread::available_parallelism()
-        .map(|n| n.get().saturating_sub(1))
-        .unwrap_or(0)
-        .min(7)
+    super::topo::machine().plan(None).workers.len()
 }
 
 #[cfg(test)]

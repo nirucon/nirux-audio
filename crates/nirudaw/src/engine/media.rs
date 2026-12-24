@@ -557,13 +557,76 @@ pub const PEAK_STEP: u64 = 256;
 
 /// A waveform overview: per channel, (min, max) every `PEAK_STEP` frames,
 /// as i8 pairs scaled to +-127.
+///
+/// 1.5.2 perf-ui: with coarser levels on top (a mipmap, every level
+/// `PEAK_FAN` times coarser than the one under it), so a view zoomed far
+/// out reads a few points per pixel instead of hundreds; and cached on
+/// disk in `.peaks/NAME.npk` beside the media file (see `save`), like
+/// REAPER's .reapeaks, checked against the file's size and time.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Peaks {
     pub channels: usize,
     pub step: u64,
     pub data: Vec<Vec<(i8, i8)>>,
+    /// The coarser levels: `levels[k]` has a point every
+    /// `step * PEAK_FAN^(k+1)` frames, per channel.
+    pub levels: Vec<Vec<Vec<(i8, i8)>>>,
+}
+
+/// How many points of a level one point of the next covers.
+pub const PEAK_FAN: usize = 16;
+
+/// The cache file's first bytes and version.
+const NPK_MAGIC: &[u8; 4] = b"NPKC";
+const NPK_VERSION: u32 = 2;
+
+/// A source file's size and modification time (ns since the epoch): the
+/// cache is used only while both match.
+fn stamp_of(media: &Path) -> Option<(u64, u64)> {
+    let m = std::fs::metadata(media).ok()?;
+    let t = m
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_nanos() as u64;
+    Some((m.len(), t))
+}
+
+/// A level PEAK_FAN times coarser than `fine`.
+fn coarser(fine: &[Vec<(i8, i8)>]) -> Vec<Vec<(i8, i8)>> {
+    fine.iter()
+        .map(|ch| {
+            ch.chunks(PEAK_FAN)
+                .map(|c| {
+                    c.iter()
+                        .fold((0i8, 0i8), |(lo, hi), &(l, h)| (lo.min(l), hi.max(h)))
+                })
+                .collect()
+        })
+        .collect()
 }
 
 impl Peaks {
+    /// The overview from its finest level (the coarser ones are made here).
+    pub fn new(channels: usize, step: u64, data: Vec<Vec<(i8, i8)>>) -> Peaks {
+        let mut levels = Vec::new();
+        let mut n = data.first().map(|d| d.len()).unwrap_or(0);
+        let mut cur = data.clone();
+        // Down to a few dozen points: a whole song in a narrow window.
+        while n > PEAK_FAN * 4 {
+            cur = coarser(&cur);
+            n = cur.first().map(|d| d.len()).unwrap_or(0);
+            levels.push(cur.clone());
+        }
+        Peaks {
+            channels,
+            step,
+            data,
+            levels,
+        }
+    }
+
     pub fn compute(m: &Media) -> Peaks {
         let n = m.frames.div_ceil(PEAK_STEP) as usize;
         let mut data = vec![Vec::with_capacity(n); m.channels];
@@ -580,82 +643,173 @@ impl Peaks {
                 d.push((q(lo), q(hi)));
             }
         }
-        Peaks {
-            channels: m.channels,
-            step: PEAK_STEP,
-            data,
-        }
+        Peaks::new(m.channels, PEAK_STEP, data)
     }
 
-    /// The file a media file's overview is cached in.
+    /// (min, max) over the finest points `i0..i1` of the channels: the same
+    /// as reading every point, from the coarsest levels that fit whole.
+    pub fn range(&self, i0: usize, i1: usize) -> (i8, i8) {
+        let (mut lo, mut hi) = (0i8, 0i8);
+        let mut take = |l: i8, h: i8| {
+            lo = lo.min(l);
+            hi = hi.max(h);
+        };
+        for c in 0..self.data.len() {
+            let n = self.data[c].len();
+            let (mut a, b) = (i0.min(n), i1.min(n));
+            while a < b {
+                // The coarsest level whose point starting at `a` fits.
+                let mut k = 0;
+                let mut span = 1usize;
+                while k < self.levels.len()
+                    && a % (span * PEAK_FAN) == 0
+                    && a + span * PEAK_FAN <= b
+                {
+                    span *= PEAK_FAN;
+                    k += 1;
+                }
+                let (l, h) = if k == 0 {
+                    self.data[c][a]
+                } else {
+                    self.levels[k - 1][c][a / span]
+                };
+                take(l, h);
+                a += span;
+            }
+        }
+        (lo, hi)
+    }
+
+    /// The cache file of a media file's overview: `.peaks/NAME.npk` in the
+    /// file's folder (media/.peaks/take.wav.npk).
     pub fn path_for(media: &Path) -> PathBuf {
+        let name = media
+            .file_name()
+            .map(|n| n.to_os_string())
+            .unwrap_or_default();
+        let mut n = name;
+        n.push(".npk");
+        media
+            .parent()
+            .unwrap_or(Path::new("."))
+            .join(".peaks")
+            .join(n)
+    }
+
+    /// Where NIRUDAW 1.5.1 and older kept the overview (NAME.peaks beside
+    /// the file): removed when the new cache is written.
+    pub fn legacy_path_for(media: &Path) -> PathBuf {
         let mut p = media.as_os_str().to_owned();
         p.push(".peaks");
         PathBuf::from(p)
     }
 
-    pub fn save(&self, path: &Path) -> Result<(), String> {
+    /// The cache file's bytes: magic, version, the source's size and time,
+    /// channels, step, the level count, then per level its point count
+    /// and the points (per channel, min and max as i8).
+    fn encode(&self, src: (u64, u64)) -> Vec<u8> {
         let mut b = Vec::new();
-        b.extend_from_slice(b"NPK1");
+        b.extend_from_slice(NPK_MAGIC);
+        b.extend_from_slice(&NPK_VERSION.to_le_bytes());
+        b.extend_from_slice(&src.0.to_le_bytes());
+        b.extend_from_slice(&src.1.to_le_bytes());
         b.push(self.channels as u8);
         b.extend_from_slice(&(self.step as u32).to_le_bytes());
-        let n = self.data.first().map(|d| d.len()).unwrap_or(0);
-        b.extend_from_slice(&(n as u32).to_le_bytes());
-        for d in &self.data {
-            for &(lo, hi) in d {
-                b.push(lo as u8);
-                b.push(hi as u8);
+        b.push(1 + self.levels.len() as u8);
+        for lv in std::iter::once(&self.data).chain(self.levels.iter()) {
+            let n = lv.first().map(|d| d.len()).unwrap_or(0);
+            b.extend_from_slice(&(n as u32).to_le_bytes());
+            for d in lv {
+                for &(lo, hi) in d {
+                    b.push(lo as u8);
+                    b.push(hi as u8);
+                }
             }
         }
-        let tmp = path.with_extension("peaks.part");
-        std::fs::write(&tmp, b).map_err(|e| e.to_string())?;
-        std::fs::rename(tmp, path).map_err(|e| e.to_string())
+        b
     }
 
-    pub fn load(path: &Path) -> Option<Peaks> {
-        let b = std::fs::read(path).ok()?;
-        if b.len() < 13 || &b[0..4] != b"NPK1" {
+    /// Read cache bytes; None unless they are this version and made from
+    /// a source of size and time `src` (None: any).
+    fn decode(b: &[u8], src: Option<(u64, u64)>) -> Option<Peaks> {
+        let u32_at = |i: usize| -> Option<u32> {
+            Some(u32::from_le_bytes(b.get(i..i + 4)?.try_into().ok()?))
+        };
+        let u64_at = |i: usize| -> Option<u64> {
+            Some(u64::from_le_bytes(b.get(i..i + 8)?.try_into().ok()?))
+        };
+        if b.get(0..4)? != NPK_MAGIC || u32_at(4)? != NPK_VERSION {
             return None;
         }
-        let channels = b[4] as usize;
-        let step = u32::from_le_bytes([b[5], b[6], b[7], b[8]]) as u64;
-        let n = u32::from_le_bytes([b[9], b[10], b[11], b[12]]) as usize;
-        if b.len() < 13 + channels * n * 2 || channels == 0 {
+        let have = (u64_at(8)?, u64_at(16)?);
+        if src.is_some_and(|s| s != have) {
             return None;
         }
-        let mut data = Vec::with_capacity(channels);
-        for c in 0..channels {
-            let at = 13 + c * n * 2;
-            data.push(
-                (0..n)
-                    .map(|i| (b[at + i * 2] as i8, b[at + i * 2 + 1] as i8))
-                    .collect(),
+        let channels = *b.get(24)? as usize;
+        let step = u32_at(25)? as u64;
+        let nlev = *b.get(29)? as usize;
+        if channels == 0 || nlev == 0 || step == 0 {
+            return None;
+        }
+        let mut at = 30;
+        let mut lvs = Vec::with_capacity(nlev);
+        for _ in 0..nlev {
+            let n = u32_at(at)? as usize;
+            at += 4;
+            if n == 0 {
+                lvs.push(vec![Vec::new(); channels]);
+                continue;
+            }
+            let bytes = b.get(at..at.checked_add(channels * n * 2)?)?;
+            at += channels * n * 2;
+            lvs.push(
+                bytes
+                    .chunks(n * 2)
+                    .take(channels)
+                    .map(|c| c.chunks(2).map(|p| (p[0] as i8, p[1] as i8)).collect())
+                    .collect::<Vec<Vec<(i8, i8)>>>(),
             );
         }
+        let mut it = lvs.into_iter();
+        let data = it.next()?;
         Some(Peaks {
             channels,
             step,
             data,
+            levels: it.collect(),
         })
     }
 
-    /// The overview of a media file: from its cache when that is newer than
-    /// the file, else computed and cached.
+    /// Write the cache for `media` (made from it as it is now).
+    pub fn save(&self, media: &Path) -> Result<(), String> {
+        let src = stamp_of(media).ok_or_else(|| format!("{}: not there", media.display()))?;
+        let path = Peaks::path_for(media);
+        if let Some(d) = path.parent() {
+            std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+        }
+        let tmp = path.with_extension("npk.part");
+        std::fs::write(&tmp, self.encode(src)).map_err(|e| e.to_string())?;
+        std::fs::rename(tmp, &path).map_err(|e| e.to_string())?;
+        let _ = std::fs::remove_file(Peaks::legacy_path_for(media));
+        Ok(())
+    }
+
+    /// The cached overview of `media`, when the cache matches the file.
+    pub fn load(media: &Path) -> Option<Peaks> {
+        let src = stamp_of(media)?;
+        let b = std::fs::read(Peaks::path_for(media)).ok()?;
+        Peaks::decode(&b, Some(src))
+    }
+
+    /// The overview of a media file: from its cache when that was made
+    /// from the file as it is now, else computed and cached.
     pub fn for_file(media: &Path) -> Option<Peaks> {
-        let pp = Peaks::path_for(media);
-        let newer = |a: &Path, b: &Path| -> bool {
-            let ma = std::fs::metadata(a).and_then(|m| m.modified()).ok();
-            let mb = std::fs::metadata(b).and_then(|m| m.modified()).ok();
-            matches!((ma, mb), (Some(x), Some(y)) if x >= y)
-        };
-        if newer(&pp, media) {
-            if let Some(p) = Peaks::load(&pp) {
-                return Some(p);
-            }
+        if let Some(p) = Peaks::load(media) {
+            return Some(p);
         }
         let m = Media::open(media).ok()?;
         let p = Peaks::compute(&m);
-        let _ = p.save(&pp);
+        let _ = p.save(media);
         Some(p)
     }
 }
@@ -802,8 +956,90 @@ mod tests {
         let pk = Peaks::for_file(&p).unwrap();
         assert_eq!(pk.data[0][0], (0, 64));
         assert_eq!(pk.data[0][30], (-32, 0));
-        let again = Peaks::load(&Peaks::path_for(&p)).unwrap();
+        let again = Peaks::load(&p).unwrap();
         assert_eq!(again.data, pk.data);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    // 1.5.2 perf-ui
+    /// The mipmap gives the same min and max as reading every point.
+    #[test]
+    fn peak_levels_read_the_same_as_every_point() {
+        let mut seed: u32 = 11;
+        let mut rnd = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 24) as i8
+        };
+        for n in [0usize, 1, 15, 16, 17, 300, 5000, 70_001] {
+            let data: Vec<Vec<(i8, i8)>> = (0..2)
+                .map(|_| {
+                    (0..n)
+                        .map(|_| {
+                            let (a, b) = (rnd(), rnd());
+                            (a.min(b).min(0), a.max(b).max(0))
+                        })
+                        .collect()
+                })
+                .collect();
+            let p = Peaks::new(2, PEAK_STEP, data.clone());
+            let brute = |i0: usize, i1: usize| {
+                let (mut lo, mut hi) = (0i8, 0i8);
+                for ch in &data {
+                    for &(l, h) in ch.get(i0.min(ch.len())..i1.min(ch.len())).unwrap_or(&[]) {
+                        lo = lo.min(l);
+                        hi = hi.max(h);
+                    }
+                }
+                (lo, hi)
+            };
+            for (i0, i1) in [
+                (0, n),
+                (0, 1),
+                (3, 40),
+                (16, 32),
+                (15, 4113),
+                (n / 3, n),
+                (7, n + 9),
+            ] {
+                assert_eq!(p.range(i0, i1), brute(i0, i1), "n {n} {i0}..{i1}");
+            }
+            if n > 5000 {
+                assert!(!p.levels.is_empty());
+            }
+        }
+    }
+
+    /// The cache sits in .peaks/ beside the file, comes back the same, and
+    /// is not used once the file changed (size or time) or when cut short.
+    #[test]
+    fn the_peak_cache_follows_the_file() {
+        let d = dir();
+        let p = d.join("c.wav");
+        let x: Vec<f32> = (0..90_000).map(|i| (i as f32 * 0.01).sin() * 0.8).collect();
+        write_wav_f32(&p, 48000, &[&x]).unwrap();
+        // 1.5.1's file beside it goes when the new cache is written.
+        std::fs::write(Peaks::legacy_path_for(&p), b"NPK1").unwrap();
+        let pk = Peaks::for_file(&p).unwrap();
+        let cache = d.join(".peaks").join("c.wav.npk");
+        assert_eq!(Peaks::path_for(&p), cache);
+        assert!(cache.exists());
+        assert!(!Peaks::legacy_path_for(&p).exists());
+        assert_eq!(Peaks::load(&p).unwrap(), pk);
+        // Another file of another length in its place: the cache is stale.
+        let y: Vec<f32> = x[..40_000].iter().map(|v| -v).collect();
+        write_wav_f32(&p, 48000, &[&y]).unwrap();
+        assert!(Peaks::load(&p).is_none());
+        let again = Peaks::for_file(&p).unwrap();
+        assert_ne!(again.data, pk.data);
+        assert_eq!(Peaks::load(&p).unwrap(), again);
+        // Cut short or another version: not read.
+        let b = std::fs::read(&cache).unwrap();
+        std::fs::write(&cache, &b[..b.len() - 3]).unwrap();
+        assert!(Peaks::load(&p).is_none());
+        let mut v = b.clone();
+        v[4] = 9;
+        assert!(Peaks::decode(&v, None).is_none());
+        assert_eq!(Peaks::decode(&b, None).unwrap(), again);
         let _ = std::fs::remove_dir_all(d);
     }
 
