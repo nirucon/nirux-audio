@@ -570,7 +570,10 @@ In PUNCH RANGE or PUNCH CLIP a punch works like a tape machine:
   equal power by default (Settings, Punch: CROSSFADE 5 to 80 ms).
 - **Smart boundaries** (on by default): each punch point may move up to
   80 ms, to just before the next attack (a note's start is never
-  crossfaded) or to a quiet place.
+  crossfaded) or to a quiet place. It never moves off a clip's edge into
+  empty space, never before bar 1, and a plain recording's take never
+  starts before the point where recording started (what the round trip
+  brought in before it stays in the file as a handle).
 - **Loop and punch.** With the loop on, every pass is a take inside the
   range and the newest plays.
 - **MIDI.** A MIDI punch inside a MIDI clip (MIDI over a clip set to NEW

@@ -1152,8 +1152,8 @@ fn the_fcb1010_records_like_reaper() {
     until(&mut c, 5.0, || {}, |s| !s.recording && !s.playing);
     // Only one clip: the retake left nothing behind.
     follow(&mut p, &op);
-    let n = p.track(audio).unwrap().clips.len();
-    assert_eq!(n, 1);
+    let clips = &p.track(audio).unwrap().clips;
+    assert_eq!(clips.len(), 1, "{op:?} {clips:?}");
     c.send(ToEngine::Bye { quit: true });
 }
 
