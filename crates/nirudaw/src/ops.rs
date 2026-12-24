@@ -37,6 +37,10 @@ pub enum TrackField {
     // 1.5.0 loop
     /// A reamp track's DI and output (`TrackX::reamp`), or none.
     Reamp(Option<crate::model::Reamp>),
+    // 1.5.1 di
+    /// KEEP DI (`TrackX::no_di` is its opposite): true keeps the dry
+    /// input in Live recordings.
+    KeepDi(bool),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -387,6 +391,8 @@ impl Op {
                 TrackField::RecSafe(true) => "Record safe".into(),
                 TrackField::RecSafe(false) => "Record safe off".into(),
                 TrackField::Reamp(_) => "Reamp".into(),
+                TrackField::KeepDi(true) => "Keep DI".into(),
+                TrackField::KeepDi(false) => "Keep DI off".into(),
                 _ => "Track setting".into(),
             },
             Op::AddSlot { plugin, .. } => format!("Add {}", plugin.to_uppercase()),
@@ -826,6 +832,7 @@ pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
                     }
                 }
                 TrackField::Reamp(r) => t.x.reamp = r,
+                TrackField::KeepDi(v) => t.x.no_di = !v,
             }
             if matches!(field, TrackField::Output(_)) && has_cycle(p) {
                 return Err("that would make a loop of busses".into());

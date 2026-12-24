@@ -6241,3 +6241,165 @@ fn rehearse_waits_for_a_finishing_recording() {
     );
     c.send(ToEngine::Bye { quit: true });
 }
+
+// ---------------------------------------------------------------- 1.5.1 di
+
+/// The files of the newest Live take in `dir`.
+fn live_take(dir: &Path) -> (PathBuf, Vec<String>) {
+    let mut takes: Vec<PathBuf> = std::fs::read_dir(dir.join("live"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    takes.sort();
+    let take = takes.pop().unwrap();
+    let mut files: Vec<String> = std::fs::read_dir(&take)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    files.sort();
+    (take, files)
+}
+
+/// A Live recording takes `secs` of playing (the take is finished after).
+fn live_record(c: &mut Conn, secs: f64) {
+    c.send(ToEngine::Live {
+        cmd: LiveCmd::Mode { on: true },
+    });
+    c.send(ToEngine::Live {
+        cmd: LiveCmd::Record { on: true },
+    });
+    let t = Instant::now();
+    while !c.status().live_recording {
+        assert!(t.elapsed() < Duration::from_secs(5), "Live recording");
+    }
+    std::thread::sleep(Duration::from_secs_f64(secs));
+    c.send(ToEngine::Live {
+        cmd: LiveCmd::Record { on: false },
+    });
+    let t = Instant::now();
+    while c.status().live_recording {
+        assert!(t.elapsed() < Duration::from_secs(5), "Live recording ends");
+    }
+    std::thread::sleep(Duration::from_millis(600));
+}
+
+/// KEEP DI (1.5.1): a Live recording writes an audio track's output
+/// (with its amp) and, for a track through an amp, its dry input too, on
+/// the same blocks: the same length, the DI being exactly what came in.
+/// KEEP DI off, or a track with no effect, writes no DI.
+#[test]
+fn a_live_recording_keeps_the_di_of_a_track_through_an_amp() {
+    let (_e, mut c, mut p, audio, rate) = rec_setup("keepdi");
+    let o = c.op(Op::AddSlot {
+        track: audio,
+        plugin: "nirunam".into(),
+        instrument: false,
+        index: None,
+        state: String::new(),
+    });
+    follow(&mut p, &o);
+    let (_, dir) = c.hello();
+    let idx = p.tracks.iter().position(|t| t.id == audio).unwrap();
+    let name = nirudaw::project::folder_name(&p.tracks[idx].name);
+    live_record(&mut c, 1.5);
+    let (take, files) = live_take(&dir);
+    let wet = format!("{:02}-{name}.wav", idx + 1);
+    let di = format!("{:02}-{name}-DI.wav", idx + 1);
+    assert!(files.contains(&wet), "{files:?}");
+    assert!(files.contains(&di), "{files:?}");
+    let dis: Vec<&String> = files.iter().filter(|f| f.ends_with("-DI.wav")).collect();
+    assert_eq!(dis.len(), 1, "only the track through the amp: {files:?}");
+    let (w, d) = (
+        Media::open(&take.join(&wet)).unwrap(),
+        Media::open(&take.join(&di)).unwrap(),
+    );
+    assert_eq!(w.frames, d.frames, "the DI is as long as the output");
+    assert!(d.frames > rate as u64, "frames {}", d.frames);
+    // The DI is the test tone as it came in: 220 Hz at -20 dBFS.
+    let peak = (0..d.frames)
+        .map(|f| d.sample(f, 0).abs())
+        .fold(0.0, f32::max);
+    assert!(peak > 0.099 && peak < 0.101, "DI peak {peak}");
+    let mut cross = 0;
+    for f in 1..d.frames.min(rate as u64) {
+        if (d.sample(f - 1, 0) < 0.0) != (d.sample(f, 0) < 0.0) {
+            cross += 1;
+        }
+    }
+    assert!(
+        (cross as i64 - 440).abs() <= 2,
+        "a 220 Hz tone: {cross} crossings in 1 s"
+    );
+    let differs = (0..d.frames).any(|f| (w.sample(f, 0) - d.sample(f, 0)).abs() > 1e-3);
+    assert!(differs, "the output went through the amp");
+    // KEEP DI off: no DI file.
+    let o = c.op(Op::SetTrack {
+        id: audio,
+        field: TrackField::KeepDi(false),
+    });
+    follow(&mut p, &o);
+    std::thread::sleep(Duration::from_millis(1100));
+    live_record(&mut c, 0.8);
+    let (take2, files) = live_take(&dir);
+    assert_ne!(take, take2, "a new take");
+    assert!(files.iter().all(|f| !f.ends_with("-DI.wav")), "{files:?}");
+    c.send(ToEngine::Bye { quit: true });
+}
+
+/// SOUNDCHECK (1.5.1): the null device's test tone (-20 dBFS) on the
+/// armed track is read as peaks of -20 dBFS and the advice is to turn the
+/// gain up about 8 dB; the panel's state runs, then ends with the words.
+#[test]
+fn soundcheck_advises_the_gain_from_the_input() {
+    let e = Engine::start("soundcheck", &[("NIRUDAW_SOUNDCHECK_SECS", "1.5")]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "SC".into(),
+        template: Template::SynthAndAudio,
+    });
+    let (p, _) = c.project();
+    let audio = p
+        .tracks
+        .iter()
+        .find(|t| t.kind == TrackKind::Audio)
+        .unwrap()
+        .id;
+    // Not armed: asked for this track, it is checked anyway.
+    c.send(ToEngine::Soundcheck {
+        tracks: Some(vec![audio]),
+    });
+    let first = c.wait(5.0, |m| match m {
+        FromEngine::Soundcheck { state } => Some(state.clone()),
+        _ => None,
+    });
+    assert!(first.running, "{first:?}");
+    assert_eq!(first.rows.len(), 1);
+    let last = c.wait(10.0, |m| match m {
+        FromEngine::Soundcheck { state } if !state.running => Some(state.clone()),
+        _ => None,
+    });
+    let r = &last.rows[0];
+    assert_eq!(r.track, audio);
+    assert!((r.peak_db + 20.0).abs() < 0.2, "{r:?}");
+    assert!((r.avg_db + 23.0).abs() < 0.3, "a sine's average: {r:?}");
+    assert_eq!(r.verdict, nirudaw::soundcheck::Verdict::TooQuiet, "{r:?}");
+    assert!((r.change_db - 8.0).abs() <= 1.0, "{r:?}");
+    assert!(
+        r.words.contains("turn the gain up about 8 dB"),
+        "{}",
+        r.words
+    );
+    // Nothing armed and nothing asked: a clear message, no check.
+    c.send(ToEngine::Soundcheck {
+        tracks: Some(vec![]),
+    });
+    let text = c.wait(5.0, |m| match m {
+        FromEngine::Message { text, error: true } => Some(text.clone()),
+        _ => None,
+    });
+    assert!(text.contains("SOUNDCHECK: arm an audio track"), "{text}");
+    c.send(ToEngine::Bye { quit: true });
+}

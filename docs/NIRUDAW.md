@@ -499,6 +499,7 @@ Arm a track (`R`, or its arm button) and press `E`. The keys are REAPER's:
 | `Ctrl+Shift+E` | REHEARSE: play the punch without recording |
 | `Ctrl+Alt+I` / `Ctrl+Alt+P` | punch in / punch out at the play position (sets the punch range) |
 | `Ctrl+Alt+Shift+P` | remove the punch range |
+| `Ctrl+Alt+S` | SOUNDCHECK: how to set the input gain (below) |
 
 While it records, the take grows on its track the way REAPER shows it: the
 waveform of an audio take, drawn as it comes in, and the notes of a MIDI
@@ -724,6 +725,57 @@ the cue outputs hear nothing then); outputs 1 and 2 carry only the DI on
 that side while it records. Without a measured round trip the panel says
 so: run the loopback test first, or the return lands late by the
 interface's latency.
+
+### The DI is always kept
+
+NIRUDAW records what comes in, before the track's effects. A guitar
+played through NIRUNAM (or any amp, pedal or effect on its track) is
+recorded as the clean DI, and the amp plays on the take live. So the amp
+can be changed at any time after recording: right click the track header,
+**SWAP AMP (THE TAKE IS THE DI)...** opens the presets of the track's amp
+(NIRUNAM first, else its first effect), and every take on the track plays
+through the new sound at once. REAMP sends these same takes out as the DI.
+Takes, comps, TAKES TO TRACKS, BEST TAKE and DELETE UNUSED TAKES all work
+on the DI takes; there is no second copy to keep track of.
+
+The one recording that is not dry is Live recording: it writes every
+track after its effects and fader, the show as it was heard. There a
+track through an amp also writes its dry input next to it:
+`03-GTR.wav` is the guitar with the amp and `03-GTR-DI.wav` the DI,
+started and stopped on the same sample, so the two line up exactly (a
+plugin's own delay stays in the amp file, as it was heard). A track
+counts as "through an amp" when it has an effect that is on and changes
+the sound; a tuner (NIRUTUNER), NIRUUTIL and the reference player alone do
+not. **KEEP DI IN LIVE RECORDINGS** in the track menu turns it off for a
+track (it is on by default). The DI files are in the Live take's folder,
+so DISK AND MEDIA counts them with the Live recordings.
+
+### Soundcheck: set the input gain
+
+Before a take, arm the track and press `Ctrl+Alt+S` (or right click the
+track header, **SOUNDCHECK (SET THE GAIN)**), then play the loudest part
+of the song for about ten seconds. NIRUDAW listens to the input (the
+track does not need to be armed when you start it from its menu, and
+every armed audio track is checked at the same time) and says, in words,
+how to set the gain on the interface:
+
+- *Good: peaks around -12 dBFS, average -24 dBFS. Leave the gain as it is*
+  when the loudest peaks land between -15 and -9 dBFS. That leaves 9 dB or
+  more for the loudest moment of a real take, and 24-bit or float
+  recording has plenty of room below.
+- *Too hot: turn the gain down about 4 dB* above -9 dBFS (it says when
+  the headroom is very small, above -6 dBFS).
+- *Too quiet: turn the gain up about 9 dB* below -15 dBFS.
+- *It clipped: turn the gain down at least 12 dB, then check again* when
+  the input reached full scale (how far over it went cannot be known).
+- *No signal* below -60 dBFS: check the cable, the input and the preamp.
+
+The panel shows a time bar, and for each track a meter with the good
+range in green, the average as a bar, the true peak as a line (4x
+oversampled, so peaks between samples count), and the numbers: PEAK, TRUE
+peak and AVG (the average of the moments you played, so pauses do not
+pull it down). Turn the gain and press AGAIN; STOP or closing the panel
+ends it. The advice is rounded to whole dB and aims at -12 dBFS.
 
 ### Recording safely
 
@@ -1667,7 +1719,9 @@ crossfade, as the part says.
 
 **Live recording** is off until you turn it on with the red button (or
 `R`). Then every track and the master record into `live/<date and time>/`,
-after the faders, so you keep the whole show and each part of it. If the
+after the faders, so you keep the whole show and each part of it; a
+track through an amp also keeps its dry input (`NN-NAME-DI.wav`, see
+"The DI is always kept"). If the
 disk cannot keep up, the message when it stops says how much was lost, in
 red; it is never kept quiet.
 

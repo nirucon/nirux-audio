@@ -74,6 +74,11 @@ pub enum PanelKind {
     Reamp {
         track: u32,
     },
+    // 1.5.1 di
+    /// SOUNDCHECK of `track` (and the armed audio tracks).
+    Soundcheck {
+        track: Option<u32>,
+    },
 }
 
 /// What a view of this package asks the frame for (beyond `Action`).
@@ -1734,6 +1739,14 @@ impl App {
             (_, Some('z')) if k.ctrl && k.shift => self.conn.send(&ToEngine::Redo),
             (_, Some('z')) if k.ctrl => self.conn.send(&ToEngine::Undo),
             (_, Some('y')) if k.ctrl => self.conn.send(&ToEngine::Redo),
+            // 1.5.1 di
+            (_, Some('s')) if k.ctrl && k.alt && !k.shift => {
+                let track = self
+                    .selected_track()
+                    .filter(|t| t.kind == TrackKind::Audio)
+                    .map(|t| t.id);
+                self.open_panel(PanelKind::Soundcheck { track });
+            }
             (_, Some('s')) if k.ctrl && k.shift => self.open_panel(PanelKind::Project),
             (_, Some('s')) if k.ctrl => self.conn.send(&ToEngine::Save),
             (_, Some('s')) if k.alt => {
@@ -2434,6 +2447,10 @@ impl App {
         }
         if let Some(track) = super::trackmenu::take_reamp() {
             self.open_panel(PanelKind::Reamp { track });
+        }
+        // 1.5.1 di
+        if let Some(kind) = super::trackmenu::take_open() {
+            self.open_panel(kind);
         }
         let reqs: Vec<Req> = std::mem::take(&mut *self.reqs.borrow_mut());
         for r in reqs {

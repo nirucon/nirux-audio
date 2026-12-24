@@ -73,6 +73,9 @@ pub struct EngineState {
     // 1.5.0 loop
     /// The loopback test (None: not asked yet).
     pub loopback: Option<crate::loopback::LoopbackState>,
+    // 1.5.1 di
+    /// SOUNDCHECK's last state (None: none asked).
+    pub soundcheck: Option<crate::soundcheck::State>,
 }
 
 impl Default for EngineState {
@@ -113,6 +116,7 @@ impl Default for EngineState {
             setlist: SetlistInfo::default(),
             disk: None,
             loopback: None,
+            soundcheck: None,
         }
     }
 }
@@ -268,6 +272,10 @@ impl EngineState {
             }
             FromEngine::Loopback { state } => {
                 self.loopback = Some(state);
+                ch.other = true;
+            }
+            FromEngine::Soundcheck { state } => {
+                self.soundcheck = Some(state);
                 ch.other = true;
             }
             FromEngine::RecLive { live } => {
