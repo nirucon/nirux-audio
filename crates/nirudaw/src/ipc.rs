@@ -480,6 +480,14 @@ pub enum ToEngine {
         clip: u32,
         fx: crate::clipfx::ClipFx,
     },
+    // 1.5.1 align
+    /// VOCAL ALIGN, TIGHTEN DOUBLES, ALIGN PHASE: render each clip's plan
+    /// into a new take of it (worker thread); every clip is applied in
+    /// one undo step once all are done.
+    AlignTakes {
+        what: String,
+        items: Vec<(u32, crate::align::Plan)>,
+    },
     /// MAKE AN INSTRUMENT: frames `from..to` of clip `clip` (to 0: the
     /// whole clip) become a NIRUSAMPLE track with its root key found and
     /// a click-free loop (worker thread; one undo step).

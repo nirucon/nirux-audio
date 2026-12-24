@@ -382,7 +382,21 @@ fn vocoder_map(
     map: &dyn Fn(f64) -> f64,
     progress: &mut dyn FnMut(f32),
 ) -> Vec<f32> {
-    let win = 4096usize;
+    vocoder_map_win(x, out_len, map, 4096, progress)
+}
+
+// 1.5.1 align
+/// [`vocoder_map`] with its own window (a power of two, hop a quarter of
+/// it). Frame `j` reads the input from `map(j * win / 4) - win / 4`, so
+/// a caller that wants output sample `o` centred on input `m(o)` passes
+/// `map(o) = m(o + win / 2) - win / 4` (`align::render_warp` does).
+pub(crate) fn vocoder_map_win(
+    x: &[f32],
+    out_len: usize,
+    map: &dyn Fn(f64) -> f64,
+    win: usize,
+    progress: &mut dyn FnMut(f32),
+) -> Vec<f32> {
     let hs = win / 4;
     let len = x.len();
     let w = hann(win);

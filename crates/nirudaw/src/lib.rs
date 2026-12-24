@@ -1,4 +1,6 @@
 //! NIRUDAW: the lean DAW of the NIRUX audio suite. See docs/NIRUDAW-DESIGN.md.
+// 1.5.1 align
+pub mod align;
 pub mod arrange;
 pub mod audioedit;
 pub mod audiotools;

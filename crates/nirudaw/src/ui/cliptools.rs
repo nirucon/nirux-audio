@@ -40,6 +40,25 @@ pub enum Tool {
     Quantize,
     /// TEMPO FROM PLAYING: a tempo map built from the performance.
     Beats,
+    // 1.5.1 align
+    /// VOCAL ALIGN: a double or harmony locked in time to a guide.
+    Align,
+    /// TIGHTEN DOUBLES: two rhythm guitars brought together.
+    Tighten,
+    /// ALIGN PHASE: other mics of the same sound moved into phase.
+    Phase,
+}
+
+// 1.5.1 align
+/// The align tool behind `t`, if it is one.
+fn align_kind(t: Tool) -> Option<super::aligntools::Kind> {
+    use super::aligntools::Kind;
+    match t {
+        Tool::Align => Some(Kind::Vocal),
+        Tool::Tighten => Some(Kind::Tighten),
+        Tool::Phase => Some(Kind::Phase),
+        _ => None,
+    }
 }
 
 impl Tool {
@@ -55,6 +74,9 @@ impl Tool {
             Tool::BestTake => "BEST TAKE PER PHRASE",
             Tool::Quantize => "QUANTIZE AUDIO",
             Tool::Beats => "TEMPO FROM PLAYING",
+            Tool::Align => "VOCAL ALIGN",
+            Tool::Tighten => "TIGHTEN DOUBLES",
+            Tool::Phase => "ALIGN PHASE",
         }
     }
 }
@@ -120,6 +142,11 @@ pub fn rows<A>(clip: &Clip, ctx: &Ctx, wrap: impl Fn(ToolAct) -> A) -> Vec<Row<A
         o(Tool::Tempo),
         o(Tool::Beats),
         o(Tool::Pitch),
+        // 1.5.1 align
+        Row::Sep,
+        o(Tool::Align),
+        o(Tool::Tighten),
+        o(Tool::Phase),
         Row::Sep,
         o(Tool::Breaths),
         o(Tool::Ride),
@@ -269,6 +296,9 @@ struct Param {
     dec: usize,
     /// A choice (the value is an index): the names shown.
     labels: Option<&'static [&'static str]>,
+    // 1.5.1 align
+    /// A choice among names made when the dialog opens (track names).
+    names: Vec<String>,
 }
 
 impl Param {
@@ -285,7 +315,17 @@ impl Param {
             value,
             dec: 0,
             labels: None,
+            names: Vec::new(),
         }
+    }
+    // 1.5.1 align
+    /// A choice among `names` (set when the dialog opens).
+    fn named(label: &'static str, names: Vec<String>) -> Param {
+        let mut p = Param::new(label, "", 0.0, (names.len().max(2) - 1) as f32, 0.0);
+        p.step = 1.0;
+        p.fine = 1.0;
+        p.names = names;
+        p
     }
     /// A choice among `labels` (the value is the index).
     fn choice(label: &'static str, labels: &'static [&'static str], value: usize) -> Param {
@@ -308,6 +348,10 @@ impl Param {
         self
     }
     fn text(&self) -> String {
+        if !self.names.is_empty() {
+            let i = self.value.round().max(0.0) as usize;
+            return self.names.get(i).cloned().unwrap_or_default();
+        }
         if let Some(l) = self.labels {
             return l
                 .get(self.value.round().max(0.0) as usize)
@@ -338,6 +382,9 @@ struct Loaded {
     tempo: Option<(f32, u32)>,
     /// TEMPO FROM PLAYING: the beats found first (frames of the range).
     beats: Option<crate::groove::Beats>,
+    // 1.5.1 align
+    /// The align tools' measurements against every candidate track.
+    align: Option<super::aligntools::Found>,
 }
 
 /// The result of the settings, shown and applied.
@@ -363,6 +410,9 @@ enum Preview {
     /// TEMPO FROM PLAYING: the beats (frames of the range), the user's
     /// corrections included.
     Beats(Vec<u64>),
+    // 1.5.1 align
+    /// VOCAL ALIGN, TIGHTEN DOUBLES, ALIGN PHASE: what moves where.
+    Align(super::aligntools::Shown),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -407,6 +457,9 @@ pub struct Dialog {
     tracked_near: f32,
     /// Grouped partner files read with the clip (QUANTIZE AUDIO).
     partners: usize,
+    // 1.5.1 align
+    /// The align tools' candidate tracks.
+    al: Option<super::aligntools::Spec>,
 }
 
 /// The settings each tool has.
@@ -462,6 +515,22 @@ fn params_of(t: Tool, ctx: &Ctx) -> Vec<Param> {
                 Param::new("CROSSFADE", "ms", 1.0, 20.0, 4.0).steps(1.0, 0.5, 1),
             ]
         }
+        // 1.5.1 align
+        Tool::Align => vec![
+            Param::named("GUIDE", Vec::new()),
+            Param::new("STRENGTH", "%", 0.0, 100.0, 80.0),
+            Param::new("MAX MOVE", "ms", 10.0, 150.0, 100.0).steps(5.0, 1.0, 0),
+        ],
+        Tool::Tighten => vec![
+            Param::named("WITH", Vec::new()),
+            Param::choice("MOVE", &TIGHTEN_MOVES, 0),
+            Param::new("STRENGTH", "%", 0.0, 100.0, 100.0),
+            Param::new("MAX MOVE", "ms", 10.0, 150.0, 60.0).steps(5.0, 1.0, 0),
+        ],
+        Tool::Phase => vec![
+            Param::named("ALIGN", Vec::new()),
+            Param::choice("POLARITY", &PHASE_POLARITY, 0),
+        ],
         Tool::Beats => {
             let (num, _) = ctx.tm.meter_at(0.0);
             vec![
@@ -475,6 +544,19 @@ fn params_of(t: Tool, ctx: &Ctx) -> Vec<Param> {
             ]
         }
     }
+}
+
+// 1.5.1 align
+const TIGHTEN_MOVES: [&str; 2] = ["THIS ONE", "BOTH TO THE MIDDLE"];
+const PHASE_POLARITY: [&str; 2] = ["FIX IT", "KEEP IT"];
+
+/// The settings of `t`, the align tools' track choice filled from `al`.
+fn params_for(t: Tool, ctx: &Ctx, al: Option<&super::aligntools::Spec>) -> Vec<Param> {
+    let mut p = params_of(t, ctx);
+    if let (Some(s), Some(first)) = (al, p.first_mut()) {
+        *first = Param::named(first.label, s.names());
+    }
+    p
 }
 
 /// QUANTIZE AUDIO's grid names (`groove::GRIDS`).
@@ -522,6 +604,17 @@ impl Dialog {
             }));
             return None;
         }
+        // 1.5.1 align
+        let al = match align_kind(r.tool) {
+            Some(k) => match super::aligntools::spec(k, t.id, c, range, ctx) {
+                Ok(s) => Some(s),
+                Err(e) => {
+                    out.push(Action::Say(format!("{}: {e}", r.tool.name())));
+                    return None;
+                }
+            },
+            None => None,
+        };
         let files: Vec<(String, u64)> = if r.tool == Tool::BestTake {
             takes.iter().map(|k| (k.file.clone(), k.src)).collect()
         } else {
@@ -574,11 +667,13 @@ impl Dialog {
         let prog = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
         let p2 = prog.clone();
         let (a, b) = range;
+        let al2 = al.clone();
         std::thread::Builder::new()
             .name("nirudaw-tools".into())
             .spawn(move || {
-                let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    load(&dir, &files, a, b, tool, &p2)
+                let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &al2 {
+                    Some(s) => load_align(&dir, s, &p2),
+                    None => load(&dir, &files, a, b, tool, &p2),
                 }))
                 .unwrap_or_else(|_| Err("the analysis failed".into()));
                 let _ = tx.send(res);
@@ -598,7 +693,7 @@ impl Dialog {
             prog,
             data: None,
             err: None,
-            params: params_of(tool, ctx),
+            params: params_for(tool, ctx, al.as_ref()),
             sel: 0,
             hover: None,
             drag: None,
@@ -608,6 +703,7 @@ impl Dialog {
             beat_drag: None,
             tracked_near: 0.0,
             partners,
+            al,
         })
     }
 
@@ -808,6 +904,29 @@ impl Dialog {
                 }
             }
             Tool::Tempo | Tool::Pitch | Tool::Instrument => Preview::None,
+            // 1.5.1 align
+            Tool::Align | Tool::Tighten | Tool::Phase => match (&self.al, &d.align) {
+                (Some(s), Some(fd)) => {
+                    let ch = v(0).round().max(0.0) as usize;
+                    let (strength, max, mode) = match self.tool {
+                        Tool::Align => (v(1) / 100.0, v(2), 0.0),
+                        Tool::Tighten => (v(2) / 100.0, v(3), v(1)),
+                        _ => (1.0, 0.0, v(1)),
+                    };
+                    Preview::Align(super::aligntools::plan(
+                        s,
+                        fd,
+                        self.clip,
+                        self.range,
+                        ch,
+                        strength as f64,
+                        max as f64,
+                        mode.round().max(0.0) as usize,
+                        ctx,
+                    ))
+                }
+                _ => Preview::None,
+            },
         };
     }
 
@@ -972,6 +1091,19 @@ impl Dialog {
                     "{} beats, {a:.1} to {z:.1} BPM: drag a beat, double-click adds, right-click removes, D double, H half time",
                     b.len()
                 ),
+            },
+            // 1.5.1 align
+            (Preview::Align(s), _) => match (&self.al, self.data.as_ref().and_then(|d| d.align.as_ref())) {
+                (Some(sp), Some(fd)) => {
+                    let st = match self.tool {
+                        Tool::Align => self.params[1].value,
+                        Tool::Tighten => self.params[2].value,
+                        _ => 100.0,
+                    } as f64
+                        / 100.0;
+                    super::aligntools::summary(sp, fd, s, st)
+                }
+                _ => String::new(),
             },
             (_, Tool::Tempo) => {
                 let from = self.params[0].value as f64;
@@ -1510,6 +1642,12 @@ impl Dialog {
                     return Some(out);
                 }
             },
+            // 1.5.1 align
+            Preview::Align(s) => {
+                if let Some(k) = align_kind(self.tool) {
+                    out.extend(super::aligntools::apply(s, k));
+                }
+            }
             Preview::None => {}
         }
         out.push(Action::Redraw);
@@ -1626,6 +1764,13 @@ impl Dialog {
             }
             return;
         };
+        // 1.5.1 align
+        if let (Preview::Align(s), Some(sp), Some(fd), Some(f)) =
+            (&self.preview, &self.al, &d.align, d.feats.first())
+        {
+            super::aligntools::draw(c, pr, fd, f, s, sp, self.view, ctx);
+            return;
+        }
         let len = (self.range.1 - self.range.0).max(1) as f32;
         let _ = len;
         let xf = |f: u64| self.x_of(pr, f);
@@ -1833,7 +1978,7 @@ impl Dialog {
                     }
                 }
             }
-            Preview::None => {
+            Preview::None | Preview::Align(_) => {
                 if self.tool == Tool::Tempo || self.tool == Tool::Pitch {
                     // The waveform is all there is to show.
                 }
@@ -1924,6 +2069,7 @@ fn load(
             mono: sum,
             tempo: None,
             beats,
+            align: None,
         });
     }
     let n = files.len().max(1) as f32;
@@ -1959,7 +2105,30 @@ fn load(
         mono,
         tempo,
         beats: None,
+        align: None,
     })
+}
+
+// 1.5.1 align
+/// The align tools' worker: the clip and every candidate track.
+fn load_align(
+    dir: &std::path::Path,
+    spec: &super::aligntools::Spec,
+    prog: &std::sync::atomic::AtomicU32,
+) -> Result<Loaded, String> {
+    let (f, mono, found) = super::aligntools::load(dir, spec, prog)?;
+    Ok(Loaded {
+        feats: vec![f],
+        mono,
+        tempo: None,
+        beats: None,
+        align: Some(found),
+    })
+}
+
+/// The waveform of `f` over `view` in `r` (for `aligntools`).
+pub(super) fn wave_lane(c: &mut Canvas, r: R, f: &at::Feat, view: (u64, u64), col: Rgb, a: f32) {
+    wave_in(c, r, f, view, col, a);
 }
 
 /// The nearest upward or downward zero crossing at or before `at`
@@ -2362,6 +2531,217 @@ mod tests {
             let t = k as f32 / 48_000.0;
             x[at + k] += amp * (-t * 120.0).exp() * (t * hz * std::f32::consts::TAU).sin();
         }
+    }
+
+    // 1.5.1 align
+    /// A second audio track `name` playing `x` from where the demo's
+    /// voice clip starts: its clip id.
+    fn other_track(fx: &mut Fx, name: &str, file: &str, x: &[f32]) -> u32 {
+        let rate = fx.p.sample_rate;
+        crate::engine::media::write_wav_f32(&fx.dir.join(file), rate, &[x]).expect("wav");
+        crate::ops::apply(
+            &mut fx.p,
+            &Op::AddTrack {
+                kind: crate::model::TrackKind::Audio,
+                name: name.into(),
+                plugin: None,
+                index: None,
+            },
+        )
+        .unwrap();
+        let tid = fx.p.tracks.iter().find(|t| t.name == name).unwrap().id;
+        let mut c = fx.clip(AUDIO);
+        c.id = 0;
+        c.name = name.into();
+        c.comp.clear();
+        if let ClipData::Audio {
+            frames, takes, ext, ..
+        } = &mut c.data
+        {
+            *frames = x.len() as u64;
+            *takes = vec![crate::model::AudioTake {
+                file: file.into(),
+                src: 0,
+            }];
+            ext.env.clear();
+        }
+        c.take = 0;
+        crate::ops::apply(
+            &mut fx.p,
+            &Op::AddClip {
+                track: tid,
+                clip: c,
+            },
+        )
+        .unwrap();
+        fx.p.tracks.iter().find(|t| t.id == tid).unwrap().clips[0].id
+    }
+
+    /// The demo with a double on the voice track and its guide on LEAD
+    /// VOX: the lead's clip id.
+    fn doubled(fx: &mut Fx) -> u32 {
+        use crate::align::tests::{jitter, syllables, train};
+        let (at, lens) = train();
+        let total = at.last().unwrap() + 800.0;
+        let g = syllables(&at, &lens, total, 7);
+        let at2: Vec<f64> = at.iter().enumerate().map(|(k, a)| a + jitter(k)).collect();
+        let x = syllables(&at2, &lens, total, 11);
+        with_sound(fx, &x);
+        other_track(fx, "LEAD VOX", "media/lead.wav", &g)
+    }
+
+    fn sent(out: &[Action]) -> Vec<(u32, crate::align::Plan)> {
+        out.iter()
+            .filter_map(|a| match a {
+                Action::Send(ToEngine::AlignTakes { items, .. }) => Some(items.clone()),
+                _ => None,
+            })
+            .flatten()
+            .collect()
+    }
+
+    #[test]
+    fn the_align_tools_preview_and_send_one_render() {
+        use crate::align::Plan;
+        let enter = KeyEvent {
+            key: Some(Key::Enter),
+            ..Default::default()
+        };
+        let dir = tmpdir("align-dialog");
+        let mut fx = demo(&dir);
+        let lead = doubled(&mut fx);
+        // VOCAL ALIGN: the lead is the guide, every syllable has a move.
+        let mut d = ready(&fx, Tool::Align);
+        assert_eq!(d.params[0].text(), "LEAD VOX");
+        assert_eq!(d.params[1].value, 80.0, "80 % by default");
+        d.update(&fx.ctx());
+        let Preview::Align(s) = d.preview.clone() else {
+            panic!("{:?}", d.preview)
+        };
+        let n = s.marks.iter().filter(|m| m.3).count();
+        assert_eq!(n, 14, "{:?}", s.marks);
+        // At 80 % each attack goes 80 % of the way.
+        for m in s.marks.iter().filter(|m| m.3 && m.2) {
+            assert!((m.1 - m.0 as f64).abs() > 0.8 * 0.019 * 48_000.0, "{m:?}");
+        }
+        let sum = d.summary(&fx.ctx());
+        assert!(
+            sum.contains("14 syllables") && sum.contains("80 %"),
+            "{sum}"
+        );
+        let out = d.key(&enter, &fx.ctx()).expect("applied");
+        let items = sent(&out);
+        assert_eq!(items.len(), 1, "one render: {items:?}");
+        assert_eq!(items[0].0, AUDIO);
+        assert!(matches!(items[0].1, Plan::Warp { .. }));
+        assert!(ops(&out).is_empty(), "the engine makes the undo step");
+        // TIGHTEN DOUBLES, BOTH TO THE MIDDLE: both clips get a new take.
+        let mut d = ready(&fx, Tool::Tighten);
+        assert_eq!(d.params[0].text(), "LEAD VOX");
+        d.params[1].set(1.0);
+        d.update(&fx.ctx());
+        let out = d.key(&enter, &fx.ctx()).expect("applied");
+        let ids: Vec<u32> = sent(&out).iter().map(|i| i.0).collect();
+        assert!(ids.contains(&AUDIO) && ids.contains(&lead), "{ids:?}");
+        // ALIGN PHASE: a copy 12.7 samples later and upside down.
+        let mut fx = demo(&dir);
+        let x = crate::align::tests::noise_hits(48_000 * 3, 5);
+        with_sound(&mut fx, &x);
+        let y: Vec<f32> = crate::align::frac_delay(&x, 12.7)
+            .into_iter()
+            .map(|v| -0.7 * v)
+            .collect();
+        let oh = other_track(&mut fx, "OH", "media/oh.wav", &y);
+        let mut d = ready(&fx, Tool::Phase);
+        let names = d.al.as_ref().unwrap().names();
+        let k = names.iter().position(|n| n == "OH").expect("OH offered");
+        d.params[0].set(k as f32);
+        d.update(&fx.ctx());
+        let sum = d.summary(&fx.ctx());
+        assert!(sum.contains("OH: was 0.26 ms (12.7"), "{sum}");
+        assert!(
+            sum.contains("polarity flipped") && sum.contains("low end"),
+            "{sum}"
+        );
+        let out = d.key(&enter, &fx.ctx()).expect("applied");
+        let items = sent(&out);
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert_eq!(items[0].0, oh);
+        let Plan::Shift { delay, flip } = items[0].1 else {
+            panic!("{items:?}")
+        };
+        assert!((delay + 12.7).abs() < 0.05 && flip, "{delay} {flip}");
+        // KEEP IT: moved, not flipped.
+        d.params[1].set(1.0);
+        d.update(&fx.ctx());
+        let Preview::Align(s) = d.preview.clone() else {
+            panic!()
+        };
+        assert!(matches!(s.items[0].1, Plan::Shift { flip: false, .. }));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn align_pictures() {
+        use crate::ui::peaks::PeakCache;
+        use crate::ui::record::RecordView;
+        use crate::ui::view::View;
+        use niruaudio::gui::canvas::Fonts;
+        let Some(dir_out) = std::env::var_os("NIRUDAW_SHOTS") else {
+            return;
+        };
+        let outd = std::path::PathBuf::from(dir_out);
+        std::fs::create_dir_all(&outd).unwrap();
+        let dir = tmpdir("align-shots");
+        for (t, tag) in [
+            (Tool::Align, "vocal"),
+            (Tool::Tighten, "tighten"),
+            (Tool::Phase, "phase"),
+        ] {
+            let mut fx = demo(&dir);
+            if t == Tool::Phase {
+                let x = crate::align::tests::noise_hits(48_000 * 3, 5);
+                with_sound(&mut fx, &x);
+                let y: Vec<f32> = crate::align::frac_delay(&x, 65.76)
+                    .into_iter()
+                    .map(|v| -0.7 * v)
+                    .collect();
+                other_track(&mut fx, "OH", "media/oh.wav", &y);
+                let z: Vec<f32> = crate::align::frac_delay(&x, 3.4)
+                    .into_iter()
+                    .map(|v| 0.8 * v)
+                    .collect();
+                other_track(&mut fx, "SNARE BOT", "media/bot.wav", &z);
+            } else {
+                doubled(&mut fx);
+            }
+            for theme in ["niru-noir", "niru-carl-larsson"] {
+                fx.theme(theme);
+                let (w, h) = (1280.0f32, 720.0f32);
+                let mut d = ready(&fx, t);
+                d.update(&fx.ctx());
+                let mut pm = tiny_skia::Pixmap::new(w as u32, h as u32).unwrap();
+                let mut fonts = Fonts::new();
+                let mut c = Canvas::new(&mut pm, 1.0, &mut fonts);
+                c.rect(R::new(0.0, 0.0, w, h), fx.pal.chassis, 1.0);
+                let r = R::new(0.0, 41.0, w, h - 65.0);
+                let mut rv = RecordView::new(
+                    Default::default(),
+                    std::rc::Rc::new(RefCell::new(PeakCache::new())),
+                );
+                let ctx = fx.ctx();
+                rv.draw(&mut c, r, &ctx);
+                d.draw(&mut c, r, &ctx);
+                let short = if theme == "niru-noir" {
+                    "noir"
+                } else {
+                    "light"
+                };
+                pm.save_png(outd.join(format!("align-{tag}-{short}.png")))
+                    .unwrap();
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     // 1.5.0 groove
