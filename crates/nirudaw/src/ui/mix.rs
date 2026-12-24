@@ -140,7 +140,9 @@ fn compact_geo(x: f32, wd: f32, r: R) -> StripG {
     let bottom = all.bottom() - 4.0;
     let buttons_y = bottom - 18.0;
     let db = R::new(all.x + 2.0, buttons_y - 16.0, all.w - 4.0, 12.0);
-    let y = all.y + 28.0;
+    // 1.6.1 int: a row for the BUS, group and VCA tags (y + 22 to 34)
+    // above the fader, so they no longer sit on its scale.
+    let y = all.y + 40.0;
     let fh = (db.y - 4.0 - y).max(60.0);
     let mw = 8.0;
     let fader = R::new(all.x + 2.0, y, all.w - mw - 8.0, fh);
@@ -905,22 +907,41 @@ impl MixView {
             .map(|m| w::track_name(m))
             .collect();
         let tw = c.text_width(Face::Sans, 7.5, "VCA", 0.8) + 8.0;
-        w::vca_tag(c, a.cx() - tw * 0.5, a.y + 30.0, "VCA", pal);
-        let count = match members.len() {
-            0 => "NO MEMBERS".to_string(),
-            1 => "1 MEMBER".to_string(),
-            n => format!("{n} MEMBERS"),
-        };
-        w::text_in(
-            c,
-            R::new(a.x + 3.0, a.y + 38.0, a.w - 6.0, 12.0),
-            Face::Sans,
-            7.5,
-            Align::Center,
-            pal.label,
-            1.0,
-            &count,
-        );
+        if compact {
+            // 1.6.1 int: one row above the fader: the tag and how many
+            // tracks it moves ("x2"), clear of the fader's scale.
+            let n = format!("x{}", members.len());
+            let nw = c.text_width(Face::Sans, 7.5, &n, 0.0) + 3.0;
+            let x0 = a.cx() - (tw + nw) * 0.5;
+            w::vca_tag(c, x0, a.y + 28.0, "VCA", pal);
+            c.text(
+                Face::Sans,
+                7.5,
+                x0 + tw + 3.0,
+                a.y + 23.5,
+                Align::Left,
+                pal.label,
+                1.0,
+                &n,
+            );
+        } else {
+            w::vca_tag(c, a.cx() - tw * 0.5, a.y + 30.0, "VCA", pal);
+            let count = match members.len() {
+                0 => "NO MEMBERS".to_string(),
+                1 => "1 MEMBER".to_string(),
+                n => format!("{n} MEMBERS"),
+            };
+            w::text_in(
+                c,
+                R::new(a.x + 3.0, a.y + 38.0, a.w - 6.0, 12.0),
+                Face::Sans,
+                7.5,
+                Align::Center,
+                pal.label,
+                1.0,
+                &count,
+            );
+        }
         if !compact {
             let mut y = g.slots.y;
             for name in members.iter() {

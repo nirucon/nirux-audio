@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.48.0 (2026-12-25)
+
+- NIRUDAW 1.6.1 STUDIO: what a recording room and a mixing desk need.
+  Nothing of it is on until you use it: old projects open and render
+  exactly as in 1.6.0.
+- Cue mixes: up to four headphone mixes, each with its own level and pan
+  per track (before the fader, so the main mix never changes them).
+  COPY MAIN MIX starts one from the faders, MORE ME +3 raises the armed
+  tracks, CLICK puts the click in it. CUE 1 plays on the cue outputs;
+  CUE 2 to 4 on their own output pairs with JACK. `Alt+Shift+C` shows a
+  cue mix in Mix, where the faders and pans then set that cue. Cue mixes
+  are never exported.
+- The monitor section at the right of the Mix header: MONO (`Alt+M`), DIM
+  (`Alt+Shift+M`, -20 dB by default), MUTE (`Ctrl+Alt+0`), PHONE
+  (`Alt+Shift+P`, a small speaker check) and speaker sets A, B and C
+  (`Ctrl+Alt+1` to `3`) with names and calibration trims, plus a
+  correlation meter. It only changes what the speakers play: never the
+  headphones and never an export. All of them can be learned on a
+  controller button.
+- Sidechain: NIRUCOMP, NIRUGATE and NIRUSHAPE get a KEY button in the FX
+  panel to listen to another track or bus (the bass ducks under the kick).
+  The key is the source after its effects and before its fader, lined up
+  with the plugin delay compensation; loops are refused.
+- VCA faders: NEW VCA FROM SELECTED in the track menu, FOLLOW VCA n and
+  LEAVE VCA n. A VCA moves its tracks' level, mute and solo without
+  touching their faders or automation, has its own automation, and shows
+  in all three mixer looks. Cue mixes stay as they are when a VCA moves or
+  mutes (like a send before the fader); COPY MAIN MIX takes the VCA level.
+- Modulators (`Ctrl+Alt+W`, or MODULATE... in the track menu): LFO (six
+  shapes, free or in time), DRIFT (a slow seeded wander), FOLLOWER (the
+  level of another track, so a pad breathes with the kick) and STEPS, on
+  faders, pans, sends and any automatable plugin knob, with LEARN, a live
+  curve and a depth per target. Renders with modulators are the same
+  every time. Keys and followers share one processing order, and a
+  circle through them is refused.
+
 ## 0.47.0 (2026-12-24)
 
 - NIRUDAW 1.6.0: ASSIST, an optional AI helper for questions, mixing and

@@ -19,8 +19,9 @@ use std::time::{Duration, Instant};
 
 // 1.5.0 loop
 mod loopback_page;
+// 1.6.1 outs
 mod outs_page;
-mod soundcheck_page; // 1.6.1 outs
+mod soundcheck_page;
 // 1.6.1 mod
 mod mod_page;
 // 1.6.0 ui

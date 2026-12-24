@@ -678,7 +678,8 @@ cue's own level, and a row of buttons comes under the header:
 
 A track that is not in a cue is silent in it (its fader at the bottom,
 `-inf`), so a track added later is not in the cues until you raise it or
-COPY MAIN MIX again. A muted track is out of every cue too.
+COPY MAIN MIX again. A muted track is out of every cue too, but a muted
+or lowered VCA fader leaves the cues as they are (see VCA faders).
 
 Where the cues play is per device, in Settings > Device > OUTPUTS: CUE 1
 on the device's cue outputs (the same pair as the CUE row on the Device
@@ -1858,6 +1859,14 @@ A VCA has no sound of its own: no plugins, sends, input or meter, and it
 gets no stem when you export stems. An export to REAPER (.RPP) folds its
 level and mute into the members.
 
+The headphones are not moved by a VCA: cue mixes are taken before the
+fader, so riding or muting a VCA changes the main mix only, like a send
+before the fader. COPY MAIN MIX takes what the main mix plays: each
+track's fader plus its VCA levels (silent when a VCA is muted). In a cue
+view a VCA fader does nothing; set its tracks there. A VCA can not be
+modulated or followed by a modulator (it has no sound of its own):
+modulate its tracks instead.
+
 ### The monitor section: MONO, DIM, speakers, PHONE
 
 The right end of the Mix header (in every look) changes what you hear
@@ -1975,7 +1984,10 @@ its track after its effects and before its fader, so a muted track can
 still drive it.
 
 **Limits.** At most 64 modulators. A follower cannot follow a track it
-moves, and modulators that follow each other in a circle are refused. A
+moves, and modulators that follow each other in a circle are refused (a
+sidechain key counts too: when the KICK keys the BASS, a follower of the
+BASS can not move the KICK). A VCA
+fader can be neither moved nor followed. A
 follower is about a millisecond behind its source, and in a render from
 the middle it starts from silence. Modulation is worked out every 32
 samples and drawn as straight lines between. An LFO cannot restart on each

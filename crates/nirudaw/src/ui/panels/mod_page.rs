@@ -123,6 +123,10 @@ pub fn target_options(p: &Project, track: u32) -> Vec<(Target, String)> {
     let Some(t) = p.track(track) else {
         return Vec::new();
     };
+    // 1.6.1: a VCA fader only scales its tracks; modulate those.
+    if t.kind == crate::model::TrackKind::Vca {
+        return Vec::new();
+    }
     let mut v = vec![
         (Target::Volume, "VOLUME".to_string()),
         (Target::Pan, "PAN".to_string()),
@@ -873,7 +877,7 @@ impl Panels {
                 let source = p
                     .tracks
                     .iter()
-                    .find(|t| Some(t.id) != track)
+                    .find(|t| Some(t.id) != track && t.kind != crate::model::TrackKind::Vca)
                     .map(|t| t.id)
                     .unwrap_or(0);
                 let seed = p.next_id.wrapping_mul(2654435761);
@@ -1072,6 +1076,7 @@ fn adjust(m: &mut Modulator, knob: Knob, dir: i32, p: &Project) {
             let ids: Vec<u32> = p
                 .tracks
                 .iter()
+                .filter(|t| t.kind != crate::model::TrackKind::Vca)
                 .map(|t| t.id)
                 .filter(|id| !moved.contains(id))
                 .collect();
@@ -1095,6 +1100,22 @@ fn adjust(m: &mut Modulator, knob: Knob, dir: i32, p: &Project) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // 1.6.1 int
+    #[test]
+    fn a_vca_offers_nothing_to_modulate() {
+        let mut p = Project::new("v");
+        let mut a = crate::model::Track::new(1, "A", crate::model::TrackKind::Audio);
+        a.x.vcas.push(2);
+        p.tracks.push(std::sync::Arc::new(a));
+        p.tracks.push(std::sync::Arc::new(crate::model::Track::new(
+            2,
+            "V",
+            crate::model::TrackKind::Vca,
+        )));
+        assert!(target_options(&p, 2).is_empty());
+        assert!(!target_options(&p, 1).is_empty());
+    }
 
     #[test]
     fn settings_step_through_their_lists() {

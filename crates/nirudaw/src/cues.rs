@@ -158,6 +158,9 @@ pub fn apply(p: &mut Project, cue: u8, field: &CueField) -> Result<(), String> {
             if p.track(*id).is_none() {
                 return Err("No such track".into());
             }
+            if is_vca(p, *id) {
+                return Err(VCA_NOT_IN_CUE.into());
+            }
             let d = fader(p, *id);
             let e = p.cues[k].entry(*id, d);
             e.db = db.clamp(CUE_OFF_DB, 12.0);
@@ -165,6 +168,9 @@ pub fn apply(p: &mut Project, cue: u8, field: &CueField) -> Result<(), String> {
         CueField::Pan { id, pan } => {
             if p.track(*id).is_none() {
                 return Err("No such track".into());
+            }
+            if is_vca(p, *id) {
+                return Err(VCA_NOT_IN_CUE.into());
             }
             let d = fader(p, *id);
             let e = p.cues[k].entry(*id, d);
@@ -174,11 +180,26 @@ pub fn apply(p: &mut Project, cue: u8, field: &CueField) -> Result<(), String> {
             let levels = p
                 .tracks
                 .iter()
-                .filter(|t| t.output.is_none())
-                .map(|t| CueLevel {
-                    track: t.id,
-                    db: if t.mute { CUE_OFF_DB } else { t.volume_db },
-                    pan: t.pan,
+                .filter(|t| t.output.is_none() && t.kind != TrackKind::Vca)
+                .map(|t| {
+                    // What the main mix plays: the fader plus its VCA
+                    // faders (1.6.1), silent when it or a VCA is muted.
+                    let vcas =
+                        t.x.vcas
+                            .iter()
+                            .filter_map(|v| p.track(*v))
+                            .filter(|v| v.kind == TrackKind::Vca);
+                    let vmute = vcas.clone().any(|v| v.mute);
+                    let vdb: f32 = vcas.map(|v| v.volume_db).sum();
+                    CueLevel {
+                        track: t.id,
+                        db: if t.mute || vmute {
+                            CUE_OFF_DB
+                        } else {
+                            (t.volume_db + vdb).clamp(CUE_OFF_DB, 12.0)
+                        },
+                        pan: t.pan,
+                    }
                 })
                 .collect();
             let c = &mut p.cues[k];
@@ -212,6 +233,13 @@ pub fn apply(p: &mut Project, cue: u8, field: &CueField) -> Result<(), String> {
         p.cues.pop();
     }
     Ok(())
+}
+
+/// A VCA fader has no sound of its own, so no level in a cue mix.
+const VCA_NOT_IN_CUE: &str = "A VCA fader moves the main mix only: set its tracks in the cue mix";
+
+fn is_vca(p: &Project, id: u32) -> bool {
+    p.track(id).is_some_and(|t| t.kind == TrackKind::Vca)
 }
 
 /// Drop the levels of tracks that are gone (after a delete).

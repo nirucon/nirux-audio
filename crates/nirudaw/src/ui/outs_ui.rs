@@ -402,7 +402,11 @@ pub fn cue_project(p: &Project, k: u8) -> Project {
     let mut q = p.clone();
     let cue = p.cues.get(k as usize).cloned().unwrap_or_default();
     for t in q.tracks.iter_mut() {
-        let (db, pan) = cue.level(t.id).unwrap_or((CUE_OFF_DB, t.pan));
+        let (db, pan) = if t.kind == crate::model::TrackKind::Vca {
+            (0.0, t.pan)
+        } else {
+            cue.level(t.id).unwrap_or((CUE_OFF_DB, t.pan))
+        };
         let m = Arc::make_mut(t);
         m.volume_db = db;
         m.pan = pan;
