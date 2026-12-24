@@ -170,6 +170,13 @@ pub fn sort_events<T, K: Ord>(v: &mut [T], key: impl Fn(&T) -> K) {
     }
 }
 
+/// A parameter event with this bit in its index is a modulation (NIRUDAW
+/// 1.6.1): its value is an offset in the normalised range (-1..1) put on
+/// top of the parameter's stored value for this process call only. The
+/// stored value (the knob, the saved state) is not changed. Hosts that
+/// do not set it see no difference.
+pub const MOD_EVENT: usize = 1 << 30;
+
 /// Parameter events closer than this to the start of a slice are applied
 /// at its start instead of splitting the block: dense automation (a value
 /// every sample) would otherwise cost a `process` call per sample.
@@ -796,7 +803,13 @@ impl<P: Plugin> Instance<P> {
                 if at > start && (at >= start + MIN_SLICE || at >= n) {
                     break;
                 }
-                if idx < self.values.len() {
+                if idx & MOD_EVENT != 0 {
+                    let i = idx & !MOD_EVENT;
+                    if let Some(p) = P::params().get(i).filter(|_| i < self.values.len()) {
+                        let n = (p.to_normalized(shared.get(i)) + v).clamp(0.0, 1.0);
+                        self.values[i] = p.sanitize(p.from_normalized(n));
+                    }
+                } else if idx < self.values.len() {
                     shared.set(idx, v);
                     self.values[idx] = shared.get(idx);
                 }

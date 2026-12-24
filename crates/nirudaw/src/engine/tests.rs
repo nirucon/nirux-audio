@@ -39,7 +39,7 @@ impl LastTrack for Project {
     }
 }
 
-pub(super) fn audio_clip(file: &str, start: f64, frames: u64) -> Clip {
+pub(crate) fn audio_clip(file: &str, start: f64, frames: u64) -> Clip {
     Clip {
         color: None,
         comp: Vec::new(),
@@ -955,6 +955,59 @@ fn never_allocates(workers: usize) {
             field: TrackField::Arm(true),
         },
     );
+    // 1.6.1 mod: modulators of every kind on a parameter, a fader, a pan
+    // and a send, a follower reading the audio track.
+    {
+        use crate::modulate::{ModKind, ModTarget, Rate, Shape};
+        let key = crate::plugins::find("nirusynth").unwrap().params[0].key;
+        let t = |track, target, depth| ModTarget {
+            track,
+            target,
+            depth,
+        };
+        op(
+            &mut p,
+            Op::AddMod {
+                kind: ModKind::Lfo {
+                    shape: Shape::Smooth,
+                    rate: Rate::Beats(0.5),
+                    phase: 0.25,
+                    seed: 3,
+                },
+                targets: vec![
+                    t(synth.id, Target::Param(slot, key.into()), 0.4),
+                    t(audio, Target::Pan, 0.3),
+                ],
+            },
+        );
+        op(
+            &mut p,
+            Op::AddMod {
+                kind: ModKind::Drift { secs: 1.0, seed: 1 },
+                targets: vec![t(bus, Target::Volume, 0.2), t(audio, Target::Send(0), 0.4)],
+            },
+        );
+        op(
+            &mut p,
+            Op::AddMod {
+                kind: ModKind::Follower {
+                    source: audio,
+                    attack_ms: 3.0,
+                    release_ms: 90.0,
+                    gain_db: 6.0,
+                    invert: true,
+                },
+                targets: vec![t(synth.id, Target::Volume, -0.4)],
+            },
+        );
+        op(
+            &mut p,
+            Op::AddMod {
+                kind: ModKind::new_of("steps", 0, 0).unwrap(),
+                targets: vec![t(synth.id, Target::Pan, 0.5)],
+            },
+        );
+    }
     let (mut host, mut rt) = pair(48000.0, None);
     rt.set_pool(super::pool::Pool::new(workers, 0), true);
     assert_eq!(rt.workers(), workers);

@@ -3456,7 +3456,11 @@ impl RecordView {
         c.rect(R::new(hr.right() - 1.0, hr.y, 1.0, hr.h), Rgb::BLACK, 0.5);
         let col = w::track_color(t.color, pal);
         c.rect(R::new(hr.x, hr.y, 5.0, hr.h - 1.0), col, 0.5);
-        let name = target_name(t, &lane.target, ctx.project);
+        let mut name = target_name(t, &lane.target, ctx.project);
+        // 1.6.1 mod: a modulator moves it around the lane.
+        if crate::modulate::moved(ctx.project, t.id, &lane.target) {
+            name.push_str("  ~");
+        }
         w::text_in(
             c,
             R::new(hr.x + 26.0, hr.y + 4.0, hr.w - 52.0, 14.0),

@@ -82,6 +82,11 @@ pub enum PanelKind {
     // 1.6.0 ui
     /// The ASSIST panel (help chat, recipes, action cards).
     Assist,
+    // 1.6.1 mod
+    /// MODULATORS (from a track's menu: for that track).
+    Mods {
+        track: Option<u32>,
+    },
 }
 
 /// What a view of this package asks the frame for (beyond `Action`).
@@ -1094,6 +1099,10 @@ impl App {
         if self.panels.sliding() {
             self.slots[0].full = true;
         }
+        // 1.6.1 mod: the MODULATORS panel shows the values moving.
+        if self.panels.mods_moving(&self.conn.st.status) {
+            self.slots[0].full = true;
+        }
         // 1.5.2 perf-ui: while playing, the moving parts are drawn at the
         // pace's rate (the engine's status comes more often than a weak
         // machine should draw); a full draw or input goes at once.
@@ -1942,6 +1951,11 @@ impl App {
             (_, Some('z')) if k.ctrl && k.alt => self.open_panel(PanelKind::History),
             // 1.6.0 ui
             (_, Some('a')) if k.ctrl && k.alt && !k.shift => self.open_assist(),
+            // 1.6.1 mod
+            (_, Some('w')) if k.ctrl && k.alt && !k.shift => {
+                let track = self.selected_track().map(|t| t.id);
+                self.open_panel(PanelKind::Mods { track });
+            }
             (_, Some('o')) if k.ctrl && k.alt => self.open_panel(PanelKind::Versions),
             (_, Some('z')) if k.ctrl && k.shift => self.conn.send(&ToEngine::Redo),
             (_, Some('z')) if k.ctrl => self.conn.send(&ToEngine::Undo),

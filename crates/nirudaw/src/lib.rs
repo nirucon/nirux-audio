@@ -32,6 +32,8 @@ pub mod mediatools;
 pub mod midiedit;
 pub mod mirror;
 pub mod model;
+// 1.6.1 mod
+pub mod modulate;
 pub mod mp3;
 pub mod notetools;
 pub mod ops;

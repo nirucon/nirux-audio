@@ -206,6 +206,13 @@ pub struct Status {
     /// The master's stereo correlation (-1..1; `NO_CORRELATION` while
     /// it is too quiet to tell).
     pub correlation: AF,
+    // 1.6.1 mod
+    /// Each modulator's value at the start of the last slice (by its
+    /// place in the program), for the screen.
+    pub mod_now: Vec<AF>,
+    /// Their ids, and how many there are.
+    pub mod_id: Vec<AtomicU32>,
+    pub mod_count: AtomicU32,
 }
 
 /// `Status::correlation` while the master is too quiet to tell.
@@ -246,6 +253,13 @@ impl Status {
             track_work: AF::default(),
             chain_skips: AtomicU64::new(0),
             correlation: AF::new(NO_CORRELATION),
+            mod_now: (0..crate::modulate::MAX_MODS)
+                .map(|_| AF::default())
+                .collect(),
+            mod_id: (0..crate::modulate::MAX_MODS)
+                .map(|_| AtomicU32::new(0))
+                .collect(),
+            mod_count: AtomicU32::new(0),
         })
     }
 
@@ -822,6 +836,9 @@ pub struct Rt {
     // 1.6.1 outs
     /// Cue mixes and the monitor section.
     studio: Box<super::monitor::Studio>,
+    // 1.6.1 mod
+    /// The modulators' values in this slice.
+    mrows: Box<super::modrt::ModRows>,
 }
 
 /// The worker-thread switch: on while one thread would need more than
@@ -981,6 +998,7 @@ impl Rt {
             caller_rt: 0,
             switch: ParSwitch::default(),
             studio: super::monitor::Studio::new(rate),
+            mrows: super::modrt::ModRows::new(),
         }
     }
 
@@ -1892,6 +1910,24 @@ impl Rt {
         let compare = self.heat_compare && !self.offline;
         self.morph_step(&prog, pos, len, rolling);
         let (mcur, mdirty) = (&self.mcur, self.mdirty);
+        // 1.6.1 mod: the modulators' values at this slice's points.
+        if !prog.mods.is_empty() {
+            self.mrows
+                .step(&prog.mods, &prog.tempo, self.rate, pos, len, rolling);
+        }
+        let prog_mods = prog.mods.len().min(crate::modulate::MAX_MODS);
+        if self.status.mod_count.load(Ordering::Relaxed) as usize != prog_mods
+            || prog.mods.iter().enumerate().any(|(j, m)| {
+                j < prog_mods && self.status.mod_id[j].load(Ordering::Relaxed) != m.id
+            })
+        {
+            for (j, m) in prog.mods.iter().enumerate().take(prog_mods) {
+                self.status.mod_id[j].store(m.id, Ordering::Relaxed);
+            }
+            self.status
+                .mod_count
+                .store(prog_mods as u32, Ordering::Relaxed);
+        }
         let Program {
             tracks,
             bus_bufs,
@@ -1941,6 +1977,7 @@ impl Rt {
             } else {
                 std::ptr::null_mut()
             },
+            mrows: &self.mrows,
             mixed: AtomicUsize::new(0),
             work_ns: AtomicU64::new(0),
         };
@@ -2006,6 +2043,10 @@ impl Rt {
                     }
                 }
             }
+        }
+        // 1.6.1 mod: the values for the screen (followers are known now).
+        for j in 0..prog_mods {
+            self.status.mod_now[j].set(self.mrows.get(j, 0));
         }
         // Worth the workers? One thread's time for the tracks against the
         // slice's real time (`ParSwitch`).
@@ -2474,6 +2515,17 @@ fn morph_events(
     niruaudio::plugin::sort_events(events, |e| e.0);
 }
 
+/// 1.6.1 mod: the modulators' events for slot `slot` of `t`, after its
+/// automation and morphing (a modulation goes on top of their value).
+#[inline]
+fn mod_events(c: &Ctx, t: &PTrack, slot: usize, events: &mut Vec<(usize, usize, f32)>) {
+    if t.mods.is_empty() {
+        return;
+    }
+    super::modrt::param_events(c.mrows, &t.mods, slot, events);
+    niruaudio::plugin::sort_events(events, |e| e.0);
+}
+
 /// The notes and controllers the clip events before `pos` leave on, as
 /// events at offset 0 into `notes` (controllers first); `held` learns the
 /// keys. Allocation-free (state on the stack).
@@ -2650,6 +2702,8 @@ struct Ctx<'a> {
     /// The cue mixes to sum into (null: no cue mix plays); only the
     /// mixing thread touches them.
     cue_mix: *mut [[Vec<f32>; 2]; crate::cues::MAX_CUES],
+    // 1.6.1 mod
+    mrows: &'a super::modrt::ModRows,
     /// Tracks mixed so far (in order).
     mixed: AtomicUsize,
     /// Time spent processing tracks (all threads, ns).
@@ -2817,6 +2871,9 @@ unsafe fn process_track_timed(c: &Ctx, i: usize) {
         c.status.chain_skips.fetch_add(1, Ordering::Relaxed);
         l.fill(0.0);
         r.fill(0.0);
+        for f in &t.follows {
+            c.mrows.follow(f, l, r);
+        }
         if t.sends.iter().any(|s| s.2) || t.cue_any {
             trt.pl[..len].fill(0.0);
             trt.pr[..len].fill(0.0);
@@ -2909,6 +2966,7 @@ unsafe fn process_track_timed(c: &Ctx, i: usize) {
                 if mdirty {
                     morph_events(t, g, events, mcur);
                 }
+                mod_events(c, t, g, events);
                 // A generator passes its audio input through; it runs on
                 // the track buffer (silence so far).
                 s.process(l, r, notes, transport, events);
@@ -2927,6 +2985,7 @@ unsafe fn process_track_timed(c: &Ctx, i: usize) {
                 if mdirty {
                     morph_events(t, i, events, mcur);
                 }
+                mod_events(c, t, i, events);
                 s.process(l, r, notes, transport, events);
             }
         }
@@ -3006,6 +3065,7 @@ unsafe fn process_track_timed(c: &Ctx, i: usize) {
             if mdirty {
                 morph_events(t, f, events, mcur);
             }
+            mod_events(c, t, f, events);
             // 1.6.1 route: a keyed effect hears its key track.
             match t.keys.iter().find(|k| k.fx == j) {
                 Some(k) => {
@@ -3039,6 +3099,11 @@ unsafe fn process_track_timed(c: &Ctx, i: usize) {
             r[k] = trt.dr[rd];
             trt.dpos = (w + 1) % MAX_DELAY;
         }
+    }
+    // 1.6.1 mod: the followers this track drives hear it here (after its
+    // effects, before its fader: a muted track still drives them).
+    for f in &t.follows {
+        c.mrows.follow(f, l, r);
     }
     // Pre-fader sends are mixed later, from this copy.
     if (t.audible && t.sends.iter().any(|s| s.2)) || (t.cue_any && !c.cue_mix.is_null()) {
@@ -3078,15 +3143,39 @@ unsafe fn process_track_timed(c: &Ctx, i: usize) {
             t.vca
         }
     };
+    // 1.6.1 mod: modulated fader (a gain per point) and pan (an offset).
+    let rows = c.mrows;
+    let n = rows.n;
+    let mut gpts = [1.0f32; super::modrt::MAXP];
+    let mut ppts = [0.0f32; super::modrt::MAXP];
+    let vmod = !t.mods.is_empty()
+        && rows.sum(
+            &t.mods,
+            PTarget::Volume,
+            crate::modulate::DB_RANGE,
+            &mut gpts,
+        );
+    if vmod {
+        for g in gpts.iter_mut().take(n) {
+            *g = db_to_gain(*g);
+        }
+    }
+    let pmod = !t.mods.is_empty() && rows.sum(&t.mods, PTarget::Pan, 1.0, &mut ppts);
     let mut pk = [0.0f32; 2];
     let (tl, tr);
-    if vlane.is_some() || plane.is_some() || vca_auto {
+    if vlane.is_some() || plane.is_some() || vca_auto || vmod || pmod {
         // Automation: exact per sample (the same at any block size).
         let (mut a, mut b) = (0.0, 0.0);
         for k in 0..len {
             let s = pos + k as i64;
-            let v = vlane.map(|x| x.at(s)).unwrap_or(mvol) * vca_at(s);
-            let p = plane.map(|x| x.at(s)).unwrap_or(mpan);
+            let mut v = vlane.map(|x| x.at(s)).unwrap_or(mvol) * vca_at(s);
+            let mut p = plane.map(|x| x.at(s)).unwrap_or(mpan);
+            if vmod {
+                v *= rows.line(&gpts, k);
+            }
+            if pmod {
+                p = (p + rows.line(&ppts, k)).clamp(-1.0, 1.0);
+            }
             let (pl, pr) = if t.mono { pan_mono(p) } else { pan_stereo(p) };
             a = v * pl * sign * audible;
             b = v * pr * sign * audible;
@@ -3223,11 +3312,33 @@ unsafe fn mix_track(
             g
         }
     };
+    // 1.6.1 mod: a modulated send's gain per point (None: not moved).
+    let rows = c.mrows;
+    let n = rows.n;
+    let smod = |k: usize, out: &mut [f32; super::modrt::MAXP]| {
+        if t.mods.is_empty() || !rows.sum(&t.mods, PTarget::Send(k), crate::modulate::DB_RANGE, out)
+        {
+            return false;
+        }
+        for g in out.iter_mut().take(n) {
+            *g = db_to_gain(*g);
+        }
+        true
+    };
+    let mut spts = [1.0f32; super::modrt::MAXP];
     if t.audible {
         for (k, &(b, g, pre)) in t.sends.iter().enumerate() {
             if pre {
                 let g = gain(k, g);
                 let (bl, br) = bus_of(c, b);
+                if smod(k, &mut spts) {
+                    for i in 0..len {
+                        let g = g * rows.line(&spts, i);
+                        bl[i] += trt.pl[i] * g;
+                        br[i] += trt.pr[i] * g;
+                    }
+                    continue;
+                }
                 for i in 0..len {
                     bl[i] += trt.pl[i] * g;
                     br[i] += trt.pr[i] * g;
@@ -3273,6 +3384,14 @@ unsafe fn mix_track(
         if !pre {
             let g = gain(k, g);
             let (bl, br) = bus_of(c, b);
+            if smod(k, &mut spts) {
+                for i in 0..len {
+                    let g = g * rows.line(&spts, i);
+                    bl[i] += l[i] * g;
+                    br[i] += r[i] * g;
+                }
+                continue;
+            }
             for i in 0..len {
                 bl[i] += l[i] * g;
                 br[i] += r[i] * g;

@@ -261,6 +261,14 @@ pub const ACTIONS: &[ActionDef] = &[
         &["Ctrl+Alt+A"],
         None,
     ),
+    // 1.6.1 mod
+    a(
+        "modulators",
+        G,
+        "MODULATORS: LFO, drift, follower (for the selected track)",
+        &["Ctrl+Alt+W"],
+        None,
+    ),
     a("save", G, "Save", &["Ctrl+S"], None),
     a("projects", G, "Projects", &["Ctrl+O"], None),
     a("export", G, "Export", &["Ctrl+E"], None),

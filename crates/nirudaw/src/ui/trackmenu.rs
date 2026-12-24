@@ -55,6 +55,8 @@ pub enum Item {
     // 1.5.1 di
     /// SOUNDCHECK: how to set the preamp's gain.
     Soundcheck,
+    // 1.6.1 mod
+    Modulate,
     /// KEEP DI in Live recordings, on now (true) or off.
     KeepDi(bool),
     /// SWAP AMP...: the presets of the track's amp (the take is the DI).
@@ -159,6 +161,7 @@ impl Item {
             Item::RecSafe(true) => "RECORD SAFE OFF (ARMING OK)",
             Item::Reamp => "REAMP...",
             Item::Soundcheck => "SOUNDCHECK (SET THE GAIN)",
+            Item::Modulate => "MODULATE...",
             Item::KeepDi(true) => "KEEP DI IN LIVE RECORDINGS: ON",
             Item::KeepDi(false) => "KEEP DI IN LIVE RECORDINGS: OFF",
             Item::SwapAmp => "SWAP AMP (THE TAKE IS THE DI)...",
@@ -174,6 +177,7 @@ impl Item {
             Item::Duplicate => "Ctrl+Alt+D",
             Item::GroupEditOff | Item::GroupEditOn => "Ctrl+Alt+G",
             Item::Soundcheck => "Ctrl+Alt+S",
+            Item::Modulate => "Ctrl+Alt+W",
             _ => "",
         }
     }
@@ -298,6 +302,7 @@ impl TrackMenu {
             items.push(Item::RenderDry);
             items.push(Item::ExportTrack);
         }
+        items.push(Item::Modulate);
         items.push(Item::SaveTemplate);
         items.push(Item::Delete);
         let h = Self::height(items.len());
@@ -808,6 +813,9 @@ pub fn act(track: &Track, p: Pick, out: &mut Vec<Action>) -> bool {
             }));
         }
         // 1.5.1 di
+        Pick::Item(Item::Modulate) => {
+            OPEN.with(|c| *c.borrow_mut() = Some(super::app::PanelKind::Mods { track: Some(id) }))
+        }
         Pick::Item(Item::Soundcheck) => OPEN.with(|c| {
             *c.borrow_mut() = Some(super::app::PanelKind::Soundcheck { track: Some(id) })
         }),
@@ -917,6 +925,7 @@ mod tests {
                 Item::Render,
                 Item::RenderDry,
                 Item::ExportTrack,
+                Item::Modulate,
                 Item::SaveTemplate,
                 Item::Delete
             ]

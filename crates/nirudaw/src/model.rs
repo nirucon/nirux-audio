@@ -1560,6 +1560,10 @@ pub struct Project {
     /// Cue (headphone) mixes, CUE 1 first (`cues`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cues: Vec<crate::cues::Cue>,
+    // 1.6.1 mod
+    /// Modulators (LFO, DRIFT, FOLLOWER, STEPS) and what they move.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mods: Vec<crate::modulate::Modulator>,
 }
 
 impl Project {
@@ -1594,6 +1598,7 @@ impl Project {
             on_top: true,
             links: Vec::new(),
             cues: Vec::new(),
+            mods: Vec::new(),
         }
     }
 

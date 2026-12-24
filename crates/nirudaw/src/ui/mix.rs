@@ -1028,6 +1028,7 @@ impl MixView {
             1.0,
             &w::db_text(t.volume_db),
         );
+        mod_mark(c, g.fader, t, ctx);
         w::toggle(c, g.mute, pal, "M", t.mute, Rgb(226, 170, 60));
         w::toggle(c, g.solo, pal, "S", t.solo, Rgb(120, 190, 120));
     }
@@ -1326,6 +1327,7 @@ impl MixView {
             1.0,
             &format!("{} dB", w::db_text(t.volume_db)),
         );
+        mod_mark(c, g.fader, t, ctx);
         w::toggle(c, g.mute, pal, "M", t.mute, Rgb(226, 170, 60));
         w::toggle(c, g.solo, pal, "S", t.solo, Rgb(120, 190, 120));
         w::toggle(c, g.phase, pal, "Ø", t.phase, pal.accent);
@@ -2553,6 +2555,34 @@ impl MixView {
         }
         None
     }
+}
+
+/// 1.6.1 mod: a "~" at the top of a fader a modulator moves (and its
+/// pan: "~P").
+fn mod_mark(c: &mut Canvas, fader: R, t: &crate::model::Track, ctx: &Ctx) {
+    use crate::model::Target;
+    let p = ctx.project;
+    if p.mods.is_empty() {
+        return;
+    }
+    let vol = crate::modulate::moved(p, t.id, &Target::Volume);
+    let pan = crate::modulate::moved(p, t.id, &Target::Pan);
+    let mark = match (vol, pan) {
+        (true, true) => "~ ~P",
+        (true, false) => "~",
+        (false, true) => "~P",
+        _ => return,
+    };
+    c.text(
+        Face::Sans,
+        10.0,
+        fader.cx(),
+        fader.y - 12.0,
+        Align::Center,
+        ctx.pal.accent,
+        1.0,
+        mark,
+    );
 }
 
 #[cfg(test)]

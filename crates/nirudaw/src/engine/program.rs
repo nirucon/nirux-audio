@@ -211,6 +211,7 @@ pub struct PTrack {
     /// A bus: how many tracks (in order) must be mixed before it may run
     /// (one past the last earlier track that plays or sends into it), so
     /// a worker thread reads the same bus input the single thread does.
+    /// A track a follower moves also waits for the followed track.
     pub wait: usize,
     // 1.6.1 route
     /// Effects keyed from another track (`PKey`).
@@ -224,6 +225,11 @@ pub struct PTrack {
     pub vca: f32,
     pub vca_static: f32,
     pub vca_lanes: Vec<PLane>,
+    // 1.6.1 mod
+    /// What modulators move on this track.
+    pub mods: Vec<super::modrt::PModT>,
+    /// The followers this track drives (its level after its effects).
+    pub follows: Vec<super::modrt::PFollow>,
 }
 
 // 1.6.1 route
@@ -335,6 +341,9 @@ pub struct Program {
     // 1.6.1 outs
     /// The cue mixes that play, and the click's gain in each (0: none).
     pub cues: [PCue; crate::cues::MAX_CUES],
+    // 1.6.1 mod
+    /// The modulators (empty: none, nothing of them runs).
+    pub mods: Vec<super::modrt::PMod>,
 }
 
 /// A cue mix in the program (`Program::cues`).
@@ -526,10 +535,12 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
         placed.push(left.remove(k));
     }
     order.extend(placed.iter().copied());
-    // 1.6.1 route: VCA faders have no sound; keyed tracks after their keys.
+    // 1.6.1 route + mod: VCA faders have no sound; keyed tracks after their
+    // keys and followed tracks before what their followers move (one order
+    // for both, `modulate::edges`).
     order.retain(|&i| p.tracks[i].kind != TrackKind::Vca);
-    if p.tracks.iter().any(|t| !t.x.keys.is_empty()) {
-        order = key_order(p, &order);
+    if p.tracks.iter().any(|t| !t.x.keys.is_empty()) || crate::modulate::has_followers(p) {
+        order = crate::modulate::reorder(p, &order);
     }
     let bus_of = |id: u32| busses.iter().position(|&b| p.tracks[b].id == id);
 
@@ -842,6 +853,8 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
                 }
             }),
             vca_lanes: vca_lanes(p, t, &tm),
+            mods: Vec::new(),
+            follows: Vec::new(),
         });
         key_before.push(pkeys.iter().map(|(_, b)| *b).collect());
     }
@@ -883,6 +896,7 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
             }
         }
     }
+    let mods = compile_mods(p, rate, &mut tracks, r);
     let heavy = tracks
         .iter()
         .filter(|t| t.instrument.is_some() || !t.fx.is_empty() || !t.gens.is_empty())
@@ -968,7 +982,119 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
         only: None,
         mix_delay,
         cues,
+        mods,
     }
+}
+
+/// 1.6.1 mod: the modulators that are on, with their targets put on the
+/// tracks they move and their followers on the tracks they follow.
+fn compile_mods(
+    p: &Project,
+    rate: f32,
+    tracks: &mut [PTrack],
+    r: &mut dyn Resolve,
+) -> Vec<super::modrt::PMod> {
+    use super::modrt::{PFollow, PKind, PMod, PModT};
+    use crate::modulate::{ModKind, Rate, MAX_MODS, MAX_STEPS};
+    let mut out = Vec::new();
+    for m in p.mods.iter().filter(|m| m.on && !m.targets.is_empty()) {
+        if out.len() >= MAX_MODS {
+            break;
+        }
+        let j = out.len();
+        let kind = match &m.kind {
+            ModKind::Lfo {
+                shape,
+                rate: rt,
+                phase,
+                seed,
+            } => {
+                let (hz, beats) = match rt {
+                    Rate::Hz(h) => (Some(h.max(0.0) as f64), 1.0),
+                    Rate::Beats(b) => (None, b.max(1e-3)),
+                };
+                PKind::Lfo {
+                    shape: *shape,
+                    hz,
+                    beats,
+                    phase: *phase as f64,
+                    seed: *seed,
+                }
+            }
+            ModKind::Drift { secs, seed } => PKind::Drift {
+                secs: *secs,
+                seed: *seed,
+            },
+            ModKind::Steps {
+                steps,
+                beats,
+                glide,
+            } => {
+                let mut values = [0.0f32; MAX_STEPS];
+                let n = steps.len().clamp(1, MAX_STEPS);
+                for (k, v) in steps.iter().take(n).enumerate() {
+                    values[k] = v.clamp(-1.0, 1.0);
+                }
+                PKind::Steps {
+                    values,
+                    n,
+                    beats: beats.max(1e-3),
+                    glide: *glide,
+                }
+            }
+            ModKind::Follower {
+                source,
+                attack_ms,
+                release_ms,
+                gain_db,
+                invert,
+            } => {
+                let Some(s) = tracks.iter().position(|t| t.id == *source) else {
+                    continue;
+                };
+                let (att, rel) = crate::modulate::follower_coefs(*attack_ms, *release_ms, rate);
+                tracks[s].follows.push(PFollow {
+                    m: j,
+                    att,
+                    rel,
+                    gain_db: *gain_db,
+                    invert: *invert,
+                });
+                // Every track it moves waits for the followed one.
+                for t in &m.targets {
+                    if let Some(k) = tracks.iter().position(|x| x.id == t.track) {
+                        if k > s {
+                            tracks[k].wait = tracks[k].wait.max(s + 1);
+                        }
+                    }
+                }
+                PKind::Follow
+            }
+        };
+        for t in &m.targets {
+            let Some(k) = tracks.iter().position(|x| x.id == t.track) else {
+                continue;
+            };
+            let target = match &t.target {
+                Target::Volume => PTarget::Volume,
+                Target::Pan => PTarget::Pan,
+                Target::Send(i) => PTarget::Send(*i),
+                Target::Param(slot, key) => {
+                    let (Some(s), Some(i)) = (r.slot_rt(*slot), r.param(*slot, key)) else {
+                        continue;
+                    };
+                    PTarget::Param(s, i)
+                }
+            };
+            tracks[k].mods.push(PModT {
+                m: j,
+                target,
+                depth: t.depth.clamp(-1.0, 1.0),
+            });
+        }
+        out.push(PMod { id: m.id, kind });
+    }
+    out
 }
 
 /// Part morphing: the targets the snapshots name (faders, pans, sends
@@ -1243,42 +1369,6 @@ pub fn crossfade(audio: &mut [PClip], cap: impl Fn(u32) -> Option<u64>) {
 // 1.6.1 route
 /// The most a key (or a keyed track) is delayed to line them up.
 pub const KEY_MAX: usize = crate::plugins::KEY_DELAY - 1;
-
-/// `order` (track indices) with every keyed track after its key tracks
-/// and every bus after the tracks that feed it, otherwise as it was.
-fn key_order(p: &Project, order: &[usize]) -> Vec<usize> {
-    let deps: Vec<Vec<usize>> = order
-        .iter()
-        .map(|&i| {
-            let t = &p.tracks[i];
-            let mut d: Vec<usize> =
-                t.x.keys
-                    .iter()
-                    .filter_map(|k| order.iter().position(|&j| p.tracks[j].id == k.from))
-                    .collect();
-            if t.kind == TrackKind::Bus {
-                d.extend(order.iter().enumerate().filter_map(|(k, &j)| {
-                    let o = &p.tracks[j];
-                    (o.output == Some(t.id) || o.sends.iter().any(|s| s.to == t.id)).then_some(k)
-                }));
-            }
-            d
-        })
-        .collect();
-    let mut placed = vec![false; order.len()];
-    let mut out = Vec::with_capacity(order.len());
-    while out.len() < order.len() {
-        // The first waiting track whose sources are all placed (a cycle,
-        // which the ops forbid, takes the first waiting one).
-        let k = (0..order.len())
-            .find(|&k| !placed[k] && deps[k].iter().all(|&d| placed[d] || d == k))
-            .or_else(|| (0..order.len()).find(|&k| !placed[k]))
-            .unwrap_or(0);
-        placed[k] = true;
-        out.push(order[k]);
-    }
-    out
-}
 
 /// The VCA faders' gain for track `t`: `g` of every VCA it follows,
 /// multiplied (1.0 when it follows none).

@@ -1857,6 +1857,7 @@ stays as it is when you ride the whole kit down 3 dB.
 A VCA has no sound of its own: no plugins, sends, input or meter, and it
 gets no stem when you export stems. An export to REAPER (.RPP) folds its
 level and mute into the members.
+
 ### The monitor section: MONO, DIM, speakers, PHONE
 
 The right end of the Mix header (in every look) changes what you hear
@@ -1918,6 +1919,81 @@ A shape always covers whole bars, from the bar the drag began in to the
 end of the bar it ends in; the span and its name show while you drag (for
 example `16 BARS SINE`). The points it replaces are the ones under it;
 points before and after stay. One shape is one undo step.
+
+### Modulators: LFO, DRIFT, FOLLOWER and STEPS
+
+A modulator moves a fader, a pan, a send or a plugin knob by itself, all
+the time, without drawing automation. Open MODULATORS with `Ctrl+Alt+W`
+(for the selected track) or choose MODULATE... in a track's menu (a
+right-click on its name or on its strip in the mixer). Add one with the
+buttons at the top:
+
+- **LFO**: a wave that repeats. SHAPE is SINE, TRIANGLE, SQUARE, SAW,
+  RANDOM (a new value each cycle) or SMOOTH (random values with smooth
+  glides between them). RATE is in Hz (FREE) or a note length (IN TIME:
+  1/16 up to 32 bars, also dotted and triplet values). PHASE moves where
+  the cycle starts. OTHER VALUES gives RANDOM and SMOOTH a new row of
+  values.
+- **DRIFT**: a slow random wander. WANDER is about how long it takes to
+  change direction (half a second up to 10 minutes). ANOTHER picks a new
+  path.
+- **FOLLOWER**: the level of another track or bus. FOLLOWS picks the
+  track, ATTACK and RELEASE how fast it rises and falls, GAIN how much the
+  level is lifted before it is used, INV turns it upside down (loud gives
+  less).
+- **STEPS**: up to 16 values in time. STEP is each step's length, STEPS
+  their number, GLIDE how much each step slides into the next. Click in a
+  step's column where its value should be.
+
+The picture shows where the modulator goes next (a follower: where it has
+been), and the dot is where it is now.
+
+**What it moves.** Press LEARN and touch a fader, pan, send or a knob in a
+plugin window: it joins the modulator. Or press + TARGET, step to the track
+and to what (VOLUME, PAN, a SEND, or one of the plugins' knobs), and press
+ADD. One modulator can move many things, and the same thing can be moved
+by many modulators (they add up). Each target has its own DEPTH, stepped
+with ‹ › or the wheel, 5 % a step, and it can be negative (the other way):
+
+- on a fader or a send, full depth is 24 dB up and down (25 % is 6 dB);
+- on a pan, full depth is from left to right;
+- on a plugin knob, full depth is the whole knob.
+
+The fader, the knob or the automation is the middle the modulator swings
+around, so you can still move it while the modulator works. A fader or pan
+that is modulated has a `~` above it in the mixer (`~P` for the pan), and
+an automation lane that is modulated has a `~` after its name. The knob in
+a plugin window does not move with the modulator, and the saved project
+keeps the knob where you put it.
+
+**Always the same.** LFO, STEPS and DRIFT follow the song position: a
+render is the same every time, a render that starts in the middle of the
+song is the same as those bars played through, and an LFO in time stays in
+time after a jump. When the song is stopped, modulators keep moving on
+their own clock, so you hear them while you set them up. A follower hears
+its track after its effects and before its fader, so a muted track can
+still drive it.
+
+**Limits.** At most 64 modulators. A follower cannot follow a track it
+moves, and modulators that follow each other in a circle are refused. A
+follower is about a millisecond behind its source, and in a render from
+the middle it starts from silence. Modulation is worked out every 32
+samples and drawn as straight lines between. An LFO cannot restart on each
+note yet.
+
+**An ENSAMVERK recipe.** A dark drone that breathes by itself:
+
+1. On the drone's instrument track add a **DRIFT**, WANDER 30 S, then
+   LEARN and touch the filter's cutoff in the plugin window. Set the depth
+   to about 20 %.
+2. Add an **LFO**, SMOOTH, IN TIME, 8 BARS, + TARGET the drone's send to
+   the reverb bus at about 25 % (6 dB): the room grows and shrinks.
+3. Put a muted kick track under it (a "ghost kick" on every beat) and add
+   a **FOLLOWER** that FOLLOWS the kick, ATTACK 1 MS, RELEASE 300 MS,
+   moving the drone's VOLUME at about -40 %: the drone ducks in time with a
+   kick nobody hears.
+4. Add a slow **LFO** (SINE, 0.05 Hz) on the drone's PAN at 30 % for a
+   little width that never repeats in step with the bars.
 
 ### The mixer's looks: DEFAULT, COMPACT, CONSOLE
 
@@ -2720,6 +2796,7 @@ The defaults:
 | `Alt+M` | monitor: MONO | | `Alt+Shift+M` | monitor: DIM |
 | `Alt+Shift+P` | monitor: PHONE check | | `Ctrl+Alt+0` | monitor: speakers off |
 | `Ctrl+Alt+1` to `3` | speakers A, B, C | | `Alt+Shift+C` | Mix: the next cue mix |
+| `Ctrl+Alt+W` | MODULATORS for the selected track | | | |
 
 The version you run shows quietly at the right end of the status line, in
 Settings and on the `?` card.
