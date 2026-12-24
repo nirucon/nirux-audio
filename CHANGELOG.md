@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.46.0 (2026-12-24)
+
+- NIRUDAW 1.5.2: lyrics synced to the singing, drums to MIDI, clean toms,
+  and a faster engine and UI on every machine.
+- SYNC LYRICS (PROCESS on a vocal take) hears the take with NIRUDICTATE's
+  local speech recognition (Swedish or English, nothing leaves the
+  machine) and places each lyric line and word where it is sung. Lines
+  typed in the lane keep their spelling; an empty lane gets the lines as
+  heard. Words can be dragged one by one, and synced lines stay on the
+  singing when the tempo changes.
+- Comp per lyric line: comp lanes mark L1, L2 and so on, and a right-click
+  under a line (or LYRIC LINES in the clip menu) picks the take for just
+  that line, with the normal crossfades.
+- DRUMS TO MIDI (PROCESS on a kick, snare or tom close mic) writes the
+  hits as NIRUDRUMS notes, sample exact, with velocity from the level.
+  Bleed from the other close mics is held back, and REPLACE or LAYER can
+  swap or support the recorded drum.
+- CLEAN TOMS turns the bleed between a close mic's own hits down with the
+  clip's gain envelope and keeps every hit's tail. No new take: the
+  envelope can be edited by hand afterwards, and a click on a mark in
+  the preview opens or closes that hit.
+- Faster on every machine: an AVX2 build of NIRUDAW is picked at start
+  on processors that have it (2 to 8 % faster per plugin, NIRUMASTER
+  30 %; NIRUAUDIO_SIMD=sse2 keeps the baseline), and the track workers
+  follow the processor's layout (one per physical fast core of one cache
+  group). Renders are bit-identical either way.
+- The UI draws a full frame 2 to 3 times faster (Record at 1080p from
+  about 19 ms to 6 ms, so no frame is over 16 ms, also on a 2-core
+  laptop), Live no longer redraws its status line every frame, and
+  waveform overviews are cached on disk (media/.peaks).
+- A machine profile (LIGHT, STANDARD or FULL) is measured at the first
+  start and sets only the UI frame rate and the buffer for new devices;
+  Settings > Device shows it with RE-MEASURE. `nirudaw --bench` prints
+  the measurements.
+- Fixed: DRUMS TO MIDI with REPLACE muted every mic of an edit group, and
+  a new track for the notes unlinked a linked part.
+
 ## 0.45.0 (2026-12-24)
 
 - NIRUDAW 1.5.1: vocal and alignment tools, a tuning check, soundcheck,
