@@ -40,7 +40,7 @@ fn off_and_manual_never_reach_a_provider() {
     std::fs::create_dir_all(&d).unwrap();
     let e = mock_entry(&d, r#"{"schema_version":1,"replies":[{"text":"hello"}]}"#);
     let ex = Exchange::new("help", "s").user("q");
-    let before = niruai::net::calls();
+    let before = niruai::net::calls_here();
     let off = AssistSettings::default();
     assert!(!off.enabled && off.level == Level::Manual && off.is_default());
     assert_eq!(send(&off, &e, &ex).unwrap_err().kind, ErrorKind::Off);
@@ -57,7 +57,7 @@ fn off_and_manual_never_reach_a_provider() {
         ..e.clone()
     };
     assert_eq!(send(&off, &api, &ex).unwrap_err().kind, ErrorKind::Off);
-    assert_eq!(niruai::net::calls(), before);
+    assert_eq!(niruai::net::calls_here(), before);
     // STEP with the mock answers, still with no network call.
     let step = AssistSettings {
         enabled: true,
@@ -65,7 +65,7 @@ fn off_and_manual_never_reach_a_provider() {
         ..AssistSettings::default()
     };
     assert_eq!(send(&step, &e, &ex).unwrap().text, "hello");
-    assert_eq!(niruai::net::calls(), before);
+    assert_eq!(niruai::net::calls_here(), before);
     std::fs::remove_dir_all(&d).unwrap();
 }
 
@@ -260,4 +260,170 @@ fn the_mcp_server_lists_the_tools() {
     let bad = mcp::handle(r#"{"jsonrpc":"2.0","id":3,"method":"nope"}"#).unwrap();
     assert!(bad.contains("-32601"));
     assert!(mcp::handle("garbage").unwrap().contains("-32700"));
+}
+
+// 1.6.0 core: providers, the cost cap, test and fetch.
+
+fn core_tmp(tag: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("nirudaw-assist-core-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn paid_entry() -> ModelEntry {
+    ModelEntry {
+        name: "Paid".into(),
+        provider: Provider::Anthropic,
+        model_id: "claude-sonnet-5-5".into(),
+        key_file: Some("/nonexistent/assist.key".into()),
+        base_url: String::new(),
+        caps: Caps {
+            text: true,
+            tools: true,
+            price_in: Some(3.0),
+            price_out: Some(15.0),
+            ..Caps::default()
+        },
+        max_tokens: 4000,
+    }
+}
+
+fn recorded(entry: &ModelEntry) -> Box<dyn Client> {
+    let cfg = niruai::ApiConfig {
+        provider: niruai::Api::Anthropic,
+        model: entry.model_id.clone(),
+        api_key: "k".into(),
+        base_url: "https://api.anthropic.com".into(),
+        max_tokens: 4000,
+    };
+    Box::new(niruai::ApiClient::with_transport(
+        &entry.name,
+        cfg,
+        entry.caps,
+        Box::new(|_| {
+            Ok((
+                200,
+                r#"{"content":[{"type":"text","text":"Pull the pad down 2 dB."}],"usage":{"input_tokens":100000,"output_tokens":10000}}"#
+                    .into(),
+            ))
+        }),
+    ))
+}
+
+#[test]
+fn the_monthly_cap_holds_paid_requests_and_counts_their_cost() {
+    let d = core_tmp("cap");
+    let ledger = niruai::Ledger::open(&d);
+    let entry = paid_entry();
+    let ex = Exchange::new("mix", "s").user("check");
+    let mut settings = AssistSettings {
+        enabled: true,
+        level: Level::Step,
+        monthly_cap: Some(0.95),
+        ..AssistSettings::default()
+    };
+    let r = send_with(&settings, &entry, &ex, &ledger, || Ok(recorded(&entry))).unwrap();
+    assert_eq!(r.text, "Pull the pad down 2 dB.");
+    // 0.1 M in at $3 + 0.01 M out at $15.
+    let month = niruai::ledger::this_month();
+    assert!((ledger.total(&month) - 0.45).abs() < 1e-9);
+    send_with(&settings, &entry, &ex, &ledger, || Ok(recorded(&entry))).unwrap();
+    assert!((ledger.total(&month) - 0.9).abs() < 1e-9);
+    // The estimate (4000 output tokens at $15 per million: $0.06) would
+    // take $0.90 past the $0.95 cap.
+    let mut made = false;
+    let e = send_with(&settings, &entry, &ex, &ledger, || {
+        made = true;
+        Ok(recorded(&entry))
+    })
+    .unwrap_err();
+    assert_eq!(e.kind, ErrorKind::Budget);
+    assert!(!made, "refused before the adapter (and its key) is made");
+    // A higher cap lets it through; no cap means no limit.
+    settings.monthly_cap = Some(5.0);
+    assert!(send_with(&settings, &entry, &ex, &ledger, || Ok(recorded(&entry))).is_ok());
+    settings.monthly_cap = None;
+    assert!(send_with(&settings, &entry, &ex, &ledger, || Ok(recorded(&entry))).is_ok());
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn agent_programs_and_the_mock_are_not_counted() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = core_tmp("agent");
+    let ledger = niruai::Ledger::open(&d);
+    let fake = d.join("agent");
+    std::fs::write(
+        &fake,
+        "#!/bin/sh\ncat > /dev/null\necho 'Use NIRUCOMP on the bass.'\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let entry = ModelEntry {
+        name: "Agent".into(),
+        provider: Provider::AgentCli {
+            program: niruai::CliProgram::Other(fake.display().to_string()),
+        },
+        caps: Caps {
+            text: true,
+            ..Caps::default()
+        },
+        ..paid_entry()
+    };
+    assert!(!is_paid(&entry) && entry.provider.is_subscription());
+    let settings = AssistSettings {
+        enabled: true,
+        level: Level::Step,
+        monthly_cap: Some(0.0),
+        ..AssistSettings::default()
+    };
+    let before = niruai::net::calls_here();
+    let r = send_with(
+        &settings,
+        &entry,
+        &Exchange::new("help", "").user("q"),
+        &ledger,
+        || client_for(&entry),
+    )
+    .unwrap();
+    assert_eq!(r.text, "Use NIRUCOMP on the bass.");
+    assert_eq!(niruai::net::calls_here(), before + 1);
+    assert_eq!(ledger.total(&niruai::ledger::this_month()), 0.0);
+    assert!(!ledger.path().exists());
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn agents_get_this_nirudaw_as_their_mcp_server_and_hide_when_missing() {
+    let cmd = mcp_command();
+    assert_eq!(cmd.len(), 2);
+    assert_eq!(cmd[1], "mcp");
+    assert!(!cmd[0].is_empty());
+    let list = niruai::ModelList::parse(DEFAULT_MODELS).unwrap();
+    let shown = available_models(&list);
+    for m in &list.models {
+        if let Provider::AgentCli { program } = &m.provider {
+            assert_eq!(
+                shown.iter().any(|s| s.name == m.name),
+                program.find().is_some(),
+                "{}",
+                m.name
+            );
+        }
+    }
+    // API entries are always listed (their key is checked when used).
+    assert!(shown.iter().any(|m| m.name == "Claude Sonnet 5.5"));
+}
+
+#[test]
+fn test_and_fetch_need_the_module_on() {
+    let off = AssistSettings::default();
+    let before = niruai::net::calls_here();
+    assert_eq!(
+        test_model(&off, &paid_entry()).unwrap_err().kind,
+        ErrorKind::Off
+    );
+    assert!(fetch_models(&off, "OpenCode").is_err());
+    assert_eq!(niruai::net::calls_here(), before);
 }

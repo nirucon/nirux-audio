@@ -15,20 +15,40 @@
 //!   ([`Reply`]) with a schema version, tools and tool calls, and the
 //!   [`Client`] trait every provider adapter implements.
 //! - [`mock`]: a scripted provider for tests and recorded answers.
+//! - [`chat`]: the HTTP adapters (exchange to each wire format and back).
+//! - [`agent`]: the AGENT CLI adapter (Claude Code, OpenCode, Codex run
+//!   as programs with the nirudaw MCP server; never their credentials).
+//! - [`connect`]: an entry to a client; "fetch models".
+//! - [`fetch`]: model list answers, merged without touching user edits.
+//! - [`ledger`]: the monthly spend behind the cost cap.
+//! - [`probe`]: "test this model".
+pub mod agent;
+pub mod chat;
+pub mod connect;
 pub mod exchange;
+pub mod fetch;
 pub mod http;
 pub mod json;
+pub mod ledger;
 pub mod mock;
 pub mod models;
 pub mod net;
+pub mod probe;
 
+pub use agent::{AgentClient, AgentSetup};
+pub use chat::ApiClient;
+pub use connect::{client, fetch_models};
 pub use exchange::{
     Budget, Client, Error, ErrorKind, Exchange, Message, Reply, Role, ToolCall, ToolSpec, Usage,
     SCHEMA_VERSION,
 };
 pub use http::{Api, ApiConfig, Request};
+pub use ledger::Ledger;
 pub use mock::{Fixture, MockProvider};
 pub use models::{Caps, CliProgram, ModelEntry, ModelList, Provider};
+pub use probe::{test_model, ProbeReport};
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_core;

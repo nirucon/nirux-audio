@@ -30,6 +30,9 @@ const HELP: &str = "nirudaw: the lean DAW of the NIRUX audio suite
                              (exit 0 PASS, 1 FAIL, 3 nothing came back, 2 cannot run)
   nirudaw mcp                an MCP server on standard input and output for agent
                              programs (Claude Code, OpenCode, Codex): ASSIST tools
+  nirudaw assist models|test NAME|fetch NAME|spend
+                             ASSIST model list: what can be used, test a model,
+                             fetch a provider list, this month spend
   nirudaw ctl CMD...         talk to the running engine: play, stop, toggle,
                              record, stoprecord, retake, locate BEAT, undo, redo,
                              save, status, project, projects, capture, panic,
@@ -68,6 +71,7 @@ fn main() {
         Some("devices") => cmd_devices(),
         Some("ctl") => control::ctl(&rest),
         Some("mcp") => nirudaw::assist::mcp::run(&rest),
+        Some("assist") => nirudaw::assist::cli::run(&rest), // 1.6.0 core
         Some("loopback-test") => control::loopback::cli(&rest),
         Some(a) if a.starts_with('-') => nirudaw::ui::run(&args),
         Some(a) => {
