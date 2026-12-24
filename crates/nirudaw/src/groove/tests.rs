@@ -523,3 +523,223 @@ fn a_short_lead_in_moves_everything_later_together() {
     let tm = TempoMap::new(&time, RATE);
     assert!((tm.beat_to_secs(4.0) - (truth[0] + map.shift)).abs() < 0.0025);
 }
+
+// ------------------------------------------- 1.5.1: the take's span only
+
+fn tp(beat: f64, bpm: f64) -> TempoPoint {
+    TempoPoint {
+        beat,
+        bpm,
+        ramp: false,
+    }
+}
+
+fn marker(beat: f64) -> crate::model::Marker {
+    crate::model::Marker {
+        id: 1,
+        name: "LATER".into(),
+        beat,
+        color: None,
+    }
+}
+
+/// Every beat of the take on its count in the new map, within 2 ms.
+fn beats_on_counts(m: &span::SpanMap, truth: &[f64]) {
+    let nt = TempoMap::new(&m.time, RATE);
+    let q = 1.0;
+    for (i, t) in truth.iter().enumerate() {
+        let at = nt.beat_to_secs(m.span.0 + i as f64 * q);
+        assert!((at - (t + m.shift)).abs() < 0.0025, "beat {i}: {at} vs {t}");
+    }
+}
+
+/// Tempo and signature points before and after the take survive: before
+/// it bit for bit, after it moved by whole beats with the same tempo, so
+/// what comes after keeps its seconds and its bar.
+#[test]
+fn points_outside_the_take_survive() {
+    let mut p = Project::new("span");
+    p.time.tempo = vec![tp(0.0, 100.0), tp(8.0, 96.0), tp(64.0, 140.0)];
+    p.time.meter = vec![
+        MeterPoint {
+            beat: 0.0,
+            num: 4,
+            den: 4,
+        },
+        MeterPoint {
+            beat: 64.0,
+            num: 3,
+            den: 4,
+        },
+    ];
+    p.markers = vec![marker(70.0)];
+    // A free take from 8 s to 28 s at about 110 BPM.
+    let truth = beat_times(8.0, 28.0, |t| 108.0 + (t - 8.0) * 0.2);
+    let m = span::span_map(&p, &truth, 4, 1.0, 0, 0.002).unwrap();
+    assert_eq!(m.shift, 0.0);
+    // Before: the points up to the origin are the old ones.
+    // (A point at the origin itself only governed the lead-in, which now
+    // has its own tempo.)
+    assert!(m.origin >= 8.0, "{}", m.origin);
+    let before: Vec<_> = m.time.tempo.iter().filter(|x| x.beat < m.origin).collect();
+    let old: Vec<_> = p.time.tempo.iter().filter(|x| x.beat < m.origin).collect();
+    assert_eq!(before, old);
+    assert_eq!(before[0], &tp(0.0, 100.0));
+    let (e_old, delta) = m.after.expect("the old map goes on after the take");
+    assert!(e_old <= 64.0);
+    // After: 140 BPM and 3/4 at 64 + delta, exactly.
+    assert!(m.time.tempo.iter().any(|x| *x == tp(64.0 + delta, 140.0)));
+    assert!(m
+        .time
+        .meter
+        .iter()
+        .any(|x| x.beat == 64.0 + delta && (x.num, x.den) == (3, 4)));
+    // The old tempo (96) is back from E on.
+    let ot = TempoMap::new(&p.time, RATE);
+    let nt = TempoMap::new(&m.time, RATE);
+    assert!((nt.bpm_at(e_old + delta + 0.5) - 96.0).abs() < 1e-9);
+    // The marker keeps its seconds and its place in the bars.
+    let b = m.conv(&ot, &nt, RATE, 70.0);
+    assert_eq!(b, 70.0 + delta);
+    assert!((nt.beat_to_secs(b) - ot.beat_to_secs(70.0)).abs() < 1e-6);
+    beats_on_counts(&m, &truth);
+    // The first beat on a bar line.
+    let (_, count, frac) = nt.bar_of(m.span.0);
+    assert_eq!((count, frac < 1e-6), (0, true));
+    // The ops: one SetTime with this map, the marker moved.
+    let ops = span::span_ops(&p, &m);
+    assert!(matches!(ops.last(), Some(Op::SetTime { time }) if *time == m.time));
+    assert!(ops
+        .iter()
+        .any(|o| matches!(o, Op::SetMarkers { markers } if markers[0].beat == 70.0 + delta)));
+}
+
+/// Songs keep their own tempo; a take across a song's start is refused.
+#[test]
+fn songs_keep_their_tempo() {
+    use crate::model::Song;
+    let mut p = Project::new("songs");
+    p.time.tempo = vec![tp(0.0, 90.0), tp(48.0, 130.0)];
+    p.songs = vec![
+        Song {
+            id: 1,
+            name: "ONE".into(),
+            start: 0.0,
+            end: 48.0,
+            ..Default::default()
+        },
+        Song {
+            id: 2,
+            name: "TWO".into(),
+            start: 48.0,
+            end: 112.0,
+            ..Default::default()
+        },
+    ];
+    // Song TWO starts at 32 s (48 beats at 90 BPM); a take at 34 to 50 s.
+    let truth = beat_times(34.0, 50.0, |_| 124.0);
+    let m = span::span_map(&p, &truth, 4, 1.0, 0, 0.002).unwrap();
+    assert_eq!(m.time.tempo[0], tp(0.0, 90.0));
+    assert!(m.origin >= 48.0, "{}", m.origin);
+    beats_on_counts(&m, &truth);
+    let ops = span::span_ops(&p, &m);
+    let songs = ops
+        .iter()
+        .find_map(|o| match o {
+            Op::SetSongs { songs } => Some(songs.clone()),
+            _ => None,
+        })
+        .expect("song TWO's end moves with its bars");
+    assert_eq!(
+        (songs[0].start, songs[0].end, songs[1].start),
+        (0.0, 48.0, 48.0)
+    );
+    let (_, delta) = m.after.unwrap();
+    assert_eq!(songs[1].end, 112.0 + delta);
+    // Across the start of TWO: refused, nothing changes.
+    let across = beat_times(26.0, 40.0, |_| 100.0);
+    let e = span::span_map(&p, &across, 4, 1.0, 0, 0.002).unwrap_err();
+    assert!(e.contains("song ONE") || e.contains("song TWO"), "{e}");
+}
+
+/// A take with nothing after it lets its last tempo go on, and in an
+/// empty project with the take near the start everything may move later,
+/// as in 1.5.0.
+#[test]
+fn a_take_at_the_end_keeps_its_last_tempo() {
+    let p = Project::new("end");
+    let truth = beat_times(6.0, 20.0, |_| 87.0);
+    let m = span::span_map(&p, &truth, 4, 1.0, 0, 0.002).unwrap();
+    assert!(m.after.is_none());
+    let nt = TempoMap::new(&m.time, RATE);
+    assert!((nt.bpm_at(1000.0) - 87.0).abs() < 0.5);
+    beats_on_counts(&m, &truth);
+    let short = beat_times(0.3, 10.0, |_| 95.0);
+    let m = span::span_map(&p, &short, 4, 1.0, 0, 0.002).unwrap();
+    assert!(m.shift > 0.0);
+    beats_on_counts(&m, &short);
+}
+
+/// The audio clip the take was found in sounds where it did, and its
+/// onsets land on the new beats.
+#[test]
+fn the_clips_keep_their_seconds_over_the_span() {
+    use crate::model::*;
+    let mut p = Project::new("clip");
+    p.time.tempo = vec![tp(0.0, 120.0)];
+    apply_add_audio(&mut p, 10.0, 960_000);
+    apply_add_audio(&mut p, 80.0, 48_000);
+    let truth = beat_times(5.0, 25.0, |_| 101.0);
+    let m = span::span_map(&p, &truth, 4, 1.0, 0, 0.002).unwrap();
+    let ops = span::span_ops(&p, &m);
+    let mut q = p.clone();
+    crate::ops::apply(&mut q, &Op::Batch { ops }).unwrap();
+    let (ot, nt) = (TempoMap::new(&p.time, RATE), TempoMap::new(&q.time, RATE));
+    for (a, b) in p.tracks[0].clips.iter().zip(&q.tracks[0].clips) {
+        assert!((ot.beat_to_secs(a.start) - nt.beat_to_secs(b.start)).abs() < 1e-6);
+    }
+    // The later clip moved by exactly delta beats.
+    let (_, delta) = m.after.unwrap();
+    assert_eq!(q.tracks[0].clips[1].start, 80.0 + delta);
+}
+
+fn apply_add_audio(p: &mut Project, start: f64, frames: u64) {
+    use crate::model::*;
+    if p.tracks.is_empty() {
+        crate::ops::apply(
+            p,
+            &Op::AddTrack {
+                kind: TrackKind::Audio,
+                name: "GTR".into(),
+                plugin: None,
+                index: None,
+            },
+        )
+        .unwrap();
+    }
+    let track = p.tracks[0].id;
+    let clip = Clip {
+        id: 0,
+        start,
+        name: String::new(),
+        mute: false,
+        take: 0,
+        data: ClipData::Audio {
+            frames,
+            takes: vec![AudioTake {
+                file: "media/gtr.wav".into(),
+                src: 0,
+            }],
+            fade_in: 0,
+            fade_out: 0,
+            gain_db: 0.0,
+            fade_curve: 0,
+            looped: None,
+            ext: Default::default(),
+        },
+        color: None,
+        comp: Vec::new(),
+        x: Default::default(),
+    };
+    crate::ops::apply(p, &Op::AddClip { track, clip }).unwrap();
+}

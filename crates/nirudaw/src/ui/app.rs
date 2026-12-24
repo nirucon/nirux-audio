@@ -1440,6 +1440,15 @@ impl App {
                 let ctx = ctx!(self);
                 self.tools.as_mut().and_then(|d| d.key(&k, &ctx))
             };
+            // 1.5.1 time: the dialog's preview sounds while it is open.
+            let sends = match (&done, self.tools.as_mut()) {
+                (Some(_), Some(d)) => d.stop(),
+                (None, Some(d)) => d.take_sends(),
+                _ => Vec::new(),
+            };
+            if !sends.is_empty() {
+                self.act(sends);
+            }
             if let Some(out) = done {
                 self.tools = None;
                 self.act(out);
@@ -1879,6 +1888,14 @@ impl App {
                 let ctx = ctx!(self);
                 self.tools.as_mut().and_then(|d| d.mouse(&m, area, &ctx))
             };
+            let sends = match (&done, self.tools.as_mut()) {
+                (Some(_), Some(d)) => d.stop(),
+                (None, Some(d)) => d.take_sends(),
+                _ => Vec::new(),
+            };
+            if !sends.is_empty() {
+                self.act(sends);
+            }
             if let Some(out) = done {
                 self.tools = None;
                 self.act(out);
@@ -2215,10 +2232,7 @@ impl App {
                 match f {
                     TopField::Tempo => match e.text().trim().replace(',', ".").parse::<f64>() {
                         Ok(bpm) if (20.0..=300.0).contains(&bpm) => {
-                            let i = t.tempo.iter().rposition(|x| x.beat <= beat).unwrap_or(0);
-                            if let Some(tp) = t.tempo.get_mut(i) {
-                                tp.bpm = bpm;
-                            }
+                            type_tempo(&mut t, p.sample_rate, beat, bpm);
                             self.op(Op::Retime {
                                 time: t,
                                 step: false,
@@ -3795,5 +3809,75 @@ mod tests {
             top_hit(&l, l.tabs[1].x + 5.0, l.tabs[1].cy()),
             Some(TopHit::Tab(1))
         );
+    }
+}
+
+/// The tempo typed in the top bar at play position `beat` (1.5.1): it
+/// sets the tempo point that governs the position. Inside a ramp it is
+/// the tempo at the bar the position is in: a point there that the ramp
+/// glides through (both ramp ends keep their tempo), or the ramp's own
+/// start when the position is in its first bar.
+pub(crate) fn type_tempo(t: &mut crate::model::Time, rate: u32, beat: f64, bpm: f64) {
+    let i = t.tempo.iter().rposition(|x| x.beat <= beat).unwrap_or(0);
+    let tm = crate::tempo::TempoMap::new(t, rate);
+    let ramp = t.tempo.get(i).is_some_and(|x| x.ramp) && i + 1 < t.tempo.len();
+    if ramp && tm.ramping_at(beat) {
+        let bar = tm.bar_start(tm.bar_of(beat).0);
+        if bar > t.tempo[i].beat + 1e-9 && bar < t.tempo[i + 1].beat - 1e-9 {
+            t.tempo.insert(
+                i + 1,
+                crate::model::TempoPoint {
+                    beat: bar,
+                    bpm,
+                    ramp: true,
+                },
+            );
+            return;
+        }
+    }
+    if let Some(tp) = t.tempo.get_mut(i) {
+        tp.bpm = bpm;
+    }
+}
+
+#[cfg(test)]
+mod type_tempo_tests {
+    use super::type_tempo;
+    use crate::model::{TempoPoint, Time};
+
+    fn tp(beat: f64, bpm: f64, ramp: bool) -> TempoPoint {
+        TempoPoint { beat, bpm, ramp }
+    }
+
+    /// Outside a ramp the point before the position changes; inside one
+    /// the ramp bends through the typed tempo at the position's bar and
+    /// keeps both ends.
+    #[test]
+    fn typing_a_tempo_inside_a_ramp_sets_it_at_that_bar() {
+        let mut t = Time {
+            tempo: vec![
+                tp(0.0, 100.0, false),
+                tp(16.0, 80.0, true),
+                tp(48.0, 140.0, false),
+            ],
+            ..Time::default()
+        };
+        type_tempo(&mut t, 48000, 5.0, 90.0);
+        assert_eq!(t.tempo[0].bpm, 90.0);
+        type_tempo(&mut t, 48000, 30.5, 120.0);
+        assert_eq!(
+            t.tempo,
+            vec![
+                tp(0.0, 90.0, false),
+                tp(16.0, 80.0, true),
+                tp(28.0, 120.0, true),
+                tp(48.0, 140.0, false)
+            ]
+        );
+        let tm = crate::tempo::TempoMap::new(&t, 48000);
+        assert!((tm.bpm_at(28.0) - 120.0).abs() < 1e-9);
+        // In the ramp's first bar: its start.
+        type_tempo(&mut t, 48000, 17.0, 84.0);
+        assert_eq!(t.tempo[1], tp(16.0, 84.0, true));
     }
 }

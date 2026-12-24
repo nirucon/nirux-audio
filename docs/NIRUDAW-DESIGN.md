@@ -974,6 +974,25 @@ start, MIDI note start/end, CC point and comp offset, automation point,
 marker and lyric through old map -> samples -> new map, then `SetTime`.
 Parts, songs, loop and punch keep their beats. The ops are not group
 ops, so `groups::expand` passes the batch through as it is.
+**1.5.1: over the take only.** `groove::span::span_map` replaces the
+whole-map APPLY: old points before the origin (an old bar line, never
+before the last old tempo/meter point or song boundary before the take;
+the lead-in tempo within 20 %, else up to x2) stay bit for bit; the take
+gets greedy points; when anything (clip, marker, lyric, automation
+point, part or song end, tempo/meter point) follows, the last beat leads
+with whole counts into a new bar line `E` that sounds when old bar line
+`E_old` did (the nearest one within 25 % of the last tempo), a point at
+`E` restores the old tempo (and signature), and every old point from
+`E_old` moves by exactly `delta = E - E_old`. `SpanMap::conv` maps an
+old beat exactly before the origin and after `E_old` (bit-identical
+positions) and by its seconds in between; `span_ops` adds SetParts,
+SetSongs, SetLoop and SetPunch for edges after `E_old`. A take across a
+song boundary is refused. QUANTIZE AUDIO's PREVIEW renders the planned
+slices from the dialog's mono sum (`groove::render_slices`, linear
+fades) into a temp WAV and plays it through `ToEngine::Audition`; the
+dialog queues engine messages (`Dialog::take_sends`) and `Dialog::stop`
+ends the audition and removes the files when it closes.
+
 ## 19. Media tools and the 1.4.2 leftovers (1.5.0)
 
 * **DISK** (`mediatools::disk_report`, `ToEngine::Disk` ->

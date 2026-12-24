@@ -378,6 +378,10 @@ enum Hit {
     Beat(usize),
     /// The preview's empty area.
     Preview,
+    // 1.5.1 time
+    /// QUANTIZE AUDIO: PREVIEW (play or stop) and A/B.
+    Listen,
+    Ab,
 }
 
 pub struct Dialog {
@@ -407,6 +411,13 @@ pub struct Dialog {
     tracked_near: f32,
     /// Grouped partner files read with the clip (QUANTIZE AUDIO).
     partners: usize,
+    // 1.5.1 time
+    /// QUANTIZE AUDIO's PREVIEW: None silent, Some(true) the quantized
+    /// sound playing, Some(false) the original (A/B).
+    listen: Option<bool>,
+    /// Messages for the engine while the dialog stays open
+    /// (`take_sends`).
+    sends: Vec<Action>,
 }
 
 /// The settings each tool has.
@@ -608,6 +619,8 @@ impl Dialog {
             beat_drag: None,
             tracked_near: 0.0,
             partners,
+            listen: None,
+            sends: Vec::new(),
         })
     }
 
@@ -809,6 +822,85 @@ impl Dialog {
             }
             Tool::Tempo | Tool::Pitch | Tool::Instrument => Preview::None,
         };
+        if self.listen.is_some() {
+            self.play(ctx);
+        }
+    }
+
+    // ------------------------------------------- 1.5.1 time: PREVIEW, A/B
+
+    /// What the engine should hear now while the dialog stays open.
+    pub fn take_sends(&mut self) -> Vec<Action> {
+        std::mem::take(&mut self.sends)
+    }
+
+    /// The dialog closes: the preview stops and its files go.
+    pub fn stop(&mut self) -> Vec<Action> {
+        let mut out = self.take_sends();
+        if self.listen.take().is_some() {
+            out.push(Action::Send(ToEngine::Audition { path: None }));
+        }
+        for q in [false, true] {
+            let _ = std::fs::remove_file(self.listen_path(q));
+        }
+        out
+    }
+
+    fn listen_path(&self, quant: bool) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "nirudaw-listen-{}-{}-{}.wav",
+            std::process::id(),
+            self.clip,
+            if quant { "q" } else { "o" }
+        ))
+    }
+
+    fn toggle_listen(&mut self, ctx: &Ctx) {
+        if self.listen.is_some() {
+            self.listen = None;
+            self.sends
+                .push(Action::Send(ToEngine::Audition { path: None }));
+        } else {
+            sweep_listen_files();
+            self.listen = Some(true);
+            self.play(ctx);
+        }
+    }
+
+    fn flip_ab(&mut self, ctx: &Ctx) {
+        self.listen = Some(!self.listen.unwrap_or(false));
+        self.play(ctx);
+    }
+
+    /// Writes the sound PREVIEW plays (the clip's mono sum, with its
+    /// grouped partners, quantized or as it is) and starts it from the
+    /// clip's start. Both have the same level (a loud sum is turned down
+    /// the same for both).
+    fn play(&mut self, ctx: &Ctx) {
+        let (Some(d), Some(quant)) = (&self.data, self.listen) else {
+            return;
+        };
+        let mut x = if quant {
+            match &self.preview {
+                Preview::Quant { slices, .. } => {
+                    crate::groove::render_slices(&d.mono, self.range.0, slices)
+                }
+                _ => return,
+            }
+        } else {
+            d.mono.clone()
+        };
+        let peak = d.mono.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        if peak > 0.9 {
+            let g = 0.9 / peak;
+            x.iter_mut().for_each(|v| *v *= g);
+        }
+        let path = self.listen_path(quant);
+        let rate = ctx.project.sample_rate.max(8000);
+        if crate::engine::media::write_wav_f32(&path, rate, &[&x]).is_ok() {
+            self.sends
+                .push(Action::Send(ToEngine::Audition { path: Some(path) }));
+        }
     }
 
     /// TEMPO FROM PLAYING: the tempo at the first and the last beats.
@@ -835,9 +927,9 @@ impl Dialog {
 
     /// TEMPO FROM PLAYING: the ops (one undo step) for beats `b`, and
     /// the seconds everything moved later.
-    fn beats_ops(&self, ctx: &Ctx, b: &[u64]) -> Option<(Vec<Op>, f64)> {
+    fn beats_ops(&self, ctx: &Ctx, b: &[u64]) -> Result<(Vec<Op>, f64), String> {
         if b.len() < 2 {
-            return None;
+            return Err("Tempo from playing: too few beats".into());
         }
         let rate = ctx.project.sample_rate.max(1) as f64;
         let start = ctx.tm.beat_to_secs(self.clip_start(ctx));
@@ -850,17 +942,10 @@ impl Dialog {
         let q = ctx.tm.count_len(at);
         let down = self.params[1].value.round().max(0.0) as usize;
         let smooth = self.params[2].value as f64 / 100.0;
-        let map = crate::groove::tempo_points(&times, num, q, down, smooth, 0.002);
-        if map.tempo.is_empty() {
-            return None;
-        }
-        let mut time = ctx.project.time.clone();
-        time.mode = crate::model::TimeMode::Bars;
-        time.tempo = map.tempo;
-        Some((
-            crate::groove::keep_time_ops(ctx.project, &time, map.shift),
-            map.shift,
-        ))
+        // 1.5.1: only the take's span changes (groove/span.rs).
+        let times = crate::groove::smoothed(&times, smooth);
+        let m = crate::groove::span::span_map(ctx.project, &times, num, q, down, 0.002)?;
+        Ok((crate::groove::span::span_ops(ctx.project, &m), m.shift))
     }
 
     /// A line under the preview: what APPLY will do.
@@ -1045,6 +1130,8 @@ impl Dialog {
             rows: prow,
             apply: R::new(b.right() - 14.0 - 110.0, by, 110.0, 26.0),
             cancel: R::new(b.right() - 14.0 - 110.0 - 10.0 - 96.0, by, 96.0, 26.0),
+            listen: R::new(b.x + 14.0, by, 96.0, 26.0),
+            ab: R::new(b.x + 14.0 + 104.0, by, 150.0, 26.0),
         }
     }
 
@@ -1080,6 +1167,14 @@ impl Dialog {
         }
         if l.cancel.contains(x, y) {
             return Some(Hit::Cancel);
+        }
+        if self.tool == Tool::Quantize && self.data.is_some() {
+            if l.listen.contains(x, y) {
+                return Some(Hit::Listen);
+            }
+            if l.ab.contains(x, y) {
+                return Some(Hit::Ab);
+            }
         }
         for (i, r) in l.rows.iter().enumerate() {
             if r.contains(x, y) {
@@ -1199,6 +1294,17 @@ impl Dialog {
                 let up = k.key == Some(Key::Right);
                 self.nudge(self.sel, up, k.shift, ctx);
             }
+            _ if self.tool == Tool::Quantize
+                && !k.ctrl
+                && !k.alt
+                && matches!(k.text.as_deref(), Some(" " | "a" | "A")) =>
+            {
+                if k.text.as_deref() == Some(" ") {
+                    self.toggle_listen(ctx);
+                } else {
+                    self.flip_ab(ctx);
+                }
+            }
             _ if self.tool == Tool::Beats
                 && !k.ctrl
                 && !k.alt
@@ -1246,6 +1352,8 @@ impl Dialog {
                 match self.hit(area, m.x, m.y) {
                     Some(Hit::Apply) => return self.apply(ctx),
                     Some(Hit::Cancel) => return Some(Vec::new()),
+                    Some(Hit::Listen) => self.toggle_listen(ctx),
+                    Some(Hit::Ab) => self.flip_ab(ctx),
                     Some(Hit::Minus(i)) => {
                         self.sel = i;
                         self.nudge(i, false, m.mods.shift, ctx);
@@ -1492,7 +1600,7 @@ impl Dialog {
                 }
             }
             Preview::Beats(b) => match self.beats_ops(ctx, b) {
-                Some((ops, shift)) => {
+                Ok((ops, shift)) => {
                     let (a, z) = self.beats_bpm(ctx, b).unwrap_or((0.0, 0.0));
                     out.push(Action::Op(Op::Batch { ops }));
                     out.push(Action::Say(if shift > 0.0005 {
@@ -1505,8 +1613,8 @@ impl Dialog {
                         )
                     }));
                 }
-                None => {
-                    out.push(Action::Say("Tempo from playing: too few beats".into()));
+                Err(why) => {
+                    out.push(Action::Say(why));
                     return Some(out);
                 }
             },
@@ -1608,6 +1716,31 @@ impl Dialog {
             self.hover == Some(Hit::Apply),
             ready,
         );
+        if self.tool == Tool::Quantize && self.data.is_some() {
+            w::button(
+                c,
+                l.listen,
+                pal,
+                if self.listen.is_some() {
+                    "STOP"
+                } else {
+                    "PREVIEW"
+                },
+                self.hover == Some(Hit::Listen),
+                self.listen.is_some(),
+            );
+            w::button(
+                c,
+                l.ab,
+                pal,
+                match self.listen {
+                    Some(false) => "A/B: ORIGINAL",
+                    _ => "A/B: QUANTIZED",
+                },
+                self.hover == Some(Hit::Ab),
+                self.listen == Some(false),
+            );
+        }
     }
 
     fn draw_preview(&self, c: &mut Canvas, pr: R, ctx: &Ctx) {
@@ -1849,6 +1982,9 @@ struct Layout {
     rows: Vec<R>,
     apply: R,
     cancel: R,
+    // 1.5.1 time
+    listen: R,
+    ab: R,
 }
 
 /// Frames `view` of a clip's waveform from its features in `r`.
@@ -1960,6 +2096,29 @@ fn load(
         tempo,
         beats: None,
     })
+}
+
+/// PREVIEW files left by a NIRUDAW that ended with the dialog open
+/// (its process is gone) are removed.
+fn sweep_listen_files() {
+    let Ok(rd) = std::fs::read_dir(std::env::temp_dir()) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let name = e.file_name();
+        let Some(rest) = name
+            .to_str()
+            .and_then(|n| n.strip_prefix("nirudaw-listen-"))
+        else {
+            continue;
+        };
+        let Some(pid) = rest.split('-').next().and_then(|p| p.parse::<u32>().ok()) else {
+            continue;
+        };
+        if pid != std::process::id() && !std::path::Path::new(&format!("/proc/{pid}")).exists() {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
 }
 
 /// The nearest upward or downward zero crossing at or before `at`
@@ -2362,6 +2521,71 @@ mod tests {
             let t = k as f32 / 48_000.0;
             x[at + k] += amp * (-t * 120.0).exp() * (t * hz * std::f32::consts::TAU).sin();
         }
+    }
+
+    // 1.5.1 time
+    /// PREVIEW plays the quantized sound through the engine's audition
+    /// (no undo step, nothing in the project), A/B plays the original,
+    /// STOP and closing stop it and remove its files.
+    #[test]
+    fn quantize_audio_preview_plays_quantized_and_original() {
+        let dir = tmpdir("quantize-listen");
+        let mut fx = demo(&dir);
+        fx.ui.grid = 0.5;
+        let offs = [700i64, -500, 350, -800, 450, -300, 600, -650];
+        let mut x = vec![0.0f32; 200_000];
+        for (k, o) in offs.iter().enumerate() {
+            burst(&mut x, ((k as i64 + 1) * 20_000 + o) as usize, 0.6, 220.0);
+        }
+        with_sound(&mut fx, &x);
+        let mut d = ready(&fx, Tool::Quantize);
+        let ctx = fx.ctx();
+        let auditions = |out: &[Action]| -> Vec<Option<std::path::PathBuf>> {
+            out.iter()
+                .filter_map(|a| match a {
+                    Action::Send(ToEngine::Audition { path }) => Some(path.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let space = KeyEvent::text(" ");
+        assert!(d.key(&space, &ctx).is_none(), "the dialog stays open");
+        let out = d.take_sends();
+        assert!(ops(&out).is_empty(), "no undo step");
+        let a = auditions(&out);
+        let q = a[0].clone().expect("a file to hear");
+        // The file is the quantized sound: the hits on the eighths.
+        let m = crate::engine::media::Media::open(&q).unwrap();
+        let hit = |f: u64| {
+            (f..f + 200)
+                .map(|i| m.sample(i, 0).abs())
+                .fold(0.0f32, f32::max)
+        };
+        for k in 1..=8u64 {
+            assert!(hit(k * 20_000) > 0.05, "hit {k} on its eighth");
+        }
+        // A/B: the original.
+        assert!(d.key(&KeyEvent::text("a"), &ctx).is_none());
+        let o = auditions(&d.take_sends())[0].clone().unwrap();
+        assert_ne!(o, q);
+        let m = crate::engine::media::Media::open(&o).unwrap();
+        let first = (0..m.frames)
+            .find(|i| m.sample(*i, 0).abs() > 0.05)
+            .unwrap();
+        assert!(
+            (first as i64 - 20_700).abs() < 300,
+            "the original is late: {first}"
+        );
+        // A setting changes what is heard at once.
+        d.params[1].set(50.0);
+        d.update(&ctx);
+        assert_eq!(auditions(&d.take_sends()).len(), 1);
+        assert_eq!(fx.p.time.tempo.len(), 1, "nothing in the project changed");
+        // Closing stops it and removes the files.
+        let out = d.stop();
+        assert_eq!(auditions(&out), vec![None]);
+        assert!(!q.exists() && !o.exists());
+        assert!(d.stop().is_empty(), "stopping twice sends nothing");
     }
 
     // 1.5.0 groove

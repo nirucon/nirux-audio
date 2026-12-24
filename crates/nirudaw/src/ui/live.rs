@@ -945,7 +945,10 @@ impl LiveView {
         let tempo = if tm.free {
             "FREE".to_string()
         } else {
-            format!("{:.0} BPM", tm.bpm_at(st.beat.max(0.0)))
+            // 1.5.1 time: RAMP inside a ramp, like the transport.
+            let b = st.beat.max(0.0);
+            let unit = if tm.ramping_at(b) { "RAMP" } else { "BPM" };
+            format!("{:.0} {unit}", tm.bpm_at(b))
         };
         let ntext = nxt
             .and_then(|i| parts.get(i))
@@ -1089,7 +1092,9 @@ impl LiveView {
         let tempo = if tm.free {
             "FREE".to_string()
         } else {
-            format!("{:.0} BPM  {n}/{d}", tm.bpm_at(st.beat.max(0.0)))
+            let b = st.beat.max(0.0);
+            let unit = if tm.ramping_at(b) { "RAMP" } else { "BPM" };
+            format!("{:.0} {unit}  {n}/{d}", tm.bpm_at(b))
         };
         row(c, y, "TEMPO", &tempo, s);
         y += s * 1.2;
