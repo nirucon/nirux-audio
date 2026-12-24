@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 // 1.5.0 loop
 mod loopback_page;
+mod soundcheck_page;
 
 /// What a panel wants done.
 #[derive(Clone, Debug, PartialEq)]
@@ -71,6 +72,9 @@ enum Hit {
     ReampIn,
     ReampMake(u32),
     ReampTest,
+    // 1.5.1 di
+    ScAgain(Option<u32>),
+    ScStop,
     LatIn,
     Measure,
     Back,
@@ -520,6 +524,10 @@ impl Panels {
     pub fn close(&mut self) {
         if !self.modal() {
             self.end_test();
+            // 1.5.1 di: a SOUNDCHECK stops with its panel.
+            if matches!(self.open, Some(PanelKind::Soundcheck { .. })) {
+                self.sends.push(ToEngine::Soundcheck { tracks: None });
+            }
             if let Some(k) = self.open.take() {
                 // Slides out from where it is (half way in: from there).
                 let shown = (self.opened.elapsed().as_secs_f32() * 1000.0 / SLIDE_MS).min(1.0);
@@ -558,6 +566,12 @@ impl Panels {
         if !matches!(kind, PanelKind::Settings) {
             self.end_test();
         }
+        // 1.5.1 di: another panel in its place stops a SOUNDCHECK.
+        if matches!(self.open, Some(PanelKind::Soundcheck { .. }))
+            && !matches!(kind, PanelKind::Soundcheck { .. })
+        {
+            self.sends.push(ToEngine::Soundcheck { tracks: None });
+        }
         self.focus = match kind {
             PanelKind::Picker { .. } | PanelKind::Presets { .. } => {
                 self.filter.set_text("");
@@ -587,6 +601,7 @@ impl Panels {
             PanelKind::Devices => vec![ToEngine::Devices],
             PanelKind::Settings => vec![ToEngine::Devices, ToEngine::ClockPorts],
             PanelKind::Reamp { .. } => Self::reamp_asks(),
+            PanelKind::Soundcheck { track } => soundcheck_page::soundcheck_asks(track),
             _ => Vec::new(),
         };
         self.open = Some(kind);
@@ -740,6 +755,7 @@ impl Panels {
             PanelKind::Moments => "GOOD MOMENTS",
             PanelKind::Disk => "DISK AND MEDIA",
             PanelKind::Reamp { .. } => "REAMP",
+            PanelKind::Soundcheck { .. } => "SOUNDCHECK",
         };
         c.retro_dots(r.x + 16.0, r.y + 14.0, 1.6, 1.0, pal.text, None, title);
         if matches!(kind, PanelKind::Settings) {
@@ -785,6 +801,7 @@ impl Panels {
             PanelKind::Moments => self.draw_moments(c, body, ctx),
             PanelKind::Disk => self.draw_disk(c, body, st, ctx),
             PanelKind::Reamp { track } => self.draw_reamp(c, body, track, st, ctx),
+            PanelKind::Soundcheck { track } => self.draw_soundcheck(c, body, track, st, ctx),
         }
     }
 
@@ -4263,6 +4280,9 @@ impl Panels {
         if self.loopback_hit(h.clone(), st, out) {
             return;
         }
+        if self.soundcheck_hit(&h, out) {
+            return;
+        }
         let send = |out: &mut Vec<PanelOut>, m: ToEngine| out.push(PanelOut::Send(m));
         let cur_dev = st.devices.as_ref().and_then(|d| d.1.clone());
         let setlist = |out: &mut Vec<PanelOut>, cmd| {
@@ -4459,6 +4479,8 @@ impl Panels {
             | Hit::ReampIn
             | Hit::ReampMake(_)
             | Hit::ReampTest => {}
+            // 1.5.1 di: taken by soundcheck_hit first.
+            Hit::ScAgain(_) | Hit::ScStop => {}
             Hit::Measure => send(
                 out,
                 ToEngine::MeasureLatency {

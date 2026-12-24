@@ -52,6 +52,13 @@ pub enum Item {
     // 1.5.0 loop
     /// REAMP...: the reamp panel for this DI track.
     Reamp,
+    // 1.5.1 di
+    /// SOUNDCHECK: how to set the preamp's gain.
+    Soundcheck,
+    /// KEEP DI in Live recordings, on now (true) or off.
+    KeepDi(bool),
+    /// SWAP AMP...: the presets of the track's amp (the take is the DI).
+    SwapAmp,
 }
 
 // 1.5.0 loop
@@ -63,6 +70,18 @@ thread_local! {
 /// the reamp panel).
 pub fn take_reamp() -> Option<u32> {
     REAMP.with(|c| c.take())
+}
+
+// 1.5.1 di
+thread_local! {
+    static OPEN: std::cell::RefCell<Option<super::app::PanelKind>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// A panel chosen in the menu (SOUNDCHECK, SWAP AMP...), taken by the
+/// frame, which opens it.
+pub fn take_open() -> Option<super::app::PanelKind> {
+    OPEN.with(|c| c.borrow_mut().take())
 }
 
 /// JOIN GROUP rows (the first groups only).
@@ -111,6 +130,10 @@ impl Item {
             Item::RecSafe(false) => "RECORD SAFE (NO ARMING)",
             Item::RecSafe(true) => "RECORD SAFE OFF (ARMING OK)",
             Item::Reamp => "REAMP...",
+            Item::Soundcheck => "SOUNDCHECK (SET THE GAIN)",
+            Item::KeepDi(true) => "KEEP DI IN LIVE RECORDINGS: ON",
+            Item::KeepDi(false) => "KEEP DI IN LIVE RECORDINGS: OFF",
+            Item::SwapAmp => "SWAP AMP (THE TAKE IS THE DI)...",
         }
     }
 
@@ -119,6 +142,7 @@ impl Item {
         match self {
             Item::Duplicate => "Ctrl+Alt+D",
             Item::GroupEditOff | Item::GroupEditOn => "Ctrl+Alt+G",
+            Item::Soundcheck => "Ctrl+Alt+S",
             _ => "",
         }
     }
@@ -206,6 +230,16 @@ impl TrackMenu {
         }
         if t.kind == TrackKind::Audio && t.x.reamp.is_none() && !t.clips.is_empty() {
             items.push(Item::Reamp);
+        }
+        // 1.5.1 di
+        if t.kind == TrackKind::Audio && t.frozen.is_none() {
+            items.push(Item::Soundcheck);
+        }
+        if crate::keepdi::through_effects(t) {
+            if crate::keepdi::amp_slot(t).is_some() {
+                items.push(Item::SwapAmp);
+            }
+            items.push(Item::KeepDi(!t.x.no_di));
         }
         if t.kind != TrackKind::Bus && t.frozen.is_none() {
             items.push(Item::Render);
@@ -659,6 +693,40 @@ pub fn act(track: &Track, p: Pick, out: &mut Vec<Action>) -> bool {
             }));
         }
         Pick::Item(Item::Reamp) => REAMP.with(|c| c.set(Some(id))),
+        // 1.5.1 di
+        Pick::Item(Item::Soundcheck) => OPEN.with(|c| {
+            *c.borrow_mut() = Some(super::app::PanelKind::Soundcheck { track: Some(id) })
+        }),
+        Pick::Item(Item::SwapAmp) => {
+            if let Some(s) = crate::keepdi::amp_slot(track) {
+                let kind = super::app::PanelKind::Presets {
+                    slot: s.id,
+                    plugin: s.plugin.clone(),
+                };
+                OPEN.with(|c| *c.borrow_mut() = Some(kind));
+                out.push(Action::Say(format!(
+                    "{}: the takes are the dry DI, so a new amp sound plays on all of them",
+                    track.name
+                )));
+            }
+        }
+        Pick::Item(Item::KeepDi(on)) => {
+            out.push(Action::Op(Op::SetTrack {
+                id,
+                field: TrackField::KeepDi(!on),
+            }));
+            out.push(Action::Say(if on {
+                format!(
+                    "{}: Live recordings keep only its output (with the amp)",
+                    track.name
+                )
+            } else {
+                format!(
+                    "{}: Live recordings also keep its dry input (DI)",
+                    track.name
+                )
+            }));
+        }
         Pick::Export => {
             if let Some(m) = super::trackexport::take_ready() {
                 out.push(Action::Send(m));

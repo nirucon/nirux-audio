@@ -1065,3 +1065,33 @@ ops, so `groups::expand` passes the batch through as it is.
   into its own project. `missing_media` (UI) and `copy_section_media`
   (engine) refuse a section whose recordings are gone, naming the file.
 
+## 21. KEEP DI and SOUNDCHECK (1.5.1)
+
+- **KEEP DI** (`src/keepdi.rs`): a recording's input taps (`RecordSet::inputs`)
+  always take the device input before the track's chain, so a normal take
+  is the DI and nothing extra is written. Live recording (`live_record_start`)
+  taps each track's output after the fader; for a track where
+  `keepdi::keeps_di` holds (audio, an effect that is on and not in
+  `LEAVES_THE_SOUND` = nirutuner/niruutil/niruref, `TrackX::no_di` false,
+  not frozen) it also opens `NN-NAME-DI.wav` and pushes a tap on
+  `RecordSet::inputs` of the Live set. `rt.rs mix_track` pushes the input
+  of those taps in the same call that pushes the track's output, so both
+  files get exactly the same blocks; a missing device channel is pushed
+  as silence (`StreamTap::push_silence`) to keep the lengths equal.
+  `TrackX::no_di` (serde default false, skipped) is `TrackField::KeepDi`
+  inverted. SWAP AMP in the track menu opens `PanelKind::Presets` for
+  `keepdi::amp_slot` (NIRUNAM first).
+- **SOUNDCHECK** (`src/soundcheck.rs`, `ui/panels/soundcheck_page.rs`):
+  `ToEngine::Soundcheck { tracks: Some(ids) }` checks those tracks plus the
+  armed audio tracks (no input chosen is input 1, `keepdi::inputs`), None
+  stops. The engine sends `Cmd::Soundcheck(Some(tap))`, a `TunerTap` (the
+  header tuner's lock-free rings, one per input channel, at most 8 tracks);
+  the RT thread pushes the device inputs into it at the top of each block,
+  playing or not. `Check::tick` (housekeeping, 50 ms poll while it runs)
+  feeds a `Meter` per track: sample peak, `engine::dsp::TruePeak`, RMS over
+  100 ms windows above -50 dBFS (pauses do not pull the average down) and
+  samples at full scale. `FromEngine::Soundcheck` goes out 5 times a second
+  and when the time is up (`CHECK_SECS` 10, `NIRUDAW_SOUNDCHECK_SECS` for
+  tests); the end also sets the status line. `advise` aims the true peak at
+  -12 dBFS (good -15..-9), rounds the change to whole dB, says CLIPPED (at
+  least -12 dB) on any sample at full scale, NO SIGNAL below -60 dBFS.

@@ -617,6 +617,10 @@ pub enum Cmd {
     /// The header tuners' input rings (None: off); the old ones come
     /// back (`Back::Tuner`).
     Tuner(Option<std::sync::Arc<super::tuner::TunerTap>>),
+    // 1.5.1 di
+    /// SOUNDCHECK's input rings (None: off); the old ones come back as
+    /// `Back::Tuner`.
+    Soundcheck(Option<std::sync::Arc<super::tuner::TunerTap>>),
 }
 
 /// A reference song at the engine's rate, played at the song position
@@ -768,6 +772,8 @@ pub struct Rt {
     follow_rolling: bool,
     retro: Option<Box<Retro>>,
     tuner: Option<std::sync::Arc<super::tuner::TunerTap>>,
+    // 1.5.1 di
+    soundcheck: Option<std::sync::Arc<super::tuner::TunerTap>>,
     /// Part morphing: the values now, where the glide started from, the
     /// part reached (or gliding to), the targets' signature, frames left
     /// of the glide and its length, and whether values moved this slice.
@@ -931,6 +937,7 @@ impl Rt {
             follow_rolling: false,
             retro: None,
             tuner: None,
+            soundcheck: None,
             mcur: Vec::with_capacity(MAX_MORPH),
             mfrom: Vec::with_capacity(MAX_MORPH),
             mpart: -1,
@@ -1226,6 +1233,12 @@ impl Rt {
                         self.give_back(Back::Tuner(old));
                     }
                 }
+                // 1.5.1 di
+                Cmd::Soundcheck(t) => {
+                    if let Some(old) = std::mem::replace(&mut self.soundcheck, t) {
+                        self.give_back(Back::Tuner(old));
+                    }
+                }
                 Cmd::Preview(p) => {
                     if let Some(old) = std::mem::replace(&mut self.preview, p) {
                         self.give_back(Back::Preview(old));
@@ -1369,6 +1382,10 @@ impl Rt {
                     .unwrap_or(&[])
             });
             if let Some(t) = self.tuner.as_ref() {
+                t.push(&ins[..inputs.len().min(MAX_INPUTS)], len);
+            }
+            // 1.5.1 di
+            if let Some(t) = self.soundcheck.as_ref() {
                 t.push(&ins[..inputs.len().min(MAX_INPUTS)], len);
             }
             if let Some(rr) = self.retro.as_mut() {
@@ -2962,7 +2979,7 @@ unsafe fn mix_track(
     master: *mut [Vec<f32>; 2],
     only: Option<u32>,
     rec: Option<&mut RecordSet>,
-    live_rec: Option<&mut RecordSet>,
+    mut live_rec: Option<&mut RecordSet>,
 ) {
     let t = &c.tracks[i];
     let Some(trt) = trt_of(c, t) else { return };
@@ -2980,6 +2997,34 @@ unsafe fn mix_track(
                     } else {
                         let m = len.min(ia.len()).min(ib.len());
                         tap.push(&ia[..m], &ib[..m]);
+                    }
+                }
+            }
+        }
+    }
+    // 1.5.1 di: KEEP DI, a Live recording's dry input of a track through
+    // an amp, pushed on the same blocks as its output below.
+    if t.kind == TrackKind::Audio {
+        if let (Some((a, b)), Some(lr)) = (t.input, live_rec.as_deref_mut()) {
+            let (ia, ib) = (
+                c.ins.get(a).copied().unwrap_or(&[]),
+                c.ins.get(b).copied().unwrap_or(&[]),
+            );
+            for (id, tap) in lr.inputs.iter_mut() {
+                if *id == t.id {
+                    let m = if t.mono {
+                        len.min(ia.len())
+                    } else {
+                        len.min(ia.len()).min(ib.len())
+                    };
+                    if m == len {
+                        if t.mono {
+                            tap.push(&ia[..m], &ia[..m]);
+                        } else {
+                            tap.push(&ia[..m], &ib[..m]);
+                        }
+                    } else {
+                        tap.push_silence(len);
                     }
                 }
             }

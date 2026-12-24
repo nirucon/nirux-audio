@@ -214,6 +214,14 @@ pub const ACTIONS: &[ActionDef] = &[
         &["Ctrl+Alt+Shift+P"],
         Some("punch_clear"),
     ),
+    // 1.5.1 di
+    a(
+        "soundcheck",
+        G,
+        "SOUNDCHECK: how to set the input gain (armed or selected track)",
+        &["Ctrl+Alt+S"],
+        None,
+    ),
     a("loop", G, "Loop on or off", &["L"], Some("loop")),
     a("to_start", G, "To the start", &["Home", "W"], None),
     a("to_end", G, "To the end", &["End"], None),

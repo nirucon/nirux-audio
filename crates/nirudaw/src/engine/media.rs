@@ -314,6 +314,18 @@ impl StreamTap {
                 .push_with(n * 2, |i| if i & 1 == 0 { l[i / 2] } else { r[i / 2] });
         }
     }
+
+    // 1.5.1 di
+    /// Push `n` frames of silence (an input the device does not have), so
+    /// the file stays as long as the others of its take.
+    #[inline]
+    pub fn push_silence(&mut self, n: usize) {
+        if self.prod.free() < n * self.channels {
+            self.dropped.fetch_add(n as u64, Ordering::Relaxed);
+            return;
+        }
+        self.prod.push_with(n * self.channels, |_| 0.0);
+    }
 }
 
 impl StreamWriter {

@@ -750,6 +750,13 @@ pub enum ToEngine {
         out: u16,
         input: u16,
     },
+    // 1.5.1 di
+    /// SOUNDCHECK these tracks' inputs for about 10 s (an empty list: the
+    /// armed audio tracks; None: stop); answered with
+    /// `FromEngine::Soundcheck` while it runs and at the end.
+    Soundcheck {
+        tracks: Option<Vec<u32>>,
+    },
     /// The cue (headphone) outputs: a pair of device output channels.
     SetCue {
         channels: Option<(u32, u32)>,
@@ -1109,6 +1116,11 @@ pub enum FromEngine {
     /// The loopback self-test: running, its step, its last report.
     Loopback {
         state: crate::loopback::LoopbackState,
+    },
+    // 1.5.1 di
+    /// SOUNDCHECK's readings and advice (running while it listens).
+    Soundcheck {
+        state: crate::soundcheck::State,
     },
     /// The controls learned (action name, "port: CC 41" ...), on hello
     /// and after a learn or a forget.

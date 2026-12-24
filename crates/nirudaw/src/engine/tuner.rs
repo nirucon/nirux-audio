@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// Frames per ring (a power of two; about 0.34 s at 48 kHz).
-const RING: usize = 1 << 14;
+pub const RING: usize = 1 << 14;
 /// At most this many tracks have a tuner at once.
 pub const MAX_TUNERS: usize = 4;
 /// A reading older than this is not shown.
@@ -56,6 +56,17 @@ impl TunerTap {
             }
         }
         self.written.store(w + len as u64, Ordering::Release);
+    }
+
+    // 1.5.1 di
+    /// Frames written so far (SOUNDCHECK reads the rings too).
+    pub fn written(&self) -> u64 {
+        self.written.load(Ordering::Acquire)
+    }
+
+    /// Frame `f` of ring `k` (valid while less than `RING` behind).
+    pub fn at(&self, k: usize, f: u64) -> f32 {
+        f32::from_bits(self.rings[k][f as usize & (RING - 1)].load(Ordering::Relaxed))
     }
 }
 

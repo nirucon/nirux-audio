@@ -928,6 +928,12 @@ pub struct TrackX {
     /// comes back on its input is lined up with the DI.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reamp: Option<Reamp>,
+    // 1.5.1 di
+    /// KEEP DI off (1.5.1): a Live recording does not write this track's
+    /// dry input next to its output (`keepdi`). Off only when asked, so
+    /// the default (false) keeps the DI.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub no_di: bool,
 }
 
 // 1.5.0 loop

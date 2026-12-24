@@ -659,6 +659,9 @@ pub struct Engine {
     link_skip: bool,
     /// The header tuners while armed audio tracks stand still (1.4.1).
     tuners: Option<crate::engine::tuner::Tuners>,
+    // 1.5.1 di
+    /// A SOUNDCHECK listening to the inputs.
+    soundcheck: Option<crate::soundcheck::Check>,
     /// The project disk's free space, looked at now and then while an
     /// audio track is armed: (when, free bytes), and whether this
     /// recording was warned about it.
@@ -841,6 +844,7 @@ impl Engine {
             link_live: false,
             link_skip: false,
             tuners: None,
+            soundcheck: None,
             disk: (None, None),
             disk_warned: false,
             ui_xid: None,
@@ -3065,6 +3069,24 @@ impl Engine {
                 return;
             }
         }
+        // 1.5.1 di: KEEP DI, the dry input of each track through an amp.
+        for (i, t) in self.project.tracks.iter().enumerate() {
+            if !crate::keepdi::keeps_di(t) {
+                continue;
+            }
+            let chans = if t.stereo() { 2 } else { 1 };
+            let name = crate::keepdi::di_name(i, &project::folder_name(&t.name));
+            match StreamWriter::create(&dir.join(name), chans, rate, 10.0) {
+                Ok((w, tap)) => {
+                    set.inputs.push((t.id, tap));
+                    writers.push(w.without_peaks());
+                }
+                Err(e) => {
+                    self.message(&format!("Live recording: {e}"), true);
+                    return;
+                }
+            }
+        }
         self.live_rec = Some(LiveRec { dir, writers });
         self.host.send(Cmd::LiveRecord(set));
     }
@@ -4411,6 +4433,92 @@ impl Engine {
         }
     }
 
+    // 1.5.1 di
+    /// SOUNDCHECK `tracks` (none: the armed audio tracks; a track with no
+    /// input is left out). A check that runs is started again; asked with
+    /// no track to check, it stops.
+    fn soundcheck_start(&mut self, tracks: Option<Vec<u32>>) {
+        let Some(tracks) = tracks else {
+            if self.soundcheck.take().is_some() {
+                self.host.send(Cmd::Soundcheck(None));
+                self.broadcast(&FromEngine::Soundcheck {
+                    state: crate::soundcheck::State::default(),
+                });
+            }
+            return;
+        };
+        let pick: Vec<(u32, Vec<u16>)> = self
+            .project
+            .tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Audio && t.frozen.is_none())
+            .filter(|t| t.arm || tracks.contains(&t.id))
+            .map(|t| (t.id, crate::keepdi::inputs(t)))
+            .collect();
+        if pick.is_empty() {
+            self.message(
+                "SOUNDCHECK: arm an audio track (or pick SOUNDCHECK in its menu)",
+                true,
+            );
+            return;
+        }
+        if self.audio.out.is_none() {
+            self.message("SOUNDCHECK: no audio device", true);
+            return;
+        }
+        let secs = std::env::var("NIRUDAW_SOUNDCHECK_SECS")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+            .filter(|v| *v > 0.0)
+            .unwrap_or(crate::soundcheck::CHECK_SECS);
+        let c = crate::soundcheck::Check::new(pick, self.host.rate, secs);
+        self.host.send(Cmd::Soundcheck(Some(c.tap.clone())));
+        self.broadcast(&FromEngine::Soundcheck {
+            state: c.state(true),
+        });
+        self.soundcheck = Some(c);
+        self.message(
+            &format!("SOUNDCHECK: play as loud as you will in the song for {secs:.0} seconds"),
+            false,
+        );
+    }
+
+    /// The running SOUNDCHECK: read the rings, tell the panel, finish.
+    fn soundcheck_tick(&mut self) {
+        let Some(c) = self.soundcheck.as_mut() else {
+            return;
+        };
+        c.tick();
+        if c.done() {
+            let state = c.state(false);
+            self.soundcheck = None;
+            self.host.send(Cmd::Soundcheck(None));
+            let words: Vec<String> = state
+                .rows
+                .iter()
+                .map(|r| {
+                    let name = self
+                        .project
+                        .track(r.track)
+                        .map(|t| t.name.clone())
+                        .unwrap_or_default();
+                    format!("{name}: {}", r.words)
+                })
+                .collect();
+            let warn = state.rows.iter().any(|r| {
+                matches!(
+                    r.verdict,
+                    crate::soundcheck::Verdict::Clipped | crate::soundcheck::Verdict::NoSignal
+                )
+            });
+            self.broadcast(&FromEngine::Soundcheck { state });
+            self.message(&format!("SOUNDCHECK {}", words.join("; ")), warn);
+        } else if c.due() {
+            let state = c.state(true);
+            self.broadcast(&FromEngine::Soundcheck { state });
+        }
+    }
+
     /// The header tuners: on while the transport stands still and audio
     /// tracks with an input are armed, off otherwise.
     fn tuner_tick(&mut self) {
@@ -4528,7 +4636,7 @@ impl Engine {
         let now = Instant::now();
         let gap = if self.moving() {
             33
-        } else if self.tuners.is_some() {
+        } else if self.tuners.is_some() || self.soundcheck.is_some() {
             50
         } else {
             190
@@ -5101,6 +5209,8 @@ impl Engine {
             ToEngine::MeasureLatency { out, input } => self.measure(out, input),
             ToEngine::Loopback { cmd } => self.loopback_cmd(cmd),
             ToEngine::Reamp { di, out, input } => self.make_reamp(di, out, input),
+            // 1.5.1 di
+            ToEngine::Soundcheck { tracks } => self.soundcheck_start(tracks),
             ToEngine::SetCue { channels } => {
                 let ok = self.audio.out.as_ref().is_some_and(|o| o.set_cue(channels));
                 if ok {
@@ -7366,6 +7476,7 @@ impl Engine {
         self.clock_map_tick();
         self.retro_tick();
         self.tuner_tick();
+        self.soundcheck_tick();
         self.disk_tick();
         self.drain_events();
         self.punch_tick();
@@ -8337,7 +8448,7 @@ pub fn run_engine(args: &[String]) -> i32 {
             5
         } else if e.moving() || e.audio.measuring.is_some() || e.mirror.active() {
             33
-        } else if e.tuners.is_some() {
+        } else if e.tuners.is_some() || e.soundcheck.is_some() {
             50
         } else {
             200
