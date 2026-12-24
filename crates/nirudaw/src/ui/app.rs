@@ -79,6 +79,9 @@ pub enum PanelKind {
     Soundcheck {
         track: Option<u32>,
     },
+    // 1.6.0 ui
+    /// The ASSIST panel (help chat, recipes, action cards).
+    Assist,
 }
 
 /// What a view of this package asks the frame for (beyond `Action`).
@@ -492,6 +495,8 @@ impl App {
             Some(m) => app.set_machine(m, false),
             None => app.pace.measure(Duration::from_secs(3)),
         }
+        // 1.6.0 ui: ASSIST's settings (off: nothing else is read).
+        app.panels.assist.load();
         app.open_main()?;
         // 1.5.1 clock: the TIME row and following, and one hint per start
         // for what is new in 1.5 (each shown once).
@@ -803,6 +808,10 @@ impl App {
         }
         if self.tools.as_ref().is_some_and(|d| d.busy()) {
             at_most(60);
+        }
+        // 1.6.0 ui: waiting for ASSIST (never while it is off).
+        if self.panels.assist.busy() {
+            at_most(100);
         }
         if self.perf_shown() {
             at_most(700);
@@ -1875,6 +1884,8 @@ impl App {
                 self.op(Op::SetLoop { range: r });
             }
             (_, Some('z')) if k.ctrl && k.alt => self.open_panel(PanelKind::History),
+            // 1.6.0 ui
+            (_, Some('a')) if k.ctrl && k.alt && !k.shift => self.open_assist(),
             (_, Some('o')) if k.ctrl && k.alt => self.open_panel(PanelKind::Versions),
             (_, Some('z')) if k.ctrl && k.shift => self.conn.send(&ToEngine::Redo),
             (_, Some('z')) if k.ctrl => self.conn.send(&ToEngine::Undo),
@@ -1980,6 +1991,20 @@ impl App {
                 self.say(&format!("{}: {name}", t.name), false);
             }
             None => self.say("this plugin has no presets", false),
+        }
+    }
+
+    /// 1.6.0 ui: Ctrl+Alt+A: the ASSIST panel, or Settings > ASSIST while
+    /// it is off.
+    fn open_assist(&mut self) {
+        if self.panels.assist.enabled() {
+            let dir = self.conn.st.dir.clone();
+            self.panels.assist.load_lists(Some(&dir));
+            self.open_panel(PanelKind::Assist);
+        } else {
+            self.open_panel(PanelKind::Settings);
+            self.panels.show_assist_tab();
+            self.say("ASSIST is off: turn it on here", false);
         }
     }
 
@@ -2614,6 +2639,8 @@ impl App {
                     self.ui.keys.bind(id, chord, swap);
                     self.save_keys(&what);
                 }
+                // 1.6.0 ui
+                PanelOut::OpenAssist => self.open_assist(),
                 PanelOut::Remeasure => {
                     self.panels.machine_line.clear();
                     self.pace.measure(Duration::ZERO);
@@ -2672,6 +2699,21 @@ impl App {
     fn requests(&mut self) {
         for m in self.panels.take_sends() {
             self.conn.send(&m);
+        }
+        // 1.6.0 ui: an ASSIST answer, an A/B side measured.
+        if self.panels.assist.busy() {
+            let (changed, outs) = {
+                let st = &self.conn.st;
+                self.panels.assist.poll(&st.project, &st.status)
+            };
+            if !outs.is_empty() {
+                let mut v = Vec::new();
+                super::panels::assist_outs(outs, &mut v);
+                self.panel_out(v);
+            }
+            if changed {
+                self.slots[0].full = true;
+            }
         }
         if let Some(track) = super::trackmenu::take_reamp() {
             self.open_panel(PanelKind::Reamp { track });

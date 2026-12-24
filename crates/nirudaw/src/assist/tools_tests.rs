@@ -218,7 +218,10 @@ fn cards_name_their_ops_and_go_stale() {
     };
     let mut c = Cards::default();
     let id = c.add(&p, prop, "mcp", "Mock");
-    assert_eq!(c.get(id).unwrap().lines, vec!["TONE: volume to -4.0 dB (now 0.0)"]);
+    assert_eq!(
+        c.get(id).unwrap().lines,
+        vec!["TONE: volume to -4.0 dB (now 0.0)"]
+    );
     assert_eq!(c.get(id).unwrap().state, CardState::Pending);
     let mut q = p.clone();
     apply(&mut q, &Op::RemoveTrack { id: tone }).unwrap();

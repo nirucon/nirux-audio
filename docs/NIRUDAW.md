@@ -2179,6 +2179,144 @@ start/stop, for example to an AKAI MPC One. Choose when (off, while
 NIRUDAW leads NIRU SYNC, always) and where (every hardware output, or one
 by name).
 
+## ASSIST (optional AI help)
+
+ASSIST is an optional helper for questions about NIRUDAW, for mixing and
+for mastering. It is **off** until you turn it on. While it is off,
+nothing is sent anywhere, no program is started, and NIRUDAW looks and
+works as it always has: the only trace is the ASSIST tab in Settings.
+
+Turn it on in Settings > ASSIST (ON). `Ctrl+Alt+A` then opens the ASSIST
+panel; while ASSIST is off the same key opens Settings at the ASSIST tab.
+
+### Levels
+
+- **MANUAL**: old school. ASSIST sends nothing and offers nothing, even
+  when it is on.
+- **STEP**: help with one task at a time: a question, a recipe, a change
+  you hear and apply on its own.
+- **FULL**: a whole mix setup proposed at once. APPLY ALL INTO AI MIX N
+  applies every card you have not skipped as one undo step.
+
+### The ASSIST panel
+
+The first line says the level and which model answers (and whether it
+runs on your own subscription). Three pages:
+
+- **ASK**: type a question ("how do I punch in on a loop") and press
+  Enter or ASK. The answer comes from this manual (the sections that match
+  your question are sent with it) and the project's numbers.
+- **RECIPES**: ready-made requests such as Mix check, How do I... and
+  Explain a plugin. Type a goal in the field first if you like ("darker,
+  more room"), then click the recipe. Your own recipes are files in
+  `~/.config/nirudaw/assist/recipes/NAME.recipe`, and a project's own in
+  `PROJECT/assist/recipes/`; a file with the same name as a built-in one
+  replaces it.
+- **CARDS**: the changes a recipe proposed. Each card has the reason, the
+  change in words and A/B, APPLY, SKIP. UNDO takes an applied card back.
+
+### What will be sent
+
+Nothing leaves the machine before you have seen it. Every request first
+shows WHAT WILL BE SENT: the model, the size, the cost estimate and the
+exact text (scroll it with the wheel or Up and Down). SEND (or
+`Ctrl+Enter`) sends it; CANCEL (or `Escape`) drops it. While an answer is
+on its way the panel shows how long it has waited, and CANCEL stops
+waiting.
+
+By default a request carries **numbers only**: levels, pans, sends, which
+plugins are where, the tempo and loudness. Settings > ASSIST adds, if you
+want, NAMES (track, part and project names), PLUGIN SETTINGS and LYRICS.
+Audio is never sent by default: with a model that takes audio, the
+preview has WITH AUDIO EXCERPTS for that one request.
+
+### Action cards and A/B
+
+A/B lets you hear the change (B) and the mix without it (A). Play the
+song: after about three seconds of each side NIRUDAW knows how much louder
+or quieter B is, and from then on B is heard **level matched** (the master
+is trimmed for the comparison only), so you judge the change, not the
+level. The card shows HEARING B, LEVEL MATCHED (+1.8 dB).
+
+APPLY keeps the change without the trim. The first change you apply from
+a set of cards saves the project first, so the mix before ASSIST is in
+VERSIONS (`Ctrl+Alt+O`). Every applied card is one undo step (`Ctrl+Z`
+works too); a plugin setting is a step of its own. While playing, the card
+shows the loudness and peak before and three seconds after.
+
+Closing the panel while you hear a B goes back to A. A card that names a
+track or plugin the project does not have, or a change outside the safe
+ranges, says why and cannot be applied.
+
+### Models
+
+Settings > ASSIST lists the models from
+`~/.config/nirudaw/assist/models.toml` (the shipped list until you change
+it). Each row shows the name, whether its key file is there or it runs on
+your subscription, what it can take (tools, images, audio) and which task
+uses it by default. Click a row (or Up and Down) and:
+
+- TEST THIS MODEL sends only "reply OK", nothing from the project, and
+  says how long the answer took.
+- FETCH MODELS asks the provider for its current model ids.
+- FOR HELP, FOR MIX, FOR MASTER make it the default for that task.
+
+The shipped defaults are Claude Haiku 5.5 for help and Claude Sonnet 5.5
+for mix and master. Future models are a new entry in the file, no update
+needed:
+
+```toml
+[[model]]
+name = "Claude Sonnet 5.5"
+provider = "anthropic"      # openai, google, deepseek, mistral, openai-compatible, agent-cli
+model_id = "claude-sonnet-5-5"
+key_file = "~/.config/nirudaw/assist/anthropic.key"
+tools = true
+price_in = 3.0              # USD per million tokens (optional: the cost estimate)
+price_out = 15.0
+```
+
+**API keys**: one key per file, for example
+`~/.config/nirudaw/assist/anthropic.key`, readable only by you
+(`chmod 600`; a file others can read is refused). Keys are never written
+into projects, settings, logs or command lines.
+
+**Monthly cost cap**: Settings > ASSIST, - and + (none, $1 to $100 a
+month). A request to an API model that would pass the cap is stopped in
+the preview. What was spent this month is shown beside it. Agent programs
+run on your subscription and are not counted.
+
+### Using Claude Code or OpenCode as the ASSIST model
+
+If you have Claude Code or OpenCode (or Codex), ASSIST can use it instead
+of an API key:
+
+1. Install the program and log in to it yourself, as you normally do
+   (`claude`, `opencode auth login`). NIRUDAW does not log in for you.
+2. In Settings > ASSIST the program shows up in the list once it is
+   installed (an entry whose program is missing is not shown). With no API
+   key anywhere, ASSIST suggests it first: USE CLAUDE CODE makes it the
+   model for help, mix and master.
+3. TEST THIS MODEL checks that it answers.
+
+NIRUDAW only starts the program (for example `claude -p` with NIRUDAW's
+tools attached through `nirudaw mcp`). It never reads, copies or sends the
+program's login files. Requests run on **your own subscription**, under
+that program's terms and limits, and show no cost estimate here.
+
+OpenCode reaches many models. Pick one with the entry's `model_id`, which
+is passed to `opencode run -m`; `opencode models` lists the ids you can
+use:
+
+```toml
+[[model]]
+name = "OpenCode DeepSeek"
+provider = "agent-cli"
+program = "opencode"
+model_id = "deepseek/deepseek-chat"
+tools = true
+```
+
 ## Limits
 
 Big projects play on several cores: the engine has worker threads for
@@ -2400,7 +2538,7 @@ The defaults:
 | `Ctrl+Escape` | panic | | `Escape` | close a panel, clear the selection |
 | `F3` | Mix | | `?` | every key of the view |
 | `Ctrl+Alt+D` | duplicate the selected track | | `Shift+Delete` | silence the audio range |
-| `Ctrl+Alt+G` | group editing off for a while, on again | | | |
+| `Ctrl+Alt+G` | group editing off for a while, on again | | `Ctrl+Alt+A` | ASSIST (when it is on) |
 | `Left`, `Right` | nudge the selected clips by the grid | | `Shift+Left`, `Shift+Right` | nudge 10 ms (`Alt+Shift`: 1 ms) |
 
 The version you run shows quietly at the right end of the status line, in
