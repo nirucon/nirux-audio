@@ -486,7 +486,13 @@ pub const ACTIONS: &[ActionDef] = &[
         &["Shift+Delete"],
         None,
     ),
-    a("join", REC, "Join the selected clips", &["J"], None),
+    a(
+        "join",
+        REC,
+        "Join the selected MIDI clips (no render)",
+        &["J"],
+        None,
+    ),
     // 1.6.2 snap
     a(
         "glue",

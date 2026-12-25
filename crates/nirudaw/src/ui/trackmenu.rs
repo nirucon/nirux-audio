@@ -142,6 +142,11 @@ pub fn take_open() -> Option<super::app::PanelKind> {
     OPEN.with(|c| c.borrow_mut().take())
 }
 
+/// 1.6.3: ask the frame for a panel (the clip menu's SETTINGS row).
+pub fn open_panel(kind: super::app::PanelKind) {
+    OPEN.with(|c| *c.borrow_mut() = Some(kind));
+}
+
 /// JOIN GROUP rows (the first groups only).
 const JOIN: [&str; 8] = [
     "JOIN GROUP G1",

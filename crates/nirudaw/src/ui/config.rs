@@ -45,6 +45,9 @@ pub struct UiConfig {
     /// (None: the defaults, SNAP GRID with ADAPTIVE).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snap: Option<super::snap::Saved>,
+    /// 1.6.3 rec: audio splits and trims do not snap to zero crossings.
+    #[serde(default)]
+    pub no_zero: bool,
 }
 
 pub fn dir() -> PathBuf {

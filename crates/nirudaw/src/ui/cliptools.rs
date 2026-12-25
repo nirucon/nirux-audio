@@ -124,8 +124,6 @@ pub enum ToolAct {
     Flip(bool),
     /// Automatic crossfades in the project on or off.
     XFades(bool),
-    /// A clip inside another plays on top of it (1.4.1).
-    OnTop(bool),
     /// This clip's crossfade curve (where it starts over another clip).
     XCurve(u8),
     /// Its crossfade length (ms; None: the whole overlap).
@@ -169,8 +167,14 @@ pub fn rows<A>(clip: &Clip, ctx: &Ctx, wrap: impl Fn(ToolAct) -> A) -> Vec<Row<A
     let ClipData::Audio { ext, .. } = &clip.data else {
         return Vec::new();
     };
-    let o = |t: Tool| Row::item(format!("{}...", t.name()), wrap(ToolAct::Open(t)));
-    let mut v = vec![
+    let o = |t: Tool| {
+        (
+            t,
+            Row::item(format!("{}...", t.name()), wrap(ToolAct::Open(t))),
+        )
+    };
+    // 1.6.3: in groups, each a submenu (the list was 30 rows high).
+    let tools = vec![
         o(Tool::Strip),
         o(Tool::Slice),
         o(Tool::Quantize),
@@ -178,66 +182,73 @@ pub fn rows<A>(clip: &Clip, ctx: &Ctx, wrap: impl Fn(ToolAct) -> A) -> Vec<Row<A
         o(Tool::Beats),
         o(Tool::Pitch),
         // 1.5.1 align
-        Row::Sep,
         o(Tool::Align),
         o(Tool::Tighten),
         o(Tool::Phase),
-        Row::Sep,
         o(Tool::Breaths),
         o(Tool::Ride),
         // 1.5.1 vocal
         o(Tool::TameEss),
         o(Tool::TamePlosives),
-        o(Tool::RemoveClicks),
         o(Tool::CleanVocal),
         // 1.5.2 lyrics
         o(Tool::Lyrics),
+        // 1.5.1 tune
+        o(Tool::Tuning),
+        (
+            Tool::BestTake,
+            Row::when(
+                format!("{}...", Tool::BestTake.name()),
+                clip.takes() >= 2,
+                wrap(ToolAct::Open(Tool::BestTake)),
+            ),
+        ),
+        o(Tool::RemoveClicks),
         // 1.5.2 toms
         o(Tool::Toms),
+        (
+            Tool::Instrument,
+            Row::item(
+                Tool::Instrument.name(),
+                wrap(ToolAct::Open(Tool::Instrument)),
+            ),
+        ),
+        // 1.5.2 drums
+        o(Tool::Drums),
+    ];
+    let extra = vec![(
+        CLEAN_UP,
         Row::when(
             "CLEAR GAIN ENVELOPE",
             !ext.env.is_empty(),
             wrap(ToolAct::ClearEnv),
         ),
-        Row::Sep,
-        Row::item(
-            Tool::Instrument.name(),
-            wrap(ToolAct::Open(Tool::Instrument)),
-        ),
-        // 1.5.2 drums
-        o(Tool::Drums),
-        // 1.5.1 tune
-        o(Tool::Tuning),
-        Row::when(
-            format!("{}...", Tool::BestTake.name()),
-            clip.takes() >= 2,
-            wrap(ToolAct::Open(Tool::BestTake)),
-        ),
-        Row::Sep,
-        Row::chips(
-            "CHANNELS",
-            ["AS REC", "MONO", "LEFT", "RIGHT", "SWAP"]
-                .iter()
-                .enumerate()
-                .map(|(k, n)| (n.to_string(), wrap(ToolAct::Stereo(k as u8))))
-                .collect(),
-            Some(ext.stereo as usize),
-        ),
-        Row::item("POLARITY FLIPPED", wrap(ToolAct::Flip(!ext.flip))).ticked(ext.flip),
-        Row::Sep,
-        Row::item(
-            "AUTO CROSSFADES",
-            wrap(ToolAct::XFades(!ctx.project.xfades)),
-        )
-        .ticked(ctx.project.xfades),
-        Row::item(
-            "A CLIP INSIDE ANOTHER PLAYS ON TOP",
-            wrap(ToolAct::OnTop(!ctx.project.on_top)),
-        )
-        .ticked(ctx.project.on_top),
-    ];
+    )];
+    let mut v = grouped(tools, extra);
+    v.push(Row::sub(
+        "CHANNELS",
+        vec![
+            Row::chips(
+                "CHANNELS",
+                ["AS REC", "MONO", "LEFT", "RIGHT", "SWAP"]
+                    .iter()
+                    .enumerate()
+                    .map(|(k, n)| (n.to_string(), wrap(ToolAct::Stereo(k as u8))))
+                    .collect(),
+                Some(ext.stereo as usize),
+            ),
+            Row::item("POLARITY FLIPPED", wrap(ToolAct::Flip(!ext.flip))).ticked(ext.flip),
+        ],
+    ));
+    // Crossfades: the project's switch and this clip's curve and length
+    // (a clip inside another playing on top is in SETTINGS > TIME).
+    let mut xf = vec![Row::item(
+        "AUTO CROSSFADES",
+        wrap(ToolAct::XFades(!ctx.project.xfades)),
+    )
+    .ticked(ctx.project.xfades)];
     if ctx.project.xfades {
-        v.push(Row::chips(
+        xf.push(Row::chips(
             "XFADE",
             FADE_CURVES
                 .iter()
@@ -252,7 +263,7 @@ pub fn rows<A>(clip: &Clip, ctx: &Ctx, wrap: impl Fn(ToolAct) -> A) -> Vec<Row<A
             (Some(ms), Some(f)) => (*ms as u64 * rate / 1000) == f,
             _ => false,
         });
-        v.push(Row::chips(
+        xf.push(Row::chips(
             "LENGTH",
             XLENS
                 .iter()
@@ -260,6 +271,70 @@ pub fn rows<A>(clip: &Clip, ctx: &Ctx, wrap: impl Fn(ToolAct) -> A) -> Vec<Row<A
                 .collect(),
             on,
         ));
+    }
+    v.push(Row::sub("CROSSFADES", xf));
+    v
+}
+
+// 1.6.3 rec
+/// PROCESS's groups, in their order.
+pub const TIME_AND_PITCH: &str = "TIME AND PITCH";
+pub const ALIGN: &str = "ALIGN";
+pub const VOCAL: &str = "VOCAL";
+pub const CLEAN_UP: &str = "CLEAN UP";
+pub const MIDI_AND_INSTRUMENTS: &str = "MIDI AND INSTRUMENTS";
+pub const GROUPS: [&str; 5] = [TIME_AND_PITCH, ALIGN, VOCAL, CLEAN_UP, MIDI_AND_INSTRUMENTS];
+
+impl Tool {
+    /// The PROCESS group the tool is listed in.
+    pub fn group(self) -> &'static str {
+        match self {
+            Tool::Strip
+            | Tool::Slice
+            | Tool::Quantize
+            | Tool::Tempo
+            | Tool::Beats
+            | Tool::Pitch => TIME_AND_PITCH,
+            Tool::Align | Tool::Tighten | Tool::Phase => ALIGN,
+            Tool::Breaths
+            | Tool::Ride
+            | Tool::TameEss
+            | Tool::TamePlosives
+            | Tool::CleanVocal
+            | Tool::Lyrics
+            | Tool::Tuning
+            | Tool::BestTake => VOCAL,
+            Tool::RemoveClicks | Tool::Toms => CLEAN_UP,
+            Tool::Instrument | Tool::Drums => MIDI_AND_INSTRUMENTS,
+        }
+    }
+}
+
+/// Tool rows as one submenu per group, in the groups' order (a group
+/// without rows is left out); `extra` rows go at the end of their group.
+pub fn grouped<A>(tools: Vec<(Tool, Row<A>)>, extra: Vec<(&'static str, Row<A>)>) -> Vec<Row<A>> {
+    let mut tools: Vec<Option<(Tool, Row<A>)>> = tools.into_iter().map(Some).collect();
+    let mut extra: Vec<Option<(&'static str, Row<A>)>> = extra.into_iter().map(Some).collect();
+    let mut v = Vec::new();
+    for g in GROUPS {
+        let mut rows: Vec<Row<A>> = Vec::new();
+        for slot in tools.iter_mut() {
+            if slot.as_ref().is_some_and(|(t, _)| t.group() == g) {
+                if let Some((_, r)) = slot.take() {
+                    rows.push(r);
+                }
+            }
+        }
+        for slot in extra.iter_mut() {
+            if slot.as_ref().is_some_and(|(e, _)| *e == g) {
+                if let Some((_, r)) = slot.take() {
+                    rows.push(r);
+                }
+            }
+        }
+        if !rows.is_empty() {
+            v.push(Row::sub(g, rows));
+        }
     }
     v
 }
@@ -314,14 +389,6 @@ pub fn act(a: &ToolAct, ids: &[u32], clip: u32, ctx: &Ctx, out: &mut Vec<Action>
                 "Overlapping audio clips crossfade".into()
             } else {
                 "Overlapping audio clips play together (no crossfades)".into()
-            }));
-        }
-        ToolAct::OnTop(on) => {
-            out.push(Action::Op(Op::SetOnTop { on: *on }));
-            out.push(Action::Say(if *on {
-                "A clip inside another plays on top of it, crossfaded".into()
-            } else {
-                "A clip inside another plays together with it".into()
             }));
         }
     }
@@ -4996,7 +5063,15 @@ mod tests {
         let mut fx = demo(&dir);
         let c = fx.clip(AUDIO);
         let rows = rows(&c, &fx.ctx(), |a| a);
-        assert!(rows.len() > 10);
+        // 1.6.3 rec: in groups, every group a submenu.
+        let leaves: usize = rows
+            .iter()
+            .map(|r| match r {
+                Row::Sub { rows, .. } => rows.len(),
+                _ => 1,
+            })
+            .sum();
+        assert!(rows.len() >= 6 && leaves > 20, "{} {leaves}", rows.len());
         let mut out = Vec::new();
         act(&ToolAct::Stereo(4), &[AUDIO], AUDIO, &fx.ctx(), &mut out);
         fx.apply(&out);
