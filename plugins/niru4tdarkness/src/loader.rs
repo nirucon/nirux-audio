@@ -55,6 +55,12 @@ pub struct Hand {
     /// The editor cancelled a bounce the audio thread holds.
     pub cancel: AtomicBool,
     pub stop: AtomicBool,
+    /// The strings generation whose samples and bounces are all in the
+    /// inbox (an offline render waits for it, 1.6.3).
+    pub settled: niruaudio::settle::Settled,
+    /// A loader thread serves this hand (`spawn`): only then does an
+    /// offline render wait for it.
+    pub served: AtomicBool,
 }
 
 impl Default for Hand {
@@ -72,6 +78,8 @@ impl Hand {
             bounce_out: Mutex::new(None),
             cancel: AtomicBool::new(false),
             stop: AtomicBool::new(false),
+            settled: niruaudio::settle::Settled::new(),
+            served: AtomicBool::new(false),
         }
     }
 
@@ -174,6 +182,20 @@ pub fn load_track(shared: &Shared, t: usize) -> Result<SampleRef, String> {
     crate::audiofile::load(&path).map(|a| Some(Arc::new(a)))
 }
 
+/// Start the loader thread for `hand` (None if no thread could be made).
+pub fn spawn(shared: Arc<Shared>, hand: Arc<Hand>) -> Option<std::thread::JoinHandle<()>> {
+    hand.served.store(true, Ordering::Release);
+    let h2 = hand.clone();
+    let t = std::thread::Builder::new()
+        .name("niru4t-loader".into())
+        .spawn(move || run(shared, h2))
+        .ok();
+    if t.is_none() {
+        hand.served.store(false, Ordering::Release);
+    }
+    t
+}
+
 /// The loader thread: runs until `hand.stop`.
 pub fn run(shared: Arc<Shared>, hand: Arc<Hand>) {
     let mut seen: [Option<Seen>; TRACKS] = Default::default();
@@ -204,6 +226,7 @@ pub fn run(shared: Arc<Shared>, hand: Arc<Hand>) {
                     }
                 }
             }
+            hand.settled.mark(g);
         }
         bounce::service(&shared, &hand);
         hand.empty_trash();
