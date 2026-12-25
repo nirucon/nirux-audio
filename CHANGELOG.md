@@ -4,6 +4,10 @@
 
 - NIRUDAW 1.6.3 POLISH: fixes and finish from a first real session with
   1.6.2. Old projects open and render exactly as before.
+- Audio interfaces whose input and output use different PipeWire
+  profiles (a Scarlett 4i4 on "Analog Surround 4.0" out and "Analog
+  Surround 2.1" in) are one device with both inputs and outputs. Before,
+  NIRUDAW saw two devices and the chosen one had no inputs.
 - NIRURIG 1.0.1: clicks now land where the controls are drawn. In 1.0 a
   click on a preset loaded one about four rows higher, and the top rows
   and many controls did nothing, most visibly at 1.5x scale. The amp

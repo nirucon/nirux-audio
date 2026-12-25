@@ -160,7 +160,60 @@ pub fn group_ports(
             }
         }
     }
+    merge_card_halves(&mut out);
     out
+}
+
+/// The card part of a PipeWire node name: "Scarlett 4i4 USB Analog
+/// Surround 2.1" -> "Scarlett 4i4 USB". None when the name carries no
+/// profile description.
+fn card_key(client: &str) -> Option<&str> {
+    for sep in [" Analog ", " Digital ", " Multichannel", " Pro"] {
+        if let Some(i) = client.find(sep) {
+            let key = client[..i].trim_end();
+            if !key.is_empty() {
+                return Some(key);
+            }
+        }
+    }
+    for end in [" Mono", " Stereo"] {
+        if let Some(k) = client.strip_suffix(end) {
+            return Some(k.trim_end()).filter(|k| !k.is_empty());
+        }
+    }
+    None
+}
+
+/// PipeWire names a card's input and output after their profiles, which
+/// may differ (a Scarlett 4i4 on "Analog Surround 4.0" out and "Analog
+/// Surround 2.1" in): two clients, one with only inputs and one with only
+/// outputs. Join such a pair into the output's entry, so the device has
+/// both. Only when the pair is unambiguous: one input-only and one
+/// output-only client of the same card.
+fn merge_card_halves(out: &mut Vec<(String, Vec<String>, Vec<String>)>) {
+    let mut i = 0;
+    while i < out.len() {
+        let is_cap_only = !out[i].1.is_empty() && out[i].2.is_empty();
+        let key = card_key(&out[i].0).map(str::to_string);
+        if let (true, Some(key)) = (is_cap_only, key) {
+            let same =
+                |e: &(String, Vec<String>, Vec<String>)| card_key(&e.0) == Some(key.as_str());
+            let caps = out
+                .iter()
+                .filter(|e| same(e) && !e.1.is_empty() && e.2.is_empty())
+                .count();
+            let plays: Vec<usize> = (0..out.len())
+                .filter(|&k| same(&out[k]) && out[k].1.is_empty() && !out[k].2.is_empty())
+                .collect();
+            if caps == 1 && plays.len() == 1 {
+                let (_, cap, _) = out.remove(i);
+                let t = if plays[0] > i { plays[0] - 1 } else { plays[0] };
+                out[t].1 = cap;
+                continue;
+            }
+        }
+        i += 1;
+    }
 }
 
 /// The physical JACK ports (capture, playback) through a probe client, or
@@ -945,6 +998,34 @@ mod tests {
         assert!(!looks_bluetooth("Built-in Audio Analog Stereo"));
         assert!(!looks_bluetooth("UMC1820"));
         assert!(!looks_bluetooth("Abt Audio"));
+    }
+
+    #[test]
+    fn a_cards_input_and_output_profiles_join() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let cap = s(&[
+            "Scarlett 4i4 USB Analog Surround 2.1:capture_FL",
+            "Scarlett 4i4 USB Analog Surround 2.1:capture_FR",
+            "RODE NT-USB Analog Stereo:capture_FL",
+        ]);
+        let play = s(&[
+            "Scarlett 4i4 USB Analog Surround 4.0:playback_FL",
+            "Scarlett 4i4 USB Analog Surround 4.0:playback_FR",
+            "RODE NT-USB Analog Stereo:playback_FL",
+            "sof-hda-dsp Speaker:playback_FL",
+        ]);
+        let g = group_ports(&cap, &play);
+        let sc = g.iter().find(|e| e.0.starts_with("Scarlett")).unwrap();
+        assert_eq!(sc.0, "Scarlett 4i4 USB Analog Surround 4.0");
+        assert_eq!(sc.1.len(), 2);
+        assert_eq!(sc.2.len(), 2);
+        assert_eq!(g.iter().filter(|e| e.0.starts_with("Scarlett")).count(), 1);
+        // A card already holding both keeps its own; others are untouched.
+        assert_eq!(g.len(), 3);
+        // Two input-only clients of one card stay apart (ambiguous).
+        let cap2 = s(&["X Pro:capture_1", "X Analog Stereo:capture_FL"]);
+        let play2 = s(&["X Analog Surround 4.0:playback_FL"]);
+        assert_eq!(group_ports(&cap2, &play2).len(), 3);
     }
 
     #[test]
