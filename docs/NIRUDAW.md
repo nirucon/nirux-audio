@@ -585,11 +585,25 @@ a gain change is one undo step and the recording stays as it was.
   trim or slip the source and every repeat follows. A split keeps both
   halves looping in step.
 - **A better look at the wave.** Edit draws stereo files as two channels
-  (L and R), with dB lines at -6, -12, -18 and -24 and red marks where the
-  file reaches full scale (it clipped when recorded). `Alt+wheel` or the
-  WAVE button makes the wave taller (x2, x4, x8; the sound does not
-  change). A trim edge lights up under the mouse. ZERO X in the Edit
-  header turns the zero crossing snap on and off.
+  (L and R), with dB lines (-3, -6, -12, -18, -24, and -36 and -48 when
+  the wave is zoomed) and red marks where the file reaches full scale (it
+  clipped when recorded). Each label sits on its line, and only as many
+  labels show as fit the lane's height without touching. The WAVE button
+  shows how tall the wave is drawn: WAVE AUTO (the default) fits the
+  loudest point of the clip's audio to about 80 % of the lane, so a quiet
+  take fills the lane too; click for X1, X2, X4 and X8 and round to AUTO
+  again (right click: the other way). `Alt+wheel` steps the size up or
+  down from where it is. Only the picture changes, never the sound, and
+  the clip gain still shows on the wave. A trim edge lights up under the
+  mouse. ZERO X in the Edit header turns the zero crossing snap on and
+  off.
+- **The header names what is shown.** The clip's name, and under it the
+  track's name. When the clip is named after its track (a frozen or
+  rendered track, VOC FROZEN), the second line shows the file the take
+  plays instead, and a MIDI clip named like its track shows one line.
+- **Waveforms load in the background.** A long file's waveform is read
+  on the same worker Record uses (Edit says "Loading the waveform"
+  meanwhile), and a file that changes is read again.
 
 ### Track templates
 
@@ -1316,6 +1330,14 @@ between notes and hits; the choice is saved with the track.
   the row's key (C4 when the clip is empty); a track with no clip there
   gets one as long as the shown clip. A stroke down the rows draws a hit
   on each, and one undo takes the whole stroke back.
+- With a few rows (up to eight) each row grows up to 48 pixels high; with
+  USED ROWS on, a line under them says that the other rows are hidden.
+- **VELOCITY** (in the header, on by default) shows the velocity lane
+  under the rows: a bar per hit. Drag across it to set the hits you pass
+  (only the selected ones when hits are selected), `Shift+drag` for a
+  straight line; `Alt+click` on a hit in the grid still accents it. The
+  lane's X or the VELOCITY button hides it. ALL DRUMS has no velocity
+  lane (its rows are in several clips).
 
 ## Clip effects
 
@@ -2219,8 +2241,10 @@ are not shown.
   larger channel. The right side is the master section: the desk model
   (ALBION, REGENT, COAST, VALVE, ROOK, GARAGE, PORTA, IRON, each with its
   own panel colour), SET EVERY CHANNEL TO THIS DESK, HEAT, the master
-  fader, the limiter and Export. With few tracks the channels grow wider,
-  and the rest of the desk is closed with blanking plates. Knob names are
+  fader with its level in dB, the limiter and Export. With few tracks the
+  channels grow wider, and the rest of the desk is one blanking plate
+  with **+ TRACK** (the new track panel, like `N`) and **+ BUS** (a new
+  bus, like `Ctrl+B`). Knob names are
   printed large enough to read, and a knob shows its value while you
   point at it or turn it. Double-click a knob to reset it, `Shift` while
   dragging for fine steps, the wheel steps it.
@@ -2261,8 +2285,11 @@ once, the first touch included:
   menu with the strip's own rows: COPY STRIP, PASTE STRIP, RESET STRIP
   and CHANNEL PRESET (VOCAL, KICK, SNARE, BASS, DRUM BUS, PAD, GUITAR,
   WARM: a start in the channel's desk model). Each is one undo step.
-- With few tracks, DEFAULT and COMPACT close the empty part of the mixer
-  with plain blanking plates as CONSOLE does.
+- With few tracks, DEFAULT and COMPACT leave the empty part of the mixer
+  as one plain bay with + TRACK and + BUS, as CONSOLE does.
+- The line beside the cue buttons (`V: next look`, the number of tracks,
+  NOT SHOWN, HEAT, A/B) leaves out what does not fit, least needed first;
+  point at it for the whole text.
 
 ![NIRUDAW, the CONSOLE look of Mix](screenshots/nirudaw-console.png)
 
