@@ -1071,6 +1071,9 @@ fn release_mouse_note(shared: &Shared) -> bool {
 }
 
 pub fn mouse(id: u32, ev: MouseEvent, x: f32, y: f32, r: R, shared: &Shared) -> bool {
+    // The editor gives the point inside the display (`Plugin::display_mouse`);
+    // the spots are laid out in editor coordinates, like the drawing.
+    let (x, y) = (x + r.x, y + r.y);
     let hit = hit_at(id, x, y, r, shared);
     match ev {
         MouseEvent::Move => {
@@ -1254,6 +1257,9 @@ pub fn key_up(sym: u32, shared: &Shared) {
 // ---------------------------------------------------------------- help
 
 pub fn help(id: u32, x: f32, y: f32, r: R, shared: &Shared) -> Option<String> {
+    // The editor gives the point inside the display (`Plugin::display_mouse`);
+    // the spots are laid out in editor coordinates, like the drawing.
+    let (x, y) = (x + r.x, y + r.y);
     if matches!(
         id,
         VEIL_TEXT | WRAITH_TEXT | GHOST_TEXT | SPACE_TEXT | SOURCE_TEXT
@@ -1309,4 +1315,53 @@ pub fn help(id: u32, x: f32, y: f32, r: R, shared: &Shared) -> Option<String> {
         Hit::Clock => "Follow a MIDI clock's tempo and start".into(),
         Hit::Fullscreen => "Full screen or a window".into(),
     })
+}
+
+/// Clicks through the real editor (`gui::probe`, the path a host window
+/// takes) on the centre of every spot each display lists, at scale 1.0
+/// and 1.5: the display must find that very spot. The displays get points
+/// relative to their rect, the spots are laid out like the drawing.
+#[cfg(test)]
+mod click_tests {
+    use super::*;
+    use niruaudio::gui::editor::{ALL_PAGES, MODAL_PAGE};
+    use niruaudio::gui::probe::Probe;
+
+    static SERIAL: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn every_spot_answers_where_it_is_drawn() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        for s in [1.0f32, 1.5] {
+            let mut p = Probe::new::<crate::NiruSvartSynth>(s);
+            let mut checked = 0;
+            for (id, rect, page) in p.displays() {
+                if page == MODAL_PAGE {
+                    continue;
+                }
+                if page != ALL_PAGES {
+                    p.page(page as usize);
+                }
+                let spots = spots(id, rect, &p.shared);
+                for (r, h) in &spots {
+                    let (x, y) = (r.cx(), r.cy());
+                    // The spot the display itself would pick there.
+                    let want = spots.iter().find(|(q, _)| q.contains(x, y)).map(|q| q.1);
+                    *HOVER.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    p.move_to(x, y);
+                    let got = HOVER.lock().unwrap_or_else(|e| e.into_inner()).map(|v| v.1);
+                    assert_eq!(got, want, "display {id} spot {h:?} at scale {s}");
+                    // Hover help, given the point as the editor gives it.
+                    let t = help(id, x - rect.x, y - rect.y, rect, &p.shared);
+                    assert!(t.is_some(), "display {id} spot {h:?}: no help");
+                    checked += 1;
+                }
+            }
+            assert!(checked > 10, "{checked} spots");
+            // The big display's help (relative to it too).
+            let r = p.display_rect(crate::display::MAIN).unwrap();
+            let (hx, hy) = (r.w * 0.5, r.h * 0.5);
+            assert!(crate::display::help(hx, hy, r).is_some());
+        }
+    }
 }

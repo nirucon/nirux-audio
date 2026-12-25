@@ -1036,7 +1036,7 @@ fn the_screen_has_help_everywhere_it_draws() {
     while y < r.bottom() - 4.0 {
         let mut x = r.x + 14.0;
         while x < r.right() - 14.0 {
-            if let Some(h) = display::help(x, y, r) {
+            if let Some(h) = display::help(x - r.x, y - r.y, r) {
                 assert!(h.len() < 40, "{h}");
             }
             x += 7.0;
@@ -1048,7 +1048,10 @@ fn the_screen_has_help_everywhere_it_draws() {
         (r.x + 400.0, r.y + 60.0),
         (r.x + 520.0, r.y + 60.0),
     ] {
-        assert!(display::help(x, y, r).is_some(), "no help at {x},{y}");
+        assert!(
+            display::help(x - r.x, y - r.y, r).is_some(),
+            "no help at {x},{y}"
+        );
     }
 }
 

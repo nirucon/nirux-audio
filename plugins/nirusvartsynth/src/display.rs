@@ -424,6 +424,9 @@ pub fn look(_id: u32, shared: &Shared) -> u64 {
 }
 
 pub fn help(x: f32, y: f32, r: R) -> Option<String> {
+    // Relative to the display, as the editor gives it; the areas are in
+    // editor coordinates.
+    let (x, y) = (x + r.x, y + r.y);
     let a = areas(r);
     if a.head.grow(3.0).contains(x, y) {
         if x > a.head.right() - 175.0 {
