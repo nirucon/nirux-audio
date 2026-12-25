@@ -5,7 +5,7 @@
 //!
 //! Both channels share one complex FFT (left in the real part, right in
 //! the imaginary part), split apart after the transform.
-use niruaudio::dsp::fft::{Complex, Fft};
+use crate::dsp::fft::{Complex, Fft};
 
 /// Partition size (the direct head is this long).
 pub const B: usize = 128;
@@ -305,7 +305,7 @@ mod tests {
 
     #[test]
     fn equals_direct_convolution_without_latency() {
-        let mut rng = crate::nam::tests::Rng::new(4);
+        let mut rng = crate::engines::nam::model::tests::Rng::new(4);
         for (len, stereo) in [
             (50usize, false),
             (128, true),

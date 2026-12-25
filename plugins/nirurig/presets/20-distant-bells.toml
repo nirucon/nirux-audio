@@ -1,0 +1,26 @@
+# Clean chime through ping-pong repeats and a plate: bells from across the valley.
+name = "Distant Bells"
+category = "Ambient"
+
+[params]
+amp = "Chime"
+channel = "I"
+gain = 3.5
+treble = 7
+bright = "On"
+cab = "Combo 1x12"
+mic_a = "Condenser C4"
+mic_a_pos = 30
+mic_a_dist = 20
+dly_on = "On"
+dly_mode = "Digital"
+dly_sync = "1/4 D"
+dly_fb = 45
+dly_mix = 30
+rev_on = "On"
+rev_space = "Plate"
+rev_decay = 4000
+rev_mix = 30
+room = 30
+width = 140
+output = -2.4

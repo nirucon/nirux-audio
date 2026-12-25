@@ -1,0 +1,35 @@
+# Swells and a ringing octave up into a long abyss: an organ out of a guitar.
+name = "Glass Drone"
+category = "Ambient"
+
+[params]
+p1_type = "Tide (swell)"
+p1_on = "On"
+p1_a = 60
+p1_b = 60
+p1_c = 60
+p1_d = 70
+p2_type = "Twin Moon (octave)"
+p2_on = "On"
+p2_a = 0
+p2_b = 45
+p2_c = 80
+p2_d = 70
+amp = "Chime"
+channel = "I"
+gain = 4
+cab = "Open 2x12"
+mic_a = "Condenser C4"
+mic_a_pos = 40
+mic_a_dist = 15
+rev_on = "On"
+rev_space = "Abyss"
+rev_decay = 15000
+rev_mix = 45
+mod_on = "On"
+mod_mode = "Ensemble"
+mod_rate = 0.2
+mod_depth = 45
+mod_mix = 35
+width = 150
+output = 4.1

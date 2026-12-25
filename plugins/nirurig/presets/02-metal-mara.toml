@@ -1,0 +1,40 @@
+# Tight modern metal: a boost into the American head's hottest channel, two mics on the oversized 4x12.
+name = "Metal Mara"
+category = "Metal"
+
+[params]
+p1_type = "Torch (boost)"
+p1_on = "On"
+p1_a = 30
+p1_b = 35
+p1_c = 55
+p1_d = 62
+p2_type = "Empty"
+p2_on = "On"
+p2_a = 50
+p2_b = 50
+p2_c = 50
+p2_d = 50
+gate = -62
+amp = "Canyon"
+channel = "IV"
+gain = 6.2
+bass = 5.5
+mid = 5.5
+treble = 6
+presence = 6
+depth = 6
+master = 5
+tubes = "Voicing"
+cab = "American 4x12"
+mic_a = "Dynamic D7"
+mic_a_pos = 28
+mic_a_dist = 1.5
+mic_b = "Ribbon R2"
+mic_b_pos = 45
+mic_b_dist = 6
+mic_blend = 35
+cab_low = 70
+cab_high = 9500
+room = 10
+output = 3.5

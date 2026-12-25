@@ -1,0 +1,21 @@
+# A closed British 4x12 with 25 W greenback-style speakers: a firm thump
+# near 100 Hz, a mid bark at 2 kHz, a steep roll-off above 5 kHz.
+id = "british412"
+name = "BRITISH 4x12"
+speakers = 4
+size = 12
+res_hz = 95
+res_q = 1.6
+hf_hz = 5000
+hf_order = 4
+cap_hz = 2600
+cap_db = 5
+peaks_hz = [180, 700, 1900, 3600]
+peaks_db = [1.5, -2.5, 3, -4]
+peaks_q = [1.2, 1.4, 1.6, 2.5]
+box_ms = [0.9, 1.7, 2.6]
+box_db = [-17, -21, -26]
+spread_m = 0.33
+tolex = "#151312"
+grille = "#4a4636"
+piping = "#d8ccb0"

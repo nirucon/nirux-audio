@@ -1,0 +1,20 @@
+# A sealed 8x10 fridge: tight punchy lows, a growling 800 Hz, a clear top.
+id = "bass810"
+name = "BASS 8x10"
+speakers = 8
+size = 10
+res_hz = 55
+res_q = 1.5
+hf_hz = 4500
+hf_order = 4
+cap_hz = 2500
+cap_db = 4
+peaks_hz = [90, 300, 800, 2600]
+peaks_db = [2.5, -2.5, 3, 2]
+peaks_q = [1.2, 1.0, 1.2, 1.6]
+box_ms = [0.8, 1.6, 2.4]
+box_db = [-17, -21, -25]
+spread_m = 0.27
+tolex = "#101010"
+grille = "#2a2a2a"
+piping = "#4a4a4a"

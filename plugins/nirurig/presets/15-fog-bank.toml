@@ -1,0 +1,30 @@
+# Distant crunch smeared into reverse echoes and a cave.
+name = "Fog Bank"
+category = "Ambient"
+
+[params]
+p1_type = "Ember (overdrive)"
+p1_on = "On"
+p1_a = 35
+p1_b = 40
+p1_c = 55
+p1_d = 30
+amp = "Canyon"
+channel = "II"
+gain = 5
+treble = 4
+cab = "American 4x12"
+mic_a = "Ribbon R2"
+mic_a_pos = 50
+mic_a_dist = 25
+dly_on = "On"
+dly_mode = "Reverse"
+dly_time = 700
+dly_fb = 45
+dly_mix = 30
+rev_on = "On"
+rev_space = "Cave"
+rev_decay = 7000
+rev_mix = 32
+room = 35
+output = 1.6

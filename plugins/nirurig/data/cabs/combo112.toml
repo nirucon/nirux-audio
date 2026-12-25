@@ -1,0 +1,22 @@
+# A semi-open 1x12 combo: a boxy midrange, less low end, a direct top.
+id = "combo112"
+name = "COMBO 1x12"
+speakers = 1
+size = 12
+res_hz = 105
+res_q = 1.3
+open = 0.6
+open_hz = 120
+hf_hz = 5800
+hf_order = 3
+cap_hz = 3000
+cap_db = 4
+peaks_hz = [220, 800, 2200, 4000]
+peaks_db = [2, 1.5, 2, -3]
+peaks_q = [1.4, 1.0, 1.4, 2.2]
+box_ms = [0.7, 1.5]
+box_db = [-16, -22]
+spread_m = 0
+tolex = "#181818"
+grille = "#3c3c3c"
+piping = "#a8a8a8"

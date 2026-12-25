@@ -1,0 +1,25 @@
+# The Swedish chainsaw: both EQ knobs up into a clean-ish British channel.
+name = "Saw Sweden"
+category = "Metal"
+
+[params]
+p1_type = "Stockholm Saw (chainsaw)"
+p1_on = "On"
+p1_a = 70
+p1_b = 90
+p1_c = 90
+p1_d = 40
+gate = -58
+amp = "Albion"
+channel = "I"
+gain = 4.5
+bass = 6
+mid = 5
+treble = 6
+presence = 5
+master = 5
+cab = "British 4x12"
+mic_a_pos = 30
+mic_a_dist = 2
+room = 10
+output = -0.6

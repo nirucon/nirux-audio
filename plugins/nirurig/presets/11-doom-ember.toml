@@ -1,0 +1,31 @@
+# Slow and huge: the doom fuzz into the bass head's grind channel and the 1x15.
+name = "Doom Ember"
+category = "Doom"
+
+[params]
+p1_type = "Monolith (doom fuzz)"
+p1_on = "On"
+p1_a = 75
+p1_b = 35
+p1_c = 55
+p1_d = 40
+amp = "Leviathan"
+channel = "II"
+gain = 5.5
+bass = 6.5
+mid = 4.5
+treble = 4.5
+presence = 4
+depth = 6
+master = 6
+sag = 75
+cab = "American 4x12"
+mic_a = "Ribbon R2"
+mic_a_pos = 40
+mic_a_dist = 4
+rev_on = "On"
+rev_space = "Cave"
+rev_decay = 4000
+rev_mix = 12
+room = 15
+output = 4.0

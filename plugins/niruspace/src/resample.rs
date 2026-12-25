@@ -1,4 +1,4 @@
-//! Copied from plugins/nirunam/src/resample.rs (NIRUSPACE uses `offline`
+//! Copied from crates/niruaudio/src/engines/nam/resample.rs (NIRUSPACE uses `offline`
 //! to bring impulse responses and recordings to the host rate).
 //!
 //! Sample rate conversion for models trained at another rate than the host

@@ -1,5 +1,5 @@
 //! Sample rate conversion of loaded samples to the host rate, copied from
-//! NIRUNAM (plugins/nirunam/src/resample.rs; its host/model pair is left
+//! NIRUNAM (crates/niruaudio/src/engines/nam/resample.rs; its host/model pair is left
 //! out): a windowed-sinc (Kaiser) polyphase resampler with exact rational
 //! positions.
 //!

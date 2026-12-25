@@ -21,6 +21,7 @@ pub mod echo;
 pub mod ensemble;
 pub mod keys;
 pub mod modfx;
+pub mod nam;
 pub mod sampler;
 pub mod space;
 pub mod stretch;

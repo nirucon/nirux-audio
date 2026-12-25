@@ -1,0 +1,28 @@
+# A pagan riff tone: the British crunch, an octave below for weight, a hall.
+name = "Runestone"
+category = "Dark"
+
+[params]
+p1_type = "Twin Moon (octave)"
+p1_on = "On"
+p1_a = 35
+p1_b = 0
+p1_c = 80
+p1_d = 60
+p2_type = "Ember (overdrive)"
+p2_on = "On"
+p2_a = 30
+p2_b = 50
+p2_c = 60
+p2_d = 50
+amp = "Albion"
+channel = "II"
+gain = 6
+cab = "British 4x12"
+mic_a_pos = 30
+mic_a_dist = 2
+rev_on = "On"
+rev_space = "Hall"
+rev_decay = 3000
+rev_mix = 16
+room = 15

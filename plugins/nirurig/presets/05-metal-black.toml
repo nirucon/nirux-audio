@@ -1,0 +1,36 @@
+# Second-wave black metal: buzzing distortion into the raw solid-state amp, thin lows, tremolo picking friendly.
+name = "Metal Black"
+category = "Metal"
+
+[params]
+p1_type = "Black Iron (distortion)"
+p1_on = "On"
+p1_a = 65
+p1_b = 35
+p1_c = 55
+p1_d = 70
+gate = -56
+amp = "Crypt"
+channel = "II"
+gain = 6.5
+bass = 3.5
+mid = 4
+treble = 6
+presence = 5
+depth = 3
+master = 5
+cab = "Combo 1x12"
+mic_a_pos = 35
+mic_a_dist = 4
+mic_b = "Ribbon R2"
+mic_b_pos = 40
+mic_b_dist = 20
+mic_blend = 30
+cab_low = 110
+cab_high = 8000
+rev_on = "On"
+rev_space = "Cathedral"
+rev_decay = 3800
+rev_mix = 14
+room = 20
+output = -0.1

@@ -307,6 +307,7 @@ dependencies = [
  "nirupulse",
  "niruref",
  "nirurepair",
+ "nirurig",
  "nirusample",
  "nirushape",
  "nirusoundscapes",
@@ -497,6 +498,14 @@ dependencies = [
 name = "nirurepair"
 version = "0.48.0"
 dependencies = [
+ "niruaudio",
+]
+
+[[package]]
+name = "nirurig"
+version = "0.48.0"
+dependencies = [
+ "niruapp",
  "niruaudio",
 ]
 

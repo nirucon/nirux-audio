@@ -5,7 +5,7 @@ pub mod kern;
 pub mod other;
 pub mod wavenet;
 
-use crate::json::{self, Json};
+use crate::engines::nam::json::{self, Json};
 use other::{ConvNet, ConvNetCfg, Linear, LinearCfg, Lstm, LstmCfg};
 use wavenet::{WaveNet, WaveNetCfg};
 
@@ -269,5 +269,7 @@ impl Net {
     }
 }
 
-#[cfg(test)]
+/// Test helpers (reference models, random weights), also used by
+/// NIRUNAM's and NIRURIG's own tests.
+#[doc(hidden)]
 pub mod tests;

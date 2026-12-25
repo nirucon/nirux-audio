@@ -1,0 +1,39 @@
+# The Nordic 120 W head's HOTTER channel with both power tube pairs, an overdrive as a tight boost, the American and the British 4x12 left and right.
+name = "Metal Z"
+category = "Metal"
+
+[params]
+p1_type = "Ember (overdrive)"
+p1_on = "On"
+p1_a = 5
+p1_b = 55
+p1_c = 70
+p1_d = 70
+gate = -60
+amp = "Fjord"
+channel = "IV"
+gain = 6
+bass = 5
+mid = 6.5
+treble = 6
+presence = 5.5
+depth = 5.5
+master = 5
+tubes = "Both"
+cab = "American 4x12"
+mic_a = "Dynamic D7"
+mic_a_pos = 25
+mic_a_dist = 1
+mic_b = "Ribbon R2"
+mic_b_pos = 40
+mic_b_dist = 5
+mic_blend = 30
+cab_low = 75
+cab_high = 10500
+dual = "On"
+amp_b = "Fjord"
+cab_b = "British 4x12"
+gain_b = -0.5
+width = 100
+room = 8
+output = 3.0

@@ -1,0 +1,24 @@
+# A bullhorn: narrow, honking, overdriven.
+name = "Megaphone"
+category = "Voice and Synth"
+
+[params]
+p1_type = "Torch (boost)"
+p1_on = "On"
+p1_a = 40
+p1_b = 20
+p1_c = 70
+p1_d = 85
+amp = "Chime"
+channel = "II"
+gain = 6
+bass = 2
+mid = 8
+treble = 6
+cab = "Tiny Radio"
+mic_a = "Dynamic D7"
+mic_a_pos = 10
+mic_a_dist = 2
+cab_low = 300
+room = 5
+output = -1.7

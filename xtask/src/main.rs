@@ -56,6 +56,7 @@ const PLUGINS: &[&str] = &[
     "niruomen",
     "nirupulse",
     "nirusvartsynth",
+    "nirurig",
 ];
 
 fn root() -> PathBuf {
@@ -228,6 +229,7 @@ const APPS: &[&str] = &[
     "nirupulse",
     "nirudrone",
     "nirusvartsynth",
+    "nirurig",
     "nirudaw",
 ];
 

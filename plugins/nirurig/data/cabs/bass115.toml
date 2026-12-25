@@ -1,0 +1,20 @@
+# A ported bass 1x15: deep, round, a soft top that ends near 3 kHz.
+id = "bass115"
+name = "BASS 1x15"
+speakers = 1
+size = 15
+res_hz = 45
+res_q = 1.2
+hf_hz = 3200
+hf_order = 4
+cap_hz = 1800
+cap_db = 3
+peaks_hz = [70, 250, 900, 2000]
+peaks_db = [2, -2, 1.5, 2]
+peaks_q = [1.0, 1.2, 1.2, 1.6]
+box_ms = [1.6, 3.4]
+box_db = [-18, -23]
+spread_m = 0
+tolex = "#121212"
+grille = "#202020"
+piping = "#5a5a5a"

@@ -1,0 +1,22 @@
+[package]
+name = "nirurig"
+description = "NIRURIG: a guitar rig with pedals, modelled amps, two-mic cabs, effects and preset packs (CLAP, VST3) for the NIRUX desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "nirurig"
+path = "src/bin/nirurig.rs"
+
+[dependencies]
+niruaudio = { workspace = true, features = ["engines"] }
+niruapp = { path = "../../crates/niruapp" }
+
+[dev-dependencies]
+niruaudio = { workspace = true, features = ["snap", "engines"] }

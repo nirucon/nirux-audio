@@ -1,0 +1,33 @@
+# Darkness: a fuzz far away, a frozen reverb tail, almost no attack.
+name = "Void"
+category = "Ambient"
+
+[params]
+p1_type = "Tide (swell)"
+p1_on = "On"
+p1_a = 70
+p1_b = 60
+p1_c = 60
+p1_d = 80
+p2_type = "Grave Fuzz (fuzz)"
+p2_on = "On"
+p2_a = 50
+p2_b = 25
+p2_c = 50
+p2_d = 50
+amp = "Crypt"
+channel = "I"
+gain = 4
+treble = 3
+cab = "Bass 1x15"
+mic_a = "Ribbon R2"
+mic_a_pos = 50
+mic_a_dist = 30
+rev_on = "On"
+rev_space = "Abyss"
+rev_decay = 20000
+rev_shimmer = "-1 Oct"
+rev_mix = 45
+room = 40
+tone = -30
+output = -4.8

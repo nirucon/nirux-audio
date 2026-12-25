@@ -597,6 +597,7 @@ registry!(
     nirumix::NiruMix,
     niruvoc::NiruVoc,
     nirunam::NiruNam,
+    nirurig::NiruRig,
     nirutune::NiruTune,
     nirutuner::NiruTuner,
     nirurepair::NiruRepair,
@@ -626,6 +627,7 @@ pub const LOADS_IN_BACKGROUND: &[&str] = &[
     "nirunam",
     "nirupulse",
     "niruref",
+    "nirurig",
     "nirusample",
     "niruspace",
     "nirutune",
@@ -703,11 +705,11 @@ mod tests {
     #[test]
     fn every_plugin_is_there_once() {
         let all = all();
-        assert_eq!(all.len(), 37);
+        assert_eq!(all.len(), 38);
         let mut slugs: Vec<&str> = all.iter().map(|e| e.slug).collect();
         slugs.sort();
         slugs.dedup();
-        assert_eq!(slugs.len(), 37);
+        assert_eq!(slugs.len(), 38);
         assert!(instruments().count() >= 12);
         assert!(find("niruomen").unwrap().note_output);
     }
@@ -738,6 +740,30 @@ mod tests {
         // The same preset again gives the same state.
         assert_eq!(e.preset_state(&st, &items[2].name).unwrap(), st);
         assert!(e.preset_state(&base, "no such preset").is_none());
+    }
+
+    #[test]
+    fn nirurig_loads_and_plays_a_guitar() {
+        let e = find("nirurig").unwrap();
+        assert!(!e.instrument());
+        assert!(loads_in_background("nirurig"));
+        assert!(e.preset_items().len() >= 25);
+        let mut s = e.instantiate("", 48000.0, 512);
+        // An open A through the default amp and cab.
+        let mut peak = 0.0f32;
+        for k in 0..60 {
+            let off = (k * 512) as f32 * 2.0 * std::f32::consts::PI * 110.0 / 48000.0;
+            let mut l: Vec<f32> = (0..512)
+                .map(|i| {
+                    (off + i as f32 * 2.0 * std::f32::consts::PI * 110.0 / 48000.0).sin() * 0.2
+                })
+                .collect();
+            let mut r = l.clone();
+            s.process(&mut l, &mut r, &[], Transport::default(), &[]);
+            assert!(l.iter().chain(&r).all(|v| v.is_finite()));
+            peak = peak.max(l.iter().fold(0.0f32, |m, v| m.max(v.abs())));
+        }
+        assert!(peak > 0.01 && peak < 4.0, "{peak}");
     }
 
     #[test]

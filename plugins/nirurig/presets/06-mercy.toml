@@ -1,0 +1,36 @@
+# Big gothic rhythm: the British modern channel, mid forward, a plate reverb tucked behind.
+name = "Mercy"
+category = "Metal"
+
+[params]
+p1_type = "Ember (overdrive)"
+p1_on = "On"
+p1_a = 20
+p1_b = 50
+p1_c = 65
+p1_d = 55
+gate = -60
+amp = "Albion"
+channel = "IV"
+gain = 5.5
+bass = 5.5
+mid = 6.5
+treble = 5.5
+presence = 5
+depth = 5
+master = 5
+tubes = "EL34"
+cab = "British 4x12"
+mic_a_pos = 30
+mic_a_dist = 2
+mic_b = "Ribbon R2"
+mic_b_pos = 50
+mic_b_dist = 8
+mic_blend = 40
+rev_on = "On"
+rev_space = "Plate"
+rev_decay = 2200
+rev_mix = 16
+cab_high = 10000
+room = 12
+output = 3.5

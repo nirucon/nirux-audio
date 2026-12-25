@@ -1,0 +1,39 @@
+# Swelled clean notes into a long shimmer and a slow echo: pads from a guitar.
+name = "Fields Ambient"
+category = "Fields"
+
+[params]
+p1_type = "Tide (swell)"
+p1_on = "On"
+p1_a = 45
+p1_b = 55
+p1_c = 60
+p1_d = 60
+amp = "Silverline"
+channel = "II"
+gain = 4.5
+bass = 4.5
+mid = 5
+treble = 5.5
+cab = "Open 2x12"
+mic_a = "Condenser C4"
+mic_a_pos = 45
+mic_a_dist = 12
+dly_on = "On"
+dly_mode = "Tape"
+dly_time = 620
+dly_fb = 48
+dly_mix = 24
+rev_on = "On"
+rev_space = "Cathedral"
+rev_decay = 9000
+rev_shimmer = "+1 Oct"
+rev_mix = 40
+mod_on = "On"
+mod_mode = "Ensemble"
+mod_rate = 0.25
+mod_depth = 40
+mod_mix = 30
+room = 30
+width = 140
+output = 1.0

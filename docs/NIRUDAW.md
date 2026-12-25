@@ -952,12 +952,12 @@ interface's latency.
 ### The DI is always kept
 
 NIRUDAW records what comes in, before the track's effects. A guitar
-played through NIRUNAM (or any amp, pedal or effect on its track) is
-recorded as the clean DI, and the amp plays on the take live. So the amp
-can be changed at any time after recording: right click the track header,
-**SWAP AMP (THE TAKE IS THE DI)...** opens the presets of the track's amp
-(NIRUNAM first, else its first effect), and every take on the track plays
-through the new sound at once. REAMP sends these same takes out as the DI.
+played through NIRURIG or NIRUNAM (or any amp, pedal or effect on its
+track) is recorded as the clean DI, and the amp plays on the take live. So
+the amp can be changed at any time after recording: right click the track
+header, **SWAP AMP (THE TAKE IS THE DI)...** opens the presets of the
+track's amp (NIRURIG or NIRUNAM first, else its first effect), and every
+take on the track plays through the new sound at once. REAMP sends these same takes out as the DI.
 Takes, comps, TAKES TO TRACKS, BEST TAKE and DELETE UNUSED TAKES all work
 on the DI takes; there is no second copy to keep track of.
 

@@ -1,0 +1,1310 @@
+#![allow(clippy::needless_range_loop)]
+//! The rig's signal path, and the loader thread that builds what the
+//! audio thread must not (cab impulse responses, the NAM capture, pack
+//! amps).
+//!
+//! Mono in, stereo out:
+//!
+//! INPUT (level, tuner tap, gate) -> PEDALS 1..4 -> AMP (or NAM capture)
+//! -> LOOP 1..2 -> CAB with two mics -> MOD -> DELAY -> REVERB -> ROOM ->
+//! TONE, WIDTH, OUTPUT.
+//!
+//! The pedals before the amp and the amp itself run oversampled (2x or
+//! 4x, minimum-phase half-band filters: no latency). In DUAL the pedals
+//! run once and feed two amps and two cabs, panned left and right.
+use crate::amp::{AmpDsp, Knobs};
+use crate::cabgen::{self, MicPlace};
+use crate::params::*;
+use crate::pedals::Pedal;
+use crate::voicing::{builtin_amps, builtin_cabs, AmpVoicing, Tubes};
+use niruaudio::dsp::oversample::{Oversampler, Oversampler2};
+use niruaudio::dsp::{db_to_gain, Biquad, DenormalGuard, Shape};
+use niruaudio::engines::nam::cab::{Convolver, Ir};
+use niruaudio::engines::nam::engine::{AmpEngine, Mailbox};
+use niruaudio::engines::{echo, modfx, verb};
+use niruaudio::plugin::Context;
+use niruaudio::shared::Shared;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+/// Samples per inner block.
+pub const CH: usize = 256;
+
+// ---- Scope slots (what the editor shows) -------------------------------------
+pub const SC_TUNE_W: usize = 0;
+pub const SC_GATE: usize = 1;
+pub const SC_NAM: usize = 2; // 0 none, 1 loaded, 2 failed
+pub const SC_IR: usize = 3; // 0 none, 1 loaded, 2 failed
+pub const SC_PACK_AMP: usize = 4;
+pub const SC_PACK_CAB: usize = 5;
+pub const SC_IN: usize = 6; // input peak, linear
+pub const SC_AMP: usize = 7; // after the amp, linear
+pub const SC_GEN: usize = 8; // bumped when a display must redraw
+pub const SC_TUNE_RATE: usize = 9; // rate of the tuner ring
+pub const SC_LATENCY: usize = 10;
+pub const SC_PACKS_BAD: usize = 11; // packs that need a newer NIRURIG
+pub const TUNE0: usize = 16;
+pub const TUNE_LEN: usize = 2048;
+pub const SCOPE_LEN: usize = TUNE0 + TUNE_LEN;
+
+/// Everything that decides the cab impulse response.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CabKey {
+    pub cab: [usize; 2],
+    pub dual: bool,
+    pub mics: [[i32; 4]; 2],
+    pub blend: i32,
+    /// `Shared::strings_gen` (the user IR, a pack cab).
+    pub sgen: u64,
+}
+
+fn q(v: f32, step: f32) -> i32 {
+    (v / step).round() as i32
+}
+
+impl CabKey {
+    pub fn from(v: &dyn Fn(usize) -> f32, sgen: u64) -> CabKey {
+        let ci = |x: f32| (x.max(0.0) as usize).min(CABS.len() - 1);
+        let dual = v(DUAL) > 0.5;
+        CabKey {
+            cab: [ci(v(CAB)), if dual { ci(v(CAB_B)) } else { ci(v(CAB)) }],
+            dual,
+            mics: [
+                [
+                    v(MIC_A) as i32,
+                    q(v(MIC_A_POS), 0.5),
+                    q(v(MIC_A_DIST), 0.1),
+                    q(v(MIC_A_AXIS), 0.5),
+                ],
+                [
+                    v(MIC_B) as i32,
+                    q(v(MIC_B_POS), 0.5),
+                    q(v(MIC_B_DIST), 0.1),
+                    q(v(MIC_B_AXIS), 0.5),
+                ],
+            ],
+            blend: q(v(MIC_BLEND), 0.5),
+            sgen,
+        }
+    }
+
+    fn uses_strings(&self) -> bool {
+        self.cab.iter().any(|&c| c == CAB_USER || c == CAB_PACK)
+    }
+
+    /// Equal for the audio thread's purposes (the strings generation only
+    /// counts when a cab reads a string).
+    pub fn same(&self, o: &CabKey) -> bool {
+        self.cab == o.cab
+            && self.dual == o.dual
+            && self.mics == o.mics
+            && self.blend == o.blend
+            && (!self.uses_strings() || self.sgen == o.sgen)
+    }
+}
+
+/// A finished cab: the convolver and its level correction per side.
+pub struct CabIr {
+    pub conv: Convolver,
+    pub gain: [f32; 2],
+    pub stereo: bool,
+    pub key: CabKey,
+    /// Per side: 0 a model, 1 a user IR, 2 a failed user IR.
+    pub status: [u8; 2],
+}
+
+fn mic_place(m: [i32; 4]) -> MicPlace {
+    MicPlace {
+        mic: cabgen::Mic::from_index(m[0].max(0) as usize),
+        pos: m[1] as f32 * 0.5 / 100.0,
+        dist_cm: m[2] as f32 * 0.1,
+        axis: m[3] as f32 * 0.5 / 100.0,
+    }
+}
+
+fn read_ir(path: &str, sr: f32) -> Result<Vec<f32>, String> {
+    use niruaudio::engines::nam::{resample, wav};
+    let bytes = std::fs::read(path).map_err(|_| "cannot read IR".to_string())?;
+    let w = wav::parse(&bytes)?;
+    let c = w.channels.first().ok_or("empty IR")?;
+    Ok(resample::offline(c, w.sample_rate, sr.round() as u32))
+}
+
+/// Build one side's impulse response. `strings` reads a text slot.
+fn side_ir(
+    key: &CabKey,
+    side: usize,
+    sr: f32,
+    strings: &dyn Fn(usize) -> String,
+) -> (Option<Vec<f32>>, u8) {
+    let a = mic_place(key.mics[0]);
+    let b = mic_place(key.mics[1]);
+    let blend = key.blend as f32 * 0.5 / 100.0;
+    let c = key.cab[side];
+    if c < BUILTIN_CABS {
+        return (
+            Some(cabgen::generate(&builtin_cabs()[c], &a, &b, blend, sr)),
+            0,
+        );
+    }
+    match c {
+        CAB_USER => {
+            let p = strings(STR_IR);
+            if p.is_empty() {
+                return (None, 0);
+            }
+            match read_ir(&p, sr) {
+                Ok(h) => (Some(h), 1),
+                Err(_) => (None, 2),
+            }
+        }
+        CAB_PACK => match crate::packs::find_cab(&strings(STR_PACK_CAB)) {
+            Ok((cab, Some(ir))) => match read_ir(&ir.to_string_lossy(), sr) {
+                Ok(h) => (Some(h), 1),
+                Err(_) => (Some(cabgen::generate(&cab, &a, &b, blend, sr)), 2),
+            },
+            Ok((cab, None)) => (Some(cabgen::generate(&cab, &a, &b, blend, sr)), 0),
+            Err(_) => (None, 2),
+        },
+        _ => (None, 0), // Off
+    }
+}
+
+/// Build the whole cab (both sides) for `key`. None: no cab (Off).
+pub fn build_cab(key: &CabKey, sr: f32, strings: &dyn Fn(usize) -> String) -> Option<CabIr> {
+    let (a, sa) = side_ir(key, 0, sr, strings);
+    let (b, sb) = if key.dual && key.cab[1] != key.cab[0] {
+        side_ir(key, 1, sr, strings)
+    } else {
+        (a.clone(), sa)
+    };
+    if a.is_none() && b.is_none() {
+        return None;
+    }
+    // A side without a cab passes the amp through (a short unit impulse).
+    let unit = || {
+        let mut v = vec![0.0f32; 1];
+        v[0] = 1.0;
+        v
+    };
+    let stereo = key.dual;
+    let ha = a.unwrap_or_else(unit);
+    let hb = b.unwrap_or_else(unit);
+    let chans = if stereo { vec![ha, hb] } else { vec![ha] };
+    let ir = Ir::new(chans, sr);
+    let ga = 1.0 / cabgen::pink_gain(&ir.left, sr);
+    let gb = 1.0 / cabgen::pink_gain(&ir.right, sr);
+    Some(CabIr {
+        conv: Convolver::new(&ir),
+        gain: [ga, gb],
+        stereo,
+        key: *key,
+        status: [sa, sb],
+    })
+}
+
+/// A loaded NAM capture.
+pub struct NamBox {
+    pub eng: AmpEngine,
+    pub path: String,
+}
+
+/// A loaded pack amp.
+pub struct PackAmp {
+    pub v: AmpVoicing,
+    pub r: String,
+}
+
+/// What the loader delivers.
+#[derive(Default)]
+pub struct Mail {
+    pub cab: Mailbox<CabIr>,
+    pub nam: Mailbox<NamBox>,
+    pub pack_amp: Mailbox<PackAmp>,
+}
+
+pub struct Loader {
+    quit: Arc<AtomicBool>,
+}
+
+impl Drop for Loader {
+    fn drop(&mut self) {
+        self.quit.store(true, Ordering::Release);
+    }
+}
+
+/// Start the loader for an instance at `sr`.
+pub fn spawn(shared: Arc<Shared>, sr: f32, mail: Arc<Mail>, first: CabKey) -> Loader {
+    let quit = Arc::new(AtomicBool::new(false));
+    let q = quit.clone();
+    let run = move || {
+        let problems = crate::packs::link_presets();
+        shared.scope[SC_PACKS_BAD].set(problems.len() as f32);
+        if let Some(p) = problems.first() {
+            shared.set_status(p);
+        }
+        let mut cab_key = first;
+        let mut seen_gen = u64::MAX;
+        let mut nam_path = String::new();
+        let mut pack_amp = String::new();
+        while !q.load(Ordering::Acquire) {
+            let g = shared.strings_gen.load(Ordering::Acquire);
+            let get = |i: usize| shared.get(i);
+            let key = CabKey::from(&get, g);
+            if !key.same(&cab_key) {
+                cab_key = key;
+                let strings = |i: usize| shared.string(i);
+                let built = build_cab(&key, sr, &strings);
+                shared.scope[SC_IR].set(match built.as_ref().map(|c| c.status) {
+                    Some(s) if s.contains(&2) => 2.0,
+                    Some(s) if s.contains(&1) => 1.0,
+                    _ => 0.0,
+                });
+                mail.cab.post(built.map(Box::new));
+                bump(&shared);
+            }
+            if g != seen_gen {
+                seen_gen = g;
+                let path = shared.string(STR_NAM);
+                if path != nam_path {
+                    nam_path = path.clone();
+                    if path.is_empty() {
+                        shared.scope[SC_NAM].set(0.0);
+                        mail.nam.post(None);
+                    } else {
+                        match niruaudio::engines::nam::engine::load_model(&path, sr) {
+                            Ok((_, eng)) => {
+                                shared.scope[SC_NAM].set(1.0);
+                                mail.nam.post(Some(Box::new(NamBox { eng, path })));
+                            }
+                            Err(e) => {
+                                shared.scope[SC_NAM].set(2.0);
+                                shared.set_status(&format!("NAM: {e}"));
+                                mail.nam.post(None);
+                            }
+                        }
+                    }
+                    bump(&shared);
+                }
+                let r = shared.string(STR_PACK_AMP);
+                if r != pack_amp {
+                    pack_amp = r.clone();
+                    match crate::packs::find_amp(&r) {
+                        Ok(v) => {
+                            shared.scope[SC_PACK_AMP].set(1.0);
+                            mail.pack_amp.post(Some(Box::new(PackAmp { v, r })));
+                        }
+                        Err(e) => {
+                            shared.scope[SC_PACK_AMP].set(if r.is_empty() { 0.0 } else { 2.0 });
+                            if !r.is_empty() {
+                                shared.set_status(&e);
+                            }
+                            mail.pack_amp.post(None);
+                        }
+                    }
+                    bump(&shared);
+                }
+            }
+            mail.cab.collect();
+            mail.nam.collect();
+            mail.pack_amp.collect();
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    };
+    if std::thread::Builder::new()
+        .name("nirurig-loader".into())
+        .spawn(run)
+        .is_err()
+    {
+        quit.store(true, Ordering::Release);
+    }
+    Loader { quit }
+}
+
+fn bump(shared: &Shared) {
+    let g = &shared.scope[SC_GEN];
+    g.set(g.get() + 1.0);
+}
+
+/// A gain that follows its target per sample.
+#[derive(Clone, Copy, Debug)]
+struct Sm {
+    v: f32,
+    k: f32,
+}
+
+impl Sm {
+    fn new(sr: f32, ms: f32, v: f32) -> Sm {
+        Sm {
+            v,
+            k: 1.0 - (-1.0 / (ms * 0.001 * sr)).exp(),
+        }
+    }
+    #[inline]
+    fn next(&mut self, t: f32) -> f32 {
+        self.v += self.k * (t - self.v);
+        self.v
+    }
+}
+
+fn values_of(p: &[niruaudio::param::ParamInfo]) -> Vec<f32> {
+    p.iter().map(|i| i.default).collect()
+}
+
+/// A loop slot's modulation pedal on the shared modulation engine.
+fn loop_mod_values(v: &mut [f32], kind: Kind, k: [f32; 4]) {
+    use modfx::params as m;
+    let [a, b, c, d] = k.map(|x| (x / 100.0).clamp(0.0, 1.0));
+    v[m::MODE] = match kind {
+        Kind::Chorus => m::CHORUS,
+        Kind::Flanger => m::FLANGER,
+        Kind::Phaser => m::PHASER,
+        _ => m::TREMOLO,
+    } as f32;
+    v[m::RATE] = 0.05 * 160f32.powf(a);
+    v[m::DEPTH] = 100.0 * b;
+    v[m::MIX] = 100.0 * c;
+    v[m::OUTPUT] = 0.0;
+    match kind {
+        Kind::Chorus => v[m::TONE] = -100.0 + 200.0 * d,
+        Kind::Flanger | Kind::Phaser => v[m::FEEDBACK] = 90.0 * d,
+        _ => v[m::SHAPE] = (d * 5.0).round(),
+    }
+}
+
+/// The rig.
+pub struct Engine {
+    sr: f32,
+    shared: Arc<Shared>,
+    mail: Arc<Mail>,
+    _loader: Option<Loader>,
+    factor: usize,
+    os1: Oversampler,
+    os2: Oversampler2,
+    pre: [Pedal; PRE_SLOTS],
+    loops: [[Pedal; 2]; LOOP_SLOTS],
+    loop_fx: [modfx::fx::Fx; LOOP_SLOTS],
+    loop_vals: [Vec<f32>; LOOP_SLOTS],
+    loop_mix: [Sm; LOOP_SLOTS],
+    amps: [AmpDsp; 2],
+    pack_amp: Option<Box<PackAmp>>,
+    pack_gen: u64,
+    nam: Option<Box<NamBox>>,
+    nam_old: Option<Box<NamBox>>,
+    /// The GAIN knob's input drive into a NAM capture, per side.
+    nam_drive: [f32; 2],
+    cab: Option<Box<CabIr>>,
+    cab_old: Option<Box<CabIr>>,
+    fade: usize,
+    cab_filt: [[Biquad; 2]; 2],
+    cab_lohi: (f32, f32),
+    gate: crate::fx::Gate,
+    room: crate::fx::Room,
+    tilt: crate::fx::Tilt,
+    modfx: modfx::fx::Fx,
+    mod_vals: Vec<f32>,
+    mod_wet: Sm,
+    echo: echo::echo::Echo,
+    echo_vals: Vec<f32>,
+    dly_send: Sm,
+    dly_quiet: usize,
+    verb: verb::reverb::Reverb,
+    verb_vals: Vec<f32>,
+    rev_send: Sm,
+    rev_quiet: usize,
+    input: Sm,
+    out: Sm,
+    width: Sm,
+    mute: Sm,
+    /// The switches that rebuild a circuit (amp, amp B, channel,
+    /// quality, dual) as the audio path uses them: a change fades the
+    /// amp path out, is applied in silence and fades back in.
+    applied: [f32; SWITCHES.len()],
+    /// The values the path runs on (the host's, with `applied` over them).
+    run: Vec<f32>,
+    /// Where the switch fade is: 1 open, 0 closed.
+    sw_pos: f32,
+    sw_dir: i8,
+    sw_out: f32,
+    sw_in: f32,
+    /// A capture or pack amp from the loader, waiting for the fade.
+    nam_next: Option<Box<NamBox>>,
+    pack_next: Option<Box<PackAmp>>,
+    /// The cab filters' frequencies as they glide, and how much of each runs.
+    cab_lo_s: f32,
+    cab_hi_s: f32,
+    cab_lo_w: Sm,
+    cab_hi_w: Sm,
+    cab_designed: bool,
+    primed: bool,
+    // Tuner tap.
+    tune_lp: f32,
+    tune_lpk: f32,
+    tune_dec: usize,
+    tune_cnt: usize,
+    tune_w: usize,
+    // Scratch.
+}
+
+const FADE_LEN: usize = 1024;
+
+/// The stepped parameters that rebuild a circuit.
+const SWITCHES: [usize; 5] = [AMP, AMP_B, CHANNEL, QUALITY, DUAL];
+/// The switch fade: out, then in (ms).
+const SW_OUT_MS: f32 = 8.0;
+const SW_IN_MS: f32 = 18.0;
+
+/// The voicing of amp `a` (a built-in one or the pack amp), with the
+/// generation `AmpDsp::configure` keys on.
+fn voicing_of(pack: &Option<Box<PackAmp>>, pack_gen: u64, a: usize) -> Option<(&AmpVoicing, u64)> {
+    if a < BUILTIN_AMPS {
+        Some((&builtin_amps()[a], a as u64))
+    } else if a == AMP_PACK {
+        pack.as_ref().map(|p| (&p.v, pack_gen))
+    } else {
+        None
+    }
+}
+
+impl Engine {
+    /// `loader`: start the loader thread (false in tests that render
+    /// offline only).
+    pub fn new(sr: f32, shared: Arc<Shared>, loader: bool) -> Engine {
+        let _ = builtin_amps();
+        let _ = builtin_cabs();
+        let values = shared.snapshot();
+        let get = |i: usize| values.get(i).copied().unwrap_or(PARAMS[i].default);
+        let key = CabKey::from(&get, shared.strings_gen.load(Ordering::Acquire));
+        let strings = |i: usize| shared.string(i);
+        let cab = build_cab(&key, sr, &strings).map(Box::new);
+        let mail = Arc::new(Mail::default());
+        let _loader = loader.then(|| spawn(shared.clone(), sr, mail.clone(), key));
+        let max = sr * 4.0;
+        let factor = 4;
+        let os_sr = sr * factor as f32;
+        let mut os1 = Oversampler::new();
+        os1.set_factor(factor);
+        let mut os2 = Oversampler2::new();
+        os2.set_factor(factor);
+        let dec = ((sr / 12000.0).round() as usize).max(1);
+        shared.scope[SC_TUNE_RATE].set(sr / dec as f32);
+        let mut e = Engine {
+            sr,
+            shared,
+            mail,
+            _loader,
+            factor,
+            os1,
+            os2,
+            pre: std::array::from_fn(|_| Pedal::new(os_sr, max)),
+            loops: std::array::from_fn(|_| [Pedal::new(sr, sr), Pedal::new(sr, sr)]),
+            loop_fx: std::array::from_fn(|_| modfx::fx::Fx::new(sr)),
+            loop_vals: std::array::from_fn(|_| values_of(&modfx::params::PARAMS)),
+            loop_mix: [Sm::new(sr, 10.0, 0.0); LOOP_SLOTS],
+            amps: [AmpDsp::new(os_sr, sr), AmpDsp::new(os_sr, sr)],
+            pack_amp: None,
+            pack_gen: 1000,
+            nam: None,
+            nam_old: None,
+            nam_drive: [1.0; 2],
+            cab,
+            cab_old: None,
+            fade: 0,
+            cab_filt: [[Biquad::default(); 2]; 2],
+            cab_lohi: (-1.0, -1.0),
+            gate: crate::fx::Gate::new(sr),
+            room: crate::fx::Room::new(sr),
+            tilt: crate::fx::Tilt::new(sr),
+            modfx: modfx::fx::Fx::new(sr),
+            mod_vals: values_of(&modfx::params::PARAMS),
+            mod_wet: Sm::new(sr, 15.0, 0.0),
+            echo: echo::echo::Echo::new(sr),
+            echo_vals: values_of(&echo::params::PARAMS),
+            dly_send: Sm::new(sr, 10.0, 0.0),
+            dly_quiet: usize::MAX,
+            verb: verb::reverb::Reverb::new(sr),
+            verb_vals: values_of(&verb::params::PARAMS),
+            rev_send: Sm::new(sr, 10.0, 0.0),
+            rev_quiet: usize::MAX,
+            input: Sm::new(sr, 15.0, 1.0),
+            out: Sm::new(sr, 15.0, 1.0),
+            width: Sm::new(sr, 20.0, 1.0),
+            mute: Sm::new(sr, 10.0, 1.0),
+            applied: [0.0; SWITCHES.len()],
+            run: vec![0.0; COUNT],
+            sw_pos: 1.0,
+            sw_dir: 0,
+            sw_out: 1.0 / (SW_OUT_MS * 0.001 * sr),
+            sw_in: 1.0 / (SW_IN_MS * 0.001 * sr),
+            nam_next: None,
+            pack_next: None,
+            cab_lo_s: 20.0,
+            cab_hi_s: 20000.0,
+            cab_lo_w: Sm::new(sr, 10.0, 0.0),
+            cab_hi_w: Sm::new(sr, 10.0, 0.0),
+            cab_designed: false,
+            primed: false,
+            tune_lp: 0.0,
+            tune_lpk: 1.0 - (-2.0 * std::f32::consts::PI * 1500.0 / sr).exp(),
+            tune_dec: dec,
+            tune_cnt: 0,
+            tune_w: 0,
+        };
+        // The first block starts from the saved values, not from a glide.
+        let v = e.shared.snapshot();
+        if v.len() == COUNT {
+            e.input.v = db_to_gain(v[INPUT]);
+            e.out.v = db_to_gain(v[OUTPUT]);
+            e.width.v = v[WIDTH] / 100.0;
+            for (a, i) in e.applied.iter_mut().zip(SWITCHES) {
+                *a = v[i];
+            }
+            e.cab_lo_s = v[CAB_LOW].max(20.0);
+            e.cab_hi_s = v[CAB_HIGH].min(sr * 0.45);
+        } else {
+            for (a, i) in e.applied.iter_mut().zip(SWITCHES) {
+                *a = PARAMS[i].default;
+            }
+        }
+        e
+    }
+
+    pub fn reset(&mut self) {
+        self.os1.reset();
+        self.os2.reset();
+        for p in &mut self.pre {
+            p.reset();
+        }
+        for l in &mut self.loops {
+            for p in l {
+                p.reset();
+            }
+        }
+        for f in &mut self.loop_fx {
+            f.reset();
+        }
+        for a in &mut self.amps {
+            a.reset();
+        }
+        if let Some(c) = &mut self.cab {
+            c.conv.reset();
+        }
+        for side in &mut self.cab_filt {
+            for b in side {
+                b.reset();
+            }
+        }
+        self.gate.reset();
+        self.room.reset();
+        self.tilt.reset();
+        self.modfx.reset();
+        self.echo.reset();
+        self.verb.reset();
+    }
+
+    /// The latency the host must compensate (a NAM capture at a rate
+    /// other than the host's).
+    pub fn latency(&self, values: &[f32]) -> u32 {
+        let uses_nam = values.get(AMP).is_some_and(|a| *a as usize == AMP_NAM)
+            || (values.get(DUAL).is_some_and(|d| *d > 0.5)
+                && values.get(AMP_B).is_some_and(|a| *a as usize == AMP_NAM));
+        match (&self.nam, uses_nam) {
+            (Some(n), true) => n.eng.latency as u32,
+            _ => 0,
+        }
+    }
+
+    fn voicing(&self, a: usize) -> Option<(&AmpVoicing, u64)> {
+        voicing_of(&self.pack_amp, self.pack_gen, a)
+    }
+
+    /// Deliveries from the loader (and, offline, what is still missing,
+    /// built right here so renders are exact).
+    fn mail(&mut self, values: &[f32], offline: bool) {
+        // Hand back what has faded out.
+        if self.fade == 0 && self.cab_old.is_some() {
+            self.mail.cab.give_back(&mut self.cab_old);
+        }
+        if self.nam_old.is_some() {
+            self.mail.nam.give_back(&mut self.nam_old);
+        }
+        if self.fade == 0 && self.cab_old.is_none() {
+            let mut tmp: Option<Box<CabIr>> = None;
+            if self.mail.cab.take(&mut tmp) {
+                let same = match (&tmp, &self.cab) {
+                    (Some(a), Some(b)) => a.key.same(&b.key),
+                    _ => false,
+                };
+                if same {
+                    self.mail.cab.give_back(&mut tmp);
+                } else {
+                    self.cab_old = std::mem::replace(&mut self.cab, tmp);
+                    self.fade = FADE_LEN;
+                }
+            }
+        }
+        if self.nam_old.is_none() && self.nam_next.is_none() {
+            let mut tmp: Option<Box<NamBox>> = None;
+            if self.mail.nam.take(&mut tmp) {
+                self.nam_next = tmp;
+            }
+        }
+        if self.pack_next.is_none() {
+            let mut tmp: Option<Box<PackAmp>> = None;
+            if self.mail.pack_amp.take(&mut tmp) {
+                self.pack_next = tmp;
+            }
+        }
+        // A new capture or pack amp the path does not play goes in at
+        // once; one it plays waits for the switch fade to close.
+        let plays = |a: usize| {
+            self.applied[0] as usize == a
+                || (self.applied[4] > 0.5 && self.applied[1] as usize == a)
+        };
+        if self.nam_next.is_some() && (!plays(AMP_NAM) || self.sw_pos <= 0.0) {
+            self.nam_old = std::mem::replace(&mut self.nam, self.nam_next.take());
+        }
+        if self.pack_next.is_some() && (!plays(AMP_PACK) || self.sw_pos <= 0.0) {
+            let mut old = std::mem::replace(&mut self.pack_amp, self.pack_next.take());
+            self.pack_gen += 1;
+            // Usually free: the slot was just emptied by `take`.
+            if !self.mail.pack_amp.give_back(&mut old) {
+                std::mem::forget(old); // never free on the audio thread
+            }
+        }
+        if offline {
+            self.sync(values);
+        }
+    }
+
+    /// Offline only: build anything the values need right now.
+    fn sync(&mut self, values: &[f32]) {
+        let shared = self.shared.clone();
+        let g = shared.strings_gen.load(Ordering::Acquire);
+        let get = |i: usize| values[i];
+        let key = CabKey::from(&get, g);
+        let have = self.cab.as_ref().map(|c| c.key);
+        let off = key.cab[0] == CAB_OFF && (!key.dual || key.cab[1] == CAB_OFF);
+        let stale = match have {
+            Some(h) => !h.same(&key),
+            None => !off,
+        };
+        if stale {
+            // Offline, built right here; crossfaded like a delivery.
+            let strings = |i: usize| shared.string(i);
+            let new = build_cab(&key, self.sr, &strings).map(Box::new);
+            self.cab_old = std::mem::replace(&mut self.cab, new);
+            self.fade = if self.cab_old.is_some() { FADE_LEN } else { 0 };
+        }
+        let uses = |a: f32| a as usize;
+        let wants_nam =
+            uses(values[AMP]) == AMP_NAM || (values[DUAL] > 0.5 && uses(values[AMP_B]) == AMP_NAM);
+        if wants_nam {
+            let path = shared.string(STR_NAM);
+            let have = self.nam.as_ref().map(|n| n.path.as_str()).unwrap_or("");
+            if path != have && !path.is_empty() {
+                if let Ok((_, eng)) = niruaudio::engines::nam::engine::load_model(&path, self.sr) {
+                    self.nam = Some(Box::new(NamBox { eng, path }));
+                }
+            }
+        }
+        let wants_pack = uses(values[AMP]) == AMP_PACK
+            || (values[DUAL] > 0.5 && uses(values[AMP_B]) == AMP_PACK);
+        if wants_pack {
+            let r = shared.string(STR_PACK_AMP);
+            let have = self.pack_amp.as_ref().map(|p| p.r.as_str()).unwrap_or("");
+            if r != have {
+                if let Ok(v) = crate::packs::find_amp(&r) {
+                    self.pack_amp = Some(Box::new(PackAmp { v, r }));
+                    self.pack_gen += 1;
+                }
+            }
+        }
+    }
+
+    fn knobs(values: &[f32], gain_off: f32) -> Knobs {
+        Knobs {
+            gain: (values[GAIN] + gain_off).clamp(0.0, 10.0),
+            bass: values[BASS],
+            mid: values[MID],
+            treble: values[TREBLE],
+            presence: values[PRESENCE],
+            depth: values[DEPTH],
+            master: values[MASTER],
+            sag: values[SAG],
+            bright: values[BRIGHT] > 0.5,
+            tubes: Tubes::T6L6,
+            channel: values[CHANNEL].max(0.0) as usize,
+        }
+    }
+
+    pub fn process(&mut self, values: &[f32], ctx: &Context, l: &mut [f32], r: &mut [f32]) {
+        let _g = DenormalGuard::new();
+        let n = l.len().min(r.len());
+        if values.len() < COUNT {
+            return;
+        }
+        if !self.primed {
+            // The first block plays the switches as they are: no fade.
+            self.primed = true;
+            for (a, k) in self.applied.iter_mut().zip(SWITCHES) {
+                *a = values[k];
+            }
+        }
+        self.mail(values, ctx.transport.offline);
+        let mut run = std::mem::take(&mut self.run);
+        self.overlay(values, &mut run);
+        self.setup(&run);
+        let mut i = 0;
+        while i < n {
+            let m = (n - i).min(CH);
+            self.chunk(&run, ctx, &mut l[i..i + m], &mut r[i..i + m]);
+            i += m;
+            if self.sw_pos <= 0.0 && self.sw_dir < 0 {
+                // Closed: take the new switches (and a waiting capture or
+                // pack amp), then open again.
+                for (a, k) in self.applied.iter_mut().zip(SWITCHES) {
+                    *a = values[k];
+                }
+                self.mail(values, ctx.transport.offline);
+                self.overlay(values, &mut run);
+                self.setup(&run);
+                self.sw_dir = 1;
+            }
+        }
+        self.run = run;
+    }
+
+    /// The host's values with the switches the path plays over them,
+    /// and the switch fade started when they differ (or a capture or
+    /// pack amp waits).
+    fn overlay(&mut self, values: &[f32], run: &mut [f32]) {
+        run[..COUNT].copy_from_slice(&values[..COUNT]);
+        let mut differ = self.nam_next.is_some() || self.pack_next.is_some();
+        for (a, k) in self.applied.iter().zip(SWITCHES) {
+            // DUAL off: amp B is not played, so its value does not matter.
+            let live = values[k];
+            let same = if k == DUAL {
+                (live > 0.5) == (*a > 0.5)
+            } else if k == AMP_B && values[DUAL] <= 0.5 && self.applied[4] <= 0.5 {
+                true
+            } else {
+                live as i64 == *a as i64
+            };
+            if !same {
+                differ = true;
+            }
+            run[k] = *a;
+        }
+        if differ && self.sw_dir >= 0 {
+            self.sw_dir = -1;
+        }
+    }
+
+    /// Per block: the quality, the amps and the pedals' settings.
+    fn setup(&mut self, values: &[f32]) {
+        let factor = if values[QUALITY] as usize == 0 { 2 } else { 4 };
+        if factor != self.factor {
+            self.factor = factor;
+            self.os1.set_factor(factor);
+            self.os2.set_factor(factor);
+            let os_sr = self.sr * factor as f32;
+            for a in &mut self.amps {
+                a.set_rate(os_sr);
+            }
+            for p in &mut self.pre {
+                p.set_rate(os_sr);
+            }
+        }
+        for s in 0..PRE_SLOTS {
+            let b = slot_base(s);
+            let k = [
+                values[b + S_A],
+                values[b + S_B],
+                values[b + S_C],
+                values[b + S_D],
+            ];
+            self.pre[s].prepare(slot_kind(values, s), values[b + S_ON] > 0.5, k);
+        }
+        for s in 0..LOOP_SLOTS {
+            let b = slot_base(PRE_SLOTS + s);
+            let k = [
+                values[b + S_A],
+                values[b + S_B],
+                values[b + S_C],
+                values[b + S_D],
+            ];
+            let kind = slot_kind(values, PRE_SLOTS + s);
+            let on = values[b + S_ON] > 0.5;
+            let is_mod = matches!(
+                kind,
+                Kind::Chorus | Kind::Flanger | Kind::Phaser | Kind::Tremolo
+            );
+            for p in &mut self.loops[s] {
+                p.prepare(if is_mod { Kind::Empty } else { kind }, on, k);
+            }
+            if is_mod {
+                loop_mod_values(&mut self.loop_vals[s], kind, k);
+            }
+        }
+        let dual = values[DUAL] > 0.5;
+        let amps = [
+            values[AMP].max(0.0) as usize,
+            if dual {
+                values[AMP_B].max(0.0) as usize
+            } else {
+                usize::MAX
+            },
+        ];
+        let tubes = match values[TUBES] as usize {
+            1 => Some(Tubes::T6L6),
+            2 => Some(Tubes::El34),
+            3 => Some(Tubes::Both),
+            _ => None,
+        };
+        for side in 0..2 {
+            let a = amps[side];
+            if a == usize::MAX {
+                continue;
+            }
+            let off = if side == 1 { values[GAIN_B] } else { 0.0 };
+            let mut k = Engine::knobs(values, off);
+            let level = values[AMP_LEVEL];
+            let Some((v, gen)) = voicing_of(&self.pack_amp, self.pack_gen, a) else {
+                continue;
+            };
+            k.tubes = tubes.unwrap_or(v.tubes);
+            self.amps[side].configure(v, gen, &k, level);
+        }
+        // Cab filters.
+        self.cab_lohi = (values[CAB_LOW], values[CAB_HIGH]);
+        // Post effects.
+        let fx = values[FX_MIX] / 100.0;
+        {
+            use modfx::params as m;
+            let v = &mut self.mod_vals;
+            v[m::MODE] = values[MOD_MODE];
+            v[m::RATE] = values[MOD_RATE];
+            v[m::DEPTH] = values[MOD_DEPTH];
+            v[m::MIX] = (values[MOD_MIX] * fx).clamp(0.0, 100.0);
+            v[m::OUTPUT] = 0.0;
+        }
+        {
+            use echo::params as e;
+            let v = &mut self.echo_vals;
+            v[e::MODE] = values[DLY_MODE];
+            v[e::TIME] = values[DLY_TIME];
+            v[e::SYNC] = values[DLY_SYNC];
+            v[e::FEEDBACK] = values[DLY_FB];
+            v[e::MIX] = 100.0;
+            v[e::OUTPUT] = 0.0;
+        }
+        {
+            use verb::params as p;
+            let v = &mut self.verb_vals;
+            v[p::SPACE] = values[REV_SPACE];
+            v[p::DECAY] = values[REV_DECAY];
+            v[p::PITCH] = values[REV_SHIMMER];
+            v[p::FREEZE] = if values[REV_ON] > 0.5 {
+                values[REV_FREEZE]
+            } else {
+                0.0
+            };
+            v[p::MIX] = 100.0;
+            v[p::OUTPUT] = 0.0;
+        }
+        self.tilt.set(values[TONE] / 100.0);
+    }
+
+    fn chunk(&mut self, values: &[f32], ctx: &Context, l: &mut [f32], r: &mut [f32]) {
+        let n = l.len();
+        let dual = values[DUAL] > 0.5;
+        let shared = self.shared.clone();
+        let mut a = [0.0f32; CH];
+        let mut b = [0.0f32; CH];
+        // ---- Input, tuner tap, gate -------------------------------------
+        let in_t = db_to_gain(values[INPUT]);
+        let mut peak = 0.0f32;
+        for k in 0..n {
+            let x = 0.5 * (l[k] + r[k]) * self.input.next(in_t);
+            a[k] = x;
+            peak = peak.max(x.abs());
+            self.tune_lp += self.tune_lpk * (x - self.tune_lp);
+            self.tune_cnt += 1;
+            if self.tune_cnt >= self.tune_dec {
+                self.tune_cnt = 0;
+                shared.scope[TUNE0 + self.tune_w].set(self.tune_lp);
+                self.tune_w = (self.tune_w + 1) % TUNE_LEN;
+            }
+        }
+        shared.scope[SC_TUNE_W].set(self.tune_w as f32);
+        niruaudio::shared::Meters::raise_peak(&shared.scope[SC_IN], peak);
+        self.gate.run(&mut a[..n], values[GATE]);
+        shared.scope[SC_GATE].set(if self.gate.is_open() { 1.0 } else { 0.0 });
+        // ---- Pedals and amps, oversampled -----------------------------------
+        let amp_ids = [
+            values[AMP].max(0.0) as usize,
+            values[AMP_B].max(0.0) as usize,
+        ];
+        let modelled = [
+            self.voicing(amp_ids[0]).is_some(),
+            dual && self.voicing(amp_ids[1]).is_some(),
+        ];
+        let any_pedal = self.pre.iter().any(|p| p.active());
+        // A block at a time at the oversampled rate (the same samples as
+        // one sample at a time through the whole chain; see
+        // `AmpDsp::process_block`).
+        let f = self.factor;
+        let mut ua = [0.0f32; CH * 4];
+        let mut ub = [0.0f32; CH * 4];
+        let m = n * f;
+        if dual {
+            let (xa, xb) = (a, a);
+            self.os2
+                .up_block(&xa[..n], &xb[..n], &mut ua[..m], &mut ub[..m]);
+            if any_pedal {
+                for s in self.pre.iter_mut() {
+                    if s.idle() {
+                        continue;
+                    }
+                    for v in ua[..m].iter_mut() {
+                        *v = s.tick(*v);
+                    }
+                }
+            }
+            // The pedals run once: amp B hears what amp A hears.
+            ub[..m].copy_from_slice(&ua[..m]);
+            if modelled[0] {
+                self.amps[0].process_block(&mut ua[..m]);
+            }
+            if modelled[1] {
+                self.amps[1].process_block(&mut ub[..m]);
+            }
+            self.os2
+                .down_block(&ua[..m], &ub[..m], &mut a[..n], &mut b[..n]);
+        } else if any_pedal || modelled[0] {
+            self.os1.up_block(&a[..n], &mut ua[..m]);
+            if any_pedal {
+                for s in self.pre.iter_mut() {
+                    if s.idle() {
+                        continue;
+                    }
+                    for v in ua[..m].iter_mut() {
+                        *v = s.tick(*v);
+                    }
+                }
+            }
+            if modelled[0] {
+                self.amps[0].process_block(&mut ua[..m]);
+            }
+            self.os1.down_block(&ua[..m], &mut a[..n]);
+        }
+        // ---- After the amp: transformer, level, or the NAM capture -------
+        let level = db_to_gain(values[AMP_LEVEL]);
+        for side in 0..if dual { 2 } else { 1 } {
+            let buf = if side == 0 { &mut a } else { &mut b };
+            if modelled[side] {
+                for v in buf.iter_mut().take(n) {
+                    *v = self.amps[side].post(*v);
+                }
+            } else if amp_ids[side] == AMP_NAM {
+                if let Some(nam) = &mut self.nam {
+                    // GAIN drives the capture: +-12 dB around noon, ramped
+                    // over the block so a turn never clicks.
+                    let off = if side == 1 { values[GAIN_B] } else { 0.0 };
+                    let gain = (values[GAIN] + off).clamp(0.0, 10.0);
+                    let to = db_to_gain((gain - 5.0) * 2.4);
+                    let from = self.nam_drive[side];
+                    let step = (to - from) / n.max(1) as f32;
+                    for (k, v) in buf.iter_mut().take(n).enumerate() {
+                        *v *= from + step * (k + 1) as f32;
+                    }
+                    self.nam_drive[side] = to;
+                    nam.eng.process(side, &mut buf[..n]);
+                    let g = level * db_to_gain(nam.eng.norm_db);
+                    for v in buf.iter_mut().take(n) {
+                        *v *= g;
+                    }
+                }
+            }
+        }
+        // ---- The switch fade (a raised cosine over the amp path) -------------
+        if self.sw_dir != 0 || self.sw_pos < 1.0 {
+            for k in 0..n {
+                if self.sw_dir < 0 {
+                    self.sw_pos = (self.sw_pos - self.sw_out).max(0.0);
+                } else {
+                    self.sw_pos = (self.sw_pos + self.sw_in).min(1.0);
+                }
+                let g = 0.5 - 0.5 * (std::f32::consts::PI * self.sw_pos).cos();
+                a[k] *= g;
+                b[k] *= g;
+            }
+            if self.sw_dir > 0 && self.sw_pos >= 1.0 {
+                self.sw_dir = 0;
+            }
+        }
+        let amp_peak = a[..n].iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        niruaudio::shared::Meters::raise_peak(&shared.scope[SC_AMP], amp_peak);
+        // ---- The loop ------------------------------------------------------------
+        for s in 0..LOOP_SLOTS {
+            let base = slot_base(PRE_SLOTS + s);
+            let kind = slot_kind(values, PRE_SLOTS + s);
+            let on = values[base + S_ON] > 0.5;
+            let is_mod = matches!(
+                kind,
+                Kind::Chorus | Kind::Flanger | Kind::Phaser | Kind::Tremolo
+            );
+            let t = if is_mod && on { 1.0 } else { 0.0 };
+            if is_mod || self.loop_mix[s].v > 1e-4 {
+                let mut wa = a;
+                let mut wb = if dual { b } else { a };
+                self.loop_fx[s].process(
+                    &self.loop_vals[s],
+                    &ctx.transport,
+                    &mut wa[..n],
+                    &mut wb[..n],
+                );
+                for k in 0..n {
+                    let w = self.loop_mix[s].next(t);
+                    if dual {
+                        a[k] += w * (wa[k] - a[k]);
+                        b[k] += w * (wb[k] - b[k]);
+                    } else {
+                        // The loop is mono, as on the amp.
+                        a[k] += w * (0.5 * (wa[k] + wb[k]) - a[k]);
+                    }
+                }
+            }
+            if !is_mod {
+                if self.loops[s][0].active() {
+                    for v in a.iter_mut().take(n) {
+                        *v = self.loops[s][0].tick(*v);
+                    }
+                }
+                if dual && self.loops[s][1].active() {
+                    for v in b.iter_mut().take(n) {
+                        *v = self.loops[s][1].tick(*v);
+                    }
+                }
+            }
+        }
+        // ---- The cab ------------------------------------------------------------
+        if !dual {
+            b[..n].copy_from_slice(&a[..n]);
+        }
+        let cab_on = self.cab.is_some() || self.cab_old.is_some();
+        if cab_on {
+            let (da, db) = (a, b);
+            let run = |c: &mut Option<Box<CabIr>>, x: &mut [f32; CH], y: &mut [f32; CH]| {
+                if let Some(c) = c {
+                    c.conv.process(&mut x[..n], &mut y[..n], !c.stereo);
+                    if !c.stereo {
+                        y[..n].copy_from_slice(&x[..n]);
+                    }
+                    for k in 0..n {
+                        x[k] *= c.gain[0];
+                        y[k] *= c.gain[1];
+                    }
+                }
+            };
+            let had_new = self.cab.is_some();
+            run(&mut self.cab, &mut a, &mut b);
+            if !had_new {
+                // Fading out to no cab: the new side is the dry amp.
+                a = da;
+                b = db;
+            }
+            if self.fade > 0 {
+                let mut oa = da;
+                let mut ob = db;
+                if self.cab_old.is_some() {
+                    run(&mut self.cab_old, &mut oa, &mut ob);
+                }
+                for k in 0..n {
+                    // t runs 1 -> 0 over the fade; w, the new cab's share, 0 -> 1.
+                    let t = if self.fade > 0 {
+                        self.fade -= 1;
+                        self.fade as f32 / FADE_LEN as f32
+                    } else {
+                        0.0
+                    };
+                    let w = 0.5 + 0.5 * (std::f32::consts::PI * t).cos();
+                    a[k] = oa[k] * (1.0 - w) + a[k] * w;
+                    b[k] = ob[k] * (1.0 - w) + b[k] * w;
+                }
+            }
+            self.cab_filters(&mut a, &mut b, n);
+        }
+        l[..n].copy_from_slice(&a[..n]);
+        r[..n].copy_from_slice(&b[..n]);
+        // ---- Post: modulation, delay, reverb -------------------------------------
+        let fx = values[FX_MIX] / 100.0;
+        let mod_t = if values[MOD_ON] > 0.5 { 1.0 } else { 0.0 };
+        if mod_t > 0.0 || self.mod_wet.v > 1e-4 {
+            let mut wa = a;
+            let mut wb = b;
+            wa[..n].copy_from_slice(&l[..n]);
+            wb[..n].copy_from_slice(&r[..n]);
+            self.modfx
+                .process(&self.mod_vals, &ctx.transport, &mut wa[..n], &mut wb[..n]);
+            for k in 0..n {
+                let w = self.mod_wet.next(mod_t);
+                l[k] += w * (wa[k] - l[k]);
+                r[k] += w * (wb[k] - r[k]);
+            }
+        }
+        let bpm = if ctx.transport.tempo > 1.0 {
+            ctx.transport.tempo
+        } else {
+            120.0
+        };
+        let dly_on = values[DLY_ON] > 0.5;
+        if dly_on || self.dly_quiet < (self.sr as usize) * 4 || self.dly_send.v > 1e-4 {
+            let send_t = if dly_on { 1.0 } else { 0.0 };
+            let mut wa = [0.0f32; CH];
+            let mut wb = [0.0f32; CH];
+            for k in 0..n {
+                let s = self.dly_send.next(send_t);
+                wa[k] = l[k] * s;
+                wb[k] = r[k] * s;
+            }
+            self.echo
+                .process(&self.echo_vals, bpm, &mut wa[..n], &mut wb[..n]);
+            let g = values[DLY_MIX] / 100.0 * fx;
+            let mut e = 0.0f32;
+            for k in 0..n {
+                l[k] += g * wa[k];
+                r[k] += g * wb[k];
+                e = e.max(wa[k].abs() + wb[k].abs());
+            }
+            self.dly_quiet = if dly_on || e > 1e-5 {
+                0
+            } else {
+                self.dly_quiet.saturating_add(n)
+            };
+        }
+        let rev_on = values[REV_ON] > 0.5;
+        if rev_on || self.rev_quiet < (self.sr as usize) * 4 || self.rev_send.v > 1e-4 {
+            let send_t = if rev_on { 1.0 } else { 0.0 };
+            let mut wa = [0.0f32; CH];
+            let mut wb = [0.0f32; CH];
+            for k in 0..n {
+                let s = self.rev_send.next(send_t);
+                wa[k] = l[k] * s;
+                wb[k] = r[k] * s;
+            }
+            self.verb
+                .process(&self.verb_vals, None, &mut wa[..n], &mut wb[..n]);
+            let g = values[REV_MIX] / 100.0 * fx;
+            let mut e = 0.0f32;
+            for k in 0..n {
+                l[k] += g * wa[k];
+                r[k] += g * wb[k];
+                e = e.max(wa[k].abs() + wb[k].abs());
+            }
+            self.rev_quiet = if rev_on || e > 1e-5 {
+                0
+            } else {
+                self.rev_quiet.saturating_add(n)
+            };
+        }
+        // ---- Room, tone, width, output ----------------------------------------------
+        let room = (values[ROOM] / 100.0 * fx).clamp(0.0, 2.0);
+        self.room.run(&mut l[..n], &mut r[..n], 0.45 * room * room);
+        self.tilt.run(&mut l[..n], &mut r[..n]);
+        let out_t = db_to_gain(values[OUTPUT]);
+        let width_t = values[WIDTH] / 100.0;
+        let mute_t = if values[TUNER] > 0.5 { 0.0 } else { 1.0 };
+        for k in 0..n {
+            let wd = self.width.next(width_t);
+            let g = self.out.next(out_t) * self.mute.next(mute_t);
+            let mid = 0.5 * (l[k] + r[k]);
+            let side = 0.5 * (l[k] - r[k]) * wd;
+            l[k] = (mid + side) * g;
+            r[k] = (mid - side) * g;
+        }
+    }
+
+    /// The cab's low and high cut: the frequencies glide (redesigned
+    /// every 32 samples while they move) and each filter fades in and
+    /// out instead of switching, so a sweep never clicks.
+    fn cab_filters(&mut self, a: &mut [f32; CH], b: &mut [f32; CH], n: usize) {
+        let (lo, hi) = self.cab_lohi;
+        let lo_t = lo.max(20.0);
+        let hi_t = hi.min(self.sr * 0.45);
+        let lo_want = if lo > 20.5 { 1.0 } else { 0.0 };
+        let hi_want = if hi < 19900.0 { 1.0 } else { 0.0 };
+        if lo_want == 0.0 && hi_want == 0.0 && self.cab_lo_w.v < 1e-4 && self.cab_hi_w.v < 1e-4 {
+            self.cab_lo_w.v = 0.0;
+            self.cab_hi_w.v = 0.0;
+            self.cab_lo_s = lo_t;
+            self.cab_hi_s = hi_t;
+            if self.cab_designed {
+                self.cab_design(true);
+            }
+            return;
+        }
+        const SUB: usize = 32;
+        let glide = 1.0 - (-(SUB as f32) / (0.012 * self.sr)).exp();
+        let mut k0 = 0;
+        while k0 < n {
+            let k1 = (k0 + SUB).min(n);
+            let (pl, ph) = (self.cab_lo_s, self.cab_hi_s);
+            self.cab_lo_s *= (lo_t / self.cab_lo_s).powf(glide);
+            self.cab_hi_s *= (hi_t / self.cab_hi_s).powf(glide);
+            if (self.cab_lo_s / lo_t - 1.0).abs() < 1e-4 {
+                self.cab_lo_s = lo_t;
+            }
+            if (self.cab_hi_s / hi_t - 1.0).abs() < 1e-4 {
+                self.cab_hi_s = hi_t;
+            }
+            if pl != self.cab_lo_s || ph != self.cab_hi_s || !self.cab_designed {
+                self.cab_design(false);
+            }
+            for k in k0..k1 {
+                let wl = self.cab_lo_w.next(lo_want);
+                let wh = self.cab_hi_w.next(hi_want);
+                for (side, buf) in [&mut *a, &mut *b].into_iter().enumerate() {
+                    let x = buf[k];
+                    let f = self.cab_filt[side][0].tick(x);
+                    let y = x + wl * (f - x);
+                    let g = self.cab_filt[side][1].tick(y);
+                    buf[k] = y + wh * (g - y);
+                }
+            }
+            k0 = k1;
+        }
+    }
+
+    fn cab_design(&mut self, reset: bool) {
+        for side in &mut self.cab_filt {
+            side[0].design(Shape::HighPass, self.sr, self.cab_lo_s, 0.7, 0.0);
+            side[1].design(Shape::LowPass, self.sr, self.cab_hi_s, 0.7, 0.0);
+            if reset {
+                side[0].reset();
+                side[1].reset();
+            }
+        }
+        self.cab_designed = !reset;
+    }
+
+    /// The reverb's or the delay's tail, in samples.
+    pub fn tail(&self, values: &[f32]) -> u32 {
+        let mut t = 0.5f32;
+        if values[REV_ON] > 0.5 {
+            t = t.max(values[REV_DECAY] / 1000.0 * 1.5 + 0.5);
+        }
+        if values[DLY_ON] > 0.5 {
+            let fb = (values[DLY_FB] / 100.0).clamp(0.0, 0.99);
+            let repeats = if fb > 0.01 {
+                (-60.0 / (20.0 * fb.log10())).min(40.0)
+            } else {
+                1.0
+            };
+            t = t.max(values[DLY_TIME] / 1000.0 * repeats + 0.2);
+        }
+        (t * self.sr) as u32
+    }
+}

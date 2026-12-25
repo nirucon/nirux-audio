@@ -3,11 +3,11 @@
 //! resamplers, FFT spectra, buffers), settles the model on silence, and
 //! posts it in a mailbox the audio thread opens with `try_lock`. The audio
 //! thread leaves the old one in the same mailbox; the loader drops it.
-use crate::cab::{self, Convolver, Ir};
-use crate::nam::{self, Arch, Net};
-use crate::resample::{self, Pair};
-use crate::tone::Delay;
-use niruaudio::shared::Shared;
+use crate::engines::nam::cab::{self, Convolver, Ir};
+use crate::engines::nam::delay::Delay;
+use crate::engines::nam::model::{self as nam, Arch, Net};
+use crate::engines::nam::resample::{self, Pair};
+use crate::shared::Shared;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -231,9 +231,12 @@ pub fn load_model(path: &str, host: f32) -> Result<(nam::NamFile, AmpEngine), St
 }
 
 /// Read, convert and prepare an impulse response (on the loader thread).
-pub fn load_ir(path: &str, host: f32) -> Result<(crate::wav::Wav, Ir, CabEngine), String> {
+pub fn load_ir(
+    path: &str,
+    host: f32,
+) -> Result<(crate::engines::nam::wav::Wav, Ir, CabEngine), String> {
     let bytes = std::fs::read(path).map_err(|_| "cannot read IR".to_string())?;
-    let wav = crate::wav::parse(&bytes)?;
+    let wav = crate::engines::nam::wav::parse(&bytes)?;
     let host_rate = host.round() as u32;
     let channels: Vec<Vec<f32>> = wav
         .channels

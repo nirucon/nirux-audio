@@ -3,7 +3,7 @@
 //! resamples WAV files and hands them to the audio thread through
 //! mailboxes it opens with `try_lock`; old buffers go back to the loader,
 //! which drops them. The mailbox is copied from NIRUNAM
-//! (plugins/nirunam/src/engine.rs).
+//! (crates/niruaudio/src/engines/nam/engine.rs).
 use crate::params::{VOICES, VOICE_NAMES};
 use crate::seq;
 use niruaudio::shared::Shared;

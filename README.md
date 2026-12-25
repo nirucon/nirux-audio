@@ -6,7 +6,7 @@ your desktop theme. Made for dark, heavy music (doom, death, dark ambient,
 death industrial, ritual percussion) and just as much at home on ordinary
 tracks and mixes.
 
-**Status: 0.48.0 (NIRUDAW 1.6.1 STUDIO), thirty-seven plugins, the NIRUDAW app and the NIRUMASTERLAB, NIRUDAMB, NIRU 4T DARKNESS, NIRUPULSE, NIRUDRONE and NIRUSVARTSYNTH apps** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
+**Status: 0.48.0 (NIRUDAW 1.6.1 STUDIO), thirty-eight plugins, the NIRUDAW app and the NIRUMASTERLAB, NIRUDAMB, NIRU 4T DARKNESS, NIRUPULSE, NIRUDRONE and NIRUSVARTSYNTH apps** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
 
 ![NIRUVERB in Niru Noir](docs/screenshots/niruverb.png)
 
@@ -19,6 +19,7 @@ tracks and mixes.
 | [NIRUFX](#nirufx) | Chorus, ensemble, flanger, phaser, vibrato, tremolo, rotary, ring, drift and tempo sweeps | CLAP, VST3, LV2 |
 | [NIRUVOC](#niruvoc) | Vocal chain: resonance suppressor, de-esser, consonant tamer, leveller | CLAP, VST3, LV2 |
 | [NIRUNAM](#nirunam) | Neural Amp Modeler (NAM) player with cabinet IRs and a TONE3000 library | CLAP, VST3 |
+| [NIRURIG](#nirurig) | Guitar rig: pedals, modelled tube amps, cabinets with placed mics, post effects and preset packs | CLAP, VST3 |
 | [NIRUMASTER](#nirumaster) | Mastering chain with loudness metering and a true-peak limiter | CLAP, VST3, LV2 |
 | [NIRUDARK](#nirudark) | Obscure dark ambient and death industrial effects for anything | CLAP, VST3, LV2 |
 | [NIRUSYNTH](#nirusynth) | Synthesizer for dark ambient, death industrial, pagan ambient and noir | CLAP, VST3 (instrument) |
@@ -156,6 +157,24 @@ the same level), Mix and Mono or Stereo. A standard WaveNet costs about 3 %
 of one core. Models and IRs live in `~/.local/share/nirux-audio/nam` and
 `~/.local/share/nirux-audio/ir`. CLAP and VST3 only.
 [Notes](plugins/nirunam/NOTES.md)
+
+## NIRURIG
+
+![NIRURIG](docs/screenshots/nirurig.png)
+
+A whole amp rig in one plugin, for guitar first and just as usable on bass,
+synths and vocals: input with a tuner and gate, up to four pedals (Ember,
+Black Iron, Grave Fuzz, Stockholm Saw, Monolith, Twin Moon and more), seven
+modelled tube amps (oversampled triode stages, the tone stack of each
+family, a power amp with sag, presence and depth), an effects loop, a
+cabinet with two microphones you drag over the cone, a user IR or a NAM
+capture, then modulation, delay, reverb and room, and DUAL for two amps
+left and right. Amps and cabs are TOML voicings, so preset packs in
+`~/.local/share/nirux-audio/packs` can add amps, cabs and presets. 28 level
+matched presets from Metal Z and Saw Sweden to Bass Goth, Fog Bank and Radio
+Voice. SIMPLE view with four big knobs, RIG and POST for everything. No
+latency (a NAM capture reports its own). CLAP and VST3 only.
+[Notes](plugins/nirurig/NOTES.md)
 
 ## NIRUMASTER
 

@@ -1,0 +1,22 @@
+# A voice from an old radio: band-limited, a little crunch, a small room.
+name = "Radio Voice"
+category = "Voice and Synth"
+
+[params]
+p1_type = "Vise (compressor)"
+p1_on = "On"
+p1_a = 55
+p1_b = 40
+p1_c = 55
+p1_d = 20
+amp = "Crypt"
+channel = "I"
+gain = 4.5
+bass = 4
+mid = 6
+treble = 5
+cab = "Tiny Radio"
+mic_a_pos = 20
+mic_a_dist = 8
+room = 20
+output = -4.3

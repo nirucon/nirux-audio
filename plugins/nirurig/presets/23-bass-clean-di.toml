@@ -1,0 +1,14 @@
+# The bass head clean, no cab: a DI with tube warmth.
+name = "Bass Clean DI"
+category = "Bass"
+
+[params]
+amp = "Leviathan"
+channel = "I"
+gain = 4.5
+bass = 5.5
+mid = 5
+treble = 5
+cab = "Off"
+room = 0
+output = 0.8

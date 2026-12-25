@@ -1,5 +1,5 @@
 //! Activation functions, as NeuralAmpModelerCore names and defines them.
-use crate::json::Json;
+use crate::engines::nam::json::Json;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
@@ -191,7 +191,7 @@ mod tests {
 
     #[test]
     fn activations_parse_with_parameters() {
-        let j = crate::json::parse(
+        let j = crate::engines::nam::json::parse(
             r#"[{"type": "LeakyReLU", "negative_slope": 0.2}, "Tanh",
                 {"type": "PReLU", "negative_slopes": [0.1, 0.3]},
                 {"type": "LeakyHardtanh", "min_val": 0.0, "max_val": 0.9}]"#,

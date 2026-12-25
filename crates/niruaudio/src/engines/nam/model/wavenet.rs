@@ -8,7 +8,7 @@
 //! conditioning DSP are refused with a clear message.
 use super::act::Act;
 use super::kern::{self, conv_gemm, Gemm, Hist, Weights, CH, RB};
-use crate::json::Json;
+use crate::engines::nam::json::Json;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Gating {

@@ -1,4 +1,4 @@
-// Copied from plugins/nirunam/src/resample.rs (NIRUNAM), unchanged apart from this line.
+// Copied from crates/niruaudio/src/engines/nam/resample.rs (NIRUNAM), unchanged apart from this line.
 //! Sample rate conversion for models trained at another rate than the host
 //! runs, and for impulse responses: a windowed-sinc (Kaiser) polyphase
 //! resampler with exact rational positions, so a pair of them (host to

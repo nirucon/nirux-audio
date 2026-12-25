@@ -1,0 +1,94 @@
+# CANYON: an American high-gain head. 6L6s, deep and loose low end, a
+# scooped passive stack, four cascaded stages on the top channel.
+id = "canyon"
+name = "CANYON"
+family = "american"
+tagline = "AMERICAN HIGH GAIN  6L6"
+tubes = "6l6"
+panel = "#16161a"
+face = "#2b2b30"
+knob = "#0c0c0e"
+lamp = "#ff2a2a"
+logo = "#d8d8de"
+text = "#c8c8d0"
+stack = "fmv"
+r1 = 250e3
+r2 = 1e6
+r3 = 25e3
+r4 = 47e3
+c1 = 500e-12
+c2 = 22e-9
+c3 = 22e-9
+power_lo = -16
+power_hi = 9
+sag = 0.8
+presence_hz = 3800
+presence_db = 7
+depth_hz = 80
+depth_db = 6
+xfmr_lo = 38
+xfmr_hi = 8000
+
+[channel1]
+trim_db = -14.0
+name = "CLEAN"
+tight = 20
+drive_lo = -20
+drive_hi = 4
+gain = [18, 14]
+bias = [0.0, 0.05]
+hp = [15, 25]
+lp = [18000, 11000]
+bright_hz = 3000
+bright_db = 6
+stack_db = 15
+
+[channel2]
+trim_db = -16.2
+name = "VINTAGE"
+tight = 40
+drive_lo = -10
+drive_hi = 14
+gain = [24, 22, 16]
+bias = [0.05, 0.15, 0.2]
+hp = [20, 50, 30]
+lp = [13000, 8000, 7000]
+shelf_hz = [0, 350, 0]
+shelf_db = [0, -5, 0]
+stack_db = 13
+
+[channel3]
+trim_db = -15.9
+name = "MODERN"
+tight = 60
+drive_lo = -4
+drive_hi = 22
+gain = [26, 24, 22, 14]
+bias = [0.05, 0.25, 0.3, 0.1]
+hp = [25, 80, 50, 30]
+lp = [11500, 7000, 6200, 6500]
+shelf_hz = [0, 450, 300, 0]
+shelf_db = [0, -7, -4, 0]
+blocking = [0.1, 0.3, 0.4, 0.2]
+mid_hz = 700
+mid_db = -2
+mid_q = 0.6
+stack_db = 12
+
+[channel4]
+trim_db = -16.0
+name = "RAW"
+tight = 75
+drive_lo = 0
+drive_hi = 24
+gain = [28, 26, 22, 16]
+bias = [0.05, 0.3, 0.35, 0.15]
+hp = [25, 100, 60, 30]
+lp = [11000, 6800, 6000, 6000]
+shelf_hz = [0, 500, 350, 0]
+shelf_db = [0, -8, -5, 0]
+blocking = [0.15, 0.35, 0.45, 0.25]
+mid_hz = 650
+mid_db = -3
+mid_q = 0.6
+stack_db = 12
