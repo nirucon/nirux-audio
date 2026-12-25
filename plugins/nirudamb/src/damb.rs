@@ -599,14 +599,42 @@ impl Damb {
         self.down[k as usize & 127]
     }
 
-    fn take_inbox(&mut self) {
+    /// Rendering faster than real time: wait (at most 30 s) until the
+    /// loader has put in everything the settings ask for (samples, the
+    /// bank, pads, the Space room, kept loops), so a render right after
+    /// opening a project has them from the first block (1.6.3).
+    fn wait_offline(&self) {
+        let (h, sh) = (&self.hand, &self.shared);
+        if !h.served.load(Ordering::Acquire) {
+            return;
+        }
+        niruaudio::settle::wait(|| {
+            h.settled.is(live::settle_print(sh)) || h.stop.load(Ordering::Acquire)
+        });
+    }
+
+    fn take_inbox(&mut self, offline: bool) {
         if !self.hand.pending.load(Ordering::Acquire) {
             return;
         }
         // A second handle (no allocation), so the lock does not hold `self`.
         let hand = self.hand.clone();
-        let Ok(mut inbox) = hand.inbox.try_lock() else {
-            return;
+        let mut inbox = match hand.inbox.try_lock() {
+            Ok(i) => i,
+            // Offline the loader's brief hold is waited out, so what is
+            // in the inbox is taken in this block in every render.
+            Err(_) if offline => {
+                let mut got = None;
+                niruaudio::settle::wait_for(std::time::Duration::from_secs(1), || {
+                    got = hand.inbox.try_lock().ok();
+                    got.is_some()
+                });
+                match got {
+                    Some(i) => i,
+                    None => return,
+                }
+            }
+            Err(_) => return,
         };
         if let Some(b) = inbox.bank.take() {
             if inbox.trash.len() < inbox.trash.capacity() {
@@ -2001,7 +2029,10 @@ impl Damb {
         r: &mut [f32],
         aux: &mut [(&mut [f32], &mut [f32])],
     ) {
-        self.take_inbox();
+        if t.offline {
+            self.wait_offline();
+        }
+        self.take_inbox(t.offline);
         self.morph_release_taken(values);
         // Take the host's values, except where a morph or a keyswitch has
         // just set one (it reaches the host after this block).

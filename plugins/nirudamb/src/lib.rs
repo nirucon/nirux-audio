@@ -1392,6 +1392,7 @@ impl Plugin for NiruDamb {
         // The factory bank at once, so program changes work before the
         // loader has looked at anything.
         damb.bank = Some(Arc::new(live::factory_bank(FACTORY)));
+        hand.served.store(true, Ordering::Release);
         let loader = {
             let (s, h) = (shared.clone(), hand.clone());
             std::thread::Builder::new()
@@ -1399,6 +1400,9 @@ impl Plugin for NiruDamb {
                 .spawn(move || live::run_loader(s, h, FACTORY))
                 .ok()
         };
+        if loader.is_none() {
+            hand.served.store(false, Ordering::Release);
+        }
         NiruDamb {
             damb,
             shared,
