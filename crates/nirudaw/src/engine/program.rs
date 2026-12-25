@@ -587,135 +587,10 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
         for c in t.clips.iter().filter(|c| !c.mute) {
             match &c.data {
                 ClipData::Midi { .. } => clip_midi(c, &tm, &mut midi, &mut gated),
-                ClipData::Audio {
-                    frames,
-                    fade_in,
-                    fade_out,
-                    gain_db,
-                    fade_curve,
-                    ext,
-                    ..
-                } => {
-                    let ClipData::Audio { takes, .. } = &c.data else {
-                        continue;
-                    };
-                    let start = tm.beat_to_sample(c.start).round() as i64;
-                    if !c.comp.is_empty() && c.x.v >= 1 {
-                        // A 1.4.1 comp: each boundary its own crossfade.
-                        for s in crate::comp::audio_sections_v1(c, tm.rate) {
-                            let Some(take) = takes.get(s.take) else {
-                                continue;
-                            };
-                            let Some(media) = r.media(&take.file) else {
-                                continue;
-                            };
-                            audio.push(PClip {
-                                start: start + s.off as i64,
-                                frames: s.len,
-                                src: take.src + s.off,
-                                media,
-                                gain: db_to_gain(*gain_db),
-                                fade_in: s.fade_in,
-                                fade_out: s.fade_out,
-                                curve: *fade_curve,
-                                clip: c.id,
-                                env: ext.env.clone(),
-                                eoff: s.off,
-                                stereo: ext.stereo,
-                                flip: ext.flip,
-                                xin: s.xin,
-                                xout_at: s.len - s.xout,
-                                xout: s.xout,
-                                xcurve: s.cout,
-                                xin_curve: s.cin,
-                            });
-                        }
-                        continue;
-                    }
-                    if !c.comp.is_empty() {
-                        // A comp: one engine clip per section, crossfaded.
-                        let xf = (crate::comp::XFADE_S * tm.rate).round() as u64;
-                        for (off, len, k, fi, fo) in crate::comp::audio_sections(c, xf) {
-                            let Some(take) = takes.get(k) else { continue };
-                            let Some(media) = r.media(&take.file) else {
-                                continue;
-                            };
-                            audio.push(PClip {
-                                start: start + off as i64,
-                                frames: len,
-                                src: take.src + off,
-                                media,
-                                gain: db_to_gain(*gain_db),
-                                fade_in: fi,
-                                fade_out: fo,
-                                curve: *fade_curve,
-                                clip: c.id,
-                                env: ext.env.clone(),
-                                eoff: off,
-                                stereo: ext.stereo,
-                                flip: ext.flip,
-                                xin: 0,
-                                xout_at: 0,
-                                xout: 0,
-                                xcurve: ext.xcurve(),
-                                xin_curve: ext.xcurve(),
-                            });
-                        }
-                        continue;
-                    }
-                    let Some(take) = c.audio() else { continue };
-                    let Some(media) = r.media(&take.file) else {
-                        continue;
-                    };
-                    // A looped clip plays its source window again: one
-                    // engine clip per repeat (the fades at the clip's ends).
-                    let segs = crate::audioedit::segments(*frames, crate::audioedit::audio_loop(c));
-                    let last = segs.len().saturating_sub(1);
-                    for (k, (off, len, ph)) in segs.into_iter().enumerate() {
-                        audio.push(PClip {
-                            start: start + off as i64,
-                            frames: len,
-                            src: take.src + ph,
-                            media: media.clone(),
-                            gain: db_to_gain(*gain_db),
-                            fade_in: if k == 0 { (*fade_in).min(len) } else { 0 },
-                            fade_out: if k == last { (*fade_out).min(len) } else { 0 },
-                            curve: *fade_curve,
-                            clip: c.id,
-                            // The envelope runs over the whole looped clip
-                            // (clip frames), not again in every repeat.
-                            env: ext.env.clone(),
-                            eoff: off,
-                            stereo: ext.stereo,
-                            flip: ext.flip,
-                            xin: 0,
-                            xout_at: 0,
-                            xout: 0,
-                            xcurve: ext.xcurve(),
-                            xin_curve: ext.xcurve(),
-                        });
-                    }
-                }
+                ClipData::Audio { .. } => audio_pclips(c, &tm, &mut |f| r.media(f), &mut audio),
             }
         }
-        if p.xfades || p.on_top {
-            let cap = |id: u32| {
-                t.clip(id).and_then(|c| match &c.data {
-                    ClipData::Audio { ext, .. } => ext.xfade,
-                    _ => None,
-                })
-            };
-            // A clip wholly inside another plays on top of it (1.4.1).
-            let inner = p
-                .on_top
-                .then(|| ((crate::comp::XF_DEFAULT_MS as f64 / 1000.0) * tm.rate).round() as u64);
-            if let Some(n) = inner {
-                on_top(&mut audio, &cap, n);
-            }
-            if p.xfades {
-                crossfade(&mut audio, cap);
-            }
-        }
+        track_xfades(t, p, &tm, &mut audio);
         // Offs before ons at the same sample, so a repeated key restarts.
         midi.sort_by(|a, b| {
             a.0.cmp(&b.0)
@@ -1243,6 +1118,150 @@ impl Resolve for Maps {
         let m = Arc::new(Media::open(&self.dir.join(file)).ok()?);
         self.media.insert(file.to_string(), m.clone());
         Some(m)
+    }
+}
+
+/// The engine clips of one model audio clip: comp sections, loop repeats
+/// or the clip itself (shared by the program and GLUE, 1.6.2).
+pub fn audio_pclips(
+    c: &Clip,
+    tm: &TempoMap,
+    media_of: &mut dyn FnMut(&str) -> Option<Arc<Media>>,
+    audio: &mut Vec<PClip>,
+) {
+    let ClipData::Audio {
+        frames,
+        fade_in,
+        fade_out,
+        gain_db,
+        fade_curve,
+        ext,
+        ..
+    } = &c.data
+    else {
+        return;
+    };
+    let ClipData::Audio { takes, .. } = &c.data else {
+        return;
+    };
+    let start = tm.beat_to_sample(c.start).round() as i64;
+    if !c.comp.is_empty() && c.x.v >= 1 {
+        // A 1.4.1 comp: each boundary its own crossfade.
+        for s in crate::comp::audio_sections_v1(c, tm.rate) {
+            let Some(take) = takes.get(s.take) else {
+                continue;
+            };
+            let Some(media) = media_of(&take.file) else {
+                continue;
+            };
+            audio.push(PClip {
+                start: start + s.off as i64,
+                frames: s.len,
+                src: take.src + s.off,
+                media,
+                gain: db_to_gain(*gain_db),
+                fade_in: s.fade_in,
+                fade_out: s.fade_out,
+                curve: *fade_curve,
+                clip: c.id,
+                env: ext.env.clone(),
+                eoff: s.off,
+                stereo: ext.stereo,
+                flip: ext.flip,
+                xin: s.xin,
+                xout_at: s.len - s.xout,
+                xout: s.xout,
+                xcurve: s.cout,
+                xin_curve: s.cin,
+            });
+        }
+        return;
+    }
+    if !c.comp.is_empty() {
+        // A comp: one engine clip per section, crossfaded.
+        let xf = (crate::comp::XFADE_S * tm.rate).round() as u64;
+        for (off, len, k, fi, fo) in crate::comp::audio_sections(c, xf) {
+            let Some(take) = takes.get(k) else { return };
+            let Some(media) = media_of(&take.file) else {
+                continue;
+            };
+            audio.push(PClip {
+                start: start + off as i64,
+                frames: len,
+                src: take.src + off,
+                media,
+                gain: db_to_gain(*gain_db),
+                fade_in: fi,
+                fade_out: fo,
+                curve: *fade_curve,
+                clip: c.id,
+                env: ext.env.clone(),
+                eoff: off,
+                stereo: ext.stereo,
+                flip: ext.flip,
+                xin: 0,
+                xout_at: 0,
+                xout: 0,
+                xcurve: ext.xcurve(),
+                xin_curve: ext.xcurve(),
+            });
+        }
+        return;
+    }
+    let Some(take) = c.audio() else { return };
+    let Some(media) = media_of(&take.file) else {
+        return;
+    };
+    // A looped clip plays its source window again: one
+    // engine clip per repeat (the fades at the clip's ends).
+    let segs = crate::audioedit::segments(*frames, crate::audioedit::audio_loop(c));
+    let last = segs.len().saturating_sub(1);
+    for (k, (off, len, ph)) in segs.into_iter().enumerate() {
+        audio.push(PClip {
+            start: start + off as i64,
+            frames: len,
+            src: take.src + ph,
+            media: media.clone(),
+            gain: db_to_gain(*gain_db),
+            fade_in: if k == 0 { (*fade_in).min(len) } else { 0 },
+            fade_out: if k == last { (*fade_out).min(len) } else { 0 },
+            curve: *fade_curve,
+            clip: c.id,
+            // The envelope runs over the whole looped clip
+            // (clip frames), not again in every repeat.
+            env: ext.env.clone(),
+            eoff: off,
+            stereo: ext.stereo,
+            flip: ext.flip,
+            xin: 0,
+            xout_at: 0,
+            xout: 0,
+            xcurve: ext.xcurve(),
+            xin_curve: ext.xcurve(),
+        });
+    }
+}
+
+/// A track's automatic crossfades and clips on top (`Project::xfades`,
+/// `Project::on_top`) over its engine clips.
+pub fn track_xfades(t: &Track, p: &Project, tm: &TempoMap, audio: &mut Vec<PClip>) {
+    if p.xfades || p.on_top {
+        let cap = |id: u32| {
+            t.clip(id).and_then(|c| match &c.data {
+                ClipData::Audio { ext, .. } => ext.xfade,
+                _ => None,
+            })
+        };
+        // A clip wholly inside another plays on top of it (1.4.1).
+        let inner = p
+            .on_top
+            .then(|| ((crate::comp::XF_DEFAULT_MS as f64 / 1000.0) * tm.rate).round() as u64);
+        if let Some(n) = inner {
+            on_top(audio, &cap, n);
+        }
+        if p.xfades {
+            crossfade(audio, cap);
+        }
     }
 }
 

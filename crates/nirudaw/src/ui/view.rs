@@ -91,6 +91,15 @@ pub struct UiState {
     pub snap: bool,
     /// The grid in beats (0.25 = sixteenths in 4/4).
     pub grid: f64,
+    /// 1.6.2 snap: with `snap`, Record snaps to the bar lines (SNAP BAR)
+    /// instead of the grid (`ui::snap::SnapMode`).
+    pub bar: bool,
+    /// 1.6.2 snap: Record's grid follows the zoom (ADAPTIVE); `grid` keeps
+    /// the feel and the Edit view's grid.
+    pub adaptive: bool,
+    /// 1.6.2 snap: drags catch clip edges, markers, the play position and
+    /// the loop near the mouse.
+    pub magnetic: bool,
     /// The Edit view's scale: (root 0..11, scale name), and whether it
     /// locks notes to it.
     pub scale: Option<(u8, String)>,
@@ -117,6 +126,40 @@ pub struct UiState {
     pub goto: (u64, f64),
 }
 
+impl UiState {
+    /// 1.6.2 snap: the Record view's snap mode.
+    pub fn snap_mode(&self) -> super::snap::SnapMode {
+        use super::snap::SnapMode;
+        match (self.snap, self.bar) {
+            (false, _) => SnapMode::Free,
+            (true, false) => SnapMode::Grid,
+            (true, true) => SnapMode::Bar,
+        }
+    }
+
+    /// The snap settings as ui.json keeps them.
+    pub fn snap_saved(&self) -> super::snap::Saved {
+        super::snap::Saved {
+            mode: self.snap_mode(),
+            grid: self.grid,
+            adaptive: self.adaptive,
+            magnetic: self.magnetic,
+        }
+    }
+
+    /// Take the saved snap settings.
+    pub fn set_snap_saved(&mut self, s: &super::snap::Saved) {
+        use super::snap::SnapMode;
+        self.snap = s.mode != SnapMode::Free;
+        self.bar = s.mode == SnapMode::Bar;
+        if s.grid.is_finite() && (1.0 / 64.0 - 1e-9..=4.0 * 1.5 + 1e-9).contains(&s.grid) {
+            self.grid = s.grid;
+        }
+        self.adaptive = s.adaptive;
+        self.magnetic = s.magnetic;
+    }
+}
+
 impl Default for UiState {
     fn default() -> Self {
         UiState {
@@ -126,6 +169,9 @@ impl Default for UiState {
             snap: true,
             zero: true,
             grid: 0.25,
+            bar: false,
+            adaptive: true,
+            magnetic: true,
             scale: None,
             scale_lock: false,
             ghosts: true,
@@ -189,6 +235,14 @@ pub enum UiChange {
     // 1.6.1 outs
     /// The Mix view shows cue mix k (None: the main mix).
     CueView(Option<u8>),
+    // 1.6.2 snap
+    /// SNAP GRID, SNAP BAR or FREE (Record; the Edit view snaps to its
+    /// grid in both snap modes).
+    SnapMode(super::snap::SnapMode),
+    /// Record's grid follows the zoom.
+    Adaptive(bool),
+    /// Magnetic clip edges, markers, play position and loop.
+    Magnetic(bool),
 }
 
 /// What a view reads while drawing and handling events.

@@ -62,6 +62,12 @@ impl Fx {
                     UiChange::TimeRow(v) => self.ui.time_row = v,
                     UiChange::Follow(v) => self.ui.follow = v,
                     UiChange::CueView(_) => {}
+                    UiChange::SnapMode(m) => {
+                        self.ui.snap = m != crate::ui::snap::SnapMode::Free;
+                        self.ui.bar = m == crate::ui::snap::SnapMode::Bar;
+                    }
+                    UiChange::Adaptive(v) => self.ui.adaptive = v,
+                    UiChange::Magnetic(v) => self.ui.magnetic = v,
                 },
                 _ => {}
             }

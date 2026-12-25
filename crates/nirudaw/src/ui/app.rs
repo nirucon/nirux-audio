@@ -507,6 +507,10 @@ impl App {
         // for what is new in 1.5 (each shown once).
         app.ui.time_row = !app.cfg.hide_time_row;
         app.ui.follow = !app.cfg.no_follow;
+        // 1.6.2 snap: the snap mode, grid, ADAPTIVE and magnetic.
+        if let Some(s) = app.cfg.snap {
+            app.ui.set_snap_saved(&s);
+        }
         if let Some((id, text)) = super::clock::next_hint(&app.cfg.hints_seen) {
             app.cfg.hints_seen.push(id.to_string());
             let _ = app.cfg.save();
@@ -1812,6 +1816,15 @@ impl App {
             // 1.5.1 clock: GO TO, the TIME row, following the playhead.
             (_, Some('g')) if k.ctrl && !k.alt && !k.shift => self.open_goto(),
             (_, Some('t')) if k.ctrl && k.alt && !k.shift => self.set_time_row(!self.ui.time_row),
+            // 1.6.2 snap: SNAP GRID, SNAP BAR, FREE.
+            (_, Some('n')) if k.alt && !k.ctrl && !k.shift => {
+                let m = self.ui.snap_mode().step(false);
+                self.act(vec![
+                    Action::Ui(UiChange::SnapMode(m)),
+                    Action::Say(super::record::snap_say(m).into()),
+                    Action::Redraw,
+                ]);
+            }
             (_, Some('f')) if k.ctrl && k.shift && !k.alt => self.set_follow(!self.ui.follow),
             // Ctrl+Alt+G: group editing off for a while, and on again.
             (_, Some('g')) if k.ctrl && k.alt && !k.shift => {
@@ -2575,6 +2588,15 @@ impl App {
         );
     }
 
+    /// 1.6.2 snap: keep the snap settings in ui.json.
+    fn save_snap(&mut self) {
+        let s = self.ui.snap_saved();
+        if self.cfg.snap != Some(s) {
+            self.cfg.snap = Some(s);
+            let _ = self.cfg.save();
+        }
+    }
+
     fn set_time_row(&mut self, on: bool) {
         self.ui.time_row = on;
         self.cfg.hide_time_row = !on;
@@ -2649,9 +2671,30 @@ impl App {
                 Action::Show(v) => self.show(v),
                 Action::Ui(u) => {
                     match u {
-                        UiChange::Snap(b) => self.ui.snap = b,
+                        UiChange::Snap(b) => {
+                            self.ui.snap = b;
+                            self.save_snap();
+                        }
                         UiChange::Zero(b) => self.ui.zero = b,
-                        UiChange::Grid(g) => self.ui.grid = g,
+                        UiChange::Grid(g) => {
+                            self.ui.grid = g;
+                            self.save_snap();
+                        }
+                        // 1.6.2 snap
+                        UiChange::SnapMode(m) => {
+                            use super::snap::SnapMode;
+                            self.ui.snap = m != SnapMode::Free;
+                            self.ui.bar = m == SnapMode::Bar;
+                            self.save_snap();
+                        }
+                        UiChange::Adaptive(on) => {
+                            self.ui.adaptive = on;
+                            self.save_snap();
+                        }
+                        UiChange::Magnetic(on) => {
+                            self.ui.magnetic = on;
+                            self.save_snap();
+                        }
                         UiChange::Scale(s) => self.ui.scale = s,
                         UiChange::ScaleLock(b) => self.ui.scale_lock = b,
                         UiChange::Ghosts(b) => self.ui.ghosts = b,
@@ -2719,6 +2762,19 @@ impl App {
                 }
                 // 1.6.0 ui
                 PanelOut::OpenAssist => self.open_assist(),
+                // 1.6.2 snap
+                PanelOut::Magnetic(on) => self.act(vec![
+                    Action::Ui(UiChange::Magnetic(on)),
+                    Action::Say(
+                        if on {
+                            "Magnetic snap on: clips and clicks also catch clip edges, markers, the play position and the loop"
+                        } else {
+                            "Magnetic snap off: only the grid"
+                        }
+                        .into(),
+                    ),
+                    Action::Redraw,
+                ]),
                 PanelOut::Remeasure => {
                     self.panels.machine_line.clear();
                     self.pace.measure(Duration::ZERO);

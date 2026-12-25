@@ -121,6 +121,14 @@ pub const ACTIONS: &[ActionDef] = &[
     ),
     // 1.5.1 clock
     a("go_to", G, "GO TO a bar or a time", &["Ctrl+G"], None),
+    // 1.6.2 snap
+    a(
+        "snap_mode",
+        G,
+        "Snap: SNAP GRID, SNAP BAR or FREE",
+        &["Alt+N"],
+        None,
+    ),
     a(
         "time_row",
         G,
@@ -450,6 +458,28 @@ pub const ACTIONS: &[ActionDef] = &[
         None,
     ),
     a("join", REC, "Join the selected clips", &["J"], None),
+    // 1.6.2 snap
+    a(
+        "glue",
+        REC,
+        "Glue the selected clips into one (audio is rendered)",
+        &["Ctrl+J"],
+        None,
+    ),
+    a(
+        "grid_adaptive",
+        REC,
+        "Grid ADAPTIVE: follows the zoom (1 to 7 fix 1/1 to 1/64)",
+        &["0"],
+        None,
+    ),
+    a(
+        "grid_feel",
+        REC,
+        "Grid feel: straight, triplet, dotted",
+        &["Shift+T"],
+        None,
+    ),
     a("next_take", REC, "Next take", &["T"], None),
     a(
         "duplicate",

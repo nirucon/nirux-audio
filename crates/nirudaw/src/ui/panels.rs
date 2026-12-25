@@ -43,6 +43,8 @@ pub enum PanelOut {
     Remeasure,
     /// 1.6.0 ui: OPEN ASSIST in Settings > ASSIST.
     OpenAssist,
+    /// 1.6.2 snap: Settings > TIME: MAGNETIC on or off.
+    Magnetic(bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,6 +116,8 @@ enum Hit {
     Remeasure,
     ClockInPort,
     TimeMode(TimeMode),
+    /// 1.6.2 snap
+    Magnetic,
     ClickOut(ClickOut),
     /// Voice cues on or off, and their level.
     Voice,
@@ -2391,6 +2395,15 @@ impl Panels {
                     "FREE TIME",
                     p.time.mode == TimeMode::Free,
                     Hit::TimeMode(TimeMode::Free),
+                );
+                // 1.6.2 snap
+                self.btn(
+                    c,
+                    R::new(b.x + 312.0, y, 150.0, 26.0),
+                    pal,
+                    "MAGNETIC SNAP",
+                    ctx.ui.magnetic,
+                    Hit::Magnetic,
                 );
                 y += 32.0;
                 c.text(
@@ -4867,6 +4880,7 @@ impl Panels {
                     cmd: MirrorCmd::TakeOver,
                 },
             ),
+            Hit::Magnetic => out.push(PanelOut::Magnetic(!ctx.ui.magnetic)),
             Hit::TimeMode(mode) => {
                 let mut t = ctx.project.time.clone();
                 if t.mode != mode {

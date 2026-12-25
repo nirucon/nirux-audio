@@ -642,6 +642,8 @@ pub struct Engine {
     // 1.5.1 align
     /// New takes of VOCAL ALIGN, TIGHTEN DOUBLES, ALIGN PHASE rendering.
     align_rx: Vec<mpsc::Receiver<AlignDone>>,
+    /// 1.6.2 snap: audio glues being rendered (the ops wait for them).
+    glue_rx: Vec<mpsc::Receiver<GlueDone>>,
     // 1.5.1 vocal
     vocal_rx: Vec<mpsc::Receiver<VocalDone>>,
     /// Range edits across clips waiting for their renders (1.4.1): by
@@ -877,6 +879,7 @@ impl Engine {
             assist: None,
             clipfx_rx: Vec::new(),
             align_rx: Vec::new(),
+            glue_rx: Vec::new(),
             vocal_rx: Vec::new(),
             fx_groups: HashMap::new(),
             fx_group: 0,
@@ -5216,6 +5219,9 @@ impl Engine {
             ToEngine::PasteSection { from, section, to } => self.paste_section(&from, *section, to),
             ToEngine::ClipFx { clip, fx } => self.clip_fx(clip, fx),
             ToEngine::AlignTakes { what, items } => self.align_takes(what, items),
+            // 1.6.2 snap
+            ToEngine::Glue { ids, range } => self.glue(ids, range),
+            ToEngine::Extend { clip, b0, b1 } => self.extend_clip(clip, b0, b1),
             // 1.5.1 vocal
             ToEngine::VocalFx { clip, f0, f1, fx } => self.vocal_fx(clip, f0, f1, *fx),
             ToEngine::MakeInstrument { clip, from, to } => self.make_instrument(clip, from, to),
@@ -7024,6 +7030,184 @@ impl Engine {
 
     /// Render the plans of an align tool into new takes on a worker
     /// thread (`align_tick` applies them, one undo step).
+    // 1.6.2 snap
+    /// GLUE or GLUE TO RANGE: MIDI at once, audio rendered on a worker
+    /// thread; all tracks' changes in one undo step.
+    fn glue(&mut self, ids: Vec<u32>, range: Option<(f64, f64, Vec<u32>)>) {
+        let plans = match &range {
+            None => crate::glue::plans_selected(&self.project, &ids),
+            Some((b0, b1, tracks)) => crate::glue::plans_range(&self.project, tracks, *b0, *b1),
+        };
+        if plans.is_empty() {
+            return self.message(
+                if range.is_some() {
+                    "Glue to range: no clips in the range"
+                } else {
+                    "Glue: select two or more clips on a track"
+                },
+                false,
+            );
+        }
+        self.glue_plans(plans, "Glue");
+    }
+
+    /// EXTEND TO RANGE: the clip grows to b0..b1 (MIDI and audio growing
+    /// to the right with no fade out: no render; else rendered).
+    fn extend_clip(&mut self, id: u32, b0: f64, b1: f64) {
+        let Some((track, c)) = self
+            .project
+            .find_clip(id)
+            .map(|(t, c)| (t.id, (**c).clone()))
+        else {
+            return self.message("No such clip", true);
+        };
+        let tm = crate::tempo::TempoMap::new(&self.project.time, self.project.sample_rate);
+        if let Some(n) = crate::glue::extend_plain(&c, b0, b1, &tm) {
+            if n != c && self.apply(Op::SetClip { clip: n }, None) {
+                self.message("Extended to the range", false);
+            }
+            return;
+        }
+        let end = clip_end(&c, &tm);
+        let plan = crate::glue::Plan {
+            track,
+            remove: vec![id],
+            keep: Vec::new(),
+            start: b0.min(c.start),
+            end: Some(b1.max(end)),
+            midi: false,
+            parts: vec![c],
+        };
+        self.glue_plans(vec![plan], "Extend to range");
+    }
+
+    fn glue_plans(&mut self, plans: Vec<crate::glue::Plan>, what: &str) {
+        let tm = crate::tempo::TempoMap::new(&self.project.time, self.project.sample_rate);
+        let (midi, audio): (Vec<_>, Vec<_>) = plans.into_iter().partition(|p| p.midi);
+        let mut ops = Vec::new();
+        for p in &midi {
+            ops.extend(crate::glue::ops(p, crate::glue::midi_clip(p, &tm)));
+        }
+        if audio.is_empty() {
+            if self.apply(Op::Batch { ops }, None) {
+                self.message(&format!("{what}: {} clip(s) made", midi.len()), false);
+            }
+            return;
+        }
+        let dir = self.dir.clone();
+        let project = self.project.clone();
+        let (tx, rx) = mpsc::channel();
+        let (ptx, prx) = mpsc::channel();
+        let w = what.to_string();
+        let w2 = w.clone();
+        std::thread::Builder::new()
+            .name("nirudaw-glue".into())
+            .spawn(move || {
+                let n = audio.len().max(1) as f32;
+                let mut last = Instant::now();
+                let mut media: HashMap<String, std::sync::Arc<crate::engine::media::Media>> =
+                    HashMap::new();
+                let mut results = Vec::new();
+                for (k, plan) in audio.into_iter().enumerate() {
+                    let mut progress = |f: f32| {
+                        if last.elapsed() > Duration::from_millis(100) {
+                            last = Instant::now();
+                            let _ = ptx.send(FromEngine::Progress {
+                                what: w2.clone(),
+                                done: ((k as f32 + f) / n).min(0.999),
+                            });
+                        }
+                    };
+                    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let mut media_of = |f: &str| {
+                            if let Some(m) = media.get(f) {
+                                return Some(m.clone());
+                            }
+                            let m = std::sync::Arc::new(
+                                crate::engine::media::Media::open(&dir.join(f)).ok()?,
+                            );
+                            media.insert(f.to_string(), m.clone());
+                            Some(m)
+                        };
+                        let (s0, ch) = crate::glue::render_audio(
+                            &project,
+                            &plan,
+                            &mut media_of,
+                            &mut progress,
+                        )?;
+                        let from = plan
+                            .parts
+                            .iter()
+                            .find_map(|c| c.audio().map(|t| t.file.clone()))
+                            .unwrap_or_else(|| "media/glue.wav".into());
+                        let (file, len) =
+                            write_take(&dir, &from, "glue", project.sample_rate, &ch)?;
+                        Ok((s0, file, len))
+                    }))
+                    .unwrap_or_else(|_| Err("the render failed".into()));
+                    results.push((plan, r));
+                }
+                let _ = ptx.send(FromEngine::Progress {
+                    what: w2,
+                    done: 1.0,
+                });
+                let _ = tx.send(GlueDone {
+                    what: w,
+                    ops,
+                    midi: midi.len(),
+                    results,
+                });
+            })
+            .ok();
+        self.workers.push(prx);
+        self.glue_rx.push(rx);
+        self.message(&format!("{what} ..."), false);
+    }
+
+    fn glue_tick(&mut self) {
+        let mut done = Vec::new();
+        self.glue_rx.retain(|rx| match rx.try_recv() {
+            Ok(r) => {
+                done.push(r);
+                false
+            }
+            Err(mpsc::TryRecvError::Empty) => true,
+            Err(mpsc::TryRecvError::Disconnected) => false,
+        });
+        let tm = crate::tempo::TempoMap::new(&self.project.time, self.project.sample_rate);
+        for d in done {
+            let mut ops = d.ops;
+            let mut made = d.midi;
+            let mut err = None;
+            for (plan, r) in d.results {
+                match r {
+                    Ok((s0, file, len)) => {
+                        // Still there as planned (not edited meanwhile).
+                        if plan
+                            .remove
+                            .iter()
+                            .all(|id| self.project.find_clip(*id).is_some())
+                        {
+                            let start = tm.sample_to_beat(s0 as f64);
+                            ops.extend(crate::glue::ops(
+                                &plan,
+                                crate::glue::audio_clip(&plan, file, len, start),
+                            ));
+                            made += 1;
+                        }
+                    }
+                    Err(e) => err = Some(e),
+                }
+            }
+            if let Some(e) = err {
+                self.message(&format!("{}: {e}", d.what), true);
+            }
+            if !ops.is_empty() && self.apply(Op::Batch { ops }, None) {
+                self.message(&format!("{}: {made} clip(s) made", d.what), false);
+            }
+        }
+    }
+
     fn align_takes(&mut self, what: String, items: Vec<(u32, crate::align::Plan)>) {
         let mut jobs = Vec::new();
         for (id, plan) in items {
@@ -7999,6 +8183,7 @@ impl Engine {
         self.renders_tick();
         self.clipfx_tick();
         self.align_tick();
+        self.glue_tick();
         self.vocal_tick();
         self.inst_tick();
         self.ref_tick();
@@ -9284,6 +9469,18 @@ fn render_instrument(
         looped,
         name: name.trim().to_uppercase(),
     })
+}
+
+/// 1.6.2 snap: a rendered glue file (start sample, file, frames).
+type GlueResult = Result<(i64, String, u64), String>;
+
+/// 1.6.2 snap: a finished glue render: the MIDI ops made at once and
+/// each audio plan with its file (start sample, file, frames).
+struct GlueDone {
+    what: String,
+    ops: Vec<Op>,
+    midi: usize,
+    results: Vec<(crate::glue::Plan, GlueResult)>,
 }
 
 /// STRETCH TO TEMPO's time map (output sample -> input sample) and

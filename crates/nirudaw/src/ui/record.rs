@@ -40,14 +40,6 @@ const COMP_LANE: f32 = 22.0;
 const LANE: f32 = 46.0;
 const ADD_LANE: f32 = 22.0;
 /// The grid values the grid button steps through (beats).
-const GRIDS: [(f64, &str); 6] = [
-    (4.0, "1/1"),
-    (2.0, "1/2"),
-    (1.0, "1/4"),
-    (0.5, "1/8"),
-    (0.25, "1/16"),
-    (1.0 / 3.0, "1/4T"),
-];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum RowKind {
@@ -149,6 +141,14 @@ enum Drag {
         db: f32,
     },
     Band {
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+    },
+    /// 1.6.2 snap: Ctrl+drag on an empty part of the lanes: a time range
+    /// over the tracks it crosses.
+    TimeRange {
         x0: f32,
         y0: f32,
         x1: f32,
@@ -358,6 +358,10 @@ const NOWHERE: usize = usize::MAX;
 // An op is as big as a clip (1.4.1: comp crossfades); menus are few.
 #[allow(clippy::large_enum_variant)]
 enum MenuAct {
+    /// 1.6.2 snap: messages to the engine in one go (EXTEND TO RANGE on
+    /// each track), and forget the time range.
+    SendAll(Vec<ToEngine>),
+    ClearRange,
     /// An automation lane for this target.
     Lane(Target),
     /// A new MIDI clip (start, length in beats).
@@ -519,6 +523,9 @@ pub struct RecordView {
     lyrics: LyricsLane,
     /// The selected and the copied part, the FORM row (songform.rs).
     parts_ui: form::PartsUi,
+    /// 1.6.2 snap: the time range (beats) and the tracks it covers, for
+    /// GLUE TO RANGE and EXTEND TO RANGE.
+    trange: Option<(f64, f64, Vec<u32>)>,
 }
 
 /// A drag shorter than this (pixels) is a click, not a new clip.
@@ -532,10 +539,31 @@ fn clip_span(a: f64, b: f64, ctx: &Ctx, fine: bool) -> (f64, f64) {
         let s = a.floor();
         return (s, (b.ceil() - s).max(1.0));
     }
-    if fine && ctx.ui.grid > 0.0 {
-        let g = ctx.ui.grid;
-        let s = (a / g).floor() * g;
-        let e = ((b / g).ceil() * g).max(s + g);
+    // 1.6.2 snap: whole bars in SNAP BAR, the grid in SNAP GRID (Alt
+    // swaps the two), exactly as dragged in FREE (a 64th at least).
+    use super::snap::SnapMode;
+    let mode = match (ctx.ui.snap_mode(), fine) {
+        (SnapMode::Grid, false) | (SnapMode::Bar, true) => SnapMode::Grid,
+        (SnapMode::Free, _) => SnapMode::Free,
+        _ => SnapMode::Bar,
+    };
+    // A click (double-click, the menu) makes a bar in any mode.
+    let mode = if (b - a).abs() < 1e-9 {
+        SnapMode::Bar
+    } else {
+        mode
+    };
+    if mode == SnapMode::Free {
+        return (a, (b - a).max(1.0 / 16.0));
+    }
+    if mode == SnapMode::Grid {
+        let g = active_grid(ctx);
+        let s = crate::ui::edit::snap_beat(tm, a, g, true);
+        let mut e = crate::ui::edit::snap_beat(tm, b, g, true);
+        if e < b - 1e-9 {
+            e += g;
+        }
+        let e = e.max(s + g);
         return (s, e - s);
     }
     let s = tm.bar_start(tm.bar_of(a).0);
@@ -591,22 +619,111 @@ fn new_clip(track: u32, start: f64, len: f64, out: &mut Vec<Action>) {
     out.push(Action::EditNewClip { track, start });
 }
 
-/// The beat snapped to the grid when snapping (never in free time).
+/// The beat snapped by the snap mode (1.6.2 snap: SNAP GRID, SNAP BAR or
+/// FREE; Shift inverts it; magnetic points win when nearer), never in
+/// free time. The zoom and Shift come from `snap::set_view` at the start
+/// of the event.
 fn snap(b: f64, ctx: &Ctx, free: bool) -> f64 {
-    if ctx.ui.snap && !free && ctx.ui.grid > 0.0 {
-        (b / ctx.ui.grid).round() * ctx.ui.grid
+    use super::snap as sn;
+    if free || ctx.tm.free {
+        sn::set_guide(None);
+        return b;
+    }
+    let (ppb, inv) = sn::view();
+    let mut mode = ctx.ui.snap_mode();
+    if inv {
+        mode = sn::inverted(mode, ctx.ui.bar);
+    }
+    let grid = sn::active(ctx.ui.grid, ctx.ui.adaptive, ppb);
+    let mags = if ctx.ui.magnetic && mode != sn::SnapMode::Free {
+        magnets(ctx)
     } else {
-        b
+        Vec::new()
+    };
+    let (v, hit) = sn::place(ctx.tm, b, mode, grid, ppb, &mags);
+    sn::set_guide(hit);
+    v
+}
+
+/// The grid Record uses now (ADAPTIVE follows the zoom).
+fn active_grid(ctx: &Ctx) -> f64 {
+    super::snap::active(ctx.ui.grid, ctx.ui.adaptive, super::snap::view().0)
+}
+
+/// 1.6.2 snap: the points a drag catches: the edges of the clips not
+/// selected (the selection is what moves), markers, the play position
+/// and the loop's edges.
+fn magnets(ctx: &Ctx) -> Vec<f64> {
+    let p = ctx.project;
+    let mut v = Vec::new();
+    for t in &p.tracks {
+        for c in &t.clips {
+            if !ctx.ui.clips.contains(&c.id) {
+                v.push(c.start);
+                v.push(clip_end(c, ctx.tm));
+            }
+        }
+    }
+    v.extend(p.markers.iter().map(|m| m.beat));
+    v.push(ctx.status.beat);
+    if p.looping.end > p.looping.start {
+        v.push(p.looping.start);
+        v.push(p.looping.end);
+    }
+    v
+}
+
+/// What the status line says for a snap mode.
+pub fn snap_say(m: super::snap::SnapMode) -> &'static str {
+    match m {
+        super::snap::SnapMode::Grid => {
+            "SNAP GRID: clicks, clips, splits and new clips go to the grid (Shift: free)"
+        }
+        super::snap::SnapMode::Bar => {
+            "SNAP BAR: clicks, clips, splits and new clips go to the bar lines (Shift: free)"
+        }
+        super::snap::SnapMode::Free => "FREE: exactly where you click (Shift: to the grid)",
     }
 }
 
-/// The label of a grid value.
-pub fn grid_label(g: f64) -> &'static str {
-    GRIDS
+fn grid_say(adapt: bool, g: f64) -> String {
+    if adapt {
+        format!(
+            "Grid ADAPTIVE: follows the zoom ({} feel; keys 1 to 7 fix a grid)",
+            match super::snap::feel(g) {
+                super::snap::Feel::Straight => "straight",
+                super::snap::Feel::Triplet => "triplet",
+                super::snap::Feel::Dotted => "dotted",
+            }
+        )
+    } else {
+        format!("Grid {} (0: ADAPTIVE)", super::snap::name(g))
+    }
+}
+
+/// The grid button's cycle: ADAPT, 1/1, 1/2 ... 1/64 and ADAPT again in
+/// the grid's feel (`back`: the other way).
+fn grid_cycle(adapt: bool, g: f64, back: bool) -> (bool, f64) {
+    use super::snap::{feel, STRAIGHT};
+    let f = feel(g).factor();
+    let s = super::snap::straight(g);
+    let i = STRAIGHT
         .iter()
-        .find(|(v, _)| (v - g).abs() < 1e-6)
-        .map(|x| x.1)
-        .unwrap_or("1/16")
+        .position(|v| (v - s).abs() < 1e-9)
+        .unwrap_or(4);
+    match (adapt, back) {
+        (true, false) => (false, STRAIGHT[0] * f),
+        (true, true) => (false, STRAIGHT[STRAIGHT.len() - 1] * f),
+        (false, false) if i + 1 >= STRAIGHT.len() => (true, g),
+        (false, false) => (false, STRAIGHT[i + 1] * f),
+        (false, true) if i == 0 => (true, g),
+        (false, true) => (false, STRAIGHT[i - 1] * f),
+    }
+}
+
+/// The grid button's label: the grid in use ("1/16", "1/8T").
+pub fn grid_label(ctx: &Ctx) -> String {
+    super::snap::name(active_grid(ctx))
 }
 
 /// The name of an automation target on a track.
@@ -859,6 +976,7 @@ impl RecordView {
             seed: 0x5eed_1234,
             lyrics: LyricsLane::default(),
             parts_ui: Default::default(),
+            trange: None,
         }
     }
 
@@ -963,6 +1081,7 @@ impl RecordView {
         if !g.tl().contains(x, y) {
             return None;
         }
+        super::snap::set_view(self.ppb, false);
         let beat = snap(self.beat_of(&g, x).max(0.0), ctx, ctx.project.free_time());
         let row = g.rows.iter().find(|row| y >= row.y && y < row.y + row.h)?;
         let ti = match row.kind {
@@ -2181,8 +2300,52 @@ impl RecordView {
         c.rect(R::new(r.right() - 1.0, r.y, 1.0, r.h), Rgb::BLACK, 0.5);
         for (i, rr) in self.tool_buttons(g).iter().enumerate() {
             let (label, lit) = match i {
-                0 => ("SNAP", ctx.ui.snap && !ctx.project.free_time()),
-                1 => (grid_label(ctx.ui.grid), false),
+                0 | 1 => {
+                    // 1.6.2 snap: SNAP over GRID, BAR or FREE; the grid
+                    // under ADAPT (following the zoom) or GRID.
+                    let free_time = ctx.project.free_time();
+                    let (top, main, lit) = if i == 0 {
+                        let m = ctx.ui.snap_mode();
+                        let main = match m {
+                            super::snap::SnapMode::Grid => "GRID",
+                            super::snap::SnapMode::Bar => "BAR",
+                            super::snap::SnapMode::Free => "FREE",
+                        };
+                        (
+                            "SNAP",
+                            main.to_string(),
+                            m != super::snap::SnapMode::Free && !free_time,
+                        )
+                    } else {
+                        let top = if ctx.ui.adaptive { "ADAPT" } else { "GRID" };
+                        (top, grid_label(ctx), false)
+                    };
+                    w::button(c, *rr, pal, "", false, lit);
+                    let col = if lit { pal.accent } else { pal.text };
+                    c.text_spaced(
+                        Face::Sans,
+                        6.0,
+                        rr.cx(),
+                        rr.y + 2.0,
+                        Align::Center,
+                        pal.label,
+                        0.9,
+                        top,
+                        0.5,
+                    );
+                    c.text_spaced(
+                        Face::Sans,
+                        8.5,
+                        rr.cx(),
+                        rr.y + rr.h * 0.42,
+                        Align::Center,
+                        col,
+                        1.0,
+                        &main,
+                        0.5,
+                    );
+                    continue;
+                }
                 2 => {
                     // Automation writing: lit when armed, red while it writes.
                     let label = match ctx.status.auto_mode {
@@ -2252,7 +2415,12 @@ impl RecordView {
         let r = g.tool;
         let y = g.ruler.y + 3.0;
         let h = RULER - 6.0;
-        let ws = [40.0, 38.0, 46.0];
+        // 1.6.2 snap: the snap mode and the grid are two-line chips.
+        let ws = if r.w >= 220.0 {
+            [48.0, 50.0, 44.0]
+        } else {
+            [42.0, 44.0, 40.0]
+        };
         let mut x = r.x + 6.0;
         let mut out = [R::default(); 4];
         for (i, wd) in ws.iter().enumerate() {
@@ -3715,6 +3883,8 @@ impl RecordView {
 impl RecordView {
     fn body_draw(&mut self, c: &mut Canvas, r: R, ctx: &Ctx) {
         self.last_r.set(r);
+        // 1.6.2 snap: the zoom the ADAPTIVE grid follows.
+        super::snap::set_view(self.ppb, false);
         let pal = ctx.pal;
         let mut g = self.geo(r, ctx);
         self.glide_step(g.ruler.w);
@@ -3745,22 +3915,58 @@ impl RecordView {
         c.rect(tl, pal.inset.mix(pal.chassis_lo, 0.5), 1.0);
         let free = ctx.project.free_time();
         if !free {
+            // 1.6.2 snap: bars, beats and the active grid from each bar
+            // line (bars strongest; lines closer than 6 px left out).
             let b0 = self.scroll_x.max(0.0);
             let b1 = self.beat_of(&g, tl.right());
             let beat_px = self.ppb;
-            let mut b = b0.floor();
-            while b <= b1 {
-                let x = self.x_of(&g, b).floor();
-                let (_, cnt, frac) = ctx.tm.bar_of(b);
-                let bar_line = cnt == 0 && frac < 1e-6;
-                if x >= tl.x && (bar_line || beat_px >= 10.0) {
-                    c.rect(
-                        R::new(x, tl.y, 1.0, tl.h),
-                        Rgb::BLACK,
-                        if bar_line { 0.38 } else { 0.16 },
-                    );
+            let step = if ctx.ui.snap {
+                super::snap::active(ctx.ui.grid, ctx.ui.adaptive, beat_px)
+            } else {
+                1.0
+            };
+            let (mut bar, _, _) = ctx.tm.bar_of(b0);
+            let mut guard = 0;
+            loop {
+                let bs = ctx.tm.bar_start(bar);
+                if bs > b1 || guard > 20_000 {
+                    break;
                 }
-                b += 1.0;
+                guard += 1;
+                let len = ctx.tm.bar_len(bs).max(1e-3);
+                let bx = self.x_of(&g, bs).floor();
+                if bx >= tl.x {
+                    c.rect(R::new(bx, tl.y, 1.0, tl.h), Rgb::BLACK, 0.38);
+                }
+                let fine = step < len - 1e-9 && step * beat_px as f64 >= 6.0;
+                let beats = beat_px >= 10.0;
+                if fine || beats {
+                    let d = if fine { step } else { 1.0 };
+                    let mut k = 1u32;
+                    loop {
+                        let b = bs + d * k as f64;
+                        if b >= bs + len - 1e-6 || b > b1 {
+                            break;
+                        }
+                        k += 1;
+                        if b < b0 {
+                            continue;
+                        }
+                        let on_beat = ((b - bs) - (b - bs).round()).abs() < 1e-6;
+                        if !on_beat && !fine || on_beat && !beats && !fine {
+                            continue;
+                        }
+                        let x = self.x_of(&g, b).floor();
+                        if x >= tl.x {
+                            c.rect(
+                                R::new(x, tl.y, 1.0, tl.h),
+                                Rgb::BLACK,
+                                if on_beat { 0.16 } else { 0.08 },
+                            );
+                        }
+                    }
+                }
+                bar += 1;
             }
         }
         // Loop range shading.
@@ -3885,6 +4091,16 @@ impl RecordView {
                     1.0,
                     &text,
                 );
+            }
+        }
+        // 1.6.2 snap: the time range (and the one being drawn), and the
+        // guide line where a drag caught a magnetic point.
+        self.draw_trange(c, &g, ctx);
+        if let Some(b) = super::snap::guide().filter(|_| self.drag.is_some()) {
+            let x = self.x_of(&g, b).round();
+            let tl = g.tl();
+            if x >= tl.x && x <= tl.right() {
+                c.rect(R::new(x, tl.y, 1.0, tl.h), pal.accent, 0.7);
             }
         }
         // A trim or fade in progress.
@@ -4217,6 +4433,11 @@ impl RecordView {
         self.last_r.set(r);
         let g = self.geo(r, ctx);
         let free = ctx.project.free_time();
+        // 1.6.2 snap: this view's zoom, and Shift inverts the snap.
+        super::snap::set_view(self.ppb, m.mods.shift);
+        if matches!(m.ev, MouseEv::Down { .. } | MouseEv::Up { .. }) {
+            super::snap::set_guide(None);
+        }
         match m.ev {
             MouseEv::Wheel { dx, dy } => {
                 if self
@@ -4377,6 +4598,7 @@ impl RecordView {
     }
 
     fn body_key(&mut self, k: &KeyEvent, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
+        super::snap::set_view(self.ppb, false);
         if self.lyric_tab(k, ctx, out) {
             return true;
         }
@@ -4426,6 +4648,11 @@ impl RecordView {
         if self.part_key(k, ctx, out) {
             return true;
         }
+        // 1.6.2 snap: the grid and GLUE.
+        if self.snap_key(k, ctx, out) {
+            out.push(Action::Redraw);
+            return true;
+        }
         let r = self.last_r.get();
         let g = self.geo(r, ctx);
         let sel = ctx.ui.clips.clone();
@@ -4456,7 +4683,7 @@ impl RecordView {
                 } else if ctx.project.free_time() {
                     1.0
                 } else {
-                    ctx.ui.grid.max(1.0 / 64.0)
+                    active_grid(ctx)
                 };
                 let d = if k.key == Some(Key::Left) {
                     -step.min(if first == f64::MAX { step } else { first })
@@ -4704,8 +4931,82 @@ impl RecordView {
         "Drag clips to move  ·  Enter edit  ·  drag an empty instrument lane: new clip  ·  E record  ·  ? all keys".into()
     }
 
+    // 1.6.2 snap
+    /// 1..7 the grid (1/1 .. 1/64, in its feel), 0 ADAPTIVE, Shift+T
+    /// straight, triplet, dotted; Ctrl+J GLUE (the time range, else the
+    /// selected clips); Escape forgets the time range.
+    fn snap_key(&mut self, k: &KeyEvent, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
+        let ch = k.ch().map(|c| c.to_ascii_lowercase());
+        if k.key == Some(Key::Escape) && self.trange.is_some() && !k.ctrl && !k.alt {
+            self.trange = None;
+            out.push(Action::Say("Range cleared".into()));
+            return true;
+        }
+        if k.ctrl && !k.alt && !k.shift && ch == Some('j') {
+            match self.trange.take() {
+                Some(r) => out.push(Action::Send(ToEngine::Glue {
+                    ids: Vec::new(),
+                    range: Some(r),
+                })),
+                None => out.push(Action::Send(ToEngine::Glue {
+                    ids: ctx.ui.clips.clone(),
+                    range: None,
+                })),
+            }
+            return true;
+        }
+        if k.ctrl || k.alt || k.key.is_some() {
+            return false;
+        }
+        let grid = ctx.ui.grid;
+        if k.shift && ch == Some('t') {
+            let f = super::snap::feel(grid).next();
+            let g = super::snap::with_feel(grid, f);
+            out.push(Action::Ui(UiChange::Adaptive(false)));
+            out.push(Action::Ui(UiChange::Grid(g)));
+            out.push(Action::Say(grid_say(false, g)));
+            return true;
+        }
+        if k.shift {
+            return false;
+        }
+        let base = char::from_u32(k.base).filter(|c| c.is_ascii_digit());
+        let Some(d) = base.or(ch).and_then(|c| c.to_digit(10)) else {
+            return false;
+        };
+        if d == 0 {
+            out.push(Action::Ui(UiChange::Adaptive(true)));
+            out.push(Action::Say(grid_say(true, grid)));
+            return true;
+        }
+        match super::snap::of_digit(d, grid) {
+            Some(g) => {
+                out.push(Action::Ui(UiChange::Adaptive(false)));
+                out.push(Action::Ui(UiChange::Grid(g)));
+                out.push(Action::Say(grid_say(false, g)));
+                true
+            }
+            None => false,
+        }
+    }
+
     fn body_keys(&self, _ctx: &Ctx) -> Vec<(&'static str, &'static str)> {
         vec![
+            (
+                "Alt+N",
+                "Snap: GRID, BAR or FREE (Shift while dragging: the other way)",
+            ),
+            ("1 .. 7", "Grid 1/1, 1/2, 1/4, 1/8, 1/16, 1/32, 1/64"),
+            ("0", "ADAPTIVE grid: follows the zoom"),
+            ("Shift+T", "Grid straight, triplet, dotted"),
+            (
+                "Ctrl+drag on an empty lane",
+                "A time range: right-click it to glue or extend",
+            ),
+            (
+                "Ctrl+J",
+                "GLUE the selected clips (or the clips in the range)",
+            ),
             ("Click, drag", "Select and move clips"),
             ("Drag clip edges", "Trim"),
             ("Drag on an empty lane", "A new MIDI clip that long"),
@@ -5278,6 +5579,168 @@ impl RecordView {
         out.push(Action::Redraw);
     }
 
+    // 1.6.2 snap
+    /// The time range of a Ctrl+drag from `a` to `b`: snapped beats and
+    /// the tracks of the rows it crosses (None: too small).
+    fn time_range_of(
+        &self,
+        g: &Geo,
+        a: (f32, f32),
+        b: (f32, f32),
+        ctx: &Ctx,
+    ) -> Option<(f64, f64, Vec<u32>)> {
+        if (a.0 - b.0).abs() < 4.0 {
+            return None;
+        }
+        let free = ctx.project.free_time();
+        let b0 = snap(self.beat_of(g, a.0.min(b.0)).max(0.0), ctx, free);
+        let b1 = snap(self.beat_of(g, a.0.max(b.0)).max(0.0), ctx, free);
+        if b1 - b0 < 1e-6 {
+            return None;
+        }
+        let (y0, y1) = (a.1.min(b.1), a.1.max(b.1));
+        let mut tracks: Vec<u32> = Vec::new();
+        for row in &g.rows {
+            if row.y + row.h <= y0 || row.y > y1 {
+                continue;
+            }
+            let ti = match row.kind {
+                RowKind::Track(i) | RowKind::Lane(i, _) | RowKind::AddLane(i) => i,
+            };
+            if let Some(t) = ctx.project.tracks.get(ti) {
+                if !tracks.contains(&t.id) && !matches!(t.kind, TrackKind::Vca | TrackKind::Bus) {
+                    tracks.push(t.id);
+                }
+            }
+        }
+        (!tracks.is_empty()).then_some((b0, b1, tracks))
+    }
+
+    /// Whether (x, y) is inside the time range.
+    fn in_trange(&self, g: &Geo, x: f32, y: f32, ctx: &Ctx) -> bool {
+        let Some((b0, b1, tracks)) = &self.trange else {
+            return false;
+        };
+        let b = self.beat_of(g, x);
+        if b < *b0 || b > *b1 {
+            return false;
+        }
+        g.rows.iter().any(|row| {
+            let ti = match row.kind {
+                RowKind::Track(i) | RowKind::Lane(i, _) | RowKind::AddLane(i) => i,
+            };
+            y >= row.y
+                && y < row.y + row.h
+                && ctx
+                    .project
+                    .tracks
+                    .get(ti)
+                    .is_some_and(|t| tracks.contains(&t.id))
+        })
+    }
+
+    fn draw_trange(&self, c: &mut Canvas, g: &Geo, ctx: &Ctx) {
+        let pal = ctx.pal;
+        let tl = g.tl();
+        // While drawing: the rectangle as dragged.
+        if let Some(Drag::TimeRange { x0, y0, x1, y1 }) = &self.drag {
+            let r = R::new(
+                x0.min(*x1),
+                y0.min(*y1),
+                (x1 - x0).abs(),
+                (y1 - y0).abs().max(2.0),
+            );
+            c.rect(r, pal.accent, 0.16);
+            c.rect(R::new(r.x, r.y, 1.0, r.h), pal.accent, 0.9);
+            c.rect(R::new(r.right() - 1.0, r.y, 1.0, r.h), pal.accent, 0.9);
+            return;
+        }
+        let Some((b0, b1, tracks)) = &self.trange else {
+            return;
+        };
+        let (xa, xb) = (
+            self.x_of(g, *b0).max(tl.x),
+            self.x_of(g, *b1).min(tl.right()),
+        );
+        if xb <= xa {
+            return;
+        }
+        for row in &g.rows {
+            let ti = match row.kind {
+                RowKind::Track(i) | RowKind::Lane(i, _) | RowKind::AddLane(i) => i,
+            };
+            if !ctx
+                .project
+                .tracks
+                .get(ti)
+                .is_some_and(|t| tracks.contains(&t.id))
+            {
+                continue;
+            }
+            let y0 = row.y.max(tl.y);
+            let y1 = (row.y + row.h).min(tl.bottom());
+            if y1 <= y0 {
+                continue;
+            }
+            let r = R::new(xa, y0, xb - xa, y1 - y0);
+            c.rect(r, pal.accent, 0.14);
+            c.rect(R::new(xa, y0, 1.0, r.h), pal.accent, 0.9);
+            c.rect(R::new(xb - 1.0, y0, 1.0, r.h), pal.accent, 0.9);
+        }
+    }
+
+    /// The time range's menu.
+    fn open_range_menu(&mut self, x: f32, y: f32, ctx: &Ctx, out: &mut Vec<Action>) {
+        let Some((b0, b1, tracks)) = self.trange.clone() else {
+            return;
+        };
+        // EXTEND: per track, the selected clip there, else its only clip
+        // that reaches into or next to the range.
+        let mut ext = Vec::new();
+        for t in ctx.project.tracks.iter().filter(|t| tracks.contains(&t.id)) {
+            let sel: Vec<&std::sync::Arc<Clip>> = t
+                .clips
+                .iter()
+                .filter(|c| ctx.ui.clips.contains(&c.id))
+                .collect();
+            let pick = if sel.len() == 1 {
+                Some(sel[0])
+            } else {
+                let near: Vec<_> = t
+                    .clips
+                    .iter()
+                    .filter(|c| c.start < b1 && clip_end(c, ctx.tm) > b0)
+                    .collect();
+                (near.len() == 1).then(|| near[0])
+            };
+            if let Some(c) = pick {
+                ext.push(ToEngine::Extend { clip: c.id, b0, b1 });
+            }
+        }
+        let mut items = vec![(
+            "GLUE TO RANGE".to_string(),
+            MenuAct::Send(ToEngine::Glue {
+                ids: Vec::new(),
+                range: Some((b0, b1, tracks.clone())),
+            }),
+        )];
+        if !ext.is_empty() {
+            items.push(("EXTEND CLIP TO RANGE".to_string(), MenuAct::SendAll(ext)));
+        }
+        items.push((
+            "LOOP THE RANGE".to_string(),
+            MenuAct::Do(Op::SetLoop {
+                range: Range {
+                    on: true,
+                    start: b0,
+                    end: b1,
+                },
+            }),
+        ));
+        items.push(("CLEAR THE RANGE".to_string(), MenuAct::ClearRange));
+        self.open_menu(items, (x, y, 200.0), out);
+    }
+
     /// The palette as a menu at (x, y).
     /// The clip effects menu for `ids` (each effect makes a new take).
     fn open_fx_menu(&mut self, ids: Vec<u32>, x: f32, y: f32, out: &mut Vec<Action>) {
@@ -5450,6 +5913,14 @@ impl RecordView {
                         out.push(Action::Op(op.clone()));
                     } else if let Some((_, MenuAct::Send(m))) = menu.items.get(i) {
                         out.push(Action::Send(m.clone()));
+                        if matches!(m, ToEngine::Glue { .. }) {
+                            self.trange = None;
+                        }
+                    } else if let Some((_, MenuAct::SendAll(ms))) = menu.items.get(i) {
+                        out.extend(ms.iter().cloned().map(Action::Send));
+                        self.trange = None;
+                    } else if let Some((_, MenuAct::ClearRange)) = menu.items.get(i) {
+                        self.trange = None;
                     } else if let Some((_, MenuAct::Stack(act))) = menu.items.get(i) {
                         let act = act.clone();
                         self.stack_act(&act, (menu.at.x, menu.at.y), ctx, out);
@@ -5486,18 +5957,17 @@ impl RecordView {
         if g.tool.contains(x, y) {
             let b = self.tool_buttons(g);
             if b[0].contains(x, y) {
-                out.push(Action::Ui(UiChange::Snap(!ctx.ui.snap)));
+                // 1.6.2 snap: GRID, BAR, FREE (right click goes back).
+                let m = ctx.ui.snap_mode().step(button == 3);
+                out.push(Action::Ui(UiChange::SnapMode(m)));
+                out.push(Action::Say(snap_say(m).into()));
             } else if b[1].contains(x, y) {
-                let i = GRIDS
-                    .iter()
-                    .position(|(v, _)| (v - ctx.ui.grid).abs() < 1e-6)
-                    .unwrap_or(4);
-                let n = if button == 3 {
-                    (i + GRIDS.len() - 1) % GRIDS.len()
-                } else {
-                    (i + 1) % GRIDS.len()
-                };
-                out.push(Action::Ui(UiChange::Grid(GRIDS[n].0)));
+                let (adapt, g) = grid_cycle(ctx.ui.adaptive, ctx.ui.grid, button == 3);
+                if adapt != ctx.ui.adaptive {
+                    out.push(Action::Ui(UiChange::Adaptive(adapt)));
+                }
+                out.push(Action::Ui(UiChange::Grid(g)));
+                out.push(Action::Say(grid_say(adapt, g)));
             } else if b[2].contains(x, y) {
                 // Off, touch, latch (right click goes back).
                 let order = [AutoMode::Off, AutoMode::Touch, AutoMode::Latch];
@@ -6198,6 +6668,26 @@ impl RecordView {
                         out.push(Action::SelectTrack(Some(id)));
                     }
                 }
+                // 1.6.2 snap: right click in the time range: its menu;
+                // Ctrl+drag: a new time range; a click elsewhere drops it.
+                if button == 3 && self.in_trange(g, x, y, ctx) {
+                    self.open_range_menu(x, y, ctx, out);
+                    return true;
+                }
+                if button == 1 && m.mods.ctrl && !m.mods.alt && !double {
+                    self.trange = None;
+                    self.drag = Some(Drag::TimeRange {
+                        x0: x,
+                        y0: y,
+                        x1: x,
+                        y1: y,
+                    });
+                    return true;
+                }
+                if button == 1 && self.trange.is_some() {
+                    self.trange = None;
+                    out.push(Action::Redraw);
+                }
                 let inst = match row {
                     Some(Row {
                         kind: RowKind::Track(ti),
@@ -6772,6 +7262,15 @@ impl RecordView {
                     y1: m.y,
                 })
             }
+            Drag::TimeRange { x0, y0, .. } => {
+                self.drag = Some(Drag::TimeRange {
+                    x0,
+                    y0,
+                    x1: m.x,
+                    y1: m.y,
+                });
+                out.push(Action::Redraw);
+            }
             Drag::NewClip {
                 track,
                 row_y,
@@ -7185,6 +7684,21 @@ impl RecordView {
                     let (start, len) = clip_span(a, b, ctx, fine);
                     new_clip(track, start, len, out);
                 }
+            }
+            Drag::TimeRange { x0, y0, x1, y1 } => {
+                self.trange = self.time_range_of(g, (x0, y0), (x1, y1), ctx);
+                if let Some((a, b, tracks)) = &self.trange {
+                    out.push(Action::Say(format!(
+                        "Range {} on {}: right-click it for GLUE TO RANGE and EXTEND TO RANGE (Ctrl+J glues)",
+                        span_label(*a, b - a, ctx),
+                        if tracks.len() == 1 {
+                            "1 track".to_string()
+                        } else {
+                            format!("{} tracks", tracks.len())
+                        }
+                    )));
+                }
+                out.push(Action::Redraw);
             }
             Drag::Band { x0, y0, x1, y1 } => {
                 let br = R::new(x0.min(x1), y0.min(y1), (x1 - x0).abs(), (y1 - y0).abs());
@@ -8776,7 +9290,9 @@ mod tests {
     #[test]
     fn a_drag_on_an_empty_instrument_lane_draws_a_new_clip() {
         let dir = crate::ui::edit_tests::tmpdir("newclip");
-        let fx = crate::ui::edit_tests::demo(&dir);
+        let mut fx = crate::ui::edit_tests::demo(&dir);
+        // 1.6.2 snap: SNAP BAR draws whole bars (SNAP GRID: below).
+        fx.ui.bar = true;
         let ctx = fx.ctx();
         let mut v = RecordView::new(Default::default(), Rc::new(RefCell::new(PeakCache::new())));
         let r = R::new(0.0, 0.0, 1366.0, 700.0);
@@ -8840,6 +9356,178 @@ mod tests {
             _ => None,
         });
         assert_eq!(len, Some(bar));
+        // 1.6.2 snap: SNAP GRID draws on the grid, FREE as dragged.
+        let mut fx2 = crate::ui::edit_tests::demo(&dir);
+        fx2.ui.adaptive = false;
+        fx2.ui.grid = 0.25;
+        let ctx2 = fx2.ctx();
+        let out = gesture(&mut v, &ctx2, &[(a, y), ((a + b) / 2.0, y), (b, y)], false);
+        let got = out.iter().find_map(|o| match o {
+            Action::Op(Op::AddClip { clip, .. }) => match &clip.data {
+                ClipData::Midi { len, .. } => Some((clip.start, *len)),
+                _ => None,
+            },
+            _ => None,
+        });
+        let (gs, gl) = got.expect("a clip on the grid");
+        assert!(gs > first + 1e-6, "{gs} starts inside the bar");
+        assert!(((gs * 4.0) - (gs * 4.0).round()).abs() < 1e-6, "{gs}");
+        assert!(((gl * 4.0) - (gl * 4.0).round()).abs() < 1e-6, "{gl}");
+        let mut fx3 = crate::ui::edit_tests::demo(&dir);
+        fx3.ui.snap = false;
+        let ctx3 = fx3.ctx();
+        let out = gesture(&mut v, &ctx3, &[(a, y), ((a + b) / 2.0, y), (b, y)], false);
+        let got = out.iter().find_map(|o| match o {
+            Action::Op(Op::AddClip { clip, .. }) => Some(clip.start),
+            _ => None,
+        });
+        let fs = got.expect("a free clip");
+        let want = v.beat_of(&g, a);
+        assert!((fs - want).abs() < 1e-3, "{fs} {want}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // 1.6.2 snap
+    #[test]
+    fn the_snap_chip_cycles_and_the_grid_keys_follow() {
+        let dir = crate::ui::edit_tests::tmpdir("snapchip");
+        let fx = crate::ui::edit_tests::demo(&dir);
+        let ctx = fx.ctx();
+        let mut v = RecordView::new(Default::default(), Rc::new(RefCell::new(PeakCache::new())));
+        let r = R::new(0.0, 0.0, 1366.0, 700.0);
+        let mut out = Vec::new();
+        v.mouse(&mouse(MouseEv::Move, 1.0, 1.0, false), r, &ctx, &mut out);
+        let g = v.geo(r, &ctx);
+        let b = v.tool_buttons(&g);
+        let modes = |out: &[Action]| -> Vec<super::super::snap::SnapMode> {
+            out.iter()
+                .filter_map(|a| match a {
+                    Action::Ui(UiChange::SnapMode(m)) => Some(*m),
+                    _ => None,
+                })
+                .collect()
+        };
+        // GRID (the default) -> BAR on a click, -> FREE on a right click.
+        assert_eq!(ctx.ui.snap_mode(), super::super::snap::SnapMode::Grid);
+        let out = gesture(&mut v, &ctx, &[(b[0].cx(), b[0].cy())], false);
+        assert_eq!(modes(&out), vec![super::super::snap::SnapMode::Bar]);
+        let mut out = Vec::new();
+        let down = MouseEv::Down {
+            button: 3,
+            double: false,
+        };
+        v.mouse(&mouse(down, b[0].cx(), b[0].cy(), false), r, &ctx, &mut out);
+        let up = MouseEv::Up { button: 3 };
+        v.mouse(&mouse(up, b[0].cx(), b[0].cy(), false), r, &ctx, &mut out);
+        assert_eq!(modes(&out), vec![super::super::snap::SnapMode::Free]);
+        // Keys: 5 is 1/16, 0 ADAPTIVE, Shift+T triplets.
+        let key = |v: &mut RecordView, t: &str, shift: bool| {
+            let mut k = key_ev(t, false, false);
+            k.shift = shift;
+            let mut out = Vec::new();
+            v.key(&k, &ctx, &mut out);
+            out
+        };
+        let out = key(&mut v, "5", false);
+        assert!(
+            out.iter()
+                .any(|a| matches!(a, Action::Ui(UiChange::Grid(g)) if *g == 0.25)),
+            "{out:?}"
+        );
+        assert!(out
+            .iter()
+            .any(|a| matches!(a, Action::Ui(UiChange::Adaptive(false)))));
+        let out = key(&mut v, "0", false);
+        assert!(out
+            .iter()
+            .any(|a| matches!(a, Action::Ui(UiChange::Adaptive(true)))));
+        let out = key(&mut v, "T", true);
+        assert!(
+            out.iter().any(|a| matches!(a, Action::Ui(UiChange::Grid(g)) if (*g - 0.25 * 2.0 / 3.0).abs() < 1e-9)),
+            "{out:?}"
+        );
+        // The chip names the ADAPTIVE grid at this zoom.
+        super::super::snap::set_view(v.ppb, false);
+        let l = grid_label(&ctx);
+        assert!(l.contains('/'), "{l}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_ctrl_drag_on_empty_lanes_makes_a_time_range_ctrl_j_glues_it() {
+        let dir = crate::ui::edit_tests::tmpdir("trange");
+        let fx = crate::ui::edit_tests::demo(&dir);
+        let ctx = fx.ctx();
+        let mut v = RecordView::new(Default::default(), Rc::new(RefCell::new(PeakCache::new())));
+        let r = R::new(0.0, 0.0, 1366.0, 700.0);
+        let mut out = Vec::new();
+        v.mouse(&mouse(MouseEv::Move, 1.0, 1.0, false), r, &ctx, &mut out);
+        let g = v.geo(r, &ctx);
+        let row = *g
+            .rows
+            .iter()
+            .find(|row| matches!(row.kind, RowKind::Track(_)))
+            .unwrap();
+        let end = ctx.project.end_beat(ctx.tm);
+        let bar = ctx.tm.bar_len(0.0);
+        v.scroll_x = (end - bar).max(0.0);
+        let y = row.y + row.h * 0.5;
+        let a = v.x_of(&g, end + bar * 0.5);
+        let b = v.x_of(&g, end + bar * 2.0);
+        let ctrl = |ev, x, y| Mouse {
+            ev,
+            x,
+            y,
+            mods: Mods {
+                shift: false,
+                ctrl: true,
+                alt: false,
+            },
+        };
+        let mut out = Vec::new();
+        let down = MouseEv::Down {
+            button: 1,
+            double: false,
+        };
+        v.mouse(&ctrl(down, a, y), r, &ctx, &mut out);
+        v.mouse(&ctrl(MouseEv::Drag, b, y), r, &ctx, &mut out);
+        v.mouse(&ctrl(MouseEv::Up { button: 1 }, b, y), r, &ctx, &mut out);
+        let (b0, b1, tracks) = v.trange.clone().expect("a time range");
+        assert!(b1 > b0 && b0 >= end, "{b0} {b1}");
+        assert_eq!(tracks.len(), 1);
+        assert!(!out
+            .iter()
+            .any(|o| matches!(o, Action::Op(Op::AddClip { .. }))));
+        let mut out = Vec::new();
+        v.key(&key_ev("j", true, false), &ctx, &mut out);
+        assert!(
+            out.iter()
+                .any(|o| matches!(o, Action::Send(ToEngine::Glue { range: Some(_), .. }))),
+            "{out:?}"
+        );
+        assert!(v.trange.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shift_turns_the_snap_the_other_way_and_magnets_catch() {
+        let dir = crate::ui::edit_tests::tmpdir("snapshift");
+        let mut fx = crate::ui::edit_tests::demo(&dir);
+        fx.ui.adaptive = false;
+        fx.ui.grid = 1.0;
+        fx.ui.magnetic = false;
+        let ctx = fx.ctx();
+        super::super::snap::set_view(40.0, false);
+        let free = ctx.project.free_time();
+        assert_eq!(snap(2.3, &ctx, free), 2.0);
+        super::super::snap::set_view(40.0, true);
+        assert!((snap(2.3, &ctx, free) - 2.3).abs() < 1e-9, "Shift: free");
+        // FREE with Shift snaps to the grid.
+        fx.ui.snap = false;
+        let ctx = fx.ctx();
+        assert_eq!(snap(2.3, &ctx, free), 2.0);
+        super::super::snap::set_view(40.0, false);
+        assert!((snap(2.3, &ctx, free) - 2.3).abs() < 1e-9);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

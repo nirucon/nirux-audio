@@ -20,6 +20,7 @@ pub mod engine;
 pub mod export;
 pub mod flac;
 pub mod generate;
+pub mod glue; // 1.6.2 snap
 pub mod groove;
 pub mod groups;
 pub mod ipc;

@@ -41,6 +41,10 @@ pub struct UiConfig {
     /// 1.5.1 clock: the one-time hints already shown (ui/clock.rs HINTS).
     #[serde(default)]
     pub hints_seen: Vec<String>,
+    /// 1.6.2 snap: SNAP GRID/BAR/FREE, the grid, ADAPTIVE and magnetic
+    /// (None: the defaults, SNAP GRID with ADAPTIVE).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snap: Option<super::snap::Saved>,
 }
 
 pub fn dir() -> PathBuf {

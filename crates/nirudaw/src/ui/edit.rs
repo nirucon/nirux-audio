@@ -170,15 +170,7 @@ pub fn lane_name(cc: u8, knobs: &[niruaudio::hw::HwKnob]) -> String {
 
 /// The grid as text: "1/16", "1/8T", "1 BAR".
 pub fn grid_name(g: f64) -> String {
-    let d = 4.0 / g;
-    let pow2 = |x: f64| x >= 0.99 && (x.log2() - x.log2().round()).abs() < 1e-6;
-    if pow2(d) {
-        format!("1/{}", d.round() as u32)
-    } else if pow2(d * 2.0 / 3.0) {
-        format!("1/{}T", (d * 2.0 / 3.0).round() as u32)
-    } else {
-        format!("{g:.3}")
-    }
+    super::snap::name(g)
 }
 
 /// Whether the grid is a triplet grid.
@@ -1307,17 +1299,7 @@ impl EditView {
 
     /// The grid one step finer (`d` < 0) or coarser, keeping triplets.
     fn grid_step(&self, ctx: &Ctx, d: i32) -> f64 {
-        let g = self.grid(ctx);
-        let trip = is_triplet(g);
-        let straight = if trip { g * 1.5 } else { g };
-        let mut e = (straight / 4.0).log2().round() as i32 + d;
-        e = e.clamp(-6, 0);
-        let s = 4.0 * 2f64.powi(e);
-        if trip {
-            s * 2.0 / 3.0
-        } else {
-            s
-        }
+        super::snap::step(self.grid(ctx), d)
     }
 
     // ----- header controls -----
@@ -2901,9 +2883,7 @@ impl EditView {
         }
         // Numbers choose the grid (the physical key, any layout).
         if let Some(d) = base.or(ch).and_then(|c| c.to_digit(10)) {
-            if (1..=7).contains(&d) {
-                let g = 4.0 / 2f64.powi(d as i32 - 1);
-                let g = if is_triplet(grid) { g * 2.0 / 3.0 } else { g };
+            if let Some(g) = super::snap::of_digit(d, grid) {
                 self.ui(out, UiChange::Grid(g));
                 out.push(Action::Say(format!("Grid {}", grid_name(g))));
                 return true;

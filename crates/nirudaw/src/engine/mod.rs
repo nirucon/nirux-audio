@@ -43,3 +43,6 @@ mod outs_tests;
 // 1.6.1 int: the STUDIO features together.
 #[cfg(test)]
 mod studio_tests;
+// 1.6.2 snap: GLUE sounds like what it replaces.
+#[cfg(test)]
+mod glue_tests;

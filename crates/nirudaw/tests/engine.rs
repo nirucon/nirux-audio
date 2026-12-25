@@ -6932,3 +6932,172 @@ fn vocal_and_align_tools_on_a_linked_part() {
     let (q, _) = c.hello();
     assert_eq!(q, p, "the UI's copy follows the engine");
 }
+
+/// 1.6.2 snap: GLUE over IPC: two audio clips with a gap become one
+/// rendered clip (gain baked, the gap silent), one undo step; GLUE TO
+/// RANGE on MIDI pads with empty space and renders nothing.
+#[test]
+fn glue_renders_one_clip_and_undoes() {
+    use nirudaw::engine::media::{write_wav_f32, Media};
+    let e = Engine::start("glue", &[]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "GLUE".into(),
+        template: Template::Empty,
+    });
+    let (mut p, dir) = c.project();
+    follow(
+        &mut p,
+        &c.op(Op::AddTrack {
+            kind: TrackKind::Audio,
+            name: "AUD".into(),
+            plugin: None,
+            index: None,
+        }),
+    );
+    let aud = track(&p, "AUD");
+    let n = 12_000usize;
+    let x: Vec<f32> = (0..n)
+        .map(|i| ((i * 7919) % 1000) as f32 / 2000.0 - 0.25)
+        .collect();
+    std::fs::create_dir_all(dir.join("media")).unwrap();
+    write_wav_f32(&dir.join("media/a.wav"), 48_000, &[&x]).unwrap();
+    let tm = nirudaw::tempo::TempoMap::new(&p.time, p.sample_rate);
+    let clip = |start: f64, gain_db: f32| Clip {
+        comp: Vec::new(),
+        x: Default::default(),
+        id: 0,
+        start,
+        name: "A".into(),
+        mute: false,
+        take: 0,
+        color: None,
+        data: ClipData::Audio {
+            frames: n as u64,
+            takes: vec![AudioTake {
+                file: "media/a.wav".into(),
+                src: 0,
+            }],
+            fade_in: 0,
+            fade_out: 0,
+            gain_db,
+            fade_curve: 0,
+            looped: None,
+            ext: Default::default(),
+        },
+    };
+    follow(
+        &mut p,
+        &c.op(Op::AddClip {
+            track: aud,
+            clip: clip(0.0, -6.0),
+        }),
+    );
+    follow(
+        &mut p,
+        &c.op(Op::AddClip {
+            track: aud,
+            clip: clip(4.0, 0.0),
+        }),
+    );
+    let ids: Vec<u32> = p.track(aud).unwrap().clips.iter().map(|c| c.id).collect();
+    c.send(ToEngine::Glue { ids, range: None });
+    let op = c.wait(60.0, |m| match m {
+        FromEngine::Applied {
+            op: op @ Op::Batch { .. },
+            ..
+        } => Some(op.clone()),
+        FromEngine::Message { text, error: true } => panic!("engine: {text}"),
+        _ => None,
+    });
+    follow(&mut p, &op);
+    let t = p.track(aud).unwrap();
+    assert_eq!(t.clips.len(), 1, "one clip");
+    let g = t.clips[0].clone();
+    assert_eq!(g.start, 0.0);
+    let gap = tm.beat_to_sample(4.0) as usize;
+    let ClipData::Audio {
+        frames,
+        takes,
+        gain_db,
+        ..
+    } = &g.data
+    else {
+        panic!("audio")
+    };
+    assert_eq!(*frames as usize, gap + n, "first start to last end");
+    assert_eq!(*gain_db, 0.0, "the gain is in the file");
+    let m = Media::open(&dir.join(&takes[0].file)).unwrap();
+    assert_eq!(m.frames as usize, gap + n);
+    let k = 10f32.powf(-6.0 / 20.0);
+    for f in (0..n).step_by(97) {
+        assert!((m.sample(f as u64, 0) - x[f] * k).abs() < 1e-5, "{f}");
+        assert!((m.sample((gap + f) as u64, 0) - x[f]).abs() < 1e-5, "{f}");
+    }
+    for f in (n..gap).step_by(101) {
+        assert_eq!(m.sample(f as u64, 0), 0.0, "the gap is silent");
+    }
+    // One undo step: both clips back.
+    c.send(ToEngine::Undo);
+    let (u, _) = c.project();
+    assert_eq!(u.track(aud).unwrap().clips.len(), 2);
+    // MIDI GLUE TO RANGE: at once, the range exactly.
+    p = u;
+    follow(
+        &mut p,
+        &c.op(Op::AddTrack {
+            kind: TrackKind::Instrument,
+            name: "SYN".into(),
+            plugin: Some("nirusynth".into()),
+            index: None,
+        }),
+    );
+    let syn = track(&p, "SYN");
+    let midi = |start: f64| Clip {
+        comp: Vec::new(),
+        x: Default::default(),
+        id: 0,
+        start,
+        name: "M".into(),
+        mute: false,
+        take: 0,
+        color: None,
+        data: ClipData::Midi {
+            looped: None,
+            len: 2.0,
+            takes: vec![MidiTake {
+                notes: vec![Note(0.5, 0.5, 60, 100, 0)],
+                cc: vec![],
+            }],
+        },
+    };
+    follow(
+        &mut p,
+        &c.op(Op::AddClip {
+            track: syn,
+            clip: midi(4.0),
+        }),
+    );
+    follow(
+        &mut p,
+        &c.op(Op::AddClip {
+            track: syn,
+            clip: midi(8.0),
+        }),
+    );
+    c.send(ToEngine::Glue {
+        ids: Vec::new(),
+        range: Some((2.0, 16.0, vec![syn])),
+    });
+    follow(&mut p, &c.applied());
+    let t = p.track(syn).unwrap();
+    assert_eq!(t.clips.len(), 1);
+    let ClipData::Midi { len, takes, .. } = &t.clips[0].data else {
+        panic!("midi")
+    };
+    assert_eq!((t.clips[0].start, *len), (2.0, 14.0));
+    let at: Vec<f64> = takes[0].notes.iter().map(|n| n.0).collect();
+    assert_eq!(at, vec![2.5, 6.5]);
+    let _ = std::fs::remove_dir_all(&dir);
+}

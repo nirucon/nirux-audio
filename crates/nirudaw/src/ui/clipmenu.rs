@@ -159,6 +159,8 @@ pub enum ClipAct {
     Zero(bool),
     Duplicate,
     Join,
+    /// 1.6.2 snap: one clip from the selected ones (audio rendered).
+    Glue,
     Delete,
     Mute(bool),
     FadeIn(Fade),
@@ -659,6 +661,7 @@ fn clip_rows(clip: &Clip, ctx: &Ctx, here: Option<f64>) -> Vec<Row<ClipAct>> {
         },
         Row::item("DUPLICATE", ClipAct::Duplicate).key("Ctrl+D"),
         Row::when("JOIN", ids.len() >= 2 && one_track, ClipAct::Join).key("J"),
+        Row::when("GLUE", ids.len() >= 2 && one_track, ClipAct::Glue).key("Ctrl+J"),
         Row::item("DELETE", ClipAct::Delete).key(key(ctx, "delete")),
         Row::Sep,
         Row::item(
@@ -1051,6 +1054,7 @@ pub fn act(a: &ClipAct, clip: u32, ctx: &Ctx, out: &mut Vec<Action>) -> Local {
         }
         ClipAct::Duplicate => out.push(Action::Op(Op::DuplicateClips { ids })),
         ClipAct::Join => out.push(Action::Op(Op::JoinClips { ids })),
+        ClipAct::Glue => out.push(Action::Send(ToEngine::Glue { ids, range: None })),
         ClipAct::Delete => {
             out.push(Action::Op(Op::RemoveClips { ids }));
             out.push(Action::SelectClips(Vec::new()));
@@ -1555,6 +1559,7 @@ mod tests {
             "SPLIT AT CURSOR",
             "DUPLICATE",
             "JOIN",
+            "GLUE",
             "DELETE",
             "MUTE CLIP",
             "FADES",

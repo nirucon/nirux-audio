@@ -176,8 +176,9 @@ that work everywhere; any key or click closes it.
   edges, fade, change a clip's gain with its top line, split (`S`), join,
   duplicate. Double-click a clip, or press `Enter`, to edit it in the bottom
   half (`F2` edits it in the whole window). **New MIDI clips**: drag on an
-  empty part of an instrument track's lane: the clip follows in whole bars
-  (hold Alt for the grid) and shows its length as you drag; let go and it
+  empty part of an instrument track's lane: the clip follows the snap
+  mode (below: the grid in SNAP GRID, whole bars in SNAP BAR, exactly as
+  dragged in FREE; Alt swaps grid and bars) and shows its length as you drag; let go and it
   opens in Edit with draw mode on. Double-click an empty lane for a clip of
   one bar, or press `Insert` for a clip on the selected instrument track at
   the play position (one bar, or the loop when the loop is on). A plain
@@ -230,6 +231,66 @@ marker or a part gives it its own colour (or "the track's colour" back).
 **Wood**: with the plugins' cheeks setting on (walnut or ebony, in the
 NIRUX AUDIO settings), Record and Edit get thin wooden cheeks at the sides
 and the CONSOLE a wooden frame. Off, they are plain.
+
+### Snap and the grid
+
+The first chip in Record's toolbar is the snap mode, the second the grid.
+Click the SNAP chip for the next mode, right click it for the one before,
+or press `Alt+N` (a key you can change in Settings, KEYS):
+
+- **SNAP GRID** (the default): the play position (a click on the ruler or
+  a lane), clip moves, trims and splits (`S` at the mouse), new clips,
+  time ranges and the loop and punch edges go to the grid.
+- **SNAP BAR**: the same, to the bar lines.
+- **FREE**: exactly where you click or let go.
+
+Hold `Shift` while you click or drag for the other way for a moment: free
+in GRID and BAR, the grid in FREE.
+
+**Grids**: 1/1, 1/2, 1/4, 1/8, 1/16, 1/32 and 1/64, as triplets (1/4T,
+1/8T, 1/16T, 1/32T) and dotted (1/4D, 1/8D, 1/16D). Keys in Record, as in
+Edit: `1` to `7` for 1/1 to 1/64, `Shift+T` for straight, triplet and
+dotted in turn, `0` for **ADAPTIVE**, the default: the grid follows the
+zoom so its lines stay at least about 14 pixels apart, and the chip shows
+the grid in use (`ADAPT 1/16`). Click the GRID chip to step through
+ADAPTIVE and the grids (right click: back). The lanes draw the grid in
+use: bar lines strongest, then beats, then the grid's lines. Edit shares
+the grid (a fixed grid; ADAPTIVE is Record's).
+
+**Magnetic snap** (Settings, TIME, MAGNETIC SNAP, on by default): in SNAP
+GRID and SNAP BAR a move, trim or click near (about 8 pixels) the edge of a
+clip on another track, a marker, the play position or a loop edge goes to
+it rather than to the grid, and a thin line shows where it caught.
+
+The snap mode, the grid, ADAPTIVE and MAGNETIC are kept between sessions
+(`ui.json`).
+
+### Glue: one clip from several
+
+- **GLUE** (`Ctrl+J`, or GLUE in the clip menu): two or more selected
+  clips on a track become one clip, from the first start to the last end;
+  the gaps between them are silent. MIDI clips are merged at once (their
+  notes as they play, loops and comps written out). Audio clips are
+  rendered into a new file on a worker thread (the status line shows the
+  progress): clip gain, fades, the gain envelope, the channel options,
+  slip, stretch, comps and crossfades are baked in, so the glued clip
+  sounds exactly like the clips did. `J` (JOIN) still joins MIDI clips
+  the old way.
+- **Time range**: `Ctrl` + drag on an empty part of the lanes marks a time
+  range over the tracks you drag across (it follows the snap). Right click
+  inside it: GLUE TO RANGE, EXTEND CLIP TO RANGE, LOOP THE RANGE, CLEAR THE
+  RANGE. `Ctrl+J` with a range glues to it; `Escape` or a click elsewhere
+  clears it.
+- **GLUE TO RANGE**: on each track, the clips in the range become one clip
+  spanning exactly the range, empty space included (silence in audio,
+  empty bars in MIDI). Parts of clips outside the range stay as they were.
+- **EXTEND CLIP TO RANGE**: one clip per track (the selected one, or the
+  only one there) grows to the range. MIDI clips and audio clips growing
+  to the right (with no fade out) change at once, audio playing silence
+  past its file; otherwise the clip is rendered to the range.
+
+Every glue is one undo step: `Ctrl+Z` brings the clips back as they were
+(their recordings stay in the project's media).
 
 ### The sample panel
 
@@ -324,7 +385,8 @@ another clip while a menu is open opens that clip's menu. Each row shows
 the key that does the same, where there is one:
 
 - SPLIT HERE (`S`: where you clicked; the menu says SPLIT AT CURSOR when
-  it was opened another way), DUPLICATE (`Ctrl+D`), JOIN (`J`), DELETE.
+  it was opened another way), DUPLICATE (`Ctrl+D`), JOIN (`J`), GLUE
+  (`Ctrl+J`, see [Glue](#glue-one-clip-from-several)), DELETE.
 - MUTE CLIP / UNMUTE CLIP (a right click used to mute; it is a row now).
 - FADES (audio): FADE IN and FADE OUT lengths (off, 10 ms, 50 ms, a
   quarter beat, a beat, a bar) and the CURVE: LINEAR, SMOOTH (equal power),
@@ -2808,7 +2870,9 @@ The defaults:
 | `Alt+M` | monitor: MONO | | `Alt+Shift+M` | monitor: DIM |
 | `Alt+Shift+P` | monitor: PHONE check | | `Ctrl+Alt+0` | monitor: speakers off |
 | `Ctrl+Alt+1` to `3` | speakers A, B, C | | `Alt+Shift+C` | Mix: the next cue mix |
-| `Ctrl+Alt+W` | MODULATORS for the selected track | | | |
+| `Ctrl+Alt+W` | MODULATORS for the selected track | | `Alt+N` | snap: GRID, BAR, FREE |
+| `1` to `7`, `0` | Record: the grid 1/1 to 1/64, ADAPTIVE | | `Shift+T` | Record: straight, triplet, dotted grid |
+| `Ctrl+J` | glue the selected clips (or the range) | | `Ctrl` + drag on an empty lane | a time range |
 
 The version you run shows quietly at the right end of the status line, in
 Settings and on the `?` card.

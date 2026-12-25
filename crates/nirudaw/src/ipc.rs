@@ -483,6 +483,23 @@ pub enum ToEngine {
         clip: u32,
         fx: crate::clipfx::ClipFx,
     },
+    // 1.6.2 snap
+    /// GLUE (`range` None: the selected clips `ids`, two or more on a
+    /// track) or GLUE TO RANGE (`range`: beats and the tracks it covers):
+    /// one clip per track, audio rendered on a worker thread; one undo
+    /// step for all.
+    Glue {
+        ids: Vec<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        range: Option<(f64, f64, Vec<u32>)>,
+    },
+    /// EXTEND TO RANGE: clip `clip` grows to cover beats `b0..b1` (a
+    /// render when its audio has to move or fade).
+    Extend {
+        clip: u32,
+        b0: f64,
+        b1: f64,
+    },
     // 1.5.1 align
     /// VOCAL ALIGN, TIGHTEN DOUBLES, ALIGN PHASE: render each clip's plan
     /// into a new take of it (worker thread); every clip is applied in
