@@ -953,3 +953,141 @@ fn calibrate() {
         eprintln!("PRESET {} {:.2}", p.name, db(rms(&mono_out(&l, &r))));
     }
 }
+
+// ---- Switches without clicks ---------------------------------------------------------------------
+
+/// The largest second difference of `x` (what a click looks like).
+fn max_d2(x: &[f32]) -> f32 {
+    x.windows(3)
+        .map(|w| (w[0] - 2.0 * w[1] + w[2]).abs())
+        .fold(0.0, f32::max)
+}
+
+/// The gate's steady test signal.
+fn steady_in(n: usize) -> Vec<f32> {
+    (0..n)
+        .map(|i| {
+            let t = i as f64 / SR as f64;
+            (0.25 * (std::f64::consts::TAU * 110.0 * t).sin()
+                + 0.06 * (std::f64::consts::TAU * 1500.0 * t).sin()) as f32
+        })
+        .collect()
+}
+
+/// Render `x` in blocks of 32, calling `at(sample, rig)` before each.
+fn render_moving(rig: &mut Rig, x: &[f32], at: &dyn Fn(usize, &Rig)) -> (Vec<f32>, Vec<f32>) {
+    let mut l = Vec::with_capacity(x.len());
+    let mut r = Vec::with_capacity(x.len());
+    for (k, blk) in x.chunks(32).enumerate() {
+        at(k * 32, rig);
+        let (a, b) = rig.render_blocks(blk, 32);
+        l.extend(a);
+        r.extend(b);
+    }
+    (l, r)
+}
+
+/// Each switch stepped through its values while a steady signal plays:
+/// no click beyond what its settings have when they hold still, and no
+/// peak above the settings' own.
+#[test]
+fn switches_do_not_click() {
+    let n = (SR * 2.0) as usize;
+    let x = steady_in(n);
+    let win = (SR * 0.5) as usize..(SR * 1.75) as usize;
+    let dual_on = |rig: &Rig| rig.set(DUAL, 1.0);
+    for (i, steps, dual) in [
+        (AMP, BUILTIN_AMPS, false),
+        (CHANNEL, CHANNELS.len(), false),
+        (QUALITY, 2, false),
+        (DUAL, 2, false),
+        (AMP_B, BUILTIN_AMPS, true),
+    ] {
+        let mut reference = 0.0f32;
+        let mut peak = 0.0f32;
+        for v in 0..steps {
+            let mut rig = Rig::new(SR);
+            if dual {
+                dual_on(&rig);
+            }
+            rig.set(i, v as f32);
+            let (l, r) = rig.render(&x);
+            reference = reference
+                .max(max_d2(&l[win.clone()]))
+                .max(max_d2(&r[win.clone()]));
+            peak = peak
+                .max(l[win.clone()].iter().fold(0.0, |m, v| m.max(v.abs())))
+                .max(r[win.clone()].iter().fold(0.0, |m, v| m.max(v.abs())));
+        }
+        let mut rig = Rig::new(SR);
+        if dual {
+            dual_on(&rig);
+        }
+        rig.set(i, 0.0);
+        let (a, b) = (win.start, win.end);
+        let half = (b - a) / 2;
+        let top = (steps - 1) as f32;
+        let (l, r) = render_moving(&mut rig, &x, &|t, rig| {
+            if t >= a && t < b {
+                let u = if t < a + half {
+                    (t - a) as f32 / half as f32
+                } else {
+                    1.0 - (t - a - half) as f32 / half as f32
+                };
+                rig.set(i, (u * top).round());
+            }
+        });
+        let swept = max_d2(&l[win.clone()]).max(max_d2(&r[win.clone()]));
+        let sp = l[win.clone()]
+            .iter()
+            .chain(&r[win.clone()])
+            .fold(0.0f32, |m, v| m.max(v.abs()));
+        let ratio = db(swept) - db(reference.max(1e-6));
+        eprintln!(
+            "{}: click {ratio:+.1} dB, peak {:+.1} dB",
+            PARAMS[i].name,
+            db(sp) - db(peak)
+        );
+        assert!(ratio < 3.0, "{} clicks: {ratio:.1} dB", PARAMS[i].name);
+        assert!(db(sp) - db(peak) < 1.0, "{} peaks", PARAMS[i].name);
+    }
+}
+
+/// The cab's high cut swept over its whole range, through the top where
+/// it turns off: smooth.
+#[test]
+fn cab_cuts_sweep_smoothly() {
+    let n = (SR * 2.0) as usize;
+    let x = steady_in(n);
+    let win = (SR * 0.5) as usize..(SR * 1.75) as usize;
+    for i in [CAB_HIGH, CAB_LOW] {
+        let info = &PARAMS[i];
+        let mut reference = 0.0f32;
+        for u in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            let mut rig = Rig::new(SR);
+            rig.set(i, info.min + (info.max - info.min) * u);
+            let (l, r) = rig.render(&x);
+            reference = reference
+                .max(max_d2(&l[win.clone()]))
+                .max(max_d2(&r[win.clone()]));
+        }
+        let mut rig = Rig::new(SR);
+        rig.set(i, info.min);
+        let (a, b) = (win.start, win.end);
+        let half = (b - a) / 2;
+        let (l, r) = render_moving(&mut rig, &x, &|t, rig| {
+            if t >= a && t < b {
+                let u = if t < a + half {
+                    (t - a) as f32 / half as f32
+                } else {
+                    1.0 - (t - a - half) as f32 / half as f32
+                };
+                rig.set(i, info.min + (info.max - info.min) * u);
+            }
+        });
+        let swept = max_d2(&l[win.clone()]).max(max_d2(&r[win.clone()]));
+        let ratio = db(swept) - db(reference.max(1e-6));
+        eprintln!("{}: sweep {ratio:+.1} dB", info.name);
+        assert!(ratio < 3.0, "{} clicks: {ratio:.1} dB", info.name);
+    }
+}

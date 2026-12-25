@@ -417,9 +417,27 @@ pub struct Engine {
     out: Sm,
     width: Sm,
     mute: Sm,
-    duck: Sm,
-    last_amp: [usize; 2],
-    last_chan: usize,
+    /// The switches that rebuild a circuit (amp, amp B, channel,
+    /// quality, dual) as the audio path uses them: a change fades the
+    /// amp path out, is applied in silence and fades back in.
+    applied: [f32; SWITCHES.len()],
+    /// The values the path runs on (the host's, with `applied` over them).
+    run: Vec<f32>,
+    /// Where the switch fade is: 1 open, 0 closed.
+    sw_pos: f32,
+    sw_dir: i8,
+    sw_out: f32,
+    sw_in: f32,
+    /// A capture or pack amp from the loader, waiting for the fade.
+    nam_next: Option<Box<NamBox>>,
+    pack_next: Option<Box<PackAmp>>,
+    /// The cab filters' frequencies as they glide, and how much of each runs.
+    cab_lo_s: f32,
+    cab_hi_s: f32,
+    cab_lo_w: Sm,
+    cab_hi_w: Sm,
+    cab_designed: bool,
+    primed: bool,
     // Tuner tap.
     tune_lp: f32,
     tune_lpk: f32,
@@ -431,6 +449,12 @@ pub struct Engine {
 }
 
 const FADE_LEN: usize = 1024;
+
+/// The stepped parameters that rebuild a circuit.
+const SWITCHES: [usize; 5] = [AMP, AMP_B, CHANNEL, QUALITY, DUAL];
+/// The switch fade: out, then in (ms).
+const SW_OUT_MS: f32 = 8.0;
+const SW_IN_MS: f32 = 18.0;
 
 /// The voicing of amp `a` (a built-in one or the pack amp), with the
 /// generation `AmpDsp::configure` keys on.
@@ -508,9 +532,20 @@ impl Engine {
             out: Sm::new(sr, 15.0, 1.0),
             width: Sm::new(sr, 20.0, 1.0),
             mute: Sm::new(sr, 10.0, 1.0),
-            duck: Sm::new(sr, 12.0, 1.0),
-            last_amp: [usize::MAX; 2],
-            last_chan: usize::MAX,
+            applied: [0.0; SWITCHES.len()],
+            run: vec![0.0; COUNT],
+            sw_pos: 1.0,
+            sw_dir: 0,
+            sw_out: 1.0 / (SW_OUT_MS * 0.001 * sr),
+            sw_in: 1.0 / (SW_IN_MS * 0.001 * sr),
+            nam_next: None,
+            pack_next: None,
+            cab_lo_s: 20.0,
+            cab_hi_s: 20000.0,
+            cab_lo_w: Sm::new(sr, 10.0, 0.0),
+            cab_hi_w: Sm::new(sr, 10.0, 0.0),
+            cab_designed: false,
+            primed: false,
             tune_lp: 0.0,
             tune_lpk: 1.0 - (-2.0 * std::f32::consts::PI * 1500.0 / sr).exp(),
             tune_dec: dec,
@@ -524,6 +559,15 @@ impl Engine {
             e.input.v = db_to_gain(v[INPUT]);
             e.out.v = db_to_gain(v[OUTPUT]);
             e.width.v = v[WIDTH] / 100.0;
+            for (a, i) in e.applied.iter_mut().zip(SWITCHES) {
+                *a = v[i];
+            }
+            e.cab_lo_s = v[CAB_LOW].max(20.0);
+            e.cab_hi_s = v[CAB_HIGH].min(sr * 0.45);
+        } else {
+            for (a, i) in e.applied.iter_mut().zip(SWITCHES) {
+                *a = PARAMS[i].default;
+            }
         }
         e
     }
@@ -602,15 +646,29 @@ impl Engine {
                 }
             }
         }
-        if self.nam_old.is_none() {
+        if self.nam_old.is_none() && self.nam_next.is_none() {
             let mut tmp: Option<Box<NamBox>> = None;
             if self.mail.nam.take(&mut tmp) {
-                self.nam_old = std::mem::replace(&mut self.nam, tmp);
+                self.nam_next = tmp;
             }
         }
-        let mut tmp: Option<Box<PackAmp>> = None;
-        if self.mail.pack_amp.take(&mut tmp) {
-            let mut old = std::mem::replace(&mut self.pack_amp, tmp);
+        if self.pack_next.is_none() {
+            let mut tmp: Option<Box<PackAmp>> = None;
+            if self.mail.pack_amp.take(&mut tmp) {
+                self.pack_next = tmp;
+            }
+        }
+        // A new capture or pack amp the path does not play goes in at
+        // once; one it plays waits for the switch fade to close.
+        let plays = |a: usize| {
+            self.applied[0] as usize == a
+                || (self.applied[4] > 0.5 && self.applied[1] as usize == a)
+        };
+        if self.nam_next.is_some() && (!plays(AMP_NAM) || self.sw_pos <= 0.0) {
+            self.nam_old = std::mem::replace(&mut self.nam, self.nam_next.take());
+        }
+        if self.pack_next.is_some() && (!plays(AMP_PACK) || self.sw_pos <= 0.0) {
+            let mut old = std::mem::replace(&mut self.pack_amp, self.pack_next.take());
             self.pack_gen += 1;
             // Usually free: the slot was just emptied by `take`.
             if !self.mail.pack_amp.give_back(&mut old) {
@@ -635,10 +693,11 @@ impl Engine {
             None => !off,
         };
         if stale {
+            // Offline, built right here; crossfaded like a delivery.
             let strings = |i: usize| shared.string(i);
-            self.cab = build_cab(&key, self.sr, &strings).map(Box::new);
-            self.cab_old = None;
-            self.fade = 0;
+            let new = build_cab(&key, self.sr, &strings).map(Box::new);
+            self.cab_old = std::mem::replace(&mut self.cab, new);
+            self.fade = if self.cab_old.is_some() { FADE_LEN } else { 0 };
         }
         let uses = |a: f32| a as usize;
         let wants_nam =
@@ -685,13 +744,63 @@ impl Engine {
     pub fn process(&mut self, values: &[f32], ctx: &Context, l: &mut [f32], r: &mut [f32]) {
         let _g = DenormalGuard::new();
         let n = l.len().min(r.len());
+        if values.len() < COUNT {
+            return;
+        }
+        if !self.primed {
+            // The first block plays the switches as they are: no fade.
+            self.primed = true;
+            for (a, k) in self.applied.iter_mut().zip(SWITCHES) {
+                *a = values[k];
+            }
+        }
         self.mail(values, ctx.transport.offline);
-        self.setup(values);
+        let mut run = std::mem::take(&mut self.run);
+        self.overlay(values, &mut run);
+        self.setup(&run);
         let mut i = 0;
         while i < n {
             let m = (n - i).min(CH);
-            self.chunk(values, ctx, &mut l[i..i + m], &mut r[i..i + m]);
+            self.chunk(&run, ctx, &mut l[i..i + m], &mut r[i..i + m]);
             i += m;
+            if self.sw_pos <= 0.0 && self.sw_dir < 0 {
+                // Closed: take the new switches (and a waiting capture or
+                // pack amp), then open again.
+                for (a, k) in self.applied.iter_mut().zip(SWITCHES) {
+                    *a = values[k];
+                }
+                self.mail(values, ctx.transport.offline);
+                self.overlay(values, &mut run);
+                self.setup(&run);
+                self.sw_dir = 1;
+            }
+        }
+        self.run = run;
+    }
+
+    /// The host's values with the switches the path plays over them,
+    /// and the switch fade started when they differ (or a capture or
+    /// pack amp waits).
+    fn overlay(&mut self, values: &[f32], run: &mut [f32]) {
+        run[..COUNT].copy_from_slice(&values[..COUNT]);
+        let mut differ = self.nam_next.is_some() || self.pack_next.is_some();
+        for (a, k) in self.applied.iter().zip(SWITCHES) {
+            // DUAL off: amp B is not played, so its value does not matter.
+            let live = values[k];
+            let same = if k == DUAL {
+                (live > 0.5) == (*a > 0.5)
+            } else if k == AMP_B && values[DUAL] <= 0.5 && self.applied[4] <= 0.5 {
+                true
+            } else {
+                live as i64 == *a as i64
+            };
+            if !same {
+                differ = true;
+            }
+            run[k] = *a;
+        }
+        if differ && self.sw_dir >= 0 {
+            self.sw_dir = -1;
         }
     }
 
@@ -709,7 +818,6 @@ impl Engine {
             for p in &mut self.pre {
                 p.set_rate(os_sr);
             }
-            self.duck.v = 0.0;
         }
         for s in 0..PRE_SLOTS {
             let b = slot_base(s);
@@ -751,15 +859,6 @@ impl Engine {
                 usize::MAX
             },
         ];
-        let chan = values[CHANNEL] as usize;
-        if amps[0] != self.last_amp[0] || amps[1] != self.last_amp[1] || chan != self.last_chan {
-            // A short dip hides the change of circuit.
-            if self.last_chan != usize::MAX {
-                self.duck.v = 0.0;
-            }
-            self.last_amp = amps;
-            self.last_chan = chan;
-        }
         let tubes = match values[TUBES] as usize {
             1 => Some(Tubes::T6L6),
             2 => Some(Tubes::El34),
@@ -781,15 +880,7 @@ impl Engine {
             self.amps[side].configure(v, gen, &k, level);
         }
         // Cab filters.
-        let lo = values[CAB_LOW];
-        let hi = values[CAB_HIGH];
-        if (lo, hi) != self.cab_lohi {
-            self.cab_lohi = (lo, hi);
-            for side in &mut self.cab_filt {
-                side[0].design(Shape::HighPass, self.sr, lo.max(20.0), 0.7, 0.0);
-                side[1].design(Shape::LowPass, self.sr, hi.min(self.sr * 0.45), 0.7, 0.0);
-            }
-        }
+        self.cab_lohi = (values[CAB_LOW], values[CAB_HIGH]);
         // Post effects.
         let fx = values[FX_MIX] / 100.0;
         {
@@ -946,6 +1037,22 @@ impl Engine {
                 }
             }
         }
+        // ---- The switch fade (a raised cosine over the amp path) -------------
+        if self.sw_dir != 0 || self.sw_pos < 1.0 {
+            for k in 0..n {
+                if self.sw_dir < 0 {
+                    self.sw_pos = (self.sw_pos - self.sw_out).max(0.0);
+                } else {
+                    self.sw_pos = (self.sw_pos + self.sw_in).min(1.0);
+                }
+                let g = 0.5 - 0.5 * (std::f32::consts::PI * self.sw_pos).cos();
+                a[k] *= g;
+                b[k] *= g;
+            }
+            if self.sw_dir > 0 && self.sw_pos >= 1.0 {
+                self.sw_dir = 0;
+            }
+        }
         let amp_peak = a[..n].iter().fold(0.0f32, |m, v| m.max(v.abs()));
         niruaudio::shared::Meters::raise_peak(&shared.scope[SC_AMP], amp_peak);
         // ---- The loop ------------------------------------------------------------
@@ -1036,20 +1143,7 @@ impl Engine {
                     b[k] = ob[k] * (1.0 - w) + b[k] * w;
                 }
             }
-            let (lo, hi) = self.cab_lohi;
-            let (lo_on, hi_on) = (lo > 20.5, hi < 19900.0);
-            if lo_on || hi_on {
-                for (side, buf) in [&mut a, &mut b].into_iter().enumerate() {
-                    for v in buf.iter_mut().take(n) {
-                        if lo_on {
-                            *v = self.cab_filt[side][0].tick(*v);
-                        }
-                        if hi_on {
-                            *v = self.cab_filt[side][1].tick(*v);
-                        }
-                    }
-                }
-            }
+            self.cab_filters(&mut a, &mut b, n);
         }
         l[..n].copy_from_slice(&a[..n]);
         r[..n].copy_from_slice(&b[..n]);
@@ -1133,12 +1227,75 @@ impl Engine {
         let mute_t = if values[TUNER] > 0.5 { 0.0 } else { 1.0 };
         for k in 0..n {
             let wd = self.width.next(width_t);
-            let g = self.out.next(out_t) * self.mute.next(mute_t) * self.duck.next(1.0);
+            let g = self.out.next(out_t) * self.mute.next(mute_t);
             let mid = 0.5 * (l[k] + r[k]);
             let side = 0.5 * (l[k] - r[k]) * wd;
             l[k] = (mid + side) * g;
             r[k] = (mid - side) * g;
         }
+    }
+
+    /// The cab's low and high cut: the frequencies glide (redesigned
+    /// every 32 samples while they move) and each filter fades in and
+    /// out instead of switching, so a sweep never clicks.
+    fn cab_filters(&mut self, a: &mut [f32; CH], b: &mut [f32; CH], n: usize) {
+        let (lo, hi) = self.cab_lohi;
+        let lo_t = lo.max(20.0);
+        let hi_t = hi.min(self.sr * 0.45);
+        let lo_want = if lo > 20.5 { 1.0 } else { 0.0 };
+        let hi_want = if hi < 19900.0 { 1.0 } else { 0.0 };
+        if lo_want == 0.0 && hi_want == 0.0 && self.cab_lo_w.v < 1e-4 && self.cab_hi_w.v < 1e-4 {
+            self.cab_lo_w.v = 0.0;
+            self.cab_hi_w.v = 0.0;
+            self.cab_lo_s = lo_t;
+            self.cab_hi_s = hi_t;
+            if self.cab_designed {
+                self.cab_design(true);
+            }
+            return;
+        }
+        const SUB: usize = 32;
+        let glide = 1.0 - (-(SUB as f32) / (0.012 * self.sr)).exp();
+        let mut k0 = 0;
+        while k0 < n {
+            let k1 = (k0 + SUB).min(n);
+            let (pl, ph) = (self.cab_lo_s, self.cab_hi_s);
+            self.cab_lo_s *= (lo_t / self.cab_lo_s).powf(glide);
+            self.cab_hi_s *= (hi_t / self.cab_hi_s).powf(glide);
+            if (self.cab_lo_s / lo_t - 1.0).abs() < 1e-4 {
+                self.cab_lo_s = lo_t;
+            }
+            if (self.cab_hi_s / hi_t - 1.0).abs() < 1e-4 {
+                self.cab_hi_s = hi_t;
+            }
+            if pl != self.cab_lo_s || ph != self.cab_hi_s || !self.cab_designed {
+                self.cab_design(false);
+            }
+            for k in k0..k1 {
+                let wl = self.cab_lo_w.next(lo_want);
+                let wh = self.cab_hi_w.next(hi_want);
+                for (side, buf) in [&mut *a, &mut *b].into_iter().enumerate() {
+                    let x = buf[k];
+                    let f = self.cab_filt[side][0].tick(x);
+                    let y = x + wl * (f - x);
+                    let g = self.cab_filt[side][1].tick(y);
+                    buf[k] = y + wh * (g - y);
+                }
+            }
+            k0 = k1;
+        }
+    }
+
+    fn cab_design(&mut self, reset: bool) {
+        for side in &mut self.cab_filt {
+            side[0].design(Shape::HighPass, self.sr, self.cab_lo_s, 0.7, 0.0);
+            side[1].design(Shape::LowPass, self.sr, self.cab_hi_s, 0.7, 0.0);
+            if reset {
+                side[0].reset();
+                side[1].reset();
+            }
+        }
+        self.cab_designed = !reset;
     }
 
     /// The reverb's or the delay's tail, in samples.
