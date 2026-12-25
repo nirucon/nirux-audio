@@ -5,6 +5,7 @@ pub mod app;
 // 1.5.2 perf-ui
 pub mod bench;
 pub mod checklist;
+pub mod clickset; // 1.6.4 click
 pub mod clipmenu;
 // 1.5.1 align
 pub mod aligntools;

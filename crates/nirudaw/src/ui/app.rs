@@ -183,6 +183,8 @@ enum TopHit {
     Cpu,
     /// Inside the CPU popover.
     Pop,
+    /// 1.6.4 click: inside the CLICK menu.
+    ClickPop,
 }
 
 /// The top bar's places for a width.
@@ -357,6 +359,10 @@ pub struct App {
     /// The CPU and xrun popover, and the button under the mouse there.
     perf: super::perfpop::PerfPop,
     pop_hover: Option<super::perfpop::PopHit>,
+    /// 1.6.4 click: the CLICK menu (right-click the click button) and the
+    /// control under the mouse there.
+    click_pop: super::clickset::ClickPop,
+    click_hover: Option<super::clickset::ClickHit>,
     /// A clip tool's dialog (PROCESS in the clip menu).
     tools: Option<super::cliptools::Dialog>,
     top_edit: Option<(TopField, TextEdit)>,
@@ -482,6 +488,8 @@ impl App {
             hover: None,
             perf: Default::default(),
             pop_hover: None,
+            click_pop: Default::default(),
+            click_hover: None,
             tools: None,
             top_edit: None,
             split: false,
@@ -1057,6 +1065,51 @@ impl App {
         self.perf.rect(top_layout(size.0).cpu, size.0)
     }
 
+    /// 1.6.4 click: where the CLICK menu shows.
+    fn click_rect(&self, size: (f32, f32)) -> R {
+        self.click_pop.rect(top_layout(size.0).click, size.0)
+    }
+
+    /// 1.6.4 click: the mouse in the CLICK menu.
+    fn click_pop_mouse(&mut self, m: &Mouse) {
+        use super::clickset::{Drag, Out};
+        let size = self
+            .d
+            .win(self.main_id())
+            .map(|w| w.size())
+            .unwrap_or_default();
+        let r = self.click_rect(size);
+        let click = self.conn.st.project.click.clone();
+        let outs: Vec<Out> = match m.ev {
+            MouseEv::Down { double, .. } => {
+                let (hits, _) = self.click_pop.hits(r);
+                match hits.into_iter().find(|(hr, _)| hr.contains(m.x, m.y)) {
+                    Some((hr, h)) => self.click_pop.drag.press(h, hr, m.x, double, &click),
+                    None => Vec::new(),
+                }
+            }
+            MouseEv::Drag => self.click_pop.drag.drag(m.x, &click).into_iter().collect(),
+            MouseEv::Up { .. } => {
+                self.click_pop.drag.release();
+                Vec::new()
+            }
+            MouseEv::Wheel { dy, .. } => self
+                .click_pop
+                .hit(r, m.x, m.y)
+                .and_then(|h| Drag::wheel(h, dy, m.mods.shift, &click))
+                .into_iter()
+                .collect(),
+            _ => Vec::new(),
+        };
+        for o in outs {
+            match o {
+                Out::Op(op) => self.op(op),
+                Out::Send(msg) => self.conn.send(&msg),
+            }
+        }
+        self.slots[0].full = true;
+    }
+
     /// The popover's figures (and the engine's detail) follow its showing.
     fn perf_tick(&mut self) {
         let shown = self.perf_shown();
@@ -1322,6 +1375,12 @@ impl App {
                     let l = top_layout(size.0);
                     let r = self.perf.rect(l.cpu, size.0);
                     self.perf.draw(&mut c, r, &pal, self.pop_hover);
+                }
+                if self.click_pop.open {
+                    let r = self.click_pop.rect(top_layout(size.0).click, size.0);
+                    let click = &self.conn.st.project.click;
+                    self.click_pop
+                        .draw(&mut c, r, &pal, click, self.click_hover);
                 }
                 // 1.6.3 rec: the whole device name when it was cut.
                 if self.hover == Some(TopHit::Project) {
@@ -1673,6 +1732,12 @@ impl App {
                 self.act(out);
             }
             self.all_full();
+            return;
+        }
+        // Escape closes the CLICK menu.
+        if is_main && self.click_pop.open && k.key == Some(Key::Escape) {
+            self.click_pop.open = false;
+            self.slots[0].full = true;
             return;
         }
         // Escape closes the pinned CPU popover.
@@ -2278,6 +2343,12 @@ impl App {
                     self.perf.pin = false;
                     self.slots[0].full = true;
                 }
+                if self.click_pop.open
+                    && !matches!(t, Target::Top(TopHit::Click | TopHit::ClickPop))
+                {
+                    self.click_pop.open = false;
+                    self.slots[0].full = true;
+                }
                 self.capture = Some((win, t));
                 self.send_mouse(win, t, &m, size);
             }
@@ -2311,6 +2382,15 @@ impl App {
                         self.pop_hover = ph;
                         self.slots[slot].full = true;
                     }
+                    let ch = if h == Some(TopHit::ClickPop) {
+                        self.click_pop.hit(self.click_rect(size), m.x, m.y)
+                    } else {
+                        None
+                    };
+                    if ch != self.click_hover {
+                        self.click_hover = ch;
+                        self.slots[slot].full = true;
+                    }
                 }
                 self.send_mouse(win, t, &m, size);
             }
@@ -2336,6 +2416,9 @@ impl App {
             Kind::Main => {
                 if self.panels.is_open() && self.panel_rect(size).contains(x, y) {
                     return Target::Panel;
+                }
+                if self.click_pop.open && self.click_rect(size).contains(x, y) {
+                    return Target::Top(TopHit::ClickPop);
                 }
                 if self.perf_shown() && self.perf_rect(size).contains(x, y) {
                     return Target::Top(TopHit::Pop);
@@ -2441,6 +2524,10 @@ impl App {
     }
 
     fn top_mouse(&mut self, h: TopHit, m: &Mouse) {
+        if h == TopHit::ClickPop {
+            self.click_pop_mouse(m);
+            return;
+        }
         let p = self.conn.st.project.clone();
         let st = self.conn.st.status.clone();
         if let MouseEv::Wheel { dy, .. } = m.ev {
@@ -2493,6 +2580,11 @@ impl App {
                 let mut r = p.looping;
                 r.on = !r.on;
                 self.op(Op::SetLoop { range: r });
+            }
+            // 1.6.4 click: a right click opens the CLICK menu.
+            TopHit::Click if button == 3 => {
+                self.click_pop.open = !self.click_pop.open;
+                self.perf.pin = false;
             }
             TopHit::Click => {
                 let mut c = p.click.clone();
@@ -2580,6 +2672,7 @@ impl App {
             }
             // Right click: the undo history.
             TopHit::Undo | TopHit::Redo if button == 3 => self.open_panel(PanelKind::History),
+            TopHit::ClickPop => {}
             TopHit::Undo => self.conn.send(&ToEngine::Undo),
             TopHit::Redo => self.conn.send(&ToEngine::Redo),
         }

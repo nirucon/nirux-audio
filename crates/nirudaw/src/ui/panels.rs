@@ -68,6 +68,8 @@ const SONG_RANGE: usize = 1000;
 
 #[derive(Clone, Debug, PartialEq)]
 enum Hit {
+    /// 1.6.4 click: the click's level, accent, sound and subdivision.
+    Click(super::clickset::ClickHit),
     Close,
     /// The greyed MP3 option (no libmp3lame).
     NoMp3,
@@ -325,6 +327,8 @@ pub struct Panels {
     first_step: u8,
     /// The FX panel: a slot row dragged (from, to).
     chain_drag: Option<(usize, usize)>,
+    /// 1.6.4 click: Settings, TIME, Click: the slider held.
+    click_drag: super::clickset::Drag,
     // 1.6.1 route
     /// The FX panel: the row whose key list is open.
     key_pick: Option<usize>,
@@ -559,6 +563,7 @@ impl Panels {
             midi_seen: Vec::new(),
             first_step: 0,
             chain_drag: None,
+            click_drag: Default::default(),
             key_pick: None,
             sends: Vec::new(),
         }
@@ -2494,18 +2499,19 @@ impl Panels {
                 {
                     self.btn(
                         c,
-                        R::new(b.x + k as f32 * 86.0, y, 80.0, 24.0),
+                        R::new(b.x + k as f32 * 70.0, y, 64.0, 24.0),
                         pal,
                         l,
                         p.click.out == *o,
                         Hit::ClickOut(*o),
                     );
                 }
-                y += 30.0;
                 // Voice cues: the next part a bar before it, the count-in.
+                // (1.6.4 click: on the output row, to make room.)
+                let vx = b.x + 3.0 * 70.0 + 10.0;
                 self.btn(
                     c,
-                    R::new(b.x, y, 166.0, 24.0),
+                    R::new(vx, y, 130.0, 24.0),
                     pal,
                     "VOICE CUES",
                     p.click.voice,
@@ -2513,7 +2519,7 @@ impl Panels {
                 );
                 self.btn(
                     c,
-                    R::new(b.x + 172.0, y, 80.0, 24.0),
+                    R::new(vx + 136.0, y, 64.0, 24.0),
                     pal,
                     &if p.click.voice_db.abs() < 0.5 {
                         "0 dB".to_string()
@@ -2531,9 +2537,16 @@ impl Panels {
                     Align::Left,
                     pal.label,
                     1.0,
-                    "The click says the next part a bar before it and counts in.",
+                    "The voice says the next part a bar before it and counts in. Right-click the click button for these too.",
                 );
-                y += 52.0;
+                y += 48.0;
+                // 1.6.4 click: level, accent, sound, subdivision.
+                let (hits, labels, h) = super::clickset::layout(b.x, y, b.w.min(560.0));
+                super::clickset::draw(c, pal, &p.click, &hits, &labels, None);
+                for (r, h) in hits {
+                    self.hit(r, Hit::Click(h));
+                }
+                y += h + 4.0;
                 Self::section(c, b.x, y, pal, "Loop recording");
                 y += 16.0;
                 self.btn(
@@ -4254,12 +4267,20 @@ impl Panels {
     ) -> bool {
         match m.ev {
             MouseEv::Down { double, .. } => {
-                let hit = self
+                let found = self
                     .hits
                     .iter()
                     .rev()
                     .find(|(hr, _)| hr.contains(m.x, m.y))
-                    .map(|(_, h)| h.clone());
+                    .map(|(hr, h)| (*hr, h.clone()));
+                if let Some((hr, Hit::Click(h))) = found {
+                    let outs = self
+                        .click_drag
+                        .press(h, hr, m.x, double, &ctx.project.click);
+                    click_outs(outs, out);
+                    return true;
+                }
+                let hit = found.map(|(_, h)| h);
                 match hit {
                     Some(Hit::Field(f)) => {
                         self.focus = Some(f);
@@ -4295,6 +4316,11 @@ impl Panels {
                 }
                 true
             }
+            MouseEv::Drag if self.click_drag.held.is_some() => {
+                let o = self.click_drag.drag(m.x, &ctx.project.click);
+                click_outs(o.into_iter().collect(), out);
+                true
+            }
             MouseEv::Drag => {
                 if let Some((from, _)) = self.chain_drag {
                     let to = self.hits.iter().find_map(|(hr, h)| match h {
@@ -4311,6 +4337,7 @@ impl Panels {
                 }
                 true
             }
+            MouseEv::Up { .. } if self.click_drag.release() => true,
             MouseEv::Up { .. } => {
                 if let (Some((from, to)), Some(PanelKind::Chain { track })) =
                     (self.chain_drag.take(), self.open.clone())
@@ -4332,6 +4359,23 @@ impl Panels {
             }
             MouseEv::Wheel { dy, .. } if matches!(self.open, Some(PanelKind::Mods { .. })) => {
                 self.mods_wheel(m.x, m.y, dy, ctx, out)
+            }
+            MouseEv::Wheel { dy, .. }
+                if self
+                    .hits
+                    .iter()
+                    .any(|(hr, h)| matches!(h, Hit::Click(_)) && hr.contains(m.x, m.y)) =>
+            {
+                let h = self.hits.iter().rev().find_map(|(hr, h)| match h {
+                    Hit::Click(c) if hr.contains(m.x, m.y) => Some(*c),
+                    _ => None,
+                });
+                if let Some(o) = h.and_then(|h| {
+                    super::clickset::Drag::wheel(h, dy, m.mods.shift, &ctx.project.click)
+                }) {
+                    click_outs(vec![o], out);
+                }
+                true
             }
             MouseEv::Wheel { dy, .. } if self.open == Some(PanelKind::Assist) => {
                 // 1.6.0 ui: the preview scrolls.
@@ -4995,6 +5039,8 @@ impl Panels {
                     }));
                 }
             }
+            // Handled in `mouse` (it needs the rect and the press).
+            Hit::Click(_) => {}
             Hit::ClickOut(o) => {
                 let mut c = ctx.project.click.clone();
                 c.out = o;
@@ -5657,6 +5703,16 @@ pub fn moments(p: &crate::model::Project) -> Vec<crate::model::Marker> {
         .collect();
     v.sort_by(|a, b| a.beat.total_cmp(&b.beat));
     v
+}
+
+/// 1.6.4 click: the click controls' asks as panel outputs.
+fn click_outs(outs: Vec<super::clickset::Out>, out: &mut Vec<PanelOut>) {
+    for o in outs {
+        out.push(match o {
+            super::clickset::Out::Op(op) => PanelOut::Op(op),
+            super::clickset::Out::Send(m) => PanelOut::Send(m),
+        });
+    }
 }
 
 #[cfg(test)]
