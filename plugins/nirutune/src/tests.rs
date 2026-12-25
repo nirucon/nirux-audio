@@ -1341,3 +1341,67 @@ fn glides_and_note_steps_do_not_click() {
         }
     }
 }
+
+/// 1.6.3: an offline render that starts right after the plugin is made
+/// (a project just opened, an Edit mode take in its state) is the same
+/// every time: it waits for the worker's render of the take instead of
+/// passing the input through for however long the worker took.
+#[test]
+fn offline_renders_from_a_fresh_instance_are_identical() {
+    let _s = serial();
+    private_library();
+    let sr = 48000.0;
+    let (x, _) = melody(sr);
+    let t = Take {
+        sr,
+        audio: x,
+        anchors: vec![Anchor {
+            idx: 0,
+            beat: 8.0,
+            tempo: 120.0,
+        }],
+    };
+    let path = niruaudio::files::library_dir("tune")
+        .unwrap()
+        .join("offline.ntake");
+    t.save(&path).unwrap();
+    let path = path.to_string_lossy().into_owned();
+    let take = |pause_ms: u64| {
+        let mut rig = Rig::new(sr, &with(&[(SCALE, 0.0)]));
+        rig.shared.data_set(D_MODE, EDIT);
+        std::thread::sleep(Duration::from_millis(pause_ms));
+        rig.shared.set_string(session::S_TAKE, &path);
+        rig.shared
+            .set_string(session::S_NOTES, "v1;300:700:5800:100:0:100");
+        let bps = 2.0 / sr as f64;
+        let mut out = Vec::new();
+        for k in 0..120usize {
+            let mut l = vec![0.0f32; 256];
+            let mut r = vec![0.0f32; 256];
+            rig.block(
+                &mut l,
+                &mut r,
+                Transport {
+                    playing: true,
+                    tempo: 120.0,
+                    beats: Some(9.0 + (k * 256) as f64 * bps),
+                    offline: true,
+                    ..Default::default()
+                },
+            );
+            out.extend(l);
+            out.extend(r);
+        }
+        assert!(rig.p.has_render());
+        out
+    };
+    let a = take(0);
+    assert!(a.iter().any(|s| s.abs() > 1e-3), "the take plays");
+    for pause in [0, 5, 60] {
+        let b = take(pause);
+        assert!(
+            a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()),
+            "two offline renders differ"
+        );
+    }
+}

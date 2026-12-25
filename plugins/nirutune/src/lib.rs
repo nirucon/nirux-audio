@@ -356,7 +356,20 @@ impl Plugin for NiruTune {
     fn process(&mut self, values: &[f32], ctx: &Context, l: &mut [f32], r: &mut [f32]) {
         let _guard = DenormalGuard::new();
         let n = l.len();
-        self.session.render.take(&mut self.render);
+        if ctx.transport.offline {
+            // Rendering faster than real time: wait (at most 30 s) until
+            // the worker has loaded, analysed and rendered the take the
+            // project names, so Edit mode plays it from the first block
+            // in every render (1.6.3).
+            let (s, sh) = (&self.session, &self.shared);
+            niruaudio::settle::wait(|| {
+                s.settled.is(sh.strings_gen.load(Ordering::Acquire))
+                    || s.quit.load(Ordering::Acquire)
+            });
+            self.session.render.take_wait(&mut self.render);
+        } else {
+            self.session.render.take(&mut self.render);
+        }
         self.commands();
         let t = ctx.transport;
         let pos = t
