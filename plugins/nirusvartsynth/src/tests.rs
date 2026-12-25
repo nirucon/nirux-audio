@@ -1190,14 +1190,14 @@ fn the_screen_has_help_and_short_lines() {
     while y < r.bottom() - 4.0 {
         let mut x = r.x + 4.0;
         while x < r.right() - 4.0 {
-            if let Some(h) = display::help(x, y, r) {
+            if let Some(h) = display::help(x - r.x, y - r.y, r) {
                 assert!(h.len() < 40, "{h}");
             }
             x += 7.0;
         }
         y += 7.0;
     }
-    assert!(display::help(r.cx(), r.cy(), r).is_some());
+    assert!(display::help(r.w * 0.5, r.h * 0.5, r).is_some());
 }
 
 #[test]

@@ -1663,3 +1663,40 @@ pub fn mouse(id: u32, ev: MouseEvent, x: f32, y: f32, _rect: R, shared: &Shared)
     }
     handled
 }
+
+/// Hovers the centre of every hot spot the displays drew, through the
+/// real editor (`gui::probe`, the path a host window takes) at scale 1.0
+/// and 1.5: the display must find that very spot.
+#[cfg(test)]
+mod click_tests {
+    use super::*;
+    use niruaudio::gui::probe::Probe;
+
+    #[test]
+    fn every_hot_spot_answers_where_it_is_drawn() {
+        for s in [1.0f32, 1.5] {
+            let mut p = Probe::new::<crate::NiruMix>(s);
+            p.editor.tick();
+            let u = ui_for(&p.shared);
+            let mut checked = 0;
+            for (id, rect, _) in p.displays() {
+                let d = (id as usize).min(DISPLAYS - 1);
+                let spots = u.lock().unwrap().hot[d].clone();
+                for (r, h) in &spots {
+                    // Hot rects are kept relative to the display.
+                    let (x, y) = (rect.x + r.cx(), rect.y + r.cy());
+                    let want = spots
+                        .iter()
+                        .rev()
+                        .find(|(q, _)| q.contains(r.cx(), r.cy()))
+                        .map(|q| q.1);
+                    p.move_to(x, y);
+                    let got = u.lock().unwrap().hover[d];
+                    assert_eq!(got, want, "display {id} spot {h:?} at {s}");
+                    checked += 1;
+                }
+            }
+            assert!(checked > 0);
+        }
+    }
+}

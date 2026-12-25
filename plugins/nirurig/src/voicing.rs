@@ -530,7 +530,7 @@ pub fn cab_from_text(text: &str) -> Result<CabVoicing, String> {
 
 /// The built-in amps, in `AMPS` order.
 pub static AMP_FILES: [&str; 7] = [
-    include_str!("../data/amps/albion.toml"),
+    include_str!("../data/amps/thames.toml"),
     include_str!("../data/amps/canyon.toml"),
     include_str!("../data/amps/fjord.toml"),
     include_str!("../data/amps/silverline.toml"),

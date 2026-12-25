@@ -1,7 +1,7 @@
-# ALBION: a British plexi-to-modern head. EL34s, a Marshall-style passive
+# THAMES: a British plexi-to-modern head. EL34s, a Marshall-style passive
 # stack, a cold-biased third stage on the hot channels.
-id = "albion"
-name = "ALBION"
+id = "thames"
+name = "THAMES"
 family = "british"
 tagline = "BRITISH 100 W  EL34"
 tubes = "el34"

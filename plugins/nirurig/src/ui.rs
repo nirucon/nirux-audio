@@ -1835,7 +1835,12 @@ pub fn look(id: u32, shared: &Shared) -> u64 {
     h.finish()
 }
 
+/// The mouse in display `id`. The editor passes `x`, `y` relative to the
+/// display's `rect` (`Plugin::display_mouse`); the handlers below lay their
+/// controls out in absolute editor coordinates (as they are drawn), so the
+/// point is moved back into that space first.
 pub fn mouse(id: u32, ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) -> bool {
+    let (x, y) = (rect.x + x, rect.y + y);
     match id {
         D_PRESETS => presets_mouse(ev, x, y, rect, shared),
         D_CHAIN => chain_mouse(ev, x, y, rect, shared),
@@ -1849,7 +1854,10 @@ pub fn mouse(id: u32, ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) 
     }
 }
 
+/// Hover help for display `id`; `x`, `y` are relative to `rect`, as in
+/// `mouse`.
 pub fn help(id: u32, x: f32, y: f32, rect: R, shared: &Shared) -> Option<String> {
+    let (x, y) = (rect.x + x, rect.y + y);
     match id {
         D_PEDALS => {
             for s in 0..SLOTS {
@@ -1881,5 +1889,325 @@ pub fn help(id: u32, x: f32, y: f32, rect: R, shared: &Shared) -> Option<String>
             PARAMS[(id - SEL0) as usize].help
         )),
         _ => None,
+    }
+}
+
+// ---- Click tests ----------------------------------------------------------------------
+
+/// Clicks through the real editor (`Editor::mouse_down` and friends, so the
+/// same device-to-logical and display-relative path as a host window) on
+/// the centre of every control NIRURIG draws, at scale 1.0 and 1.5.
+#[cfg(test)]
+mod click_tests {
+    use super::*;
+    use niruaudio::gui::probe::Probe;
+    use std::sync::Arc;
+
+    /// The displays keep drags and the preset scroll in statics.
+    static SERIAL: Mutex<()> = Mutex::new(());
+
+    const SCALES: [f32; 2] = [1.0, 1.5];
+
+    /// The editor driven as a host window drives it, plus NIRURIG's state.
+    struct Ui {
+        p: Probe,
+        shared: Arc<Shared>,
+    }
+
+    impl Ui {
+        fn new(scale: f32) -> Ui {
+            let p = Probe::new::<crate::NiruRig>(scale);
+            assert_eq!(p.scale(), scale);
+            *SCROLL.lock().unwrap_or_else(|e| e.into_inner()) = 0.0;
+            set_drag(None);
+            let shared = p.shared.clone();
+            Ui { p, shared }
+        }
+
+        fn down(&mut self, button: u8, x: f32, y: f32) {
+            self.p.down(button, x, y);
+        }
+
+        fn up(&mut self, button: u8) {
+            self.p.up(button);
+        }
+
+        fn click(&mut self, button: u8, x: f32, y: f32) {
+            self.p.click(button, x, y);
+        }
+
+        fn page(&mut self, k: u8) {
+            self.p.page(k as usize);
+            assert_eq!(self.shared.scope[SC_PAGE].get(), k as f32);
+        }
+
+        fn drag(&mut self, from: (f32, f32), to: (f32, f32)) {
+            self.p.drag(from, to);
+        }
+
+        fn wheel_at(&mut self, x: f32, y: f32, dy: f32) {
+            self.p.wheel_at(x, y, dy);
+        }
+
+        fn rect(&self, id: u32) -> R {
+            self.p.display_rect(id).expect("display")
+        }
+
+        fn get(&self, p: usize) -> f32 {
+            self.shared.get(p)
+        }
+
+        fn put(&self, p: usize, v: f32) {
+            self.shared.set(p, v);
+        }
+    }
+
+    fn guard() -> std::sync::MutexGuard<'static, ()> {
+        SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The owner's bug: at any scale, clicking a preset loads that preset
+    /// (it used to load the one about four rows up, and the top row did
+    /// nothing).
+    #[test]
+    fn every_preset_row_loads_its_preset() {
+        let _g = guard();
+        for s in SCALES {
+            let mut u = Ui::new(s);
+            u.page(PAGE_SIMPLE);
+            let rect = u.rect(D_PRESETS);
+            let list = rows();
+            let mut clicked = 0;
+            for (r, row) in row_rects(rect, list.len(), 0.0).iter().zip(&list) {
+                if r.x < rect.x || r.right() > rect.right() + 1.0 {
+                    continue;
+                }
+                let Row::Item(p) = row else { continue };
+                u.shared.apply(&p.values, "elsewhere", false);
+                u.click(1, r.cx(), r.cy());
+                assert_eq!(u.shared.preset_name(), p.name, "scale {s}");
+                clicked += 1;
+            }
+            assert!(clicked >= 20, "{clicked} rows");
+            // The ones from the owner's report, and the top row.
+            let first = list
+                .iter()
+                .find_map(|row| match row {
+                    Row::Item(p) => Some(p.name.clone()),
+                    _ => None,
+                })
+                .unwrap();
+            for name in [
+                first.as_str(),
+                "Radio Voice",
+                "Industrial Vox",
+                "Bass Grind",
+            ] {
+                let Some((r, _)) = row_rects(rect, list.len(), 0.0)
+                    .into_iter()
+                    .zip(&list)
+                    .find(|(_, row)| matches!(row, Row::Item(p) if p.name == name))
+                else {
+                    panic!("{name} is not in the list");
+                };
+                if r.right() > rect.right() + 1.0 {
+                    continue; // pushed off by user presets
+                }
+                u.shared.apply(
+                    &PARAMS.iter().map(|p| p.default).collect::<Vec<_>>(),
+                    "elsewhere",
+                    false,
+                );
+                u.click(1, r.cx(), r.cy());
+                assert_eq!(u.shared.preset_name(), name, "scale {s}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_chain_block_opens_its_page() {
+        let _g = guard();
+        for s in SCALES {
+            let mut u = Ui::new(s);
+            let rect = u.rect(D_CHAIN);
+            for (r, name, p) in chain_blocks(rect) {
+                u.page(PAGE_SIMPLE);
+                u.down(1, r.cx(), r.cy());
+                u.up(1);
+                assert_eq!(u.shared.scope[SC_PAGE].get(), p as f32, "{name} at {s}");
+                u.p.editor.tick();
+            }
+        }
+    }
+
+    #[test]
+    fn every_pedal_control_answers_where_it_is_drawn() {
+        let _g = guard();
+        for s in SCALES {
+            let mut u = Ui::new(s);
+            u.page(PAGE_RIG);
+            let rect = u.rect(D_PEDALS);
+            for slot in 0..SLOTS {
+                let b = slot_base(slot);
+                let n = slot_kinds(slot).len();
+                let r = pedal_rect(rect, slot);
+                // An empty slot: a click anywhere chooses the first pedal.
+                u.put(b + S_TYPE, 0.0);
+                u.put(b + S_ON, 0.0);
+                assert_eq!(kind_of(&u.shared, slot), Kind::Empty);
+                u.click(1, r.cx(), r.cy());
+                assert_eq!(u.get(b + S_TYPE), 1.0, "slot {slot} at {s}");
+                assert_eq!(u.get(b + S_ON), 1.0);
+                // The name steps the kind, right click goes back.
+                let nr = pedal_name_rect(r);
+                u.click(1, nr.cx(), nr.cy());
+                assert_eq!(u.get(b + S_TYPE), 2.0 % n as f32);
+                u.click(3, nr.cx(), nr.cy());
+                assert_eq!(u.get(b + S_TYPE), 1.0);
+                // The footswitch.
+                let (sx, sy) = pedal_switch(r);
+                u.click(1, sx, sy);
+                assert_eq!(u.get(b + S_ON), 0.0, "slot {slot} switch at {s}");
+                u.click(1, sx, sy);
+                assert_eq!(u.get(b + S_ON), 1.0);
+                // Each knob drags up.
+                for k in 0..4 {
+                    let p = b + S_A + k;
+                    u.put(p, PARAMS[p].from_normalized(0.5));
+                    let (kx, ky) = pedal_knob_pos(r, k);
+                    u.drag((kx, ky), (kx, ky - 40.0));
+                    assert!(
+                        norm(&u.shared, p) > 0.6,
+                        "slot {slot} knob {k} at {s}: {}",
+                        norm(&u.shared, p)
+                    );
+                    u.wheel_at(kx, ky, -1.0);
+                    assert!(norm(&u.shared, p) < 0.7, "slot {slot} knob {k} wheel");
+                }
+            }
+            // Drag pedal 1 onto pedal 2: they swap.
+            let (b0, b1) = (slot_base(0), slot_base(1));
+            u.put(b0 + S_TYPE, 1.0);
+            u.put(b1 + S_TYPE, 3.0);
+            let (r0, r1) = (pedal_rect(rect, 0), pedal_rect(rect, 1));
+            u.drag((r0.cx(), r0.y + 103.0), (r1.cx(), r1.y + 103.0));
+            assert_eq!((u.get(b0 + S_TYPE), u.get(b1 + S_TYPE)), (3.0, 1.0), "{s}");
+            // Help names the pedal under the mouse, given as the editor
+            // gives it (relative to the display).
+            for slot in 0..SLOTS {
+                let r = pedal_rect(rect, slot);
+                let t = help(D_PEDALS, r.cx() - rect.x, r.cy() - rect.y, rect, &u.shared).unwrap();
+                let k = kind_info(kind_of(&u.shared, slot));
+                assert!(t.starts_with(k.name), "slot {slot}: {t}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_amp_control_answers_where_it_is_drawn() {
+        let _g = guard();
+        for s in SCALES {
+            let mut u = Ui::new(s);
+            u.page(PAGE_RIG);
+            let rect = u.rect(D_AMP);
+            let (la, name, ra) = amp_arrows(rect);
+            u.put(AMP, 1.0);
+            u.click(1, la.cx(), la.cy());
+            assert_eq!(u.get(AMP), 0.0, "left arrow at {s}");
+            u.click(1, ra.cx(), ra.cy());
+            assert_eq!(u.get(AMP), 1.0, "right arrow");
+            u.click(1, name.cx(), name.cy());
+            assert_eq!(u.get(AMP), 2.0, "name");
+            u.click(3, name.cx(), name.cy());
+            assert_eq!(u.get(AMP), 1.0, "name, right click");
+            for a in 0..BUILTIN_AMPS {
+                u.put(AMP, a as f32);
+                let n = builtin_amps()[a].channels.len().min(4);
+                for i in (0..n).rev() {
+                    let c = chan_rect(rect, i);
+                    u.click(1, c.cx(), c.cy());
+                    assert_eq!(u.get(CHANNEL), i as f32, "amp {a} channel {i} at {s}");
+                }
+            }
+            u.put(AMP, 0.0);
+            let t = tubes_rect(rect);
+            let before = u.get(TUBES);
+            u.click(1, t.cx(), t.cy());
+            assert_eq!(u.get(TUBES), (before + 1.0) % TUBE_NAMES.len() as f32);
+            let br = bright_rect(rect);
+            let before = u.get(BRIGHT) > 0.5;
+            u.click(1, br.cx(), br.cy());
+            assert_eq!(u.get(BRIGHT) > 0.5, !before, "bright at {s}");
+            for (k, (p, label)) in AMP_KNOBS.iter().enumerate() {
+                u.put(*p, PARAMS[*p].from_normalized(0.5));
+                let (kx, ky) = amp_knob_pos(rect, k);
+                u.drag((kx, ky), (kx, ky - 40.0));
+                assert!(norm(&u.shared, *p) > 0.6, "{label} at {s}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_cab_control_answers_where_it_is_drawn() {
+        let _g = guard();
+        for s in SCALES {
+            let mut u = Ui::new(s);
+            u.page(PAGE_RIG);
+            let rect = u.rect(D_CAB);
+            let (la, name, ra) = cab_arrows(rect);
+            u.put(CAB, 1.0);
+            u.click(1, la.cx(), la.cy());
+            assert_eq!(u.get(CAB), 0.0, "left arrow at {s}");
+            u.click(1, ra.cx(), ra.cy());
+            assert_eq!(u.get(CAB), 1.0, "right arrow");
+            u.click(1, name.cx(), name.cy());
+            assert_eq!(u.get(CAB), 2.0, "name");
+            for (i, (p, label)) in BARS.iter().enumerate() {
+                u.put(*p, PARAMS[*p].from_normalized(0.0));
+                let b = bar_rect(rect, i);
+                u.click(1, b.cx(), b.cy());
+                let n = norm(&u.shared, *p);
+                assert!((n - 0.5).abs() < 0.06, "{label} at {s}: {n}");
+            }
+            let (cx, cy, r) = cone(rect);
+            for (which, pp, pd) in [(0, MIC_A_POS, MIC_A_DIST), (1, MIC_B_POS, MIC_B_DIST)] {
+                u.put(pp, 20.0);
+                let (mx, my) = mic_xy(rect, which, 0.2);
+                u.drag((mx, my), (cx + r * 0.7, cy));
+                let got = u.get(pp);
+                assert!((got - 70.0).abs() < 3.0, "mic {which} at {s}: {got}");
+                let (mx, my) = mic_xy(rect, which, got / 100.0);
+                let before = norm(&u.shared, pd);
+                u.wheel_at(mx, my, if before > 0.5 { -1.0 } else { 1.0 });
+                assert!(
+                    (norm(&u.shared, pd) - before).abs() > 0.01,
+                    "mic {which} wheel"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_selector_answers_where_it_is_drawn() {
+        let _g = guard();
+        for s in SCALES {
+            let mut u = Ui::new(s);
+            let sels: Vec<(usize, R, u8)> =
+                u.p.displays()
+                    .into_iter()
+                    .filter(|d| d.0 >= SEL0)
+                    .map(|(id, r, pg)| ((id - SEL0) as usize, r, pg))
+                    .collect();
+            assert!(sels.len() >= 9);
+            for (p, r, pg) in sels {
+                u.page(pg);
+                let n = PARAMS[p].steps() as usize + 1;
+                u.put(p, 0.0);
+                u.click(1, r.x + r.w * 0.85, r.cy());
+                assert_eq!(u.get(p), 1.0 % n as f32, "{} right at {s}", PARAMS[p].name);
+                u.click(1, r.x + r.w * 0.1, r.cy());
+                assert_eq!(u.get(p), 0.0, "{} left at {s}", PARAMS[p].name);
+            }
+        }
     }
 }

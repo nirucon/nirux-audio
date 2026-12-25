@@ -470,6 +470,9 @@ pub fn draw(_id: u32, c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
 
 /// Hover help for the screen.
 pub fn help(x: f32, y: f32, rect: R) -> Option<String> {
+    // Relative to the display, as the editor gives it; the areas are in
+    // editor coordinates.
+    let (x, y) = (x + rect.x, y + rect.y);
     let a = areas(rect);
     let t = |s: &str| Some(s.to_string());
     if a.spectrum.grow(4.0).contains(x, y) {

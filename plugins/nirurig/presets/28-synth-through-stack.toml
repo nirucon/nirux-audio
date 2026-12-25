@@ -3,7 +3,7 @@ name = "Synth Through Stack"
 category = "Voice and Synth"
 
 [params]
-amp = "Albion"
+amp = "Thames"
 channel = "II"
 gain = 4.5
 master = 6

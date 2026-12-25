@@ -1941,3 +1941,45 @@ pub fn routing_help(x: f32, y: f32, r: R) -> Option<String> {
 pub fn trigger_for_cc(num: u8) -> u32 {
     trigger_word(TRIG_CC, num, None, 64)
 }
+
+/// The sound picker's grid through the real editor (`gui::probe`, the
+/// path a host window takes) at scale 1.0 and 1.5: hovering the centre of
+/// each source's rows finds that row, and a click loads it.
+#[cfg(test)]
+mod click_tests {
+    use super::*;
+    use niruaudio::gui::editor::ALL_PAGES;
+    use niruaudio::gui::probe::Probe;
+
+    #[test]
+    fn every_picker_row_answers_where_it_is_drawn() {
+        for s in [1.0f32, 1.5] {
+            let mut p = Probe::new::<crate::NiruDamb>(s);
+            let (_, rect, page) = p
+                .displays()
+                .into_iter()
+                .find(|d| d.0 == crate::ui::MIX)
+                .unwrap();
+            if page != ALL_PAGES {
+                p.page(page as usize);
+            }
+            open_picker(0);
+            let l = picker_layout(rect);
+            for (src, col) in l.cols.iter().enumerate() {
+                for v in 0..6 {
+                    let (x, y) = (col.cx(), col.y + 24.0 + (v as f32 + 0.5) * ROW_H);
+                    p.move_to(x, y);
+                    let hover = PICKER
+                        .lock()
+                        .unwrap()
+                        .as_ref()
+                        .and_then(|k| k.hover.clone());
+                    assert_eq!(hover, Some(Item::Voice(src, v)), "scale {s}");
+                }
+            }
+            // The close button.
+            p.click(1, l.close.cx(), l.close.cy());
+            assert!(!picker_open(), "scale {s}");
+        }
+    }
+}

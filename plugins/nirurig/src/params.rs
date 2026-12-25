@@ -331,7 +331,7 @@ pub fn slot_kind(values: &[f32], s: usize) -> Kind {
 // ---- Amps, cabs, mics -------------------------------------------------------------------
 /// The built-in amps, then the two special entries.
 pub const AMPS: &[&str] = &[
-    "Albion",
+    "Thames",
     "Canyon",
     "Fjord",
     "Silverline",
@@ -341,6 +341,10 @@ pub const AMPS: &[&str] = &[
     "NAM Capture",
     "Pack Amp",
 ];
+/// Amps renamed since: (old name, index), still read from presets and
+/// saved projects (THAMES was ALBION in NIRURIG 1.0; that name is NIRUDAW's
+/// console model).
+pub const AMP_ALIASES: &[(&str, usize)] = &[("Albion", 0)];
 pub const BUILTIN_AMPS: usize = 7;
 pub const AMP_NAM: usize = 7;
 pub const AMP_PACK: usize = 8;
@@ -552,7 +556,9 @@ pub static PARAMS: [ParamInfo; COUNT] = [
     L2[3],
     L2[4],
     L2[5],
-    ParamInfo::choice("amp", "Amp", "Amp", AMPS, 0).help("The amp: each has its own circuit"),
+    ParamInfo::choice("amp", "Amp", "Amp", AMPS, 0)
+        .aliases(AMP_ALIASES)
+        .help("The amp: each has its own circuit"),
     ParamInfo::choice("channel", "Channel", "Channel", CHANNELS, 1)
         .help("The amp's channel, from clean to hottest"),
     knob10("gain", "Gain", "Gain").help("Preamp gain"),
@@ -680,7 +686,9 @@ pub static PARAMS: [ParamInfo; COUNT] = [
     .help("Removes fizz above this"),
     ParamInfo::toggle("dual", "Dual", "Dual", false)
         .help("Two amps and cabs, left and right, from one take"),
-    ParamInfo::choice("amp_b", "Amp B", "Amp B", AMPS, 1).help("The right side's amp"),
+    ParamInfo::choice("amp_b", "Amp B", "Amp B", AMPS, 1)
+        .aliases(AMP_ALIASES)
+        .help("The right side's amp"),
     ParamInfo::choice("cab_b", "Cab B", "Cab B", CABS, 1).help("The right side's cab"),
     ParamInfo::float("gain_b", "Gain B", "Gain B", -5.0, 5.0, 0.0, Unit::Signed)
         .help("Amp B's gain against amp A's"),

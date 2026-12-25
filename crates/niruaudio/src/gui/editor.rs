@@ -82,6 +82,21 @@ pub enum Widget {
 }
 
 pub type DrawFn = fn(u32, &mut Canvas, R, &Shared, &Palette);
+/// A row a standalone app adds to the top of the gear menu
+/// (`EditorSpec::app_menu`): a title, or a choice the app gets back by
+/// its `id` (`EditorSpec::app_pick`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AppMenuRow {
+    pub label: String,
+    pub header: bool,
+    pub checked: bool,
+    pub id: u32,
+}
+/// `EditorSpec::app_menu`: the app's rows now (asked each time the menu
+/// opens).
+pub type AppMenuFn = fn() -> Vec<AppMenuRow>;
+/// `EditorSpec::app_pick`: a row of `app_menu` was chosen.
+pub type AppPickFn = fn(u32);
 pub type LookFn = fn(u32, &Shared) -> u64;
 /// Draws a display's overlay (a playhead) over its cached content and
 /// returns the rectangles it covered (`Plugin::draw_display_overlay`).
@@ -204,6 +219,10 @@ pub struct EditorSpec {
     /// are drawn as a row of buttons in `page_tabs`.
     pub pages: &'static [&'static str],
     pub page_tabs: R,
+    /// A standalone app's own rows at the top of the gear menu (the audio
+    /// input of an effect app); None: none. Chosen rows go to `app_pick`.
+    pub app_menu: Option<AppMenuFn>,
+    pub app_pick: Option<AppPickFn>,
     /// The `Shared::scope` slot that holds the current page, so the plugin
     /// can read it and switch pages itself.
     pub page_slot: usize,
@@ -336,6 +355,8 @@ enum Act {
     Scale(f32),
     /// A standalone app's window: "fill" or "float".
     AppWindow(&'static str),
+    /// A row of the app's own (`EditorSpec::app_menu`).
+    App(u32),
     Theme(String),
     Animate,
     OpenFolder,
@@ -1356,6 +1377,21 @@ impl Editor {
         }
     }
 
+    /// Show page `k` now and keep it (the plugin's page slot follows), as
+    /// a click on its tab does. For tools and tests (`gui::probe`).
+    pub fn show_page(&mut self, k: usize) {
+        if let Some(s) = self.shared.scope.get(self.spec.page_slot) {
+            s.set(k as f32);
+        }
+        self.set_page(k);
+    }
+
+    /// Take the next press as a single click, whatever came just before
+    /// (for tools and tests that click faster than a person).
+    pub fn forget_click(&mut self) {
+        self.last_click = None;
+    }
+
     /// Show page `k` (the faceplate is drawn again for its controls).
     fn set_page(&mut self, k: usize) {
         if k == self.page {
@@ -2197,12 +2233,21 @@ impl Editor {
     }
 
     fn open_settings_menu(&mut self) {
-        let mut items = vec![Item {
-            label: "SIZE".into(),
-            header: true,
-            checked: false,
-            act: Act::None,
-        }];
+        // The app's own rows first (an effect app's audio input).
+        let mut items: Vec<Item> = self
+            .spec
+            .app_menu
+            .map(|f| f())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| Item {
+                label: r.label,
+                header: r.header,
+                checked: r.checked,
+                act: if r.header { Act::None } else { Act::App(r.id) },
+            })
+            .collect();
+        items.push(head("SIZE"));
         for s in [0.75, 0.9, 1.0, 1.25, 1.5, 2.0] {
             items.push(Item {
                 label: format!("{:.0} %", s * 100.0),
@@ -2324,6 +2369,11 @@ impl Editor {
                 } else {
                     self.rebuild();
                     self.resize_to = Some(self.size());
+                }
+            }
+            Act::App(id) => {
+                if let Some(f) = self.spec.app_pick {
+                    f(id);
                 }
             }
             Act::AppWindow(mode) => {
@@ -5210,5 +5260,66 @@ mod tests {
         e.shared.set_text_focus(true);
         assert!(e.busy());
         e.shared.set_text_focus(false);
+    }
+
+    static PICKED: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+
+    fn app_rows() -> Vec<AppMenuRow> {
+        let r = |label: &str, header: bool, checked: bool, id: u32| AppMenuRow {
+            label: label.into(),
+            header,
+            checked,
+            id,
+        };
+        vec![
+            r("AUDIO INPUT", true, false, 0),
+            r("Default", false, false, 1),
+            r("Fake Interface (2 inputs)", false, true, 2),
+        ]
+    }
+
+    fn app_pick(id: u32) {
+        PICKED.lock().unwrap().push(id);
+    }
+
+    /// A standalone app's rows open the gear menu, show which is chosen
+    /// and come back to the app by id when picked (a title does nothing).
+    #[test]
+    fn app_rows_lead_the_gear_menu_and_go_back_to_the_app() {
+        let spec = EditorSpec {
+            width: 640.0,
+            height: 400.0,
+            app_menu: Some(app_rows),
+            app_pick: Some(app_pick),
+            ..Default::default()
+        };
+        let mut e = Editor::new(spec, &INFO, &P, &[], Arc::new(Shared::new(&P)), 1.0);
+        e.open_settings_menu();
+        let items = e.menu.as_ref().unwrap().items.clone();
+        assert_eq!(items[0].label, "AUDIO INPUT");
+        assert!(items[0].header);
+        assert!(items[2].checked && !items[1].checked);
+        assert_eq!(items[3].label, "SIZE");
+        e.menu_pick(0, 1);
+        assert!(PICKED.lock().unwrap().is_empty());
+        e.open_settings_menu();
+        e.menu_pick(2, 1);
+        assert_eq!(*PICKED.lock().unwrap(), vec![2]);
+        assert!(e.menu.is_none());
+        // Without app rows the menu starts with SIZE as before.
+        let mut plain = Editor::new(
+            EditorSpec {
+                width: 640.0,
+                height: 400.0,
+                ..Default::default()
+            },
+            &INFO,
+            &P,
+            &[],
+            Arc::new(Shared::new(&P)),
+            1.0,
+        );
+        plain.open_settings_menu();
+        assert_eq!(plain.menu.as_ref().unwrap().items[0].label, "SIZE");
     }
 }

@@ -59,7 +59,7 @@ add amps without code:
 
 | Amp | Family | Channels | In the spirit of |
 | --- | --- | --- | --- |
-| ALBION | british | Plexi, Crunch, Lead, Modern | British plexi and its hot rodded heirs |
+| THAMES | british | Plexi, Crunch, Lead, Modern | British plexi and its hot rodded heirs |
 | CANYON | american | Clean, Vintage, Modern, Raw | American high gain rectifier heads |
 | FJORD | modern | Clean, Crunch, Hot, Hotter | a modern Swedish boutique 120 W head (6L6 and EL34) |
 | SILVERLINE | clean | Normal, Vibrato, Pushed | American blackface cleans |
@@ -176,7 +176,9 @@ The rig hears input 1 (left) on both sides unless `--input-mode` says
 otherwise; `--input` picks a capture device from `--list-inputs` (default:
 the first physical inputs). Both are kept in
 `~/.config/nirux-audio/nirurig/app.conf` (`input =`, `input_mode =`), next
-to the session. A buffer of 64 or 128 frames keeps the delay from string to
+to the session. In the window, the gear menu chooses them too (AUDIO
+INPUT, INPUT CHANNELS) and the output (AUDIO OUTPUT), and keeps the choice
+in the same file. A buffer of 64 or 128 frames keeps the delay from string to
 speaker short. RECORD writes the output to `~/Music/NIRURIG`.
 
 ## Packs
