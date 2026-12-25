@@ -376,6 +376,7 @@ impl NiruSample {
         use std::time::{Duration, Instant};
         let t = Instant::now();
         while t.elapsed() < Duration::from_secs(30)
+            && !self._loader.quit.load(Ordering::Acquire)
             && self._loader.done.load(Ordering::Acquire)
                 != self.shared.strings_gen.load(Ordering::Acquire)
         {
@@ -383,13 +384,17 @@ impl NiruSample {
         }
     }
 
-    fn take_sample(&mut self) {
+    fn take_sample(&mut self, offline: bool) {
         if !self.mail.pending() {
             self.fade = 1.0;
             return;
         }
         if (self.engine.busy_voices() == 0 || self.fade <= 0.0)
-            && self.mail.take(&mut self.engine.sample)
+            && if offline {
+                self.mail.take_wait(&mut self.engine.sample)
+            } else {
+                self.mail.take(&mut self.engine.sample)
+            }
         {
             // The old sample now waits in the mailbox for the loader.
             self.engine.sample_changed();
@@ -534,7 +539,7 @@ impl Plugin for NiruSample {
         }
         l.fill(0.0);
         r.fill(0.0);
-        self.take_sample();
+        self.take_sample(ctx.transport.offline);
         self.engine.process(values, ctx.notes, l, r);
         if self.mail.pending() {
             // A new sample is waiting: fade the voices out, then swap.

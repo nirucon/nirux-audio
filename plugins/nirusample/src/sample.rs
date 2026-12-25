@@ -588,6 +588,21 @@ impl<T> Mailbox<T> {
         self.pending.load(Ordering::Acquire)
     }
 
+    /// `take` that waits (a second at most) while the loader holds the
+    /// slot or has not collected the last one: offline renders only, so
+    /// a delivery is taken in the block it is first seen (1.6.3).
+    pub fn take_wait(&self, cur: &mut Option<Box<T>>) -> bool {
+        let mut took = false;
+        niruaudio::settle::wait_for(std::time::Duration::from_secs(1), || {
+            if !self.pending() {
+                return true;
+            }
+            took = self.take(cur);
+            took
+        });
+        took
+    }
+
     /// Audio thread: swap in a delivery, never blocking or freeing.
     /// Returns whether `cur` changed.
     pub fn take(&self, cur: &mut Option<Box<T>>) -> bool {
