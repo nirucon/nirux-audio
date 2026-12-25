@@ -1064,7 +1064,10 @@ mod tests {
             "Card Analog Stereo:capture_FL",
             "USB Mic Mono:capture_MONO",
         ]);
-        let play = s(&["Card Analog Surround 4.0:playback_FL", "Card Analog Surround 4.0:playback_FR"]);
+        let play = s(&[
+            "Card Analog Surround 4.0:playback_FL",
+            "Card Analog Surround 4.0:playback_FR",
+        ]);
         let g = group_ports(&cap, &play);
         let out = Some("Card Analog Surround 4.0");
         // Same as output: the output has no inputs.
@@ -1088,7 +1091,9 @@ mod tests {
         let (_, p, _) = pick_ports(&g, None, None);
         assert_eq!(p.len(), 2);
         // At most MAX_INPUTS inputs.
-        let many: Vec<String> = (0..MAX_INPUTS + 4).map(|k| format!("Big:capture_{k}")).collect();
+        let many: Vec<String> = (0..MAX_INPUTS + 4)
+            .map(|k| format!("Big:capture_{k}"))
+            .collect();
         let g = group_ports(&many, &s(&["Out:playback_1"]));
         let (c, _, _) = pick_ports(&g, Some("Out"), Some("Big"));
         assert_eq!(c.len(), MAX_INPUTS);
