@@ -24,6 +24,8 @@ mod outs_page;
 mod soundcheck_page;
 // 1.6.1 mod
 mod mod_page;
+// 1.6.2 folders
+mod tracks_page;
 // 1.6.0 ui
 mod assist_page;
 pub use assist_page::{assist_outs, AHit};
@@ -223,6 +225,13 @@ enum Hit {
     /// Moments: jump to GOOD marker k (in the panel's order), remove it.
     Moment(usize),
     MomentRemove(usize),
+    // 1.6.2 folders
+    /// TRACKS: select a track, its eye (`HIDE_RECORD` or `HIDE_MIX`),
+    /// open or close a folder, SHOW ALL.
+    TrackRow(u32),
+    TrackEye(u32, u8),
+    TrackFold(u32),
+    TracksShowAll,
 }
 
 pub struct Panels {
@@ -642,7 +651,7 @@ impl Panels {
             self.sends.push(ToEngine::Soundcheck { tracks: None });
         }
         self.focus = match kind {
-            PanelKind::Picker { .. } | PanelKind::Presets { .. } => {
+            PanelKind::Picker { .. } | PanelKind::Presets { .. } | PanelKind::Tracks => {
                 self.filter.set_text("");
                 Some(Field::Filter)
             }
@@ -830,6 +839,7 @@ impl Panels {
             PanelKind::Soundcheck { .. } => "SOUNDCHECK",
             PanelKind::Assist => "ASSIST",
             PanelKind::Mods { .. } => "MODULATORS",
+            PanelKind::Tracks => "TRACKS",
         };
         c.retro_dots(r.x + 16.0, r.y + 14.0, 1.6, 1.0, pal.text, None, title);
         if matches!(kind, PanelKind::Settings) {
@@ -878,6 +888,7 @@ impl Panels {
             PanelKind::Soundcheck { track } => self.draw_soundcheck(c, body, track, st, ctx),
             PanelKind::Assist => self.draw_assist(c, body, st, ctx),
             PanelKind::Mods { track } => self.draw_mods(c, body, track, st, ctx),
+            PanelKind::Tracks => self.draw_tracks(c, body, ctx),
         }
     }
 
@@ -4394,6 +4405,7 @@ impl Panels {
                 .unwrap_or(0),
             PanelKind::Setlist => st.setlist.songs.len(),
             PanelKind::Moments => moments(ctx.project).len(),
+            PanelKind::Tracks => tracks_page::track_rows(ctx.project, self.filter.text()).len(),
             _ => 0,
         };
         // The setlist: Alt+Up/Down move the song, Delete removes it.
@@ -4475,6 +4487,11 @@ impl Panels {
                     (PanelKind::Chain { .. }, _) if list_len > 0 => Some(Hit::OpenSlot(self.sel)),
                     (PanelKind::Setlist, _) if list_len > 0 => Some(Hit::SongGo(self.sel)),
                     (PanelKind::Moments, _) if list_len > 0 => Some(Hit::Moment(self.sel)),
+                    (PanelKind::Tracks, _) if list_len > 0 => {
+                        tracks_page::track_rows(ctx.project, self.filter.text())
+                            .get(self.sel)
+                            .map(|i| Hit::TrackRow(ctx.project.tracks[*i].id))
+                    }
                     (PanelKind::Export, _) => Some(Hit::Go),
                     _ => None,
                 };
@@ -4549,6 +4566,9 @@ impl Panels {
         if self.soundcheck_hit(&h, out) {
             return;
         }
+        if self.tracks_hit(&h, ctx, out) {
+            return;
+        }
         let send = |out: &mut Vec<PanelOut>, m: ToEngine| out.push(PanelOut::Send(m));
         let cur_dev = st.devices.as_ref().and_then(|d| d.1.clone());
         let setlist = |out: &mut Vec<PanelOut>, cmd| {
@@ -4607,6 +4627,8 @@ impl Panels {
                     );
                 }
             }
+            // 1.6.2 folders: taken by `tracks_hit` above.
+            Hit::TrackRow(_) | Hit::TrackEye(..) | Hit::TrackFold(_) | Hit::TracksShowAll => {}
             Hit::MomentRemove(k) => {
                 if let Some(m) = moments(ctx.project).get(k) {
                     let id = m.id;
@@ -5736,6 +5758,7 @@ mod tests {
             PanelKind::Moments,
             PanelKind::Disk,
             PanelKind::Reamp { track: tid },
+            PanelKind::Tracks,
         ];
         kinds.push(PanelKind::Presets {
             slot: 900,

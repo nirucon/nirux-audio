@@ -46,3 +46,6 @@ mod studio_tests;
 // 1.6.2 snap: GLUE sounds like what it replaces.
 #[cfg(test)]
 mod glue_tests;
+// 1.6.2 folders
+#[cfg(test)]
+mod folder_tests;

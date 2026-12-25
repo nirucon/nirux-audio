@@ -489,7 +489,14 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
                 .is_some_and(|x| x.kind == TrackKind::Vca && f(x))
         })
     };
-    let soloed = |t: &Track| t.solo || (!t.x.vcas.is_empty() && vca_of(t, |x| x.solo));
+    // 1.6.2 folders: a soloed folder solos what is in it, a muted one
+    // mutes it (nothing to look up in a project without folders).
+    let folders = p.has_folders();
+    let soloed = |t: &Track| {
+        t.solo
+            || (!t.x.vcas.is_empty() && vca_of(t, |x| x.solo))
+            || (folders && t.x.parent.is_some() && p.soloed_by_folder(t.id))
+    };
     // Busses that a soloed track reaches stay audible.
     let mut reached: Vec<u32> = Vec::new();
     if solo {
@@ -620,8 +627,10 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
             });
         }
         let vca_mute = !t.x.vcas.is_empty() && vca_of(t, |x| x.mute);
+        let folder_mute = folders && t.x.parent.is_some() && p.muted_by_folder(t.id);
         let audible = !t.mute
             && !vca_mute
+            && !folder_mute
             && (!solo || soloed(t) || (t.kind == TrackKind::Bus && reached.contains(&t.id)));
         let input = if t.kind == TrackKind::Audio {
             let a = t.input.audio.first().copied().unwrap_or(0) as usize;
