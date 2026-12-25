@@ -539,6 +539,13 @@ pub enum ToEngine {
     },
     /// Count xruns from zero again (and forget the last one).
     ResetXruns,
+    /// 1.6.4 click: play one count of the click in `sound` now (the
+    /// CLICK menu's preview; heard only while the transport is stopped
+    /// or the click is off).
+    ClickPreview {
+        sound: crate::model::ClickSound,
+        accent: bool,
+    },
     /// The CPU popover shows: send the CPU details twice a second.
     PerfDetail {
         on: bool,

@@ -5175,6 +5175,9 @@ impl Engine {
                 self.last_status_at = Instant::now() - Duration::from_secs(1);
             }
             ToEngine::PerfDetail { on } => self.perf.detail = on,
+            ToEngine::ClickPreview { sound, accent } => {
+                self.host.send(Cmd::ClickPreview(sound, accent))
+            }
             ToEngine::Audition { path } => self.audition(path),
             ToEngine::SampleTrack { path, index } => self.sample_track(&path, index),
             ToEngine::Note {

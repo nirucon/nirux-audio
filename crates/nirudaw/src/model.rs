@@ -1413,6 +1413,99 @@ pub struct Click {
     /// pre-roll (off by default).
     #[serde(default, skip_serializing_if = "is_false")]
     pub auto_review: bool,
+    // 1.6.4 click
+    /// The click's sound (BEEP, the sound before 1.6.4, by default).
+    #[serde(default, skip_serializing_if = "ClickSound::is_beep")]
+    pub sound: ClickSound,
+    /// How much louder the first count of a bar is than the others (dB,
+    /// 0 or more). The default is the level step the click always had.
+    #[serde(default = "accent_db", skip_serializing_if = "is_accent_default")]
+    pub accent_db: f32,
+    /// Subdivision clicks between the counts, quieter: 0 off, 8 every
+    /// eighth note, 16 every sixteenth.
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub sub: u8,
+}
+
+/// The click's level range in the CLICK menu and Settings (dB).
+pub const CLICK_DB_MIN: f32 = -40.0;
+pub const CLICK_DB_MAX: f32 = 6.0;
+/// The click's default level (dB).
+pub const CLICK_DB_DEFAULT: f32 = -12.0;
+/// The accent the click always had: the first count at full level, the
+/// others at 0.6 (about 4.4 dB).
+pub const CLICK_ACCENT_DB: f32 = 4.436_975;
+/// The accent's range (dB).
+pub const CLICK_ACCENT_MAX: f32 = 12.0;
+
+fn accent_db() -> f32 {
+    CLICK_ACCENT_DB
+}
+
+fn is_accent_default(v: &f32) -> bool {
+    *v == CLICK_ACCENT_DB
+}
+
+/// The click's synthesized sounds (1.6.4). Each has an accent variant,
+/// higher or brighter, for the first count of a bar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ClickSound {
+    /// A short sine burst (the click before 1.6.4).
+    #[default]
+    Beep,
+    /// A woodblock.
+    Wood,
+    /// A stick on a rim.
+    Stick,
+    /// A clave.
+    Clave,
+    /// A short closed hi-hat (noise).
+    Hat,
+    /// A low, gentle tick for quiet takes.
+    Soft,
+}
+
+impl ClickSound {
+    pub const ALL: [ClickSound; 6] = [
+        ClickSound::Beep,
+        ClickSound::Wood,
+        ClickSound::Stick,
+        ClickSound::Clave,
+        ClickSound::Hat,
+        ClickSound::Soft,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            ClickSound::Beep => "BEEP",
+            ClickSound::Wood => "WOOD",
+            ClickSound::Stick => "STICK",
+            ClickSound::Clave => "CLAVE",
+            ClickSound::Hat => "HAT",
+            ClickSound::Soft => "SOFT",
+        }
+    }
+
+    pub fn is_beep(&self) -> bool {
+        *self == ClickSound::Beep
+    }
+
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|s| *s == self).unwrap_or(0)
+    }
+}
+
+/// The subdivision steps of the click: off, eighths, sixteenths.
+pub const CLICK_SUBS: [u8; 3] = [0, 8, 16];
+
+/// The subdivision's name ("OFF", "1/8", "1/16").
+pub fn click_sub_name(sub: u8) -> &'static str {
+    match sub {
+        8 => "1/8",
+        16 => "1/16",
+        _ => "OFF",
+    }
 }
 
 fn two_u8() -> u8 {
@@ -1435,7 +1528,7 @@ impl Default for Click {
             on: false,
             count_in: 1,
             out: ClickOut::Main,
-            volume_db: -12.0,
+            volume_db: CLICK_DB_DEFAULT,
             loop_takes: true,
             midi_over: 0,
             pre_roll: false,
@@ -1448,6 +1541,9 @@ impl Default for Click {
             smart: true,
             record_mode: None,
             auto_review: false,
+            sound: ClickSound::Beep,
+            accent_db: CLICK_ACCENT_DB,
+            sub: 0,
         }
     }
 }

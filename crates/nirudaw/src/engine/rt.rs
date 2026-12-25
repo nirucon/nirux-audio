@@ -630,6 +630,9 @@ pub enum Cmd {
     Panic,
     /// Extra gains from pedals: master, click.
     Trims(f32, f32),
+    /// 1.6.4 click: play one count of the click now (while stopped), in
+    /// a sound, accented or not.
+    ClickPreview(crate::model::ClickSound, bool),
     /// Follow another engine: skip (+) or repeat (-) frames.
     Nudge(i64),
     /// HEAT compare (A/B): the stages are heard clean at their loudness.
@@ -776,6 +779,9 @@ pub struct Rt {
     voice: super::voice::Player,
     master_trim: f32,
     click_trim: f32,
+    /// 1.6.4 click: a count to play now while stopped (the CLICK menu's
+    /// preview): the sound and whether it is the accent.
+    click_preview: Option<(crate::model::ClickSound, bool)>,
     mgl: f32,
     panic: bool,
     nudge: i64,
@@ -958,6 +964,7 @@ impl Rt {
             voice: Default::default(),
             master_trim: 1.0,
             click_trim: 1.0,
+            click_preview: None,
             mgl: -1.0,
             panic: false,
             nudge: 0,
@@ -1271,6 +1278,7 @@ impl Rt {
                     self.master_trim = m;
                     self.click_trim = c;
                 }
+                Cmd::ClickPreview(sound, accent) => self.click_preview = Some((sound, accent)),
                 Cmd::Nudge(n) => self.nudge += n,
                 Cmd::HeatCompare(on) => self.heat_compare = on,
                 Cmd::Reference(p) => {
@@ -2181,20 +2189,35 @@ impl Rt {
             Some(r) if counting && !prog.pre_roll => Some((r.start, count_step(&prog, r.start))),
             _ => None,
         };
-        if self.playing && (prog.click_on || counting) && !prog.tempo.free {
+        // 1.6.4 click: never in a render (export, bounce, freeze), even
+        // with the click on.
+        if self.playing && (prog.click_on || counting) && !prog.tempo.free && !self.offline {
             let g = prog.click_gain * self.click_trim;
+            let sound = prog.click_sound;
             for (k, c) in click.iter_mut().enumerate() {
                 let s = pos + k as i64;
                 let b = match count_to {
-                    Some((start, cs)) if s < start => count_beat(cs, start, s),
-                    _ => click_beat(&prog, s),
+                    Some((start, cs)) if s < start => count_beat(cs, start, s).map(Tick::Count),
+                    _ => click_tick(&prog, s),
                 };
-                if let Some(accent) = b {
-                    self.click.trigger(accent);
+                match b {
+                    Some(Tick::Count(accent)) => {
+                        let peak = if accent { prog.click_accent } else { 0.6 };
+                        self.click.hit(sound, accent, peak);
+                    }
+                    Some(Tick::Sub) => self.click.hit(sound, false, CLICK_SUB_PEAK),
+                    None => {}
                 }
                 *c = self.click.next() * g;
             }
         } else {
+            // A preview (CLICK menu) or the last count ringing out.
+            if let Some((sound, accent)) = self.click_preview.take() {
+                if !self.offline {
+                    let peak = if accent { prog.click_accent } else { 0.6 };
+                    self.click.hit(sound, accent, peak);
+                }
+            }
             for c in click.iter_mut() {
                 *c = self.click.next() * prog.click_gain;
             }
@@ -2427,6 +2450,44 @@ impl Rt {
             o[..len].copy_from_slice(&self.route_l[..len]);
         }
     }
+}
+
+/// The subdivision clicks' peak (the counts are 0.6): 6 dB under them.
+const CLICK_SUB_PEAK: f32 = 0.3;
+
+/// What the click plays at a sample (1.6.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tick {
+    /// A count of the meter (accent: the first of a bar).
+    Count(bool),
+    /// A subdivision between counts.
+    Sub,
+}
+
+/// The click at sample `s`: a count of the meter, or with a subdivision
+/// on, an eighth or sixteenth between them (never during a count-in
+/// before the start).
+fn click_tick(p: &Program, s: i64) -> Option<Tick> {
+    if let Some(a) = click_beat(p, s) {
+        return Some(Tick::Count(a));
+    }
+    if p.click_sub == 0 || s < 0 {
+        return None;
+    }
+    let step = 4.0 / p.click_sub as f64;
+    let b0 = p.tempo.sample_to_beat(s as f64);
+    let b1 = p.tempo.sample_to_beat(s as f64 + 1.0);
+    let (n0, n1) = ((b0 / step).floor(), (b1 / step).floor());
+    if n1 <= n0 {
+        return None;
+    }
+    // Not where a count is (that one is the count's).
+    let count = 4.0 / p.tempo.meter_at(b1).1 as f64;
+    let at = n1 * step / count;
+    if (at - at.round()).abs() < 1e-6 {
+        return None;
+    }
+    Some(Tick::Sub)
 }
 
 /// Whether a count of the meter starts at sample `s` (Some(accent)).

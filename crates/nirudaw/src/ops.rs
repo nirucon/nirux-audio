@@ -261,6 +261,12 @@ pub enum Op {
     SetClick {
         click: Click,
     },
+    // 1.6.4 click
+    /// The click's level and accent (dB): a slider drag is one undo step.
+    SetClickLevel {
+        volume_db: f32,
+        accent_db: f32,
+    },
     // 1.6.1 outs
     /// A cue (headphone) mix's setting (`cue` 0 is CUE 1).
     SetCueMix {
@@ -447,6 +453,7 @@ impl Op {
             } => Some("master:heat".into()),
             Op::SetLane { track, lane } => Some(format!("lane:{track}:{:?}", lane.target)),
             Op::SetMod { m } => Some(format!("mod:{}", m.id)),
+            Op::SetClickLevel { .. } => Some("click:level".into()),
             Op::Retime { step: true, .. } => Some("time:step".into()),
             // An edit with its linked parts' copies merges like the edit.
             Op::Batch { ops }
@@ -536,6 +543,7 @@ impl Op {
             Op::SetOnTop { .. } => "Clip on top".into(),
             Op::SetPunch { .. } => "Punch".into(),
             Op::SetClick { .. } => "Click".into(),
+            Op::SetClickLevel { .. } => "Click level".into(),
             Op::SetCueMix { cue, field } => field.describe(*cue),
             Op::SetMaster {
                 field: MasterField::Heat(_),
@@ -1517,6 +1525,21 @@ fn apply_op(p: &mut Project, op: &Op) -> Result<(), String> {
         Op::SetOnTop { on } => p.on_top = *on,
         Op::SetPunch { range } => p.punch = *range,
         Op::SetClick { click } => p.click = click.clone(),
+        Op::SetClickLevel {
+            volume_db,
+            accent_db,
+        } => {
+            if !volume_db.is_finite() || !accent_db.is_finite() {
+                return Err("click level is not a number".into());
+            }
+            p.click.volume_db =
+                volume_db.clamp(crate::model::CLICK_DB_MIN, crate::model::CLICK_DB_MAX);
+            p.click.accent_db = if *accent_db == crate::model::CLICK_ACCENT_DB {
+                *accent_db
+            } else {
+                accent_db.clamp(0.0, crate::model::CLICK_ACCENT_MAX)
+            };
+        }
         Op::SetCueMix { cue, field } => crate::cues::apply(p, *cue, field)?,
         Op::SetMaster { field } => match field {
             MasterField::Volume(v) => p.master.volume_db = v.clamp(-144.0, 12.0),

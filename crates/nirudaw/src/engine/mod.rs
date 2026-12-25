@@ -49,3 +49,6 @@ mod glue_tests;
 // 1.6.2 folders
 #[cfg(test)]
 mod folder_tests;
+// 1.6.4 click
+#[cfg(test)]
+mod click_tests;

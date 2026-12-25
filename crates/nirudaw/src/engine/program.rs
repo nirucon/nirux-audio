@@ -304,6 +304,12 @@ pub struct Program {
     pub click_on: bool,
     pub click_out: ClickOut,
     pub click_gain: f32,
+    // 1.6.4 click
+    /// The click's sound, the accent's peak (the other counts are 0.6,
+    /// as before 1.6.4) and the subdivision (0 off, 8, 16).
+    pub click_sound: crate::model::ClickSound,
+    pub click_accent: f32,
+    pub click_sub: u8,
     /// The count-in plays the project too (`Click::pre_roll`).
     pub pre_roll: bool,
     pub count_in: u32,
@@ -380,6 +386,16 @@ fn cue_gains(p: &Project, t: &crate::model::Track) -> [(f32, f32); crate::cues::
 }
 
 /// The cue mixes of `p` for the program.
+/// The click accent's peak (1.6.4): the counts are 0.6 and the accent is
+/// `accent_db` above them; the default is exactly the 1.0 of before.
+pub fn click_accent_peak(accent_db: f32) -> f32 {
+    if accent_db == crate::model::CLICK_ACCENT_DB {
+        1.0
+    } else {
+        0.6 * db_to_gain(accent_db.clamp(0.0, crate::model::CLICK_ACCENT_MAX))
+    }
+}
+
 fn cue_program(p: &Project) -> [PCue; crate::cues::MAX_CUES] {
     let mut v = [PCue::default(); crate::cues::MAX_CUES];
     for (k, c) in p.cues.iter().enumerate().take(crate::cues::MAX_CUES) {
@@ -852,6 +868,9 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
         click_on: p.click.on,
         click_out: p.click.out,
         click_gain: db_to_gain(p.click.volume_db),
+        click_sound: p.click.sound,
+        click_accent: click_accent_peak(p.click.accent_db),
+        click_sub: p.click.sub,
         count_in: p.click.count_in,
         pre_roll: p.click.pre_roll,
         parts,

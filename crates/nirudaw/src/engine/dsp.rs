@@ -1,5 +1,6 @@
 //! The engine's own DSP: the master limiter, true peak, loudness (BS.1770
 //! K weighting), the click, pan laws. Everything allocates in `new` only.
+use crate::model::ClickSound;
 
 /// Constant-power pan for a mono source: (left, right) gains, -3 dB in
 /// the middle.
@@ -321,13 +322,128 @@ pub fn integrated(hops: &[f64]) -> f32 {
     lufs(rel.iter().sum::<f64>() / rel.len() as f64)
 }
 
-/// The metronome: a short sine burst, higher on the first count of a bar.
+/// The metronome. BEEP (the click before 1.6.4) is a short sine burst,
+/// higher on the first count of a bar; 1.6.4 adds WOOD, STICK, CLAVE, HAT
+/// and SOFT, all synthesized (two sines and a deterministic noise, a few
+/// multiplies a sample), each with a higher or brighter accent.
 pub struct Click {
     phase: f32,
     inc: f32,
     env: f32,
     decay: f32,
     rate: f32,
+    // 1.6.4 click
+    sound: ClickSound,
+    /// A second partial: phase, increment, level, decay.
+    phase2: f32,
+    inc2: f32,
+    env2: f32,
+    decay2: f32,
+    /// Noise: level, decay, the generator, the high-pass state and
+    /// coefficient.
+    noise_env: f32,
+    noise_decay: f32,
+    seed: u32,
+    lp: f32,
+    lp_k: f32,
+    /// The attack ramp (1: done) and its step.
+    att: f32,
+    att_inc: f32,
+}
+
+/// One sound's recipe: the main sine (Hz), a second partial (Hz, level),
+/// the decays (s), noise (level, decay s, high-pass corner Hz), the
+/// attack (s) and an overall gain.
+struct Recipe {
+    f1: f32,
+    f2: f32,
+    mix2: f32,
+    decay1: f32,
+    decay2: f32,
+    noise: f32,
+    noise_decay: f32,
+    hp_hz: f32,
+    attack: f32,
+    gain: f32,
+}
+
+fn recipe(sound: ClickSound, accent: bool) -> Recipe {
+    let a = accent;
+    match sound {
+        // Not used for BEEP (its own path keeps the old samples).
+        ClickSound::Beep => Recipe {
+            f1: if a { 1760.0 } else { 1320.0 },
+            f2: 0.0,
+            mix2: 0.0,
+            decay1: 0.012,
+            decay2: 0.01,
+            noise: 0.0,
+            noise_decay: 0.01,
+            hp_hz: 1000.0,
+            attack: 0.0,
+            gain: 1.0,
+        },
+        ClickSound::Wood => Recipe {
+            f1: if a { 1180.0 } else { 880.0 },
+            f2: if a { 3160.0 } else { 2370.0 },
+            mix2: 0.35,
+            decay1: 0.020,
+            decay2: 0.006,
+            noise: 0.15,
+            noise_decay: 0.002,
+            hp_hz: 2000.0,
+            attack: 0.0003,
+            gain: 0.8,
+        },
+        ClickSound::Stick => Recipe {
+            f1: if a { 2350.0 } else { 1850.0 },
+            f2: if a { 620.0 } else { 520.0 },
+            mix2: 0.4,
+            decay1: 0.008,
+            decay2: 0.014,
+            noise: 0.5,
+            noise_decay: 0.004,
+            hp_hz: 3000.0,
+            attack: 0.0002,
+            gain: 0.7,
+        },
+        ClickSound::Clave => Recipe {
+            f1: if a { 2900.0 } else { 2500.0 },
+            f2: if a { 5800.0 } else { 5000.0 },
+            mix2: 0.08,
+            decay1: 0.028,
+            decay2: 0.006,
+            noise: 0.0,
+            noise_decay: 0.002,
+            hp_hz: 2000.0,
+            attack: 0.0002,
+            gain: 0.85,
+        },
+        ClickSound::Hat => Recipe {
+            f1: 0.0,
+            f2: 0.0,
+            mix2: 0.0,
+            decay1: if a { 0.030 } else { 0.018 },
+            decay2: 0.01,
+            noise: 1.0,
+            noise_decay: if a { 0.030 } else { 0.018 },
+            hp_hz: if a { 5000.0 } else { 7500.0 },
+            attack: 0.0003,
+            gain: 0.9,
+        },
+        ClickSound::Soft => Recipe {
+            f1: if a { 700.0 } else { 520.0 },
+            f2: if a { 1400.0 } else { 1040.0 },
+            mix2: 0.12,
+            decay1: 0.032,
+            decay2: 0.012,
+            noise: 0.0,
+            noise_decay: 0.002,
+            hp_hz: 2000.0,
+            attack: 0.002,
+            gain: 0.6,
+        },
+    }
 }
 
 impl Click {
@@ -338,13 +454,67 @@ impl Click {
             env: 0.0,
             decay: (-1.0 / (0.012 * rate)).exp(),
             rate,
+            sound: ClickSound::Beep,
+            phase2: 0.0,
+            inc2: 0.0,
+            env2: 0.0,
+            decay2: 0.0,
+            noise_env: 0.0,
+            noise_decay: 0.0,
+            seed: 1,
+            lp: 0.0,
+            lp_k: 0.0,
+            att: 1.0,
+            att_inc: 1.0,
         }
     }
 
+    /// A BEEP count (the click before 1.6.4): 1.0 on an accent, else 0.6.
     pub fn trigger(&mut self, accent: bool) {
-        self.inc = if accent { 1760.0 } else { 1320.0 } / self.rate;
-        self.env = if accent { 1.0 } else { 0.6 };
+        self.hit(ClickSound::Beep, accent, if accent { 1.0 } else { 0.6 });
+    }
+
+    /// A count of `sound` at level `peak` (its accent variant when
+    /// `accent`). BEEP at 1.0 or 0.6 is the click before 1.6.4, sample
+    /// for sample.
+    pub fn hit(&mut self, sound: ClickSound, accent: bool, peak: f32) {
+        self.sound = sound;
         self.phase = 0.0;
+        if sound == ClickSound::Beep {
+            self.inc = if accent { 1760.0 } else { 1320.0 } / self.rate;
+            self.env = peak;
+            self.decay = (-1.0 / (0.012 * self.rate)).exp();
+            return;
+        }
+        let r = recipe(sound, accent);
+        let rate = self.rate;
+        let dec = |t: f32| (-1.0 / (t * rate)).exp();
+        // The parts' levels sum to at most 1, times the gain.
+        let total = if r.f1 > 0.0 {
+            1.0 + r.mix2 + r.noise * 0.5
+        } else {
+            1.0
+        };
+        let g = peak * r.gain / total;
+        self.inc = r.f1 / rate;
+        self.env = g;
+        self.decay = dec(r.decay1);
+        self.phase2 = 0.0;
+        self.inc2 = r.f2 / rate;
+        self.env2 = r.mix2;
+        self.decay2 = dec(r.decay2);
+        self.noise_env = r.noise * 0.5;
+        self.noise_decay = dec(r.noise_decay);
+        self.seed = 0x9E37_79B9;
+        self.lp = 0.0;
+        self.lp_k = 1.0 - (-std::f32::consts::TAU * r.hp_hz / rate).exp();
+        if r.attack > 0.0 {
+            self.att = 0.0;
+            self.att_inc = 1.0 / (r.attack * rate);
+        } else {
+            self.att = 1.0;
+            self.att_inc = 1.0;
+        }
     }
 
     /// The click's next sample.
@@ -354,10 +524,47 @@ impl Click {
         if self.env < 1e-4 {
             return 0.0;
         }
-        let v = (self.phase * std::f32::consts::TAU).sin() * self.env;
-        self.phase = (self.phase + self.inc).fract();
+        if self.sound == ClickSound::Beep {
+            let v = (self.phase * std::f32::consts::TAU).sin() * self.env;
+            self.phase = (self.phase + self.inc).fract();
+            self.env *= self.decay;
+            return v;
+        }
+        self.next_synth()
+    }
+
+    fn next_synth(&mut self) -> f32 {
+        use std::f32::consts::TAU;
+        let mut v = 0.0;
+        if self.inc > 0.0 {
+            v += (self.phase * TAU).sin();
+            self.phase = (self.phase + self.inc).fract();
+        }
+        if self.env2 > 1e-5 {
+            v += (self.phase2 * TAU).sin() * self.env2;
+            self.phase2 = (self.phase2 + self.inc2).fract();
+            self.env2 *= self.decay2;
+        }
+        if self.noise_env > 1e-5 {
+            // xorshift32: the same noise on every hit.
+            let mut x = self.seed;
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            self.seed = x;
+            let n = (x as f32 / u32::MAX as f32) * 2.0 - 1.0;
+            // High-passed: the noise less its one-pole low-pass.
+            self.lp += (n - self.lp) * self.lp_k;
+            let hp = (n - self.lp).clamp(-1.0, 1.0);
+            // The noise rides on the main envelope for HAT (no sine).
+            let ne = if self.inc > 0.0 { self.noise_env } else { 1.0 };
+            v += hp * ne;
+            self.noise_env *= self.noise_decay;
+        }
+        let out = v * self.env * self.att;
+        self.att = (self.att + self.att_inc).min(1.0);
         self.env *= self.decay;
-        v
+        out
     }
 }
 
