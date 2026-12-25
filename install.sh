@@ -236,7 +236,7 @@ if [[ -d "$STAGE/bin" ]]; then
 fi
 
 # Apps (NIRUMASTERLAB, NIRUDAMB, NIRU 4T DARKNESS, NIRUPULSE, NIRUDRONE,
-# NIRUSVARTSYNTH): the program in ~/.local/bin, a desktop entry and
+# NIRUSVARTSYNTH, NIRURIG): the program in ~/.local/bin, a desktop entry and
 # an icon, so it is in the application menu and the NIRUX launcher.
 DATA="${XDG_DATA_HOME:-$HOME/.local/share}"
 mkdir -p "$BIN"

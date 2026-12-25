@@ -158,6 +158,27 @@ crossfade.
 The owner's presets are interpretations of their names; they want the
 owner's ears.
 
+## The standalone app
+
+`nirurig` (in the application menu as NIRURIG) plays the guitar on the
+audio input through the same rig, presets, packs and pages as the plugin,
+out through JACK (PipeWire) or ALSA. The host is the shared `niruapp`, like
+NIRUDRONE's and NIRUPULSE's apps; for an effect it opens a duplex stream.
+
+```
+nirurig [--no-gui] [--backend auto|jack|alsa|null] [--device ID]
+        [--input ID] [--input-mode left|right|mono|stereo]
+        [--buffer FRAMES] [--record FILE.wav] [--list-devices]
+        [--list-inputs] [--version]
+```
+
+The rig hears input 1 (left) on both sides unless `--input-mode` says
+otherwise; `--input` picks a capture device from `--list-inputs` (default:
+the first physical inputs). Both are kept in
+`~/.config/nirux-audio/nirurig/app.conf` (`input =`, `input_mode =`), next
+to the session. A buffer of 64 or 128 frames keeps the delay from string to
+speaker short. RECORD writes the output to `~/Music/NIRURIG`.
+
 ## Packs
 
 A pack is a folder in `~/.local/share/nirux-audio/packs/<pack>/`:
@@ -181,7 +202,9 @@ author = "..."
 NIRURIG cannot use is listed on POST with the reason ("needs NIRURIG 1.2 or
 newer (this is 1.0.0)") and left out: its presets, amps and cabs do not
 load. A usable pack's presets appear in the browser as a category of their
-own (a link in the user preset folder that NIRURIG keeps up to date). A
+own (a link in the user preset folder that NIRURIG keeps up to date). A pack
+copied in while the host runs shows up within a few seconds while the
+preset list is open: no restart needed. A
 preset uses a pack amp with `amp = "Pack Amp"` and the string
 `pack_amp = "<pack folder>/<amp id>"` (the same for `cab = "Pack Cab"` and
 `pack_cab`). The built in pack is compiled into the plugin.

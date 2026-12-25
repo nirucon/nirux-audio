@@ -27,7 +27,7 @@ if [[ -x "$HOME/.local/bin/nirux-audio" ]]; then
 fi
 rm -f "$HOME/.local/bin/nirux-audio"
 # Apps: the program, its desktop entry and its icon.
-for app in nirumasterlab nirudamb niru4tdarkness nirupulse nirudrone nirusvartsynth nirudaw; do
+for app in nirumasterlab nirudamb niru4tdarkness nirupulse nirudrone nirusvartsynth nirurig nirudaw; do
   rm -f "$HOME/.local/bin/$app" "$DATA/applications/$app.desktop" "$DATA/icons/hicolor/scalable/apps/$app.svg"
 done
 # Helpers the apps start.

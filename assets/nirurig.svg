@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="case" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2a2827"/>
+      <stop offset="1" stop-color="#121213"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="44" fill="url(#case)"/>
+  <rect x="8.5" y="8.5" width="239" height="239" rx="43.5" fill="none" stroke="#3c3936" stroke-width="1"/>
+  <!-- An amp head: the knob row over the grille. -->
+  <rect x="40" y="56" width="176" height="44" rx="8" fill="none" stroke="#e8a848" stroke-width="5"/>
+  <circle cx="72" cy="78" r="8" fill="#e8a848"/>
+  <circle cx="104" cy="78" r="8" fill="#e8a848" fill-opacity="0.75"/>
+  <circle cx="136" cy="78" r="8" fill="#e8a848" fill-opacity="0.55"/>
+  <circle cx="168" cy="78" r="8" fill="#e8a848" fill-opacity="0.35"/>
+  <!-- The cab: two speakers. -->
+  <rect x="40" y="112" width="176" height="96" rx="8" fill="none" stroke="#e8a848" stroke-opacity="0.6" stroke-width="5"/>
+  <circle cx="92" cy="160" r="30" fill="none" stroke="#e8a848" stroke-width="5"/>
+  <circle cx="92" cy="160" r="8" fill="#e8a848"/>
+  <circle cx="164" cy="160" r="30" fill="none" stroke="#e8a848" stroke-width="5"/>
+  <circle cx="164" cy="160" r="8" fill="#e8a848"/>
+</svg>

@@ -19,6 +19,14 @@
 //! stderr and as a desktop notification and exits with 4; `--no-gui`
 //! plays without a window on purpose.
 //!
+//! **Effects** (since 0.49, NIRURIG): a plugin whose
+//! [`AppPlugin::app_input`] names a capture mode plays the audio input
+//! through itself ([`AppPlugin::app_render_input`]): the output becomes
+//! duplex, `--input ID` (or `input =` in `app.conf`) picks the capture
+//! device (`--list-inputs` lists them; the default is the first physical
+//! inputs) and `--input-mode left|right|mono|stereo` (`input_mode =`)
+//! which channels the plugin hears. Instruments open no input.
+//!
 //! **NIRU SYNC** (since 0.31, `niruio::sync`): with SYNC on AUTO (the
 //! default) the apps on this computer share one tempo, one beat and PLAY;
 //! the first one started leads and the others follow, a tempo change in
@@ -35,7 +43,7 @@
 use niruaudio::plugin::{new_shared, Note, Plugin, Transport};
 use niruaudio::shared::{Edit, Shared};
 use niruio::app::{self as appx, Instance};
-use niruio::audio::{self, Backend, Device, Options, Output, Source};
+use niruio::audio::{self, Backend, Capture, CaptureMode, Device, Options, Output, Source};
 use niruio::clockin::ClockIn;
 use niruio::clockout::ClockMode;
 use niruio::midi::{MidiIn, MidiReader, Selection};
@@ -95,7 +103,34 @@ pub trait AppPlugin: Plugin + Sized {
     /// The last session from its text; without one (or not ours) the
     /// first factory preset. True when the session was restored.
     fn restore_session(shared: &Shared, text: Option<&str>) -> bool;
+    /// An effect: the capture mode its audio input opens in by default
+    /// (`app.conf` and `--input-mode` override it). None (the default):
+    /// an instrument, no input is opened.
+    fn app_input() -> Option<CaptureMode> {
+        None
+    }
+    /// `app_render` with the captured input of the block (silence while
+    /// the capture device is gone); only called when `app_input` is Some.
+    /// The default ignores the input.
+    #[allow(clippy::too_many_arguments)]
+    fn app_render_input(
+        &mut self,
+        values: &[f32],
+        transport: &Transport,
+        notes: &[Note],
+        input: (&[f32], &[f32]),
+        l: &mut [f32],
+        r: &mut [f32],
+    ) {
+        let _ = input;
+        self.app_render(values, transport, notes, l, r);
+    }
 }
+
+pub use niruio::audio::CaptureMode as AppCaptureMode;
+
+/// The app takes audio input (`AppPlugin::app_input`), set once in `run`.
+static INPUT: OnceLock<CaptureMode> = OnceLock::new();
 
 static SPEC: OnceLock<AppSpec> = OnceLock::new();
 
@@ -256,6 +291,10 @@ struct Settings {
     sync: bool,
     sync_lan: bool,
     clock_out: ClockMode,
+    /// An effect's capture device (None: the first physical inputs).
+    input: Option<String>,
+    /// An effect's input channels (None: the plugin's default).
+    input_mode: Option<CaptureMode>,
 }
 
 impl Default for Settings {
@@ -270,6 +309,8 @@ impl Default for Settings {
             sync: true,
             sync_lan: false,
             clock_out: ClockMode::Leader,
+            input: None,
+            input_mode: None,
         }
     }
 }
@@ -304,6 +345,8 @@ impl Settings {
                 "sync" => s.sync = v != "off",
                 "sync_lan" => s.sync_lan = v == "1",
                 "clock_out" => s.clock_out = ClockMode::parse(&v).unwrap_or_default(),
+                "input" => s.input = (!v.is_empty()).then_some(v),
+                "input_mode" => s.input_mode = CaptureMode::parse(&v),
                 _ => {}
             }
         }
@@ -328,7 +371,19 @@ impl Settings {
             if self.sync { "auto" } else { "off" },
             self.sync_lan as u8,
             self.clock_out.key(),
-        )
+        ) + &self.input_text()
+    }
+
+    /// The input lines, for apps that take audio input only.
+    fn input_text(&self) -> String {
+        match INPUT.get() {
+            Some(m) => format!(
+                "input = {}\ninput_mode = {}\n",
+                self.input.clone().unwrap_or_default(),
+                self.input_mode.unwrap_or(*m).name()
+            ),
+            None => String::new(),
+        }
     }
 
     fn load() -> Settings {
@@ -411,7 +466,7 @@ struct Rt<P: AppPlugin> {
 }
 
 impl<P: AppPlugin> Rt<P> {
-    fn render(&mut self, l: &mut [f32], r: &mut [f32]) {
+    fn render(&mut self, input: Option<(&[f32], &[f32])>, l: &mut [f32], r: &mut [f32]) {
         let n = l.len().min(r.len());
         l.fill(0.0);
         r.fill(0.0);
@@ -523,8 +578,19 @@ impl<P: AppPlugin> Rt<P> {
         // The hardware knobs move their parameters (soft takeover).
         self.knobs
             .apply::<P>(&self.shared, &mut self.notes, &mut self.values, n, self.sr);
-        self.plugin
-            .app_render(&self.values, &t, &self.notes, &mut l[..n], &mut r[..n]);
+        match input {
+            Some((a, b)) if a.len() >= n && b.len() >= n => self.plugin.app_render_input(
+                &self.values,
+                &t,
+                &self.notes,
+                (&a[..n], &b[..n]),
+                &mut l[..n],
+                &mut r[..n],
+            ),
+            _ => self
+                .plugin
+                .app_render(&self.values, &t, &self.notes, &mut l[..n], &mut r[..n]),
+        }
         if let Some(tap) = self.tap.as_mut() {
             tap.push(&l[..n], &r[..n]);
         }
@@ -540,7 +606,17 @@ struct RtSource<P: AppPlugin>(Arc<Mutex<Rt<P>>>);
 impl<P: AppPlugin> Source for RtSource<P> {
     fn render(&mut self, l: &mut [f32], r: &mut [f32]) {
         match self.0.try_lock() {
-            Ok(mut rt) => rt.render(l, r),
+            Ok(mut rt) => rt.render(None, l, r),
+            Err(_) => {
+                l.fill(0.0);
+                r.fill(0.0);
+            }
+        }
+    }
+
+    fn render_duplex(&mut self, input: (&[f32], &[f32]), l: &mut [f32], r: &mut [f32]) {
+        match self.0.try_lock() {
+            Ok(mut rt) => rt.render(Some(input), l, r),
             Err(_) => {
                 l.fill(0.0);
                 r.fill(0.0);
@@ -586,6 +662,12 @@ impl<P: AppPlugin> App<P> {
         o.backend = s.backend;
         o.device = s.device.clone();
         o.buffer_frames = Some(s.buffer);
+        if let Some(m) = INPUT.get() {
+            o.capture = Some(Capture {
+                device: s.input.clone(),
+                mode: s.input_mode.unwrap_or(*m),
+            });
+        }
         o
     }
 
@@ -1057,6 +1139,9 @@ fn usage(code: i32) -> ! {
 /// process with the app's code on the errors that end it).
 pub fn run<P: AppPlugin>(app_spec: AppSpec) {
     let _ = SPEC.set(app_spec);
+    if let Some(m) = P::app_input() {
+        let _ = INPUT.set(m);
+    }
     let slug = spec().slug;
     let name = spec().name;
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -1065,6 +1150,7 @@ pub fn run<P: AppPlugin>(app_spec: AppSpec) {
     let mut record: Option<String> = None;
     let mut list_devices = false;
     let mut list_midi = false;
+    let mut list_inputs = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -1086,6 +1172,17 @@ pub fn run<P: AppPlugin>(app_spec: AppSpec) {
             "--record" => record = Some(it.next().cloned().unwrap_or_else(|| usage(2))),
             "--list-devices" => list_devices = true,
             "--list-midi" => list_midi = true,
+            "--input" if INPUT.get().is_some() => {
+                settings.input = Some(it.next().cloned().unwrap_or_else(|| usage(2)))
+            }
+            "--input-mode" if INPUT.get().is_some() => {
+                settings.input_mode = Some(
+                    it.next()
+                        .and_then(|v| CaptureMode::parse(v))
+                        .unwrap_or_else(|| usage(2)),
+                )
+            }
+            "--list-inputs" if INPUT.get().is_some() => list_inputs = true,
             "-h" | "--help" => usage(0),
             "--version" => {
                 println!("{slug} {}", env!("CARGO_PKG_VERSION"));
@@ -1098,6 +1195,14 @@ pub fn run<P: AppPlugin>(app_spec: AppSpec) {
         let mut o = Options::instrument(spec().name);
         o.backend = settings.backend;
         for d in audio::list_devices(&o) {
+            println!("{:?}\t{}\t{}", d.backend, d.id, d.name);
+        }
+        return;
+    }
+    if list_inputs {
+        let mut o = Options::instrument(spec().name);
+        o.backend = settings.backend;
+        for d in audio::list_capture_devices(&o) {
             println!("{:?}\t{}\t{}", d.backend, d.id, d.name);
         }
         return;
@@ -1408,8 +1513,15 @@ mod tests {
             sync: false,
             sync_lan: true,
             clock_out: ClockMode::Always,
+            input: None,
+            input_mode: None,
         };
         assert_eq!(Settings::parse(&s.text()), s);
+        // An effect's input lines (written only by apps that take input).
+        let t = Settings::parse("input = system:\ninput_mode = right\n");
+        assert_eq!(t.input.as_deref(), Some("system:"));
+        assert_eq!(t.input_mode, Some(CaptureMode::Right));
+        assert_eq!(Settings::parse("input_mode = sideways\n").input_mode, None);
         // Sync is on (AUTO) for a file from before 0.31.
         assert!(Settings::parse("backend = auto\n").sync);
         assert_eq!(Settings::parse(""), Settings::default());

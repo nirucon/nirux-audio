@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=NIRURIG
+GenericName=Guitar Rig
+Comment=Play your guitar through pedals, modelled amps, two-mic cabs and effects
+Exec=@BIN@/nirurig
+Icon=nirurig
+Terminal=false
+Categories=AudioVideo;Audio;Music;
+Keywords=guitar;amp;cabinet;distortion;pedal;tuner;rig;bass;
+StartupWMClass=nirurig

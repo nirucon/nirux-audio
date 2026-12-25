@@ -10,8 +10,13 @@ repository.workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[[bin]]
+name = "nirurig"
+path = "src/bin/nirurig.rs"
+
 [dependencies]
 niruaudio = { workspace = true, features = ["engines"] }
+niruapp = { path = "../../crates/niruapp" }
 
 [dev-dependencies]
 niruaudio = { workspace = true, features = ["snap", "engines"] }

@@ -19,7 +19,7 @@ use niruaudio::gui::canvas::{Canvas, R};
 use niruaudio::gui::theme::Palette;
 use niruaudio::gui::EditorSpec;
 use niruaudio::param::ParamInfo;
-use niruaudio::plugin::{Context, Plugin, PluginInfo};
+use niruaudio::plugin::{Context, Note, Plugin, PluginInfo, Transport};
 use niruaudio::shared::Shared;
 use params::*;
 use std::sync::Arc;
@@ -78,6 +78,7 @@ pub struct NiruRig {
     engine: engine::Engine,
     tail: u32,
     latency: u32,
+    sr: f32,
 }
 
 impl NiruRig {
@@ -90,6 +91,7 @@ impl NiruRig {
             shared,
             tail: 0,
             latency: 0,
+            sr,
         }
     }
 }
@@ -136,6 +138,7 @@ impl Plugin for NiruRig {
             shared,
             tail: 0,
             latency: 0,
+            sr,
         }
     }
 
@@ -194,3 +197,71 @@ niruaudio::export_plugin!(NiruRig);
 
 #[cfg(test)]
 mod tests;
+
+/// The standalone app (`niruapp`): the guitar on the audio input played
+/// through the rig.
+impl niruapp::AppPlugin for NiruRig {
+    fn app_render(
+        &mut self,
+        values: &[f32],
+        transport: &Transport,
+        notes: &[Note],
+        l: &mut [f32],
+        r: &mut [f32],
+    ) {
+        // No input (the output opened without one): the rig hears silence.
+        l.fill(0.0);
+        r.fill(0.0);
+        self.app_render_input(values, transport, notes, (&[], &[]), l, r);
+    }
+
+    fn app_render_input(
+        &mut self,
+        values: &[f32],
+        transport: &Transport,
+        _notes: &[Note],
+        input: (&[f32], &[f32]),
+        l: &mut [f32],
+        r: &mut [f32],
+    ) {
+        let n = l.len().min(r.len());
+        if input.0.len() >= n && input.1.len() >= n {
+            l[..n].copy_from_slice(&input.0[..n]);
+            r[..n].copy_from_slice(&input.1[..n]);
+        }
+        let ctx = Context {
+            transport: *transport,
+            shared: &self.shared.clone(),
+            sample_rate: self.sr,
+            notes: &[],
+            block_offset: 0,
+            sidechain: None,
+        };
+        self.process(values, &ctx, l, r);
+    }
+
+    fn app_tempo(_values: &[f32]) -> f64 {
+        120.0
+    }
+
+    fn app_input() -> Option<niruapp::AppCaptureMode> {
+        // A guitar on input 1 of the interface, on both sides.
+        Some(niruapp::AppCaptureMode::Left)
+    }
+
+    fn restore_session(shared: &Shared, text: Option<&str>) -> bool {
+        if let Some(t) = text {
+            if niruaudio::plugin::load_session::<NiruRig>(shared, t) {
+                return true;
+            }
+        }
+        // A first start: the factory Init.
+        if let Some(p) = FACTORY
+            .first()
+            .map(|t| niruaudio::preset::parse_preset(&PARAMS, t, true))
+        {
+            shared.apply(&p.values, &p.name, false);
+        }
+        false
+    }
+}

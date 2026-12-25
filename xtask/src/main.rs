@@ -229,6 +229,7 @@ const APPS: &[&str] = &[
     "nirupulse",
     "nirudrone",
     "nirusvartsynth",
+    "nirurig",
     "nirudaw",
 ];
 

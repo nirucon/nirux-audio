@@ -443,6 +443,7 @@ dependencies = [
 name = "nirurig"
 version = "0.48.0"
 dependencies = [
+ "niruapp",
  "niruaudio",
 ]
 

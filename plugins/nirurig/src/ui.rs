@@ -330,17 +330,32 @@ fn factory() -> &'static [Preset] {
 struct UserCache {
     at: Option<std::time::Instant>,
     list: Vec<Preset>,
+    /// When the packs folder last changed, as last seen.
+    packs_at: Option<std::time::SystemTime>,
 }
 
 static USER: Mutex<UserCache> = Mutex::new(UserCache {
     at: None,
     list: Vec::new(),
+    packs_at: None,
 });
 
 fn user_presets() -> Vec<Preset> {
     let mut u = USER.lock().unwrap_or_else(|e| e.into_inner());
     let stale = u.at.is_none_or(|t| t.elapsed().as_secs() >= 3);
     if stale {
+        // A pack installed (or removed) while the host runs: its presets
+        // are linked in now, not at the next start. Only when the packs
+        // folder changed (a folder added or taken away changes its time).
+        let packs_at = crate::packs::packs_root()
+            .and_then(|r| std::fs::metadata(r).ok())
+            .and_then(|m| m.modified().ok());
+        if packs_at != u.packs_at {
+            if u.packs_at.is_some() || packs_at.is_some() {
+                crate::packs::link_presets();
+            }
+            u.packs_at = packs_at;
+        }
         u.list = niruaudio::preset::user_dir("nirurig")
             .map(|d| niruaudio::preset::list_user(&PARAMS, &d))
             .unwrap_or_default();
