@@ -375,7 +375,7 @@ fn cabs_and_mics_change_the_tone_not_the_level() {
         for mic in ["Dynamic D7", "Ribbon R2", "Condenser C4"] {
             let mut rig = Rig::preset(
                 SR,
-                &format!("name = \"t\"\n[params]\namp = \"Albion\"\ncab = \"{cab}\"\nmic_a = \"{mic}\"\nroom = 0\n"),
+                &format!("name = \"t\"\n[params]\namp = \"Thames\"\ncab = \"{cab}\"\nmic_a = \"{mic}\"\nroom = 0\n"),
             );
             let (l, r) = rig.render(&x);
             levels.push(db(rms(&mono_out(&l, &r))));
@@ -669,6 +669,34 @@ fn state_round_trips() {
     let x = riff(SR, 1.0);
     let (mut ra, mut rb) = (a, b);
     assert!(ra.render(&x).0 == rb.render(&x).0);
+}
+
+/// THAMES was called ALBION in NIRURIG 1.0: presets and saved projects
+/// that name it load THAMES (the same amp and index), and are saved again
+/// under the new name.
+#[test]
+fn albion_presets_and_projects_load_thames() {
+    assert_eq!(AMPS[0], "Thames");
+    assert_eq!(builtin_amps()[0].name, "THAMES");
+    let old = "name = \"Old\"\n[params]\namp = \"Albion\"\namp_b = \"ALBION\"\n";
+    let p = parse_preset(&PARAMS, old, false);
+    assert_eq!((p.values[AMP], p.values[AMP_B]), (0.0, 0.0));
+    // A project saved by 1.0: its state names the amp the old way.
+    let saved = niruaudio::plugin::save_state::<NiruRig>(&Rig::new(SR).shared);
+    assert!(saved.contains("amp = \"Thames\""), "{saved}");
+    let shared = new_shared::<NiruRig>();
+    shared.set(AMP, 3.0);
+    shared.set(AMP_B, 3.0);
+    let from_1_0 = saved
+        .replace("amp = \"Thames\"", "amp = \"Albion\"")
+        .replace("amp_b = \"Canyon\"", "amp_b = \"Albion\"");
+    assert!(niruaudio::plugin::load_state::<NiruRig>(&shared, &from_1_0));
+    assert_eq!((shared.get(AMP), shared.get(AMP_B)), (0.0, 0.0));
+    let again = niruaudio::plugin::save_state::<NiruRig>(&shared);
+    assert!(
+        !again.contains("Albion") && again.contains("amp_b = \"Thames\""),
+        "{again}"
+    );
 }
 
 #[test]

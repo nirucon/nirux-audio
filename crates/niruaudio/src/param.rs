@@ -60,6 +60,10 @@ pub struct ParamInfo {
     /// a new instance gets: an old project keeps behaving as it did while
     /// new instances and presets get the new default (since 0.30).
     pub legacy: Option<f32>,
+    /// Old names of a choice's options, still read from presets, saved
+    /// projects and typed text after an option was renamed: (old name,
+    /// option index). Only ever written by the new name.
+    pub aliases: &'static [(&'static str, usize)],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,6 +99,7 @@ impl ParamInfo {
             help: "",
             keep: false,
             legacy: None,
+            aliases: &[],
         }
     }
 
@@ -108,6 +113,11 @@ impl ParamInfo {
     /// (see `legacy`).
     pub const fn legacy(mut self, v: f32) -> Self {
         self.legacy = Some(v);
+        self
+    }
+    /// Old option names this choice still reads (see `aliases`).
+    pub const fn aliases(mut self, old: &'static [(&'static str, usize)]) -> Self {
+        self.aliases = old;
         self
     }
     pub const fn help(mut self, text: &'static str) -> Self {
@@ -159,6 +169,7 @@ impl ParamInfo {
             help: "",
             keep: false,
             legacy: None,
+            aliases: &[],
         }
     }
 
@@ -182,6 +193,7 @@ impl ParamInfo {
             help: "",
             keep: false,
             legacy: None,
+            aliases: &[],
         }
     }
 
@@ -296,6 +308,10 @@ impl ParamInfo {
                 if let Some(i) = o.iter().position(|s| s.eq_ignore_ascii_case(t)) {
                     return Some(i as f32);
                 }
+                // An option that was renamed keeps its old name.
+                if let Some(&(_, i)) = self.aliases.iter().find(|a| a.0.eq_ignore_ascii_case(t)) {
+                    return Some(self.sanitize(i as f32));
+                }
                 // A toggle that became a list keeps its saved words.
                 match t.to_ascii_lowercase().as_str() {
                     "on" | "true" | "yes" => return Some(self.sanitize(1.0)),
@@ -373,6 +389,19 @@ mod tests {
         assert_eq!(SPEED.from_normalized(0.5), 1.0);
         assert_eq!(SPEED.to_normalized(2.0), 1.0);
         assert_eq!(SPEED.steps(), 2);
+    }
+
+    /// A renamed option still reads under its old name, and is written
+    /// under the new one.
+    #[test]
+    fn renamed_choices_read_their_old_names() {
+        const AMP: ParamInfo = ParamInfo::choice("amp", "Amp", "Amp", &["Thames", "Canyon"], 0)
+            .aliases(&[("Albion", 0)]);
+        assert_eq!(AMP.parse("Thames"), Some(0.0));
+        assert_eq!(AMP.parse("albion"), Some(0.0));
+        assert_eq!(AMP.parse("Canyon"), Some(1.0));
+        assert_eq!(AMP.format(0.0), "Thames");
+        assert_eq!(SPEED.parse("Albion"), None);
     }
 
     #[test]

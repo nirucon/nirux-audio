@@ -3,7 +3,7 @@ name = "Init"
 category = "Basic"
 
 [params]
-amp = "Albion"
+amp = "Thames"
 channel = "II"
 gain = 5
 cab = "British 4x12"

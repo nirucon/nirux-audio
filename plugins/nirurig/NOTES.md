@@ -59,7 +59,7 @@ add amps without code:
 
 | Amp | Family | Channels | In the spirit of |
 | --- | --- | --- | --- |
-| ALBION | british | Plexi, Crunch, Lead, Modern | British plexi and its hot rodded heirs |
+| THAMES | british | Plexi, Crunch, Lead, Modern | British plexi and its hot rodded heirs |
 | CANYON | american | Clean, Vintage, Modern, Raw | American high gain rectifier heads |
 | FJORD | modern | Clean, Crunch, Hot, Hotter | a modern Swedish boutique 120 W head (6L6 and EL34) |
 | SILVERLINE | clean | Normal, Vibrato, Pushed | American blackface cleans |
