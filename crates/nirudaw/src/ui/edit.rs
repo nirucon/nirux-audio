@@ -74,6 +74,8 @@ pub(super) const KEYS_W_NAMES: f32 = 136.0;
 /// Drum mode: the row names.
 pub(super) const KEYS_W_DRUM: f32 = 168.0;
 const LANE_H: f32 = 62.0;
+/// HITS: the velocity lane's tallest (1.6.3 edmix).
+const DRUM_LANE_MAX: f32 = 120.0;
 /// Pixels from a note's edge that grab the edge instead of the body.
 const EDGE: f32 = 6.0;
 /// The order "+ LANE" adds lanes in.
@@ -264,6 +266,9 @@ pub enum Hw {
     IChance,
     IRatchet,
     IMute,
+    // 1.6.3 edmix
+    /// HITS: the velocity lane under the rows.
+    VelLane,
 }
 
 /// Where everything is (logical pixels), from `EditView::layout`.
@@ -466,6 +471,12 @@ pub struct EditView {
     pub(super) human: f32,
     pub(super) hover: Option<(f32, f32)>,
     pub(super) peaks: HashMap<String, Option<Arc<crate::engine::media::Peaks>>>,
+    // 1.6.3 edmix
+    /// The frame's waveform cache (its worker thread loads the overviews
+    /// Record also draws); None: loaded here, at once (tests, bench).
+    pub(super) shared_peaks: Option<std::rc::Rc<std::cell::RefCell<super::peaks::PeakCache>>>,
+    /// HITS: the velocity lane shows (VELOCITY in the header).
+    pub(super) drum_vel: bool,
     pub(super) geo: Geo,
     want_draw: bool,
     seed: u64,
@@ -511,6 +522,18 @@ impl Default for EditView {
 }
 
 impl EditView {
+    /// 1.6.3 edmix: load waveforms on the frame's peak worker (shared
+    /// with Record), so a long file never stalls the UI thread.
+    pub fn with_peaks(
+        mut self,
+        peaks: std::rc::Rc<std::cell::RefCell<super::peaks::PeakCache>>,
+    ) -> EditView {
+        self.shared_peaks = Some(peaks);
+        self
+    }
+}
+
+impl EditView {
     pub fn new() -> EditView {
         EditView {
             scroll_b: 0.0,
@@ -547,6 +570,8 @@ impl EditView {
             human: 0.15,
             hover: None,
             peaks: HashMap::new(),
+            shared_peaks: None,
+            drum_vel: true,
             geo: Geo::default(),
             want_draw: false,
             seed: 0x5eed,
@@ -727,12 +752,34 @@ impl EditView {
         let ruler = R::new(r.x + kw, y, r.w - kw, RULER_H);
         y += RULER_H;
         let rest = (r.bottom() - y).max(0.0);
-        let n = if audio || hits { 0 } else { self.lanes.len() };
-        let lanes_h = (n as f32 * LANE_H).min(rest * 0.42);
+        // 1.6.3 edmix: drums get a velocity lane (not in ALL DRUMS, whose
+        // rows are in several clips), taller when the rows leave room.
+        let drum_vel = hits && !self.kit && self.drum_vel;
+        let n = if audio || hits {
+            drum_vel as usize
+        } else {
+            self.lanes.len()
+        };
+        let lanes_h = if drum_vel {
+            let rows = self.drum_rows(ctx).len() as f32;
+            (rest - rows * super::drum::ROW_MAX_FEW)
+                .clamp(LANE_H, DRUM_LANE_MAX)
+                .min(rest * 0.42)
+        } else {
+            (n as f32 * LANE_H).min(rest * 0.42)
+        };
         let lane_h = if n > 0 { lanes_h / n as f32 } else { 0.0 };
         let roll = R::new(r.x + kw, y, r.w - kw, rest - lanes_h);
         let keys = R::new(r.x, y, kw, roll.h);
         let mut lanes = Vec::new();
+        if drum_vel {
+            let ly = roll.bottom();
+            lanes.push((
+                LANE_VEL,
+                R::new(r.x, ly, kw, lanes_h),
+                R::new(r.x + kw, ly, r.w - kw, lanes_h),
+            ));
+        }
         if !audio && !hits {
             for (i, &cc) in self.lanes.iter().enumerate() {
                 let ly = roll.bottom() + i as f32 * lane_h;
@@ -795,6 +842,7 @@ impl EditView {
         if g.hits {
             put(&mut v, &mut x, Hw::Used, 86.0);
             put(&mut v, &mut x, Hw::Kit, 86.0);
+            put(&mut v, &mut x, Hw::VelLane, 78.0);
         } else {
             put(&mut v, &mut x, Hw::Root, 66.0);
             put(&mut v, &mut x, Hw::Scale, 120.0);
@@ -1398,6 +1446,7 @@ impl EditView {
                 self.kit = !self.kit;
                 self.drum_scroll = 0.0;
             }
+            Hw::VelLane => self.drum_vel = !self.drum_vel,
             Hw::Gen => self.gstrip = !self.gstrip,
             Hw::GStyle => self.gen.style = self.gen.style.step(d),
             Hw::GRoot => {
@@ -1988,6 +2037,17 @@ impl EditView {
             return true;
         }
         for (i, (cc, label, area)) in g.lanes.iter().enumerate() {
+            // 1.6.3 edmix: the drums' velocity lane is not one of
+            // `lanes`: its close mark hides it, the rest of its label
+            // does nothing.
+            if g.hits && label.contains(x, y) {
+                let close = R::new(label.right() - 18.0, label.y + 2.0, 16.0, 16.0);
+                if button == 1 && close.contains(x, y) {
+                    self.drum_vel = false;
+                }
+                out.push(Action::Redraw);
+                return true;
+            }
             if label.contains(x, y) && button == 3 {
                 // The lane menu: controller, shapes, thinning.
                 self.open_lane_menu(i, x, y, ctx, out);

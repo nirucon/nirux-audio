@@ -452,7 +452,7 @@ impl App {
         let peaks = Rc::new(RefCell::new(PeakCache::new()));
         let views = Views {
             record: RecordView::new(reqs.clone(), peaks.clone()),
-            edit: Box::new(super::edit::EditView::new()),
+            edit: Box::new(super::edit::EditView::new().with_peaks(peaks.clone())), // 1.6.3 edmix
             mix: MixView::new(reqs.clone()),
             live: Box::new(super::live::LiveView::with_reqs(reqs.clone())),
         };

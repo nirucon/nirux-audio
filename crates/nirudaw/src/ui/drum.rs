@@ -31,7 +31,9 @@ const SLICE_KEY: u8 = 24;
 /// Row heights (logical pixels).
 const ROW_MIN: f32 = 18.0;
 const ROW_MAX: f32 = 30.0;
-const ROW_MAX_FEW: f32 = 42.0;
+/// A few rows (up to `FEW`) stand taller (1.6.3 edmix: 48, was 42).
+pub(super) const ROW_MAX_FEW: f32 = 48.0;
+const FEW: usize = 8;
 
 /// One row of the drum grid: a key of a track, written in one clip.
 #[derive(Clone, Debug, PartialEq)]
@@ -400,7 +402,7 @@ impl EditView {
 
     pub(super) fn drum_row_h(&self, n: usize) -> f32 {
         // A few rows (USED ROWS of a one-sound drum) may stand taller.
-        let max = if n <= 4 { ROW_MAX_FEW } else { ROW_MAX };
+        let max = if n <= FEW { ROW_MAX_FEW } else { ROW_MAX };
         (self.geo.roll.h / n.max(1) as f32).clamp(ROW_MIN, max)
     }
 
@@ -934,6 +936,20 @@ impl EditView {
                     );
                 }
             }
+        }
+        // 1.6.3 edmix: a few USED ROWS leave room; say where the rest are.
+        let below = self.drum_row_y(n, n);
+        if !self.kit && roll.bottom() - below > 90.0 && self.drum_used_rows(ctx) {
+            c.text(
+                Face::Sans,
+                10.0,
+                roll.cx(),
+                below + 28.0,
+                Align::Center,
+                pal.label,
+                0.7,
+                "Only the rows with hits show: USED ROWS shows every row",
+            );
         }
         c.clip = keep;
     }
