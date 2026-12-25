@@ -596,3 +596,55 @@ fn the_hardware_knobs_are_shown_in_the_editor() {
     assert_eq!(knobs.len(), 8);
     niruaudio::hw::check(knobs, crate::NiruDecay::params(), &spec).unwrap();
 }
+
+/// 1.6.3: an offline render that starts right after the plugin is made
+/// (a project just opened, a kept loop in its state) is the same every
+/// time: it waits for the keeper instead of starting empty for however
+/// long the keeper took.
+#[test]
+fn offline_renders_from_a_fresh_instance_are_identical() {
+    use niruaudio::plugin::{Context, Plugin};
+    let n = (1.5 * SR) as usize;
+    let l = phrase(n);
+    let text = niruaudio::audiotext::encode(&niruaudio::audiotext::LoopAudio {
+        l: l.clone(),
+        r: l.clone(),
+        rate: SR,
+    });
+    let take = |pause_ms: u64| {
+        let shared = niruaudio::plugin::new_shared::<NiruDecay>();
+        shared.sample_rate.set(SR);
+        let mut p = NiruDecay::new(SR, 512, shared.clone());
+        std::thread::sleep(std::time::Duration::from_millis(pause_ms));
+        // The project's state after the plugin was made.
+        shared.set_string(keep::STR_LOOP, &text);
+        let ctx_shared = shared.clone();
+        let mut out = Vec::new();
+        for k in 0..80 {
+            let ctx = Context {
+                transport: tr(true, k * 512),
+                shared: &ctx_shared,
+                sample_rate: SR,
+                notes: &[],
+                block_offset: 0,
+                sidechain: None,
+            };
+            let mut a = vec![0.0f32; 512];
+            let mut b = vec![0.0f32; 512];
+            let v = shared.snapshot();
+            p.process(&v, &ctx, &mut a, &mut b);
+            out.extend(a);
+            out.extend(b);
+        }
+        out
+    };
+    let x = take(0);
+    assert!(x.iter().any(|s| s.abs() > 1e-3), "the kept loop plays");
+    for pause in [0, 20, 150] {
+        let y = take(pause);
+        assert!(
+            x.iter().zip(&y).all(|(a, b)| a.to_bits() == b.to_bits()),
+            "two offline renders differ"
+        );
+    }
+}

@@ -631,6 +631,22 @@ impl Engine {
         self.snap = Some(s);
     }
 
+    /// Rendering faster than real time: wait (at most 30 s) until the
+    /// keeper has handed over the loop the project keeps, so a render
+    /// right after opening a project plays it from the first block
+    /// instead of starting empty (or capturing anew) for however long the
+    /// keeper took (1.6.3).
+    fn wait_offline(&self) {
+        let (link, sh) = (&self.link, &self.shared);
+        if !link.served.load(Ordering::Acquire) || sh.sample_rate.get() < 8000.0 {
+            return;
+        }
+        niruaudio::settle::wait(|| {
+            link.settled.is(sh.strings_gen.load(Ordering::Acquire))
+                || link.quit.load(Ordering::Acquire)
+        });
+    }
+
     /// A loop from the keeper (a loaded project) or a cleared one. The
     /// handed-over box goes back to the keeper with the old buffers in
     /// it, so nothing is freed here.
@@ -824,6 +840,9 @@ impl Engine {
 
     pub fn process(&mut self, values: &[f32], tr: &Transport, l: &mut [f32], r: &mut [f32]) {
         let n = l.len().min(r.len());
+        if tr.offline {
+            self.wait_offline();
+        }
         self.adopt_restore();
         self.adopt_data();
         self.knobs = Knobs::from(values);
