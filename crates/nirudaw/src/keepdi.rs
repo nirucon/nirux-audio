@@ -19,7 +19,7 @@ const LEAVES_THE_SOUND: [&str; 3] = ["nirutuner", "niruutil", "niruref"];
 
 /// Amp simulations: the effect the DI exists for (named in messages and
 /// chosen by SWAP AMP first).
-const AMPS: [&str; 1] = ["nirunam"];
+const AMPS: [&str; 2] = ["nirunam", "nirurig"];
 
 /// Whether slot `s` changes the sound (on, and not a tuner or utility).
 pub fn colours(s: &Slot) -> bool {

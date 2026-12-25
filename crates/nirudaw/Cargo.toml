@@ -48,6 +48,7 @@ nirumasterlab = { path = "../../plugins/nirumasterlab" }
 nirumix = { path = "../../plugins/nirumix" }
 nirumood = { path = "../../plugins/nirumood" }
 nirunam = { path = "../../plugins/nirunam" }
+nirurig = { path = "../../plugins/nirurig" }
 niruomen = { path = "../../plugins/niruomen" }
 nirupulse = { path = "../../plugins/nirupulse" }
 niruref = { path = "../../plugins/niruref" }
