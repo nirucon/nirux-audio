@@ -254,7 +254,8 @@ Right click a track's header in Record (or anywhere on a channel in Mix,
 in every look, but its plugin slots and sends) for the track menu: DUPLICATE TRACK, DUPLICATE
 WITHOUT CLIPS, RENAME, FREEZE or UNFREEZE, RENDER IN PLACE, RENDER IN
 PLACE DRY, EXPORT TRACK..., RECORD SAFE, REAMP... (audio tracks with
-clips, see [Reamp](#reamp)), the edit group rows (below),
+clips, see [Reamp](#reamp)), the edit group rows (below), the folder
+and HIDE rows (see [Folders](#folders-tracks-inside-a-track)),
 SAVE AS TEMPLATE and DELETE TRACK, with the
 sixteen colours as swatches below (the track's own colour is marked). The
 arrow keys, `Return` and `Escape` work in it.
@@ -284,6 +285,71 @@ then "SNARE 3"), and is one undo step. `Alt` + drag a track header drops a
 copy wherever you let go. A copy of a frozen track plays live, with its
 plugins awake. DELETE TRACK asks once more when the track has clips;
 `Ctrl+Z` brings it back.
+
+### Folders: tracks inside a track
+
+A **folder** is a bus that holds tracks: a drum kit's mics, the guitars,
+the vocal stack. Its tracks are drawn indented under it in Record, with a
+thin bracket in the folder's colour at their left; folders go inside
+folders (up to three levels are indented, deeper ones still work). A
+track in a folder plays into the folder automatically, and the folder has
+its own effects, fader, pan, sends and automation like any bus. A track
+you route somewhere else on purpose (its output set to another bus) keeps
+that route while it sits in the folder.
+
+Make one:
+
+- **NEW FOLDER FROM SELECTED** in the track menu, or `Ctrl+Shift+G`: a new
+  folder above the selected track, holding it and its edit group (with no
+  track selected, `Ctrl+Shift+G` makes an empty folder at the end).
+  `Ctrl+G` stays GO TO.
+- **NEW EMPTY FOLDER BELOW** in the track menu.
+- Drag a track header onto the middle of a folder's header: the folder
+  lights up with INTO and the name, and the track goes in at its end.
+  Dropped on a line between tracks, a track lands at that depth: between
+  two tracks of a folder it goes into the folder, below the folder's last
+  track it comes out. The line starts at the depth it lands on.
+- **MOVE TO FOLDER >** in the track menu lists the folders (INTO DRUMS,
+  INTO GUITARS ...) and OUT OF ITS FOLDER.
+- The new track panel's TEMPLATE tab has three folder templates, see
+  [Track templates](#track-templates).
+
+The arrow before a folder's name opens and closes it (OPEN FOLDER and CLOSE
+FOLDER in the track menu too). A closed folder shows where its tracks play:
+a thin bar per track in the track's colour, over the folder's own lane. The
+folder's tag says FOLDER and how many tracks it holds.
+
+Mute, solo and arm on a folder apply to everything in it: muting the folder
+silences its tracks (and what they send to cue mixes), soloing the folder
+lets all of them through, and its arm button arms every track inside that
+records (a record safe track stays unarmed; lit when any is armed). Solo on
+one track in a folder plays it through its folder, as with any bus.
+
+Moving a folder takes its tracks along; DUPLICATE TRACK on a folder copies
+the folder with everything in it (routing inside the copy points at the
+copy) in one undo step; DELETE TRACK on a folder deletes its tracks too
+(`Ctrl+Z` brings them all back); SAVE AS TEMPLATE on a folder saves the
+folder with its tracks. **UNFOLDER (KEEP AS A BUS)** turns a folder back
+into a plain bus: its tracks go up one level (into the folder around it, or
+out of folders) and play there.
+
+A VCA fader can sit in a folder (it carries no sound, so it is not routed
+into it). Edit groups, sidechain keys, cue mixes and modulators work as
+before across folders; a folder can never end up inside itself. An
+exported REAPER project (`.rpp`) has real REAPER folders.
+
+### Hide and show tracks
+
+**HIDE >** in the track menu hides a track in Record, in Mix, or in both;
+`Ctrl+H` hides the selected track in both. A hidden track still plays: mute
+it to silence it. Where hidden tracks were, Record shows a thin row, "2
+HIDDEN: CLICK, GUIDE VOX (click to show)", and a click on it brings them
+back. While any track is hidden the status line has a **HIDDEN 2** chip;
+a click on it opens the **TRACKS** panel (`Ctrl+Alt+H`): every track in its
+folders, with an eye for Record (R) and one for Mix (M), the folder arrows,
+a search field and SHOW ALL. `Ctrl+Shift+H` shows every hidden track at
+once. Up and Down in Record (and Left and Right in Mix) step over what is
+hidden. Hidden tracks are saved with the project.
 
 ### Edit groups: several mics edited as one
 
@@ -427,6 +493,13 @@ played as a drum: drop a sample on it), Drone bass (NIRUDRONE, Sunless
 Deep), Dark pad (NIRUSYNTH, Mourning Veil) and Vocal (an audio track with
 NIRUSTRIP and NIRUVERB). A name typed in the panel names the track. A track
 from a template is one undo step. DELETE takes one of yours away.
+
+Three built-in templates are folders, each made in one undo step with its
+tracks routed into it: **Drums folder** (DRUMS with NIRUCOMP, holding KICK,
+SNARE, TOMS, OH and ROOM), **Guitars folder** (GUITARS with GTR L and GTR R
+panned wide and a DI) and **Vocals folder** (VOCALS with LEAD on NIRUSTRIP,
+DOUBLE and HARMONY a little lower). SAVE AS TEMPLATE on a folder of your
+own saves the folder with everything in it.
 
 ## Instruments, presets and effects
 
@@ -2020,6 +2093,14 @@ the studio's big screen CONSOLE.
   step per drag.
 - **COMPACT**: narrow strips (56 to 76 pixels) for many tracks on a small
   screen: name, meter, fader, pan, mute and solo.
+
+In every look a folder's strip has an arrow at its top right that hides or
+shows the strips of its tracks (SHOW and HIDE THE FOLDER'S STRIPS in the
+track menu in Mix); a closed folder strip says how many it holds (+5). This
+is Mix's own: a folder can be closed in Record and open in Mix. The strips
+of a folder share a band in the folder's colour along their top. Tracks
+hidden in Mix have no strip; the line under the look buttons says how many
+are not shown.
 - **CONSOLE**: a vintage desk. Each channel is a **NIRUSTRIP** channel
   strip: input, drive, the four band EQ with high and low cut, the
   compressor with its gain reduction meter, sends, pan and a long fader,
@@ -2808,7 +2889,9 @@ The defaults:
 | `Alt+M` | monitor: MONO | | `Alt+Shift+M` | monitor: DIM |
 | `Alt+Shift+P` | monitor: PHONE check | | `Ctrl+Alt+0` | monitor: speakers off |
 | `Ctrl+Alt+1` to `3` | speakers A, B, C | | `Alt+Shift+C` | Mix: the next cue mix |
-| `Ctrl+Alt+W` | MODULATORS for the selected track | | | |
+| `Ctrl+Alt+W` | MODULATORS for the selected track | | `Ctrl+Shift+G` | new folder from the selected track |
+| `Ctrl+H` | hide the selected track | | `Ctrl+Shift+H` | show every hidden track |
+| `Ctrl+Alt+H` | TRACKS panel (hide, show, folders) | | | |
 
 The version you run shows quietly at the right end of the status line, in
 Settings and on the `?` card.

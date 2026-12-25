@@ -44,6 +44,13 @@ pub enum TrackField {
     // 1.6.1 route
     /// The VCA faders the track follows (`TrackX::vcas`).
     Vcas(Vec<u32>),
+    // 1.6.2 folders
+    /// A folder shown closed (its tracks out of sight; not an undo step).
+    Collapsed(bool),
+    /// The same in Mix (the folder strip's toggle).
+    MixCollapsed(bool),
+    /// Hidden in Record and/or Mix (`HIDE_RECORD`, `HIDE_MIX`).
+    Hide(u8),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -343,6 +350,30 @@ pub enum Op {
         #[serde(default)]
         members: Vec<u32>,
     },
+    // 1.6.2 folders
+    /// A new folder `name` holding `ids` (and what is inside them), where
+    /// the first of them was (or at `index`; at the end with none).
+    NewFolder {
+        #[serde(default)]
+        ids: Vec<u32>,
+        name: String,
+        #[serde(default)]
+        index: Option<usize>,
+    },
+    /// Track `id` (a folder with its tracks) into folder `parent` (None:
+    /// out of folders), at `index` of the track list (None: at the end of
+    /// the folder, or right below the folder it came out of).
+    SetParent {
+        id: u32,
+        #[serde(default)]
+        parent: Option<u32>,
+        #[serde(default)]
+        index: Option<usize>,
+    },
+    /// Folder `id` becomes a plain bus; its tracks go up a level.
+    Unfolder {
+        id: u32,
+    },
     // 1.6.1 mod
     /// A new modulator (`modulate::ModKind::new_of` words: lfo, drift,
     /// follower, steps), named "LFO 1" ..., with these targets.
@@ -371,7 +402,11 @@ impl Op {
         !matches!(
             self,
             Op::SetTrack {
-                field: TrackField::Arm(_) | TrackField::Monitor(_) | TrackField::Height(_),
+                field: TrackField::Arm(_)
+                    | TrackField::Monitor(_)
+                    | TrackField::Height(_)
+                    | TrackField::Collapsed(_)
+                    | TrackField::MixCollapsed(_),
                 ..
             } | Op::FollowTempo { .. }
         )
@@ -444,6 +479,12 @@ impl Op {
                 TrackField::KeepDi(false) => "Keep DI off".into(),
                 TrackField::Vcas(v) if v.is_empty() => "Leave VCA".into(),
                 TrackField::Vcas(_) => "VCA".into(),
+                TrackField::Collapsed(true) => "Close folder".into(),
+                TrackField::Collapsed(false) => "Open folder".into(),
+                TrackField::MixCollapsed(true) => "Close folder in Mix".into(),
+                TrackField::MixCollapsed(false) => "Open folder in Mix".into(),
+                TrackField::Hide(0) => "Show track".into(),
+                TrackField::Hide(_) => "Hide track".into(),
                 _ => "Track setting".into(),
             },
             Op::AddSlot { plugin, .. } => format!("Add {}", plugin.to_uppercase()),
@@ -455,6 +496,12 @@ impl Op {
             Op::SetKey { from: Some(_), .. } => "Sidechain key".into(),
             Op::SetKey { from: None, .. } => "No sidechain key".into(),
             Op::NewVca { .. } => "New VCA".into(),
+            Op::NewFolder { .. } => "New folder".into(),
+            Op::SetParent {
+                parent: Some(_), ..
+            } => "Move into folder".into(),
+            Op::SetParent { parent: None, .. } => "Move out of folder".into(),
+            Op::Unfolder { .. } => "Unfolder".into(),
             Op::AddSend { .. } | Op::SetSend { .. } | Op::RemoveSend { .. } => "Send".into(),
             Op::AddClip { .. } => "Add clip".into(),
             Op::RemoveClips { .. } => "Delete clips".into(),
@@ -541,6 +588,9 @@ impl Op {
             Op::RemoveTrack { id } => join("Delete track".into(), tname(*id)),
             Op::DuplicateTrack { id, .. } => join("Duplicate track".into(), tname(*id)),
             Op::MoveTrack { id, .. } => join("Move track".into(), tname(*id)),
+            Op::NewFolder { name, .. } => join("New folder".into(), name.clone()),
+            Op::SetParent { id, .. } => join(self.describe(), tname(*id)),
+            Op::Unfolder { id } => join("Unfolder".into(), tname(*id)),
             Op::SetTrack { id, field } => match field {
                 TrackField::Name(n) => format!("Rename {} to {n}", tname(*id)),
                 _ => join(self.describe(), tname(*id)),
@@ -766,6 +816,8 @@ fn duplicate_track(p: &mut Project, i: usize, clips: bool, states: &[(u32, Strin
 
 pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
     apply_op(p, op)?;
+    // 1.6.2 folders: every folder's tracks follow it.
+    crate::folders::normalize(p);
     // 1.6.1 mod: no circle through the followers (a send or an output
     // can make one too).
     if !p.mods.is_empty() && !matches!(op, Op::Batch { .. }) {
@@ -810,10 +862,28 @@ fn apply_op(p: &mut Project, op: &Op) -> Result<(), String> {
                     .unwrap_or(p.tracks.len()),
             };
             p.tracks.insert(at, Arc::new(t));
+            // 1.6.2 folders: added among a folder's tracks, it is one.
+            if index.is_some() && p.has_folders() {
+                if let Some(f) = crate::folders::parent_at(p, at) {
+                    crate::folders::set_parent(Arc::make_mut(&mut p.tracks[at]), None, Some(f));
+                }
+            }
         }
         Op::RemoveTrack { id } => {
+            // 1.6.2 folders: a folder goes with everything in it (the
+            // innermost first).
+            for c in p.descendants(*id).into_iter().rev() {
+                apply_op(p, &Op::RemoveTrack { id: c })?;
+            }
             let i = p.track_index(*id).ok_or("no such track")?;
             p.tracks.remove(i);
+            // Tracks that were in it (never after the loop above, but a
+            // parent must not point at nothing).
+            for t in p.tracks.iter_mut() {
+                if t.x.parent == Some(*id) {
+                    Arc::make_mut(t).x.parent = None;
+                }
+            }
             // 1.6.1 route: no key from it, no member following it.
             for t in p.tracks.iter_mut() {
                 if t.x.keys.iter().any(|k| k.from == *id) || t.x.vcas.contains(id) {
@@ -848,9 +918,45 @@ fn apply_op(p: &mut Project, op: &Op) -> Result<(), String> {
             states,
         } => {
             let i = p.track_index(*id).ok_or("no such track")?;
-            let t = duplicate_track(p, i, *clips, states);
-            let at = index.unwrap_or(i + 1).min(p.tracks.len());
-            p.tracks.insert(at, Arc::new(t));
+            if p.tracks[i].x.folder && !p.children(*id).is_empty() {
+                // 1.6.2 folders: the folder with its tracks, wired inside
+                // as the original is.
+                let end = p.subtree_end(i);
+                let mut map: Vec<(u32, u32)> = Vec::new();
+                let mut copies: Vec<Track> = Vec::new();
+                for j in i..end {
+                    let t = duplicate_track(p, j, *clips, states);
+                    map.push((p.tracks[j].id, t.id));
+                    copies.push(t);
+                }
+                let new_of = |o: u32| map.iter().find(|(a, _)| *a == o).map(|(_, b)| *b);
+                for t in copies.iter_mut() {
+                    if let Some(n) = t.x.parent.and_then(new_of) {
+                        t.x.parent = Some(n);
+                    }
+                    if let Some(n) = t.output.and_then(new_of) {
+                        t.output = Some(n);
+                    }
+                    for s in t.sends.iter_mut() {
+                        if let Some(n) = new_of(s.to) {
+                            s.to = n;
+                        }
+                    }
+                    for k in t.x.keys.iter_mut() {
+                        if let Some(n) = new_of(k.from) {
+                            k.from = n;
+                        }
+                    }
+                }
+                let at = index.unwrap_or(end).min(p.tracks.len());
+                for (k, t) in copies.into_iter().enumerate() {
+                    p.tracks.insert(at + k, Arc::new(t));
+                }
+            } else {
+                let t = duplicate_track(p, i, *clips, states);
+                let at = index.unwrap_or(i + 1).min(p.tracks.len());
+                p.tracks.insert(at, Arc::new(t));
+            }
         }
         Op::TakesToTracks { clip, states } => {
             let (t, c) = p.find_clip(*clip).ok_or("no such clip")?;
@@ -878,10 +984,23 @@ fn apply_op(p: &mut Project, op: &Op) -> Result<(), String> {
             }
         }
         Op::MoveTrack { id, index } => {
-            let i = p.track_index(*id).ok_or("no such track")?;
-            let t = p.tracks.remove(i);
+            // 1.6.2 folders: a folder moves with its tracks (a block); a
+            // track stays in its folder (`SetParent` moves it out).
+            let r = crate::folders::block(p, *id).ok_or("no such track")?;
+            let moved: Vec<Arc<Track>> = p.tracks.drain(r).collect();
             let at = (*index).min(p.tracks.len());
-            p.tracks.insert(at, t);
+            for (k, t) in moved.into_iter().enumerate() {
+                p.tracks.insert(at + k, t);
+            }
+        }
+        Op::NewFolder { ids, name, index } => {
+            crate::folders::new_folder(p, ids, name, *index)?;
+        }
+        Op::SetParent { id, parent, index } => {
+            crate::folders::move_into(p, *id, *parent, *index)?;
+        }
+        Op::Unfolder { id } => {
+            crate::folders::unfolder(p, *id)?;
         }
         Op::SetTrack { id, field } => {
             let bus_ok = |p: &Project, to: u32| {
@@ -942,6 +1061,9 @@ fn apply_op(p: &mut Project, op: &Op) -> Result<(), String> {
                     v.dedup();
                     t.x.vcas = v;
                 }
+                TrackField::Collapsed(v) => t.x.collapsed = v && t.x.folder,
+                TrackField::MixCollapsed(v) => t.x.mix_closed = v && t.x.folder,
+                TrackField::Hide(v) => t.x.hide = v & (HIDE_RECORD | HIDE_MIX),
             }
             if matches!(field, TrackField::Output(_)) && has_cycle(p) {
                 return Err("that would make a loop of busses".into());

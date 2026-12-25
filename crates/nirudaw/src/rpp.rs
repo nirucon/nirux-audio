@@ -294,10 +294,13 @@ fn track(p: &Project, tm: &TempoMap, t: &Track, o: &mut String) {
         if t.solo { 2 } else { 0 }
     );
     let _ = writeln!(o, "    IPHASE {}", u8::from(t.phase));
-    let _ = writeln!(o, "    ISBUS 0 0");
+    // 1.6.2 folders: REAPER folders (a folder starts with ISBUS 1 1, its
+    // last track closes the levels it ends with ISBUS 2 -n); a track that
+    // plays into its folder uses REAPER's parent send.
+    let _ = writeln!(o, "    ISBUS {}", folder_depth(p, t));
     let _ = writeln!(o, "    NCHAN 2");
     let _ = writeln!(o, "    TRACKID {}", guid(1, t.id));
-    let into_bus = t.output.is_some_and(|b| p.track(b).is_some());
+    let into_bus = t.output.is_some_and(|b| p.track(b).is_some()) && !parent_send(t);
     let _ = writeln!(o, "    MAINSEND {} 0", u8::from(!into_bus));
     // What plays into this track (a bus): sends and outputs.
     if t.kind == TrackKind::Bus {
@@ -310,7 +313,7 @@ fn track(p: &Project, tm: &TempoMap, t: &Track, o: &mut String) {
                     f(db_to_gain(s.level_db) as f64)
                 );
             }
-            if src.output == Some(t.id) {
+            if src.output == Some(t.id) && !parent_send(src) {
                 let _ = writeln!(o, "    AUXRECV {si} 0 1 0 0 0 0 0 0 -1:U 0 -1 ''");
             }
         }
@@ -324,6 +327,31 @@ fn track(p: &Project, tm: &TempoMap, t: &Track, o: &mut String) {
         item(p, tm, c, o);
     }
     let _ = writeln!(o, "  >");
+}
+
+// 1.6.2 folders
+/// Whether `t` plays into the folder it is in (REAPER's parent send).
+fn parent_send(t: &Track) -> bool {
+    t.x.parent.is_some() && t.output == t.x.parent
+}
+
+/// REAPER's ISBUS fields for `t`: "1 1" opens a folder (one with tracks),
+/// "2 -n" on the last track of n folders closes them, "0 0" otherwise.
+fn folder_depth(p: &Project, t: &Track) -> String {
+    if !p.has_folders() {
+        return "0 0".into();
+    }
+    if t.x.folder && !p.children(t.id).is_empty() {
+        return "1 1".into();
+    }
+    let i = p.track_index(t.id).unwrap_or(0);
+    let next = p.tracks.get(i + 1).map(|n| p.depth(n.id)).unwrap_or(0);
+    let here = p.depth(t.id);
+    if here > next {
+        format!("2 -{}", here - next)
+    } else {
+        "0 0".into()
+    }
 }
 
 fn item(p: &Project, tm: &TempoMap, c: &Clip, o: &mut String) {
@@ -966,6 +994,60 @@ mod tests {
         let root = parse(&text);
         assert_eq!(root.kids("TRACK").len(), 4);
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    // 1.6.2 folders
+    #[test]
+    fn folders_go_out_as_reaper_folders() {
+        use crate::ops::{apply, Op};
+        let mut p = Project::new("f");
+        for n in ["KICK", "OH L", "OH R", "VOX"] {
+            apply(
+                &mut p,
+                &Op::AddTrack {
+                    kind: TrackKind::Audio,
+                    name: n.into(),
+                    plugin: None,
+                    index: None,
+                },
+            )
+            .unwrap();
+        }
+        let id = |p: &Project, n: &str| p.tracks.iter().find(|t| t.name == n).unwrap().id;
+        let (l, r) = (id(&p, "OH L"), id(&p, "OH R"));
+        apply(
+            &mut p,
+            &Op::NewFolder {
+                ids: vec![l, r],
+                name: "OH".into(),
+                index: None,
+            },
+        )
+        .unwrap();
+        let (k, oh) = (id(&p, "KICK"), id(&p, "OH"));
+        apply(
+            &mut p,
+            &Op::NewFolder {
+                ids: vec![k, oh],
+                name: "DRUMS".into(),
+                index: None,
+            },
+        )
+        .unwrap();
+        let root = parse(&render(&p));
+        let tr = root.kids("TRACK");
+        let isbus: Vec<String> = tr
+            .iter()
+            .map(|t| t.line("ISBUS").unwrap()[1..].join(" "))
+            .collect();
+        // DRUMS, KICK, OH, OH L, OH R (closes OH and DRUMS), VOX.
+        assert_eq!(isbus, ["1 1", "0 0", "1 1", "0 0", "2 -2", "0 0"]);
+        // Parent sends, no receives on the folders for their own tracks.
+        for t in &tr[1..5] {
+            assert_eq!(t.line("MAINSEND").unwrap()[1], "1");
+        }
+        assert!(tr[0].lines_of("AUXRECV").is_empty());
+        assert!(tr[2].lines_of("AUXRECV").is_empty());
     }
 
     #[test]

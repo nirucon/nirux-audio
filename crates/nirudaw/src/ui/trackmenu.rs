@@ -67,7 +67,29 @@ pub enum Item {
     /// Follow or leave the k-th VCA fader (k from 0, its track id).
     JoinVca(u8, u32),
     LeaveVca(u8, u32),
+    // 1.6.2 folders
+    /// A new folder holding this track (and its edit group), an empty
+    /// folder under it, and MOVE TO FOLDER (the folders open in the menu:
+    /// into the k-th, or out of the one it is in).
+    NewFolder,
+    NewEmptyFolder,
+    MoveToFolder,
+    MoveInto(u8, u32),
+    OutOfFolder,
+    /// A folder: back to a plain bus (its tracks go up a level), and
+    /// open (false: it is closed now) or close it.
+    Unfolder,
+    FolderOpen(bool),
+    /// The same for Mix's strips (the menu opened in Mix).
+    MixFolderOpen(bool),
+    /// HIDE...: hide it in Record (`HIDE_RECORD`), Mix, or both (3).
+    HideMenu,
+    Hide(u8),
 }
+
+// 1.6.2 folders
+/// MOVE TO FOLDER lists this many folders.
+const MAX_FOLDERS: usize = 12;
 
 // 1.6.1 route
 const JOIN_VCA: [&str; 8] = [
@@ -168,6 +190,21 @@ impl Item {
             Item::NewVca => "NEW VCA FROM SELECTED",
             Item::JoinVca(k, _) => JOIN_VCA.get(k as usize).copied().unwrap_or("FOLLOW VCA"),
             Item::LeaveVca(k, _) => LEAVE_VCA.get(k as usize).copied().unwrap_or("LEAVE VCA"),
+            Item::NewFolder => "NEW FOLDER FROM SELECTED",
+            Item::NewEmptyFolder => "NEW EMPTY FOLDER BELOW",
+            Item::MoveToFolder => "MOVE TO FOLDER  >",
+            // The folder's name is in the menu's own labels.
+            Item::MoveInto(..) => "INTO FOLDER",
+            Item::OutOfFolder => "OUT OF ITS FOLDER",
+            Item::Unfolder => "UNFOLDER (KEEP AS A BUS)",
+            Item::FolderOpen(true) => "CLOSE FOLDER",
+            Item::FolderOpen(false) => "OPEN FOLDER",
+            Item::MixFolderOpen(true) => "HIDE THE FOLDER'S STRIPS",
+            Item::MixFolderOpen(false) => "SHOW THE FOLDER'S STRIPS",
+            Item::HideMenu => "HIDE  >",
+            Item::Hide(1) => "HIDE IN RECORD",
+            Item::Hide(2) => "HIDE IN MIX",
+            Item::Hide(_) => "HIDE IN RECORD AND MIX",
         }
     }
 
@@ -178,6 +215,8 @@ impl Item {
             Item::GroupEditOff | Item::GroupEditOn => "Ctrl+Alt+G",
             Item::Soundcheck => "Ctrl+Alt+S",
             Item::Modulate => "Ctrl+Alt+W",
+            Item::NewFolder => "Ctrl+Shift+G",
+            Item::Hide(3) => "Ctrl+H",
             _ => "",
         }
     }
@@ -236,6 +275,12 @@ pub struct TrackMenu {
     main: Vec<Item>,
     /// The first edit group row (a line above it).
     first_group: Option<Item>,
+    // 1.6.2 folders
+    /// Labels made for this menu (MOVE TO FOLDER's folder names).
+    labels: Vec<(Item, String)>,
+    /// The folders MOVE TO FOLDER lists, and whether the track is in one.
+    folders: Vec<(u32, String)>,
+    in_folder: bool,
 }
 
 fn swatches() -> usize {
@@ -268,6 +313,9 @@ impl TrackMenu {
                 bounds,
                 main: Vec::new(),
                 first_group: None,
+                labels: Vec::new(),
+                folders: Vec::new(),
+                in_folder: false,
             };
         }
         let mut items = vec![Item::Duplicate, Item::DuplicateEmpty, Item::Rename];
@@ -321,6 +369,9 @@ impl TrackMenu {
             bounds,
             main: Vec::new(),
             first_group: None,
+            labels: Vec::new(),
+            folders: Vec::new(),
+            in_folder: false,
         }
     }
 
@@ -456,6 +507,59 @@ impl TrackMenu {
         self
     }
 
+    // 1.6.2 folders
+    /// The folder and hide rows (before SAVE AS TEMPLATE): a new folder,
+    /// MOVE TO FOLDER, a folder's open/close and UNFOLDER, and HIDE.
+    pub fn with_folders(mut self, p: &crate::model::Project, mix: bool) -> TrackMenu {
+        let Some(t) = p.track(self.track) else {
+            return self;
+        };
+        let mut rows = vec![Item::NewFolder, Item::NewEmptyFolder];
+        // Folders it can go into: not itself, not one inside it.
+        self.folders = p
+            .tracks
+            .iter()
+            .filter(|f| {
+                f.x.folder
+                    && f.id != t.id
+                    && Some(f.id) != t.x.parent
+                    && !p.ancestors(f.id).contains(&t.id)
+            })
+            .take(MAX_FOLDERS)
+            .map(|f| (f.id, super::widgets::track_name(f)))
+            .collect();
+        self.in_folder = t.x.parent.is_some();
+        if !self.folders.is_empty() || self.in_folder {
+            rows.push(Item::MoveToFolder);
+        }
+        if t.x.folder {
+            rows.push(if mix {
+                Item::MixFolderOpen(!t.x.mix_closed)
+            } else {
+                Item::FolderOpen(!t.x.collapsed)
+            });
+            rows.push(Item::Unfolder);
+        }
+        rows.push(Item::HideMenu);
+        let at = self
+            .items
+            .iter()
+            .position(|i| *i == Item::SaveTemplate)
+            .unwrap_or(self.items.len());
+        self.items.splice(at..at, rows);
+        self.fit();
+        self
+    }
+
+    /// The label row `it` shows (its own, or one made for this menu).
+    fn label_of(&self, it: Item) -> &str {
+        self.labels
+            .iter()
+            .find(|(i, _)| *i == it)
+            .map(|(_, l)| l.as_str())
+            .unwrap_or_else(|| it.label())
+    }
+
     /// Height and place for the rows it has now.
     fn fit(&mut self) {
         let h = Self::height(self.items.len());
@@ -535,6 +639,30 @@ impl TrackMenu {
                         .map(|k| Item::StripPreset(k as u8))
                         .collect();
                     self.items.push(Item::Back);
+                    self.hover = Some(Pos::Item(0));
+                    self.fit();
+                    Out::Keep
+                }
+                // 1.6.2 folders
+                Item::MoveToFolder => {
+                    self.main = std::mem::take(&mut self.items);
+                    self.labels.clear();
+                    for (k, (id, name)) in self.folders.iter().enumerate() {
+                        let it = Item::MoveInto(k as u8, *id);
+                        self.items.push(it);
+                        self.labels.push((it, format!("INTO {name}")));
+                    }
+                    if self.in_folder {
+                        self.items.push(Item::OutOfFolder);
+                    }
+                    self.items.push(Item::Back);
+                    self.hover = Some(Pos::Item(0));
+                    self.fit();
+                    Out::Keep
+                }
+                Item::HideMenu => {
+                    self.main = std::mem::take(&mut self.items);
+                    self.items = vec![Item::Hide(1), Item::Hide(2), Item::Hide(3), Item::Back];
                     self.hover = Some(Pos::Item(0));
                     self.fit();
                     Out::Keep
@@ -631,7 +759,7 @@ impl TrackMenu {
             let label = if asking {
                 "DELETE WITH ITS CLIPS? CLICK AGAIN"
             } else {
-                it.label()
+                self.label_of(*it)
             };
             let col = if *it == Item::Delete {
                 pal.warn.mix(pal.text, 0.35)
@@ -694,9 +822,16 @@ impl TrackMenu {
     }
 }
 
-/// Do what was picked for track `track` (RENAME is the view's own: true).
-pub fn act(track: &Track, p: Pick, out: &mut Vec<Action>) -> bool {
+/// Do what was picked for track `track` of `proj` (RENAME is the view's
+/// own: true).
+pub fn act(track: &Track, proj: &crate::model::Project, p: Pick, out: &mut Vec<Action>) -> bool {
     let id = track.id;
+    if let Pick::Item(it) = p {
+        if folder_act(track, proj, it, out) {
+            out.push(Action::Redraw);
+            return false;
+        }
+    }
     match p {
         Pick::Color(ci) => out.push(Action::Op(Op::SetTrack {
             id,
@@ -719,6 +854,19 @@ pub fn act(track: &Track, p: Pick, out: &mut Vec<Action>) -> bool {
             | Item::StripPresets
             | Item::StripPreset(_)
             | Item::Back,
+        ) => {}
+        // 1.6.2 folders: done above.
+        Pick::Item(
+            Item::NewFolder
+            | Item::NewEmptyFolder
+            | Item::MoveToFolder
+            | Item::MoveInto(..)
+            | Item::OutOfFolder
+            | Item::Unfolder
+            | Item::FolderOpen(_)
+            | Item::MixFolderOpen(_)
+            | Item::HideMenu
+            | Item::Hide(_),
         ) => {}
         Pick::Item(Item::Freeze) => out.push(Action::Send(ToEngine::Render {
             track: id,
@@ -872,6 +1020,101 @@ pub fn act(track: &Track, p: Pick, out: &mut Vec<Action>) -> bool {
     }
     out.push(Action::Redraw);
     false
+}
+
+// 1.6.2 folders
+/// The tracks NEW FOLDER FROM SELECTED takes for `t`: it and its edit
+/// group (in project order).
+pub fn folder_members(p: &crate::model::Project, t: &Track) -> Vec<u32> {
+    match t.x.group {
+        Some(g) => p
+            .tracks
+            .iter()
+            .filter(|x| x.x.group == Some(g))
+            .map(|x| x.id)
+            .collect(),
+        None => vec![t.id],
+    }
+}
+
+/// The folder and hide rows' work (true when `it` was one of them).
+fn folder_act(t: &Track, p: &crate::model::Project, it: Item, out: &mut Vec<Action>) -> bool {
+    let id = t.id;
+    let name = super::widgets::track_name(t);
+    match it {
+        Item::NewFolder => {
+            let ids = folder_members(p, t);
+            let n = ids.len();
+            out.push(Action::Op(Op::NewFolder {
+                ids,
+                name: "FOLDER".into(),
+                index: None,
+            }));
+            out.push(Action::Say(if n > 1 {
+                format!("A new folder holds {name} and its edit group ({n} tracks)")
+            } else {
+                format!("A new folder holds {name}; drag tracks onto it to add more")
+            }));
+        }
+        Item::NewEmptyFolder => {
+            let at = p.track_index(id).map(|i| {
+                if t.x.folder && !t.x.collapsed {
+                    i + 1
+                } else {
+                    p.subtree_end(i)
+                }
+            });
+            out.push(Action::Op(Op::NewFolder {
+                ids: Vec::new(),
+                name: "FOLDER".into(),
+                index: at,
+            }));
+        }
+        Item::MoveInto(_, f) => {
+            out.push(Action::Op(Op::SetParent {
+                id,
+                parent: Some(f),
+                index: None,
+            }));
+            let fname = p
+                .track(f)
+                .map(|x| super::widgets::track_name(x))
+                .unwrap_or_default();
+            out.push(Action::Say(format!(
+                "{name} is in {fname} now (it plays through it)"
+            )));
+        }
+        Item::OutOfFolder => {
+            out.push(Action::Op(Op::SetParent {
+                id,
+                parent: t.x.parent.and_then(|f| p.folder_of(f)),
+                index: None,
+            }));
+        }
+        Item::Unfolder => {
+            out.push(Action::Op(Op::Unfolder { id }));
+            out.push(Action::Say(format!(
+                "{name} is a plain bus now; its tracks went up a level"
+            )));
+        }
+        Item::FolderOpen(open) => out.push(Action::Op(Op::SetTrack {
+            id,
+            field: TrackField::Collapsed(open),
+        })),
+        Item::MixFolderOpen(open) => out.push(Action::Op(Op::SetTrack {
+            id,
+            field: TrackField::MixCollapsed(open),
+        })),
+        Item::Hide(what) => {
+            out.push(Action::Op(super::folders_ui::hide(t, what, true)));
+            out.push(Action::Say(format!(
+                "{name} hidden (it still plays): the HIDDEN row or Ctrl+Shift+H shows it again"
+            )));
+        }
+        Item::MoveToFolder | Item::HideMenu => {}
+        _ => return false,
+    }
+    true
 }
 
 #[cfg(test)]
@@ -1035,7 +1278,12 @@ mod tests {
         assert_eq!(&m.items[s - 2..s], &[Item::GroupNext, Item::GroupArmed]);
         assert!(m.at.bottom() <= 720.0);
         let mut out = Vec::new();
-        act(&t, Pick::Item(Item::GroupNext), &mut out);
+        act(
+            &t,
+            &crate::model::Project::new("T"),
+            Pick::Item(Item::GroupNext),
+            &mut out,
+        );
         assert!(matches!(
             &out[0],
             Action::Send(ToEngine::Group {
@@ -1059,7 +1307,12 @@ mod tests {
             &[Item::Leave, Item::Dissolve, Item::GroupEditOn]
         );
         let mut out = Vec::new();
-        act(&t, Pick::Item(Item::GroupEditOn), &mut out);
+        act(
+            &t,
+            &crate::model::Project::new("T"),
+            Pick::Item(Item::GroupEditOn),
+            &mut out,
+        );
         assert!(matches!(
             &out[0],
             Action::Send(ToEngine::GroupEdit { on: true })
@@ -1077,7 +1330,12 @@ mod tests {
     fn picks_make_one_op_each() {
         let t = track(true);
         let mut out = Vec::new();
-        assert!(!act(&t, Pick::Item(Item::DuplicateEmpty), &mut out));
+        assert!(!act(
+            &t,
+            &crate::model::Project::new("T"),
+            Pick::Item(Item::DuplicateEmpty),
+            &mut out
+        ));
         assert!(matches!(
             &out[0],
             Action::Op(Op::DuplicateTrack {
@@ -1088,7 +1346,12 @@ mod tests {
             })
         ));
         out.clear();
-        act(&t, Pick::Color(5), &mut out);
+        act(
+            &t,
+            &crate::model::Project::new("T"),
+            Pick::Color(5),
+            &mut out,
+        );
         assert!(matches!(
             &out[0],
             Action::Op(Op::SetTrack {
@@ -1097,7 +1360,105 @@ mod tests {
             })
         ));
         out.clear();
-        assert!(act(&t, Pick::Item(Item::Rename), &mut out));
+        assert!(act(
+            &t,
+            &crate::model::Project::new("T"),
+            Pick::Item(Item::Rename),
+            &mut out
+        ));
         assert!(out.is_empty());
+    }
+
+    // 1.6.2 folders
+    #[test]
+    fn the_folder_rows_move_tracks_between_folders_and_hide_them() {
+        use crate::ops::apply;
+        let bounds = R::new(0.0, 0.0, 1920.0, 1080.0);
+        let mut p = crate::model::Project::new("F");
+        for n in ["A", "B"] {
+            apply(
+                &mut p,
+                &Op::AddTrack {
+                    kind: TrackKind::Audio,
+                    name: n.into(),
+                    plugin: None,
+                    index: None,
+                },
+            )
+            .unwrap();
+        }
+        let (a, b) = (p.tracks[0].id, p.tracks[1].id);
+        // NEW FOLDER FROM SELECTED: A in a new folder.
+        let t = p.tracks[0].clone();
+        let m = TrackMenu::open(&t, 100.0, 100.0, bounds).with_folders(&p, false);
+        assert!(m.items.contains(&Item::NewFolder) && m.items.contains(&Item::HideMenu));
+        assert!(!m.items.contains(&Item::MoveToFolder), "no folder yet");
+        let mut out = Vec::new();
+        act(&t, &p, Pick::Item(Item::NewFolder), &mut out);
+        for o in &out {
+            if let Action::Op(op) = o {
+                apply(&mut p, op).unwrap();
+            }
+        }
+        let f = p.tracks[0].id;
+        assert!(p.tracks[0].x.folder);
+        assert_eq!(p.folder_of(a), Some(f));
+        // B's menu: MOVE TO FOLDER > INTO FOLDER.
+        let tb = p.track(b).unwrap().clone();
+        let mut m = TrackMenu::open(&tb, 100.0, 100.0, bounds).with_folders(&p, false);
+        let k = m
+            .items
+            .iter()
+            .position(|i| *i == Item::MoveToFolder)
+            .unwrap();
+        let r = m.item_rect(k);
+        assert_eq!(m.click(r.cx(), r.cy()), Out::Keep);
+        assert_eq!(m.items[0], Item::MoveInto(0, f));
+        assert_eq!(m.label_of(m.items[0]), "INTO FOLDER");
+        assert_eq!(*m.items.last().unwrap(), Item::Back);
+        let r = m.item_rect(0);
+        let Out::Pick(pick) = m.click(r.cx(), r.cy()) else {
+            panic!("a pick")
+        };
+        let mut out = Vec::new();
+        act(&tb, &p, pick, &mut out);
+        for o in &out {
+            if let Action::Op(op) = o {
+                apply(&mut p, op).unwrap();
+            }
+        }
+        assert_eq!(p.folder_of(b), Some(f));
+        // The folder's own rows; in Mix the strips' toggle.
+        let tf = p.track(f).unwrap().clone();
+        let m = TrackMenu::open(&tf, 100.0, 100.0, bounds).with_folders(&p, false);
+        assert!(m.items.contains(&Item::FolderOpen(true)) && m.items.contains(&Item::Unfolder));
+        let m = TrackMenu::open(&tf, 100.0, 100.0, bounds).with_folders(&p, true);
+        assert!(m.items.contains(&Item::MixFolderOpen(true)));
+        // HIDE > HIDE IN MIX.
+        let tb = p.track(b).unwrap().clone();
+        let mut m = TrackMenu::open(&tb, 100.0, 100.0, bounds).with_folders(&p, false);
+        let k = m.items.iter().position(|i| *i == Item::HideMenu).unwrap();
+        let r = m.item_rect(k);
+        m.click(r.cx(), r.cy());
+        assert_eq!(
+            m.items,
+            vec![Item::Hide(1), Item::Hide(2), Item::Hide(3), Item::Back]
+        );
+        let mut out = Vec::new();
+        act(&tb, &p, Pick::Item(Item::Hide(2)), &mut out);
+        assert!(out.contains(&Action::Op(Op::SetTrack {
+            id: b,
+            field: TrackField::Hide(2)
+        })));
+        // UNFOLDER: back to a bus, A and B out of folders.
+        let mut out = Vec::new();
+        act(&tf, &p, Pick::Item(Item::Unfolder), &mut out);
+        for o in &out {
+            if let Action::Op(op) = o {
+                apply(&mut p, op).unwrap();
+            }
+        }
+        assert!(!p.has_folders());
+        assert_eq!(p.folder_of(a), None);
     }
 }

@@ -26,6 +26,7 @@ mod edit_env;
 mod edit_tests;
 #[doc(hidden)]
 pub mod fake;
+pub mod folders_ui; // 1.6.2 folders
 pub mod glide;
 pub mod handles;
 pub mod keymap;

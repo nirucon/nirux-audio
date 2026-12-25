@@ -5004,6 +5004,7 @@ impl Engine {
                 // (also what was turned in their windows since the last
                 // undo step), inside the Op so every copy of the project
                 // (the UI, mirrors) makes the same track.
+                let whole = matches!(&op, Op::DuplicateTrack { .. });
                 let copy_of = match &op {
                     Op::DuplicateTrack { id, .. } => Some(*id),
                     Op::TakesToTracks { clip, .. } => self.project.find_clip(*clip).map(|x| x.0.id),
@@ -5015,13 +5016,22 @@ impl Engine {
                 ) = (copy_of, &mut op)
                 {
                     self.flush_states();
-                    if let Some(t) = self.project.track(id) {
-                        *states = t
-                            .slots()
-                            .filter(|s| !s.state.is_empty())
-                            .map(|s| (s.id, s.state.clone()))
-                            .collect();
+                    // 1.6.2 folders: a folder's copy takes its tracks'
+                    // sound too.
+                    let mut ids = vec![id];
+                    if whole {
+                        ids.extend(self.project.descendants(id));
                     }
+                    *states = ids
+                        .iter()
+                        .filter_map(|i| self.project.track(*i))
+                        .flat_map(|t| {
+                            t.slots()
+                                .filter(|s| !s.state.is_empty())
+                                .map(|s| (s.id, s.state.clone()))
+                                .collect::<Vec<_>>()
+                        })
+                        .collect();
                 }
                 // 1.6.1 route: a key chosen turns the plugin's own Key
                 // Source to it (and back to its own input with no key).
@@ -5289,9 +5299,11 @@ impl Engine {
             ToEngine::SaveTemplate { track, name } => {
                 self.flush_states();
                 let r = match self.project.track(track) {
-                    Some(t) => {
-                        crate::templates::save(&crate::templates::TrackTemplate::of(t, &name))
-                    }
+                    Some(t) => crate::templates::save(&crate::templates::TrackTemplate::of_in(
+                        &self.project,
+                        t,
+                        &name,
+                    )),
                     None => Err("no such track".into()),
                 };
                 match r {

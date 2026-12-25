@@ -966,7 +966,33 @@ pub struct TrackX {
     /// fader, their mute mutes it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub vcas: Vec<u32>,
+    // 1.6.2 folders
+    /// The folder this track sits in (1.6.2; `folders`). The tracks of a
+    /// folder follow it in the track list, indented under it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<u32>,
+    /// A folder track (1.6.2): a bus that holds tracks (`parent`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub folder: bool,
+    /// A folder shown closed in Record: its tracks are out of sight
+    /// there (they still play).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub collapsed: bool,
+    /// The same in Mix: the folder strip's own toggle hides its tracks'
+    /// strips.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub mix_closed: bool,
+    /// Hidden from view (1.6.2): `HIDE_RECORD`, `HIDE_MIX` (both: 3).
+    /// A hidden track still plays.
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub hide: u8,
 }
+
+// 1.6.2 folders
+/// `TrackX::hide`: not in the Record view.
+pub const HIDE_RECORD: u8 = 1;
+/// `TrackX::hide`: not in the Mix view.
+pub const HIDE_MIX: u8 = 2;
 
 // 1.6.1 route
 /// A sidechain key: effect `slot` (on the track that holds this) hears

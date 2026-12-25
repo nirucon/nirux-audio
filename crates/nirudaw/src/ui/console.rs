@@ -758,7 +758,15 @@ impl Console {
         let mut base: f32 = if area.h < 700.0 { 76.0 } else { 84.0 };
         // A few channels grow (up to a third wider) to use the desk;
         // what is still left gets blanking plates.
-        let n = ctx.project.tracks.len() as f32;
+        // 1.6.2 folders: a hidden track (or one in a folder closed in
+        // Mix) has no channel: width 0, skipped.
+        let p = ctx.project;
+        let vis: Vec<bool> = p
+            .tracks
+            .iter()
+            .map(|t| (t.x.hide == 0 && t.x.parent.is_none()) || !p.hidden_in_mix(t.id))
+            .collect();
+        let n = vis.iter().filter(|v| **v).count() as f32;
         if n > 0.0 {
             let big = self
                 .big
@@ -769,8 +777,11 @@ impl Console {
         ctx.project
             .tracks
             .iter()
-            .map(|t| {
-                if self.big == Some(t.id) {
+            .zip(vis)
+            .map(|(t, v)| {
+                if !v {
+                    0.0
+                } else if self.big == Some(t.id) {
                     (base * 1.6).round()
                 } else {
                     base
@@ -801,7 +812,7 @@ impl Console {
         let mut x = a.x - self.scroll;
         let mut out = Vec::new();
         for (i, wd) in ws.iter().enumerate() {
-            if x + wd > a.x && x < a.right() {
+            if *wd > 0.0 && x + wd > a.x && x < a.right() {
                 let t = &ctx.project.tracks[i];
                 let wide = self.big == Some(t.id);
                 out.push((i, strip_layout_for(x, *wd, body, wide, inserts(t).len())));
@@ -921,6 +932,10 @@ impl Console {
         for (i, g) in self.strips(r, ctx) {
             let t = ctx.project.tracks[i].clone();
             self.draw_strip(c, &g, &t, ctx);
+            // 1.6.2 folders
+            if t.x.folder || t.x.parent.is_some() {
+                console_fold_mark(c, g.all, &t, ctx);
+            }
         }
         // Blanking plates where the desk has no channels: the desk's
         // own panel, screwed down, with a cover over the meter hole.
@@ -928,8 +943,8 @@ impl Console {
         if end < a.right() {
             let base = self
                 .widths(ctx, a)
-                .first()
-                .copied()
+                .into_iter()
+                .find(|w| *w > 0.0)
                 .unwrap_or(84.0)
                 .min(84.0);
             // Even plates, never a sliver at the end.
@@ -2031,6 +2046,21 @@ impl Console {
         if ms.all.contains(x, y) {
             return self.master_down(m, double, &ms, ctx, out);
         }
+        // 1.6.2 folders: a folder channel's arrow shows or hides its
+        // tracks' channels.
+        if button == 1 {
+            for (i, g) in self.strips(r, ctx) {
+                let t = &ctx.project.tracks[i];
+                if t.x.folder && console_fold_r(g.all).contains(x, y) {
+                    out.push(Action::Op(Op::SetTrack {
+                        id: t.id,
+                        field: crate::ops::TrackField::MixCollapsed(!t.x.mix_closed),
+                    }));
+                    out.push(Action::Redraw);
+                    return true;
+                }
+            }
+        }
         let Some((track, ctl, _)) = self.hit(r, ctx, x, y) else {
             // A click on a channel's panel selects it.
             for (i, g) in self.strips(r, ctx) {
@@ -2469,6 +2499,28 @@ impl Console {
         } else if x + ws[i] > self.scroll + a.w {
             self.scroll = x + ws[i] - a.w;
         }
+    }
+}
+
+// 1.6.2 folders
+/// A folder channel's open/close arrow (top right of its panel).
+fn console_fold_r(all: R) -> R {
+    R::new(all.right() - 17.0, all.y + 3.0, 14.0, 14.0)
+}
+
+/// A folder channel's arrow and band; the folder's colour along the
+/// top of each channel in it.
+fn console_fold_mark(c: &mut Canvas, all: R, t: &Track, ctx: &Ctx) {
+    let pal = ctx.pal;
+    let band = R::new(all.x + 1.0, all.y, all.w - 2.0, 2.0);
+    if let Some(f) = t.x.parent.and_then(|f| ctx.project.track(f)) {
+        c.rect(band, super::widgets::track_color(f.color, pal), 0.9);
+    }
+    if t.x.folder {
+        c.rect(band, super::widgets::track_color(t.color, pal), 1.0);
+        let r = console_fold_r(all);
+        c.rrect(r, 3.0, Rgb::BLACK, 0.45);
+        super::folders_ui::arrow(c, r.cx(), r.cy(), !t.x.mix_closed, Rgb(226, 222, 210));
     }
 }
 

@@ -42,6 +42,16 @@ pub struct TrackTemplate {
     /// Audio tracks: the device inputs.
     #[serde(default)]
     pub input: Vec<u16>,
+    // 1.6.2 folders
+    /// A folder (a bus) with these tracks in it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub folder: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<TrackTemplate>,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 fn default_height() -> u16 {
@@ -74,11 +84,33 @@ impl TrackTemplate {
             } else {
                 Vec::new()
             },
+            folder: false,
+            children: Vec::new(),
         }
+    }
+
+    // 1.6.2 folders
+    /// A template of track `t` of `p`: a folder with its tracks.
+    pub fn of_in(p: &Project, t: &Track, name: &str) -> TrackTemplate {
+        let mut out = TrackTemplate::of(t, name);
+        if t.x.folder {
+            out.folder = true;
+            out.children = p
+                .children(t.id)
+                .into_iter()
+                .filter_map(|c| p.track(c))
+                .map(|c| TrackTemplate::of_in(p, c, &c.name))
+                .collect();
+        }
+        out
     }
 
     /// What it holds, for the list ("NIRUSAMPLE + NIRUSTRIP").
     pub fn desc(&self) -> String {
+        if self.folder {
+            let names: Vec<String> = self.children.iter().map(|c| c.track_name.clone()).collect();
+            return format!("folder: {}", names.join(", "));
+        }
         let name = |p: &str| {
             crate::plugins::find(p)
                 .map(|e| e.name.to_string())
@@ -115,6 +147,9 @@ impl TrackTemplate {
         } else {
             track_name.trim().to_uppercase()
         };
+        if self.folder {
+            return self.folder_ops(p, &name);
+        }
         // The ids the engine will hand out: apply to a copy as we go.
         let mut q = p.clone();
         let mut ops = Vec::new();
@@ -189,6 +224,67 @@ impl TrackTemplate {
     }
 }
 
+impl TrackTemplate {
+    // 1.6.2 folders
+    /// A folder template: its tracks, then the folder around them with
+    /// its effects and levels (one Batch).
+    fn folder_ops(&self, p: &Project, name: &str) -> Option<Op> {
+        let mut q = p.clone();
+        let mut ops = Vec::new();
+        let mut ids = Vec::new();
+        for c in &self.children {
+            let before: Vec<u32> = q.tracks.iter().map(|t| t.id).collect();
+            let op = c.ops(&q, "")?;
+            apply(&mut q, &op).ok()?;
+            ops.push(op);
+            ids.extend(
+                q.tracks
+                    .iter()
+                    .filter(|t| !before.contains(&t.id) && t.x.parent.is_none())
+                    .map(|t| t.id),
+            );
+        }
+        let before: Vec<u32> = q.tracks.iter().map(|t| t.id).collect();
+        let nf = Op::NewFolder {
+            ids,
+            name: name.to_string(),
+            index: None,
+        };
+        apply(&mut q, &nf).ok()?;
+        ops.push(nf);
+        let id = q
+            .tracks
+            .iter()
+            .map(|t| t.id)
+            .find(|i| !before.contains(i))?;
+        for f in &self.fx {
+            crate::plugins::find(&f.plugin)?;
+            let o = Op::AddSlot {
+                track: id,
+                plugin: f.plugin.clone(),
+                instrument: false,
+                index: None,
+                state: f.state.clone(),
+            };
+            apply(&mut q, &o).ok()?;
+            ops.push(o);
+        }
+        let mut fields = vec![TrackField::Color(self.color)];
+        if self.volume_db != 0.0 {
+            fields.push(TrackField::Volume(self.volume_db));
+        }
+        if self.pan != 0.0 {
+            fields.push(TrackField::Pan(self.pan));
+        }
+        for field in fields {
+            let o = Op::SetTrack { id, field };
+            apply(&mut q, &o).ok()?;
+            ops.push(o);
+        }
+        Some(Op::Batch { ops })
+    }
+}
+
 /// `config_dir()/templates`.
 pub fn dir() -> PathBuf {
     crate::devices::config_dir().join("templates")
@@ -216,6 +312,8 @@ pub fn builtin() -> Vec<TrackTemplate> {
         }),
         fx: Vec::new(),
         input: Vec::new(),
+        folder: false,
+        children: Vec::new(),
     };
     let mut kick = inst(
         "Kick (NIRUSAMPLE)",
@@ -270,8 +368,82 @@ pub fn builtin() -> Vec<TrackTemplate> {
             },
         ],
         input: vec![0],
+        folder: false,
+        children: Vec::new(),
     };
-    vec![kick, snare, hat, drone, pad, vocal]
+    let mut v = vec![kick, snare, hat, drone, pad, vocal];
+    v.extend(folder_builtins());
+    v
+}
+
+// 1.6.2 folders
+/// The folder templates: DRUMS, GUITARS and VOCALS, audio tracks on the
+/// device inputs in a common order.
+fn folder_builtins() -> Vec<TrackTemplate> {
+    let audio = |track: &str, input: Vec<u16>, color: u8| TrackTemplate {
+        name: track.into(),
+        track_name: track.into(),
+        kind: TrackKind::Audio,
+        color,
+        height: 64,
+        volume_db: 0.0,
+        pan: 0.0,
+        instrument: None,
+        fx: Vec::new(),
+        input,
+        folder: false,
+        children: Vec::new(),
+    };
+    let tslot = |plugin: &str| TSlot {
+        plugin: plugin.into(),
+        state: String::new(),
+        bypass: false,
+    };
+    let folder = |name: &str, track: &str, color: u8, children: Vec<TrackTemplate>| TrackTemplate {
+        name: name.into(),
+        track_name: track.into(),
+        kind: TrackKind::Bus,
+        color,
+        height: 64,
+        volume_db: 0.0,
+        pan: 0.0,
+        instrument: None,
+        fx: Vec::new(),
+        input: Vec::new(),
+        folder: true,
+        children,
+    };
+    let mut drums = folder(
+        "Drums folder",
+        "DRUMS",
+        1,
+        vec![
+            audio("KICK", vec![0], 1),
+            audio("SNARE", vec![1], 1),
+            audio("TOMS", vec![2], 1),
+            audio("OH", vec![3, 4], 1),
+            audio("ROOM", vec![5], 1),
+        ],
+    );
+    drums.fx = vec![tslot("nirucomp")];
+    let mut gl = audio("GTR L", vec![0], 3);
+    gl.pan = -0.8;
+    let mut gr = audio("GTR R", vec![0], 3);
+    gr.pan = 0.8;
+    let guitars = folder(
+        "Guitars folder",
+        "GUITARS",
+        3,
+        vec![gl, gr, audio("DI", vec![1], 3)],
+    );
+    let mut lead = audio("LEAD", vec![0], 4);
+    lead.fx = vec![tslot("nirustrip")];
+    let mut double = audio("DOUBLE", vec![0], 4);
+    double.volume_db = -4.0;
+    let mut harmony = audio("HARMONY", vec![0], 4);
+    harmony.volume_db = -6.0;
+    let vocals = folder("Vocals folder", "VOCALS", 4, vec![lead, double, harmony]);
+    vec![drums, guitars, vocals]
 }
 
 /// NIRUSAMPLE with preset Init played as a drum (trigger Drum: every key
@@ -369,7 +541,7 @@ mod tests {
             let n = p.tracks.len();
             let op = t.ops(&p, "").expect("known plugins");
             h.apply(&mut p, &op).unwrap();
-            assert_eq!(p.tracks.len(), n + 1, "{}", t.name);
+            assert_eq!(p.tracks.len(), n + 1 + t.children.len(), "{}", t.name);
             let tr = p.tracks.iter().find(|x| x.name == t.track_name).unwrap();
             assert_eq!(tr.color, t.color);
             assert_eq!(tr.fx.len(), t.fx.len());
@@ -389,7 +561,39 @@ mod tests {
         // One undo takes a whole template back.
         let n = p.tracks.len();
         h.undo(&mut p).unwrap();
-        assert_eq!(p.tracks.len(), n - 1);
+        let last = builtin().pop().unwrap();
+        assert_eq!(p.tracks.len(), n - 1 - last.children.len());
+    }
+
+    // 1.6.2 folders
+    #[test]
+    fn a_folder_template_makes_a_routed_folder_in_one_undo_step() {
+        let mut p = Project::new("t");
+        let mut h = crate::ops::History::default();
+        let d = builtin()
+            .into_iter()
+            .find(|t| t.track_name == "DRUMS")
+            .unwrap();
+        assert_eq!(d.desc(), "folder: KICK, SNARE, TOMS, OH, ROOM");
+        let op = d.ops(&p, "").unwrap();
+        h.apply(&mut p, &op).unwrap();
+        let names: Vec<&str> = p.tracks.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["DRUMS", "KICK", "SNARE", "TOMS", "OH", "ROOM"]);
+        let f = p.tracks[0].id;
+        assert!(p.tracks[0].x.folder);
+        assert_eq!(p.tracks[0].fx[0].plugin, "nirucomp");
+        for t in &p.tracks[1..] {
+            assert_eq!(t.output, Some(f));
+            assert_eq!(t.x.parent, Some(f));
+        }
+        assert_eq!(p.tracks[4].input.audio, vec![3, 4]);
+        // Saved back, it is the same folder.
+        let back = TrackTemplate::of_in(&p, &p.tracks[0], "Drums folder");
+        assert!(back.folder);
+        assert_eq!(back.children.len(), 5);
+        assert_eq!(back.children[3].input, vec![3, 4]);
+        h.undo(&mut p).unwrap();
+        assert!(p.tracks.is_empty());
     }
 
     #[test]

@@ -87,6 +87,9 @@ pub enum PanelKind {
     Mods {
         track: Option<u32>,
     },
+    // 1.6.2 folders
+    /// TRACKS: every track in its folders, hide and show them.
+    Tracks,
 }
 
 /// What a view of this package asks the frame for (beyond `Action`).
@@ -366,6 +369,10 @@ pub struct App {
     msg_seen: u64,
     /// The keys card (?) is shown.
     help: bool,
+    // 1.6.2 folders
+    /// Where the status chips are (from their last draw): a click on
+    /// HIDDEN opens the TRACKS panel.
+    chip_hits: Vec<(R, String)>,
     /// A key from a controller: its default key, not remapped.
     raw_key: bool,
     /// A clip asked for (track, start): edit it in draw mode when it comes.
@@ -484,6 +491,7 @@ impl App {
             msg_at: None,
             msg_seen: 0,
             help: false,
+            chip_hits: Vec::new(),
             raw_key: false,
             new_clip: None,
             pending: Vec::new(),
@@ -1420,7 +1428,7 @@ impl App {
             if status {
                 let sw = (size.0 * 0.5).clamp(330.0, 760.0);
                 let sr = R::new(size.0 - sw, size.1 - STATUS, sw, STATUS);
-                draw_status_right(&mut c, sr, &chips, &self.pal);
+                self.chip_hits = draw_status_right(&mut c, sr, &chips, &self.pal);
                 srects.push(sr);
             }
             if let (Some(p), Some(c0), Some(c1)) = (&mut self.prof, c0, c1) {
@@ -1990,6 +1998,64 @@ impl App {
             (_, Some('o')) if k.ctrl => self.open_panel(PanelKind::Project),
             (_, Some('n')) if plain => self.open_panel(PanelKind::NewTrack),
             (_, Some('t')) if k.ctrl => self.open_panel(PanelKind::NewTrack),
+            // 1.6.2 folders: a new folder, hide, show all, TRACKS.
+            (_, Some('g')) if k.ctrl && k.shift && !k.alt => {
+                match self.ui.track.and_then(|id| p.track(id)) {
+                    Some(t) => {
+                        let ids = super::trackmenu::folder_members(&p, t);
+                        let name = super::widgets::track_name(t);
+                        self.op(Op::NewFolder {
+                            ids,
+                            name: "FOLDER".into(),
+                            index: None,
+                        });
+                        self.say(&format!("{name} is in a new folder"), false);
+                    }
+                    None => {
+                        self.op(Op::NewFolder {
+                            ids: Vec::new(),
+                            name: "FOLDER".into(),
+                            index: None,
+                        });
+                        self.say("A new empty folder: drag tracks onto it", false);
+                    }
+                }
+            }
+            (_, Some('h')) if k.ctrl && !k.alt && !k.shift => {
+                match self.ui.track.and_then(|id| p.track(id)) {
+                    Some(t) => {
+                        let name = super::widgets::track_name(t);
+                        let op = super::folders_ui::hide(
+                            t,
+                            crate::model::HIDE_RECORD | crate::model::HIDE_MIX,
+                            true,
+                        );
+                        // The selection moves on to a track still shown.
+                        let next = super::folders_ui::next_shown(&p, t.id);
+                        self.op(op);
+                        if self.ui.track != next {
+                            self.ui.track = next;
+                            self.conn.send(&ToEngine::Select { track: next });
+                        }
+                        self.say(
+                            &format!("{name} hidden (it still plays): Ctrl+Shift+H shows it again"),
+                            false,
+                        );
+                    }
+                    None => self.say("Select a track to hide it", false),
+                }
+            }
+            (_, Some('h')) if k.ctrl && k.shift && !k.alt => {
+                match super::folders_ui::show_all(&p) {
+                    Some(op) => {
+                        let n = p.hidden_count();
+                        self.op(op);
+                        self.say(&format!("{n} hidden tracks shown again"), false);
+                    }
+                    None => self.say("No track is hidden", false),
+                }
+            }
+            (_, Some('h')) if k.ctrl && k.alt && !k.shift => self.open_panel(PanelKind::Tracks),
             (_, Some('b')) if k.ctrl => {
                 let n = p.tracks.iter().filter(|t| t.kind == TrackKind::Bus).count() + 1;
                 self.op(Op::AddTrack {
@@ -2165,6 +2231,18 @@ impl App {
             return;
         }
         match m.ev {
+            // 1.6.2 folders: the HIDDEN chip opens the TRACKS panel.
+            MouseEv::Down { .. }
+                if kind == Kind::Main
+                    && !self.panels.modal()
+                    && m.y >= size.1 - STATUS
+                    && self
+                        .chip_hits
+                        .iter()
+                        .any(|(r, t)| t.starts_with("HIDDEN") && r.contains(m.x, m.y)) =>
+            {
+                self.open_panel(PanelKind::Tracks);
+            }
             MouseEv::Down { .. } => {
                 let t = self.target_at(slot, size, m.x, m.y);
                 if self.perf.pin && !matches!(t, Target::Top(TopHit::Cpu | TopHit::Pop)) {
@@ -4260,6 +4338,11 @@ fn status_chips(conn: &Conn, pal: &Palette, ui: &UiState) -> Vec<Chip> {
     if st.groups_off {
         chips.push(("GROUPS OFF".into(), pal.warn, false));
     }
+    // 1.6.2 folders: tracks out of sight (a click opens TRACKS).
+    let hidden = p.hidden_count();
+    if hidden > 0 {
+        chips.push((format!("HIDDEN {hidden}"), pal.text, false));
+    }
     match st.auto_mode {
         crate::ipc::AutoMode::Touch => chips.push(("AUTO TOUCH".into(), pal.accent, true)),
         crate::ipc::AutoMode::Latch => chips.push(("AUTO LATCH".into(), pal.accent, true)),
@@ -4367,7 +4450,8 @@ fn status_chips(conn: &Conn, pal: &Palette, ui: &UiState) -> Vec<Chip> {
     chips
 }
 
-fn draw_status_right(c: &mut Canvas, r: R, chips: &[Chip], pal: &Palette) {
+fn draw_status_right(c: &mut Canvas, r: R, chips: &[Chip], pal: &Palette) -> Vec<(R, String)> {
+    let mut hits = Vec::new();
     c.gradient(
         r,
         0.0,
@@ -4422,8 +4506,10 @@ fn draw_status_right(c: &mut Canvas, r: R, chips: &[Chip], pal: &Palette) {
             1.0,
             text,
         );
+        hits.push((cr, text.to_string()));
         x = cr.x - 6.0;
     }
+    hits
 }
 
 /// NIRUDAW's version (shown dim in the status line, the keys card and
@@ -4448,6 +4534,7 @@ pub fn show_locked_key(k: &KeyEvent) -> Option<&'static str> {
         (_, Some('o')) if k.ctrl => Some("opening another project"),
         (_, Some('t')) if k.ctrl => Some("a new track"),
         (_, Some('b')) if k.ctrl => Some("a new bus"),
+        (_, Some('g')) if k.ctrl && k.shift && !k.alt => Some("a new folder"),
         (_, Some('d')) if k.ctrl && k.alt => Some("a new track"),
         (_, Some('n')) if plain && !k.shift => Some("a new track"),
         (_, Some('s')) if k.ctrl && k.shift => Some("opening another project"),

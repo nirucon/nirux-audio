@@ -70,6 +70,45 @@ pub fn macro_param(e: &crate::plugins::Entry) -> Option<usize> {
         .find(|&i| float(i))
 }
 
+// 1.6.2 folders
+/// A folder strip's open/close arrow (top right of the strip).
+fn fold_r(g: &StripG) -> R {
+    R::new(g.all.right() - 18.0, g.all.y + 7.0, 15.0, 15.0)
+}
+
+/// A folder's strip: its arrow and a band in its colour along the top;
+/// a track in a folder: the folder's colour along its top edge, so the
+/// strips of one folder read as one block.
+fn fold_mark(c: &mut Canvas, g: &StripG, t: &Track, ctx: &Ctx) {
+    let pal = ctx.pal;
+    let a = g.all;
+    if let Some(f) = t.x.parent.and_then(|f| ctx.project.track(f)) {
+        let col = w::track_color(f.color, pal);
+        c.rect(R::new(a.x - 2.0, a.y - 3.0, a.w + 4.0, 2.0), col, 0.9);
+    }
+    if t.x.folder {
+        let col = w::track_color(t.color, pal);
+        c.rect(R::new(a.x - 2.0, a.y - 3.0, a.w + 4.0, 2.0), col, 1.0);
+        let r = fold_r(g);
+        c.rrect(r, 3.0, Rgb::BLACK, 0.35);
+        super::folders_ui::arrow(c, r.cx(), r.cy(), !t.x.mix_closed, pal.text);
+        if t.x.mix_closed {
+            // How many strips it holds, under the arrow.
+            let n = ctx.project.descendants(t.id).len();
+            c.text(
+                Face::Sans,
+                7.5,
+                r.cx(),
+                r.bottom() + 1.0,
+                Align::Center,
+                pal.label,
+                1.0,
+                &format!("+{n}"),
+            );
+        }
+    }
+}
+
 /// Where a strip's controls are.
 #[derive(Clone, Copy, Debug, Default)]
 struct StripG {
@@ -378,7 +417,7 @@ impl MixView {
                         out.push(Action::Redraw);
                         return;
                     }
-                    if super::trackmenu::act(t, p, out) {
+                    if super::trackmenu::act(t, ctx.project, p, out) {
                         out.push(Action::RenameTrack(t.id));
                     }
                 }
@@ -529,6 +568,11 @@ impl MixView {
         }
         let h = ctx.project.master.heat;
         let mut info = format!("V: next look   ·   {} tracks", ctx.project.tracks.len());
+        // 1.6.2 folders
+        let hidden = ctx.project.tracks.len() - ctx.project.mix_shown().len();
+        if hidden > 0 {
+            info.push_str(&format!("   ·   {hidden} NOT SHOWN"));
+        }
         if h.on() {
             info.push_str(&format!("   ·   HEAT {:.0}%", h.amount * 100.0));
         }
@@ -653,7 +697,8 @@ impl MixView {
                     super::trackmenu::TrackMenu::open(t, m.x, m.y, r)
                         .with_strip(self.console.clipboard.is_some())
                         .with_groups(ctx.project, ctx.status.groups_off)
-                        .with_vcas(ctx.project),
+                        .with_vcas(ctx.project)
+                        .with_folders(ctx.project, true),
                 );
                 out.push(Action::SelectTrack(Some(t.id)));
                 out.push(Action::Redraw);
@@ -767,15 +812,20 @@ impl MixView {
     }
 
     fn strips(&self, r: R, ctx: &Ctx) -> Vec<(usize, StripG)> {
-        let n = ctx.project.tracks.len();
+        // 1.6.2 folders: hidden tracks and closed folders' tracks have
+        // no strip.
+        let shown = ctx.project.mix_shown();
+        let n = shown.len();
         let cp = self.compact();
         let (a, _) = Self::area(r, n, cp);
         let sw = Self::strip_w(r, n, cp);
         let bar = if Self::overflow(r, n, cp) { 12.0 } else { 0.0 };
         let sr = R::new(a.x, a.y, a.w, a.h - bar);
         let geo = if cp { compact_geo } else { strip_geo };
-        (0..n)
-            .map(|i| (i, geo(a.x + 6.0 + i as f32 * sw - self.scroll, sw, sr)))
+        shown
+            .into_iter()
+            .enumerate()
+            .map(|(k, i)| (i, geo(a.x + 6.0 + k as f32 * sw - self.scroll, sw, sr)))
             .filter(|(_, g)| g.all.right() > a.x && g.all.x < a.right())
             .collect()
     }
@@ -1532,7 +1582,7 @@ impl MixView {
     fn body_draw(&mut self, c: &mut Canvas, r: R, ctx: &Ctx) {
         self.last_r.set(r);
         let pal = ctx.pal;
-        let n = ctx.project.tracks.len();
+        let n = ctx.project.mix_shown().len();
         let (a, content) = Self::area(r, n, self.compact());
         self.scroll = self.scroll.clamp(0.0, (content - a.w).max(0.0));
         c.rect(r, pal.chassis_lo.mix(Rgb::BLACK, 0.15), 1.0);
@@ -1540,6 +1590,10 @@ impl MixView {
             let t = ctx.project.tracks[i].clone();
             // Strips cut at the master's edge are drawn whole underneath it.
             self.draw_strip(c, &g, &t, ctx);
+            // 1.6.2 folders
+            if t.x.folder || t.x.parent.is_some() {
+                fold_mark(c, &g, &t, ctx);
+            }
         }
         // Empty bays where the mixer has no channels: blanking plates
         // the width of a channel, never a sliver at the end.
@@ -1851,21 +1905,27 @@ impl MixView {
                 false
             }
             Some(Key::Left) | Some(Key::Right) if !k.ctrl && !k.alt => {
-                let n = ctx.project.tracks.len();
+                // 1.6.2 folders: through the strips Mix shows.
+                let shown = ctx.project.mix_shown();
+                let n = shown.len();
                 if n == 0 {
                     return false;
                 }
-                let cur = ctx.ui.track.and_then(|id| ctx.project.track_index(id));
-                let i = match (cur, k.key == Some(Key::Left)) {
+                let cur = ctx
+                    .ui
+                    .track
+                    .and_then(|id| shown.iter().position(|i| ctx.project.tracks[*i].id == id));
+                let k = match (cur, k.key == Some(Key::Left)) {
                     (None, _) => 0,
                     (Some(i), true) => i.saturating_sub(1),
                     (Some(i), false) => (i + 1).min(n - 1),
                 };
+                let (i, k) = (shown[k], k);
                 // Keep it in sight.
                 let r = self.last_r.get();
                 let (a, _) = Self::area(r, n, self.compact());
                 let sw = Self::strip_w(r, n, self.compact());
-                let x = 6.0 + i as f32 * sw;
+                let x = 6.0 + k as f32 * sw;
                 if x - self.scroll < 0.0 {
                     self.scroll = x - 6.0;
                 } else if x + sw - self.scroll > a.w {
@@ -2138,7 +2198,7 @@ impl MixView {
             out.push(Action::Redraw);
             return true;
         }
-        let n = ctx.project.tracks.len();
+        let n = ctx.project.mix_shown().len();
         // Scroll bar.
         let (a, content) = Self::area(r, n, self.compact());
         if Self::overflow(r, n, self.compact()) && y > a.bottom() - 12.0 && x < a.right() {
@@ -2159,6 +2219,16 @@ impl MixView {
             }
             let t = &ctx.project.tracks[i];
             let id = t.id;
+            // 1.6.2 folders: a folder strip's arrow shows or hides the
+            // strips of its tracks.
+            if t.x.folder && button == 1 && fold_r(&g).contains(x, y) {
+                out.push(Action::Op(Op::SetTrack {
+                    id,
+                    field: crate::ops::TrackField::MixCollapsed(!t.x.mix_closed),
+                }));
+                out.push(Action::Redraw);
+                return true;
+            }
             if ctx.ui.track != Some(id) {
                 out.push(Action::SelectTrack(Some(id)));
             }
@@ -2533,7 +2603,7 @@ impl MixView {
                 }));
             }
             MixDrag::Bar { x0, s0 } => {
-                let n = ctx.project.tracks.len();
+                let n = ctx.project.mix_shown().len();
                 let (a, content) = Self::area(r, n, self.compact());
                 self.scroll =
                     (s0 + (m.x - x0) * content / a.w.max(1.0)).clamp(0.0, (content - a.w).max(0.0));

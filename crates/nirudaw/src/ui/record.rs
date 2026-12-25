@@ -55,6 +55,10 @@ enum RowKind {
     /// Track index, lane index.
     Lane(usize, usize),
     AddLane(usize),
+    // 1.6.2 folders
+    /// The thin row where hidden tracks are (the index of the first of
+    /// them): a click shows them again.
+    Hidden(usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -62,7 +66,17 @@ struct Row {
     kind: RowKind,
     y: f32,
     h: f32,
+    /// 1.6.2 folders: how far the header's contents sit in (a track in
+    /// a folder is indented under it).
+    indent: f32,
 }
+
+// 1.6.2 folders
+/// The thin row of hidden tracks.
+const HIDDEN_ROW: f32 = 15.0;
+/// The indent per folder level (at most `MAX_INDENT` levels drawn).
+const INDENT: f32 = 11.0;
+const MAX_INDENT: usize = 3;
 
 /// The view's layout for one rectangle.
 struct Geo {
@@ -286,6 +300,9 @@ enum Drag {
         to: usize,
         /// Alt held: a copy of the track goes there (DUPLICATE TRACK).
         copy: bool,
+        /// 1.6.2 folders: dropped on the middle of a folder's header, it
+        /// goes into that folder (at its end).
+        into: Option<u32>,
     },
     Scroll,
     /// A tile of the FORM row dragged: where it goes in (a tile index,
@@ -897,7 +914,37 @@ impl RecordView {
         let body = R::new(r.x, r.y + stack.h, r.w, r.h - stack.h);
         let mut rows = Vec::new();
         let mut y = body.y - self.scroll_y;
+        // 1.6.2 folders: tracks in closed folders are out of sight, hidden
+        // ones leave a thin row (one per run).
+        let p = ctx.project;
+        let tree = p.has_folders();
+        let any_hidden = p.tracks.iter().any(|t| t.x.hide & HIDE_RECORD != 0);
         for (i, t) in ctx.project.tracks.iter().enumerate() {
+            let indent = if tree {
+                p.depth(t.id).min(MAX_INDENT) as f32 * INDENT
+            } else {
+                0.0
+            };
+            if (tree || any_hidden) && p.hidden_in_record(t.id) {
+                let mine = t.x.hide & HIDE_RECORD != 0 && !p.in_closed_folder(t.id);
+                let joined = matches!(
+                    rows.last(),
+                    Some(Row {
+                        kind: RowKind::Hidden(_),
+                        ..
+                    })
+                );
+                if mine && !joined {
+                    rows.push(Row {
+                        kind: RowKind::Hidden(i),
+                        y,
+                        h: HIDDEN_ROW,
+                        indent,
+                    });
+                    y += HIDDEN_ROW;
+                }
+                continue;
+            }
             let mut h = t.height.clamp(36, 240) as f32;
             if self.comp_open.contains(&t.id) {
                 // Room for every take's lane (at most 8 shown).
@@ -910,6 +957,7 @@ impl RecordView {
                 kind: RowKind::Track(i),
                 y,
                 h,
+                indent,
             });
             y += h;
             if self.lanes_open.contains(&t.id) {
@@ -918,6 +966,7 @@ impl RecordView {
                         kind: RowKind::Lane(i, li),
                         y,
                         h: LANE,
+                        indent,
                     });
                     y += LANE;
                 }
@@ -925,6 +974,7 @@ impl RecordView {
                     kind: RowKind::AddLane(i),
                     y,
                     h: ADD_LANE,
+                    indent,
                 });
                 y += ADD_LANE;
             }
@@ -967,6 +1017,7 @@ impl RecordView {
         let row = g.rows.iter().find(|row| y >= row.y && y < row.y + row.h)?;
         let ti = match row.kind {
             RowKind::Track(i) | RowKind::Lane(i, _) | RowKind::AddLane(i) => i,
+            RowKind::Hidden(_) => return None,
         };
         let t = ctx.project.tracks.get(ti)?;
         Some((t.id, beat))
@@ -2266,15 +2317,24 @@ impl RecordView {
     /// Header controls of a track row: arm, monitor, mute, solo, lanes,
     /// input.
     fn header_buttons(&self, g: &Geo, row: &Row) -> [R; 6] {
-        let x = g.body.x + 10.0;
+        let x = g.body.x + 10.0 + row.indent;
         let y = row.y + 24.0;
         let (s, h) = (21.0, 18.0);
         let mut out = [R::default(); 6];
         for (i, o) in out.iter_mut().enumerate().take(5) {
             *o = R::new(x + i as f32 * (s + 3.0), y, s, h);
         }
-        out[5] = R::new(x + 5.0 * (s + 3.0) + 4.0, y, 52.0, h);
+        // 1.6.2 folders: an indented header gives the input button less.
+        let ix = x + 5.0 * (s + 3.0) + 4.0;
+        let iw = (g.body.x + g.hw - 6.0 - ix).clamp(30.0, 52.0);
+        out[5] = R::new(ix, y, iw, h);
         out
+    }
+
+    // 1.6.2 folders
+    /// The open/closed arrow of a folder's header.
+    fn folder_arrow(&self, g: &Geo, row: &Row) -> R {
+        R::new(g.body.x + 8.0 + row.indent, row.y + 4.0, 13.0, 17.0)
     }
 
     /// The plugin line of a track header (tall enough rows): the
@@ -2284,7 +2344,7 @@ impl RecordView {
         if row.h < 58.0 {
             return None;
         }
-        let x0 = g.body.x + 10.0;
+        let x0 = g.body.x + 10.0 + row.indent;
         let right = g.body.x + g.hw - 18.0;
         let (y, h) = (row.y + 46.0, 16.0);
         let fx = R::new(right - 44.0, y, 44.0, h);
@@ -2528,8 +2588,19 @@ impl RecordView {
         c.rect(R::new(hr.right() - 1.0, hr.y, 1.0, hr.h), Rgb::BLACK, 0.5);
         let col = w::track_color(t.color, pal);
         c.rect(R::new(hr.x, hr.y, 5.0, hr.h - 1.0), col, 1.0);
+        // 1.6.2 folders: the brackets of the folders it is in, and a
+        // folder's arrow before its name.
+        if t.x.parent.is_some() {
+            super::folders_ui::brackets(c, ctx.project, t, hr.x + 7.0, hr, INDENT, pal);
+        }
+        let mut nx = hr.x + 10.0 + row.indent;
+        if t.x.folder {
+            let ar = self.folder_arrow(g, row);
+            super::folders_ui::arrow(c, ar.cx(), ar.cy(), !t.x.collapsed, pal.text);
+            nx = ar.right() + 2.0;
+        }
         // The name (or its field while renaming).
-        let name_r = R::new(hr.x + 10.0, hr.y + 4.0, hr.w - 30.0, 17.0);
+        let name_r = R::new(nx, hr.y + 4.0, hr.right() - 20.0 - nx, 17.0);
         let renaming = matches!(&self.rename, Some((Rename::Track(id), _, _)) if *id == t.id);
         if renaming {
             if let Some((_, ed, rr)) = &mut self.rename {
@@ -2556,8 +2627,13 @@ impl RecordView {
             } else {
                 w::vca_label(t, ctx.project)
             };
-            let room = if bus { name_r.w - 34.0 } else { name_r.w }
-                - if t.x.group.is_some() { 26.0 } else { 0.0 }
+            let room = if t.x.folder {
+                name_r.w - 58.0
+            } else if bus {
+                name_r.w - 34.0
+            } else {
+                name_r.w
+            } - if t.x.group.is_some() { 26.0 } else { 0.0 }
                 - if vtag.is_some() && t.kind != TrackKind::Vca {
                     26.0
                 } else {
@@ -2575,7 +2651,10 @@ impl RecordView {
                 &shown,
             );
             let mut tx = name_r.x + c.text_width(Face::Sans, 11.5, &shown, 0.0) + 6.0;
-            if t.kind == TrackKind::Bus {
+            if t.x.folder {
+                let n = ctx.project.descendants(t.id).len();
+                tx += super::folders_ui::tag(c, tx, name_r.cy(), n, pal) + 3.0;
+            } else if t.kind == TrackKind::Bus {
                 tx += w::bus_tag(c, tx, name_r.cy(), pal, false) + 3.0;
             }
             // Its edit group.
@@ -2588,6 +2667,20 @@ impl RecordView {
         }
         let b = self.header_buttons(g, row);
         let hov = |r: R| self.tip.as_ref().is_some_and(|(_, tr)| *tr == r);
+        // 1.6.2 folders: a folder's arm arms the tracks in it.
+        if t.x.folder && !crate::folders::armable(ctx.project, t.id).is_empty() {
+            w::icon_toggle(
+                c,
+                b[0],
+                pal,
+                Glyph::Arm,
+                super::folders_ui::armed(ctx.project, t.id),
+                Rgb(214, 64, 52),
+                hov(b[0]),
+                false,
+                "",
+            );
+        }
         if !matches!(t.kind, TrackKind::Bus | TrackKind::Vca) {
             w::icon_toggle(
                 c,
@@ -3617,6 +3710,98 @@ impl RecordView {
         );
     }
 
+    // 1.6.2 folders
+    /// A folder's lane: its colour, and with the folder closed a summary
+    /// of its tracks' clips (a thin bar per track, in the track's colour).
+    fn draw_folder_lane(&self, c: &mut Canvas, g: &Geo, row: &Row, t: &Track, tl: R, ctx: &Ctx) {
+        let pal = ctx.pal;
+        let col = w::track_color(t.color, pal);
+        let top = row.y.max(tl.y);
+        let bottom = (row.y + row.h - 1.0).min(tl.bottom());
+        if bottom <= top {
+            return;
+        }
+        c.rect(R::new(tl.x, top, tl.w, bottom - top), col, 0.07);
+        if !t.x.collapsed {
+            return;
+        }
+        let p = ctx.project;
+        let kids: Vec<&Arc<Track>> = p
+            .descendants(t.id)
+            .into_iter()
+            .filter_map(|k| p.track(k))
+            .filter(|k| !k.clips.is_empty())
+            .collect();
+        if kids.is_empty() {
+            return;
+        }
+        let y0 = row.y + 6.0;
+        let room = (row.h - 12.0).max(6.0);
+        let bar = (room / kids.len() as f32).clamp(2.0, 7.0);
+        for (k, kt) in kids.iter().enumerate() {
+            let y = y0 + k as f32 * bar;
+            if y + bar > row.y + row.h - 4.0 || y + bar > bottom || y < top {
+                continue;
+            }
+            let kc = w::track_color(kt.color, pal);
+            for clip in &kt.clips {
+                let x0 = self.x_of(g, clip.start).max(tl.x);
+                let x1 = self.x_of(g, clip_end(clip, ctx.tm)).min(tl.right());
+                if x1 > x0 {
+                    c.rect(R::new(x0, y, (x1 - x0).max(1.0), bar - 1.0), kc, 0.85);
+                }
+            }
+        }
+    }
+
+    /// The thin row where hidden tracks are: "2 HIDDEN: CLICK, GUIDE VOX",
+    /// a click shows them again.
+    fn draw_hidden_row(&mut self, c: &mut Canvas, g: &Geo, row: &Row, first: usize, ctx: &Ctx) {
+        let pal = ctx.pal;
+        let p = ctx.project;
+        let hid = |t: &Track| t.x.hide & HIDE_RECORD != 0;
+        let label = crate::folders::hidden_runs(p, hid)
+            .into_iter()
+            .find(|(f, _)| *f == first)
+            .map(|(_, run)| crate::folders::hidden_label(p, &run))
+            .unwrap_or_default();
+        let full = R::new(g.body.x, row.y, g.body.w, row.h);
+        c.rect(full, pal.inset, 0.9);
+        let dash = pal.label;
+        let mut x = full.x;
+        while x < full.right() {
+            c.rect(R::new(x, row.y + row.h - 1.0, 4.0, 1.0), dash, 0.5);
+            x += 8.0;
+        }
+        let tx = g.body.x + 8.0 + row.indent;
+        w::glyph(
+            c,
+            Glyph::Play,
+            tx + 3.0,
+            row.y + row.h * 0.5,
+            7.0,
+            pal.accent,
+        );
+        let room = g.body.w - (tx - g.body.x) - 20.0;
+        let shown = w::fit(
+            c,
+            Face::Sans,
+            9.0,
+            room,
+            &format!("{label}   (click to show)"),
+        );
+        w::text_in(
+            c,
+            R::new(tx + 10.0, row.y, room, row.h),
+            Face::Sans,
+            9.0,
+            Align::Left,
+            pal.label,
+            1.0,
+            &shown,
+        );
+    }
+
     fn draw_add_lane(&mut self, c: &mut Canvas, g: &Geo, row: &Row, ctx: &Ctx) {
         let pal = ctx.pal;
         let hr = R::new(g.body.x, row.y, g.hw, row.h);
@@ -3787,6 +3972,11 @@ impl RecordView {
                         Rgb::BLACK,
                         0.3,
                     );
+                    // 1.6.2 folders: a folder's lane is tinted in its
+                    // colour; closed, it shows where its tracks play.
+                    if t.x.folder {
+                        self.draw_folder_lane(c, &g, row, &t, tl, ctx);
+                    }
                     for clip in &t.clips {
                         let cr = self.clip_rect(&g, row, clip, ctx.tm);
                         // A slip in progress: the contents where they go.
@@ -3824,6 +4014,7 @@ impl RecordView {
                     self.draw_lane(c, &g, row, &t, li, ctx);
                 }
                 RowKind::AddLane(_) => self.draw_add_lane(c, &g, row, ctx),
+                RowKind::Hidden(i) => self.draw_hidden_row(c, &g, row, i, ctx),
             }
         }
         // A move in progress: the clips where they would land.
@@ -3893,18 +4084,56 @@ impl RecordView {
             c.rect(br, pal.accent, 0.12);
             c.rrect_stroke(br, 1.0, pal.accent, 0.8, 1.0);
         }
-        if let Some(Drag::TrackMove { to, copy, .. }) = self
+        if let Some(Drag::TrackMove { to, copy, into, .. }) = self
             .drag
             .as_ref()
             .filter(|d| !matches!(d, Drag::TrackMove { to: NOWHERE, .. }))
         {
-            let y = rows
+            let hit = rows
                 .iter()
-                .filter(|r| matches!(r.kind, RowKind::Track(i) if i == *to))
+                .find(|r| matches!(r.kind, RowKind::Track(i) | RowKind::Hidden(i) if i == *to))
+                .copied();
+            let y = hit
                 .map(|r| r.y)
-                .next()
                 .unwrap_or(g.body.y + g.total - self.scroll_y);
-            c.rect(R::new(g.body.x, y - 1.0, g.body.w, 2.0), pal.accent, 1.0);
+            // 1.6.2 folders: into a folder, its header lights up; between
+            // tracks, the line starts at the depth it lands on.
+            if let (Some(f), Some(r)) = (into, hit) {
+                let fr = R::new(g.body.x + 1.0, r.y + 1.0, g.body.w - 2.0, r.h - 2.0);
+                c.rrect_stroke(fr, 3.0, pal.accent, 1.0, 2.0);
+                let name = ctx
+                    .project
+                    .track(*f)
+                    .map(|t| w::track_name(t))
+                    .unwrap_or_default();
+                let label = format!("INTO {name}");
+                let tw = c.text_width(Face::Sans, 10.0, &label, 0.0) + 14.0;
+                let tr = R::new(g.body.x + g.hw + 8.0, r.y + r.h * 0.5 - 9.0, tw, 18.0);
+                c.rrect(tr, 3.0, pal.accent, 1.0);
+                c.text(
+                    Face::Sans,
+                    10.0,
+                    tr.cx(),
+                    tr.y + 3.0,
+                    Align::Center,
+                    Rgb::BLACK,
+                    1.0,
+                    &label,
+                );
+            } else {
+                let depth = ctx
+                    .project
+                    .tracks
+                    .get(*to)
+                    .map(|n| ctx.project.depth(n.id).min(MAX_INDENT))
+                    .unwrap_or(0);
+                let x = g.body.x + depth as f32 * INDENT;
+                c.rect(
+                    R::new(x, y - 1.0, g.body.w - (x - g.body.x), 2.0),
+                    pal.accent,
+                    1.0,
+                );
+            }
             if *copy {
                 // Alt: a copy goes there.
                 let tr = R::new(g.body.x + 10.0, y - 9.0, 52.0, 18.0);
@@ -4473,17 +4702,12 @@ impl RecordView {
                 }));
             }
             (Some(Key::Up), _) | (Some(Key::Down), _) if plain => {
-                let n = ctx.project.tracks.len();
-                if n == 0 {
-                    return true;
+                // 1.6.2 folders: hidden tracks (and closed folders'
+                // tracks) are stepped over.
+                let down = k.key == Some(Key::Down);
+                if let Some(id) = super::folders_ui::step_shown(ctx.project, ctx.ui.track, down) {
+                    out.push(Action::SelectTrack(Some(id)));
                 }
-                let cur = ctx.ui.track.and_then(|id| ctx.project.track_index(id));
-                let i = match (cur, k.key == Some(Key::Up)) {
-                    (None, _) => 0,
-                    (Some(i), true) => i.saturating_sub(1),
-                    (Some(i), false) => (i + 1).min(n - 1),
-                };
-                out.push(Action::SelectTrack(Some(ctx.project.tracks[i].id)));
             }
             (_, Some('s')) if plain && !k.shift && self.split_at_mouse(&g, ctx, out) => {}
             (_, Some('s')) if plain && !k.shift => {
@@ -5084,7 +5308,8 @@ impl RecordView {
         self.track_menu = Some(
             super::trackmenu::TrackMenu::open(t, x, y, self.last_r.get())
                 .with_groups(ctx.project, ctx.status.groups_off)
-                .with_vcas(ctx.project),
+                .with_vcas(ctx.project)
+                .with_folders(ctx.project, false),
         );
         out.push(Action::Redraw);
     }
@@ -5238,7 +5463,7 @@ impl RecordView {
             Out::Close => {}
             Out::Pick(p) => {
                 if let Some(t) = ctx.project.track(tm.track) {
-                    if super::trackmenu::act(t, p, out) {
+                    if super::trackmenu::act(t, ctx.project, p, out) {
                         self.start_rename(t.id, ctx);
                     }
                 }
@@ -5817,8 +6042,16 @@ impl RecordView {
                     kind: RowKind::Lane(ti, li),
                     y,
                     h: LANE,
+                    indent: 0.0,
                 });
                 return self.lane_down(m, double, g, &row, ti, li, ctx, free, out);
+            }
+            // 1.6.2 folders: the hidden tracks' row shows them.
+            Some(RowKind::Hidden(_)) => {
+                if let Some(r) = row {
+                    return self.header_down(m, button, double, g, &r, ctx, out);
+                }
+                return true;
             }
             Some(RowKind::AddLane(_)) | None => {
                 if button == 1 {
@@ -6320,6 +6553,14 @@ impl RecordView {
                     }
                     return true;
                 }
+                // 1.6.2 folders: the arrow opens and closes a folder.
+                if t.x.folder && button == 1 && self.folder_arrow(g, row).contains(x, y) {
+                    out.push(Action::Op(Op::SetTrack {
+                        id,
+                        field: TrackField::Collapsed(!t.x.collapsed),
+                    }));
+                    return true;
+                }
                 if let Some(ch) = self.chip_rects(g, row, t) {
                     if self.chip_down(&ch, x, y, button, m.mods.ctrl, t, out) {
                         out.push(Action::SelectTrack(Some(id)));
@@ -6328,7 +6569,15 @@ impl RecordView {
                 }
                 let b = self.header_buttons(g, row);
                 let set = |f: TrackField| Action::Op(Op::SetTrack { id, field: f });
-                if !matches!(t.kind, TrackKind::Bus | TrackKind::Vca)
+                if t.x.folder && b[0].contains(x, y) {
+                    match super::folders_ui::arm_folder(ctx.project, id) {
+                        Some(op) => out.push(Action::Op(op)),
+                        None => out.push(Action::Say(
+                            "Nothing in this folder records (add audio or instrument tracks)"
+                                .into(),
+                        )),
+                    }
+                } else if !matches!(t.kind, TrackKind::Bus | TrackKind::Vca)
                     && b[0].contains(x, y)
                     && t.x.rec_safe
                 {
@@ -6399,6 +6648,7 @@ impl RecordView {
                             id,
                             to: NOWHERE,
                             copy: m.mods.alt,
+                            into: None,
                         });
                     }
                 }
@@ -6450,6 +6700,31 @@ impl RecordView {
                         track: t.id,
                         lane: l,
                     }));
+                }
+                true
+            }
+            // 1.6.2 folders: show the hidden tracks of this row.
+            RowKind::Hidden(first) => {
+                let p = ctx.project;
+                let hid = |t: &Track| t.x.hide & HIDE_RECORD != 0;
+                if let Some((_, run)) = crate::folders::hidden_runs(p, hid)
+                    .into_iter()
+                    .find(|(f, _)| *f == first)
+                {
+                    let ops: Vec<Op> = run
+                        .iter()
+                        .filter_map(|i| p.tracks.get(*i))
+                        .map(|t| Op::SetTrack {
+                            id: t.id,
+                            field: TrackField::Hide(t.x.hide & !HIDE_RECORD),
+                        })
+                        .collect();
+                    let n = ops.len();
+                    out.push(Action::Op(Op::Batch { ops }));
+                    out.push(Action::Say(format!(
+                        "{n} hidden track{} shown again",
+                        if n == 1 { "" } else { "s" }
+                    )));
                 }
                 true
             }
@@ -6949,18 +7224,36 @@ impl RecordView {
             }
             Drag::TrackMove { id, copy, .. } => {
                 let mut to = ctx.project.tracks.len();
+                let mut into = None;
+                let p = ctx.project;
                 for row in &g.rows {
-                    if let RowKind::Track(i) = row.kind {
-                        if m.y < row.y + row.h * 0.5 {
-                            to = i;
-                            break;
-                        }
+                    let (RowKind::Track(i) | RowKind::Hidden(i)) = row.kind else {
+                        continue;
+                    };
+                    // 1.6.2 folders: the middle of a folder's header drops
+                    // into it (not into itself or a folder inside it).
+                    let t = &p.tracks[i];
+                    if t.x.folder
+                        && matches!(row.kind, RowKind::Track(_))
+                        && t.id != id
+                        && !p.ancestors(t.id).contains(&id)
+                        && m.y >= row.y + row.h * 0.3
+                        && m.y < row.y + row.h * 0.7
+                    {
+                        into = Some(t.id);
+                        to = i;
+                        break;
+                    }
+                    if m.y < row.y + row.h * 0.5 {
+                        to = i;
+                        break;
                     }
                 }
                 self.drag = Some(Drag::TrackMove {
                     id,
                     to,
                     copy: copy || m.mods.alt,
+                    into,
                 });
             }
             Drag::Scroll => {}
@@ -7296,16 +7589,37 @@ impl RecordView {
                     out.push(Action::Op(Op::SetParts { parts }));
                 }
             }
-            Drag::TrackMove { id, to, copy } if to != NOWHERE => {
+            Drag::TrackMove { id, to, copy, into } if to != NOWHERE => {
                 if let Some(from) = ctx.project.track_index(id) {
+                    let p = ctx.project;
                     if copy {
                         // Alt+drag: a copy lands where the line was.
+                        let index = match into {
+                            Some(f) => p.track_index(f).map(|i| p.subtree_end(i)),
+                            None => Some(to),
+                        };
                         out.push(Action::Op(Op::DuplicateTrack {
                             id,
                             clips: true,
-                            index: Some(to),
+                            index,
                             states: Vec::new(),
                         }));
+                        return true;
+                    }
+                    // 1.6.2 folders: the line makes it a sibling of the
+                    // track below it; a folder's middle puts it inside.
+                    if into.is_some() || p.has_folders() {
+                        let parent = into.or_else(|| p.tracks.get(to).and_then(|n| n.x.parent));
+                        let cur = p.folder_of(id);
+                        let end = p.subtree_end(from);
+                        let same = parent == cur && (to == from || to == end);
+                        if !same {
+                            out.push(Action::Op(Op::SetParent {
+                                id,
+                                parent,
+                                index: if into.is_some() { None } else { Some(to) },
+                            }));
+                        }
                         return true;
                     }
                     let index = if to > from { to - 1 } else { to };
@@ -9560,6 +9874,173 @@ mod tests {
         assert_eq!(ops, 1);
         fx.apply(&out);
         assert!(fx.p.lyrics.iter().all(|l| l.id != id));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // 1.6.2 folders
+    #[test]
+    fn folders_indent_close_hide_and_take_dropped_tracks_in_record() {
+        use crate::model::{HIDE_MIX, HIDE_RECORD};
+        let dir = crate::ui::edit_tests::tmpdir("folders-rec");
+        let mut fx = crate::ui::edit_tests::demo(&dir);
+        // DRONE and MELODY into a folder.
+        fx.apply(&[Action::Op(Op::NewFolder {
+            ids: vec![1, 2],
+            name: "PADS".into(),
+            index: None,
+        })]);
+        let f = fx.p.tracks[0].id;
+        assert!(fx.p.tracks[0].x.folder);
+        let mut v = RecordView::new(Default::default(), Rc::new(RefCell::new(PeakCache::new())));
+        let r = R::new(0.0, 0.0, 1366.0, 800.0);
+        let g = v.geo(r, &fx.ctx());
+        let row = |g: &Geo, i: usize| *g.rows.iter().find(|x| x.kind == RowKind::Track(i)).unwrap();
+        assert_eq!(row(&g, 0).indent, 0.0);
+        assert_eq!(row(&g, 1).indent, INDENT);
+        assert_eq!(row(&g, 2).indent, INDENT);
+        assert_eq!(row(&g, 3).indent, 0.0);
+        // It draws (brackets, arrow, tag, lane) without trouble.
+        let mut pm = tiny_skia::Pixmap::new(1366, 800).unwrap();
+        let mut fonts = niruaudio::gui::canvas::Fonts::new();
+        {
+            let mut c = Canvas::new(&mut pm, 1.0, &mut fonts);
+            v.draw(&mut c, r, &fx.ctx());
+        }
+        // The arrow closes it: its tracks leave the list.
+        let fr = row(&g, 0);
+        let ar = v.folder_arrow(&g, &fr);
+        let mut out = Vec::new();
+        v.mouse(
+            &mouse(
+                MouseEv::Down {
+                    button: 1,
+                    double: false,
+                },
+                ar.cx(),
+                ar.cy(),
+                false,
+            ),
+            r,
+            &fx.ctx(),
+            &mut out,
+        );
+        assert!(out.contains(&Action::Op(Op::SetTrack {
+            id: f,
+            field: TrackField::Collapsed(true)
+        })));
+        fx.apply(&out);
+        let g = v.geo(r, &fx.ctx());
+        assert!(g
+            .rows
+            .iter()
+            .all(|x| !matches!(x.kind, RowKind::Track(1) | RowKind::Track(2))));
+        {
+            let mut c = Canvas::new(&mut pm, 1.0, &mut fonts);
+            v.draw(&mut c, r, &fx.ctx());
+        }
+        fx.apply(&[Action::Op(Op::SetTrack {
+            id: f,
+            field: TrackField::Collapsed(false),
+        })]);
+        // BEAT hidden in Record: a thin row instead, a click shows it.
+        let beat = fx.p.tracks[3].id;
+        fx.apply(&[Action::Op(Op::SetTrack {
+            id: beat,
+            field: TrackField::Hide(HIDE_RECORD | HIDE_MIX),
+        })]);
+        let g = v.geo(r, &fx.ctx());
+        let hid = *g
+            .rows
+            .iter()
+            .find(|x| x.kind == RowKind::Hidden(3))
+            .unwrap();
+        assert_eq!(hid.h, HIDDEN_ROW);
+        assert!(g.rows.iter().all(|x| x.kind != RowKind::Track(3)));
+        let mut out = Vec::new();
+        v.mouse(
+            &mouse(
+                MouseEv::Down {
+                    button: 1,
+                    double: false,
+                },
+                g.body.x + 40.0,
+                hid.y + hid.h * 0.5,
+                false,
+            ),
+            r,
+            &fx.ctx(),
+            &mut out,
+        );
+        fx.apply(&out);
+        assert_eq!(
+            fx.p.track(beat).unwrap().x.hide,
+            HIDE_MIX,
+            "shown in Record again"
+        );
+        // Up and Down step over a hidden track.
+        fx.apply(&[Action::Op(Op::SetTrack {
+            id: beat,
+            field: TrackField::Hide(HIDE_RECORD),
+        })]);
+        fx.ui.track = Some(2);
+        let mut out = Vec::new();
+        let down = niruaudio::gui::keys::KeyEvent {
+            key: Some(Key::Down),
+            ..Default::default()
+        };
+        v.key(&down, &fx.ctx(), &mut out);
+        assert!(out.contains(&Action::SelectTrack(Some(4))), "{out:?}");
+        // VOICE dragged onto the middle of the folder's header goes in.
+        fx.apply(&[Action::Op(Op::SetTrack {
+            id: beat,
+            field: TrackField::Hide(0),
+        })]);
+        let g = v.geo(r, &fx.ctx());
+        let voice = row(&g, 4);
+        let fr = row(&g, 0);
+        let x = g.body.x + 120.0;
+        let mut out = Vec::new();
+        v.mouse(
+            &mouse(
+                MouseEv::Down {
+                    button: 1,
+                    double: false,
+                },
+                x,
+                voice.y + 10.0,
+                false,
+            ),
+            r,
+            &fx.ctx(),
+            &mut out,
+        );
+        v.mouse(
+            &mouse(MouseEv::Drag, x, fr.y + fr.h * 0.5, false),
+            r,
+            &fx.ctx(),
+            &mut out,
+        );
+        {
+            let mut c = Canvas::new(&mut pm, 1.0, &mut fonts);
+            v.draw(&mut c, r, &fx.ctx());
+        }
+        v.mouse(
+            &mouse(MouseEv::Up { button: 1 }, x, fr.y + fr.h * 0.5, false),
+            r,
+            &fx.ctx(),
+            &mut out,
+        );
+        assert!(
+            out.contains(&Action::Op(Op::SetParent {
+                id: 4,
+                parent: Some(f),
+                index: None
+            })),
+            "{out:?}"
+        );
+        fx.apply(&out);
+        assert_eq!(fx.p.folder_of(4), Some(f));
+        assert_eq!(fx.p.tracks[3].id, 4, "at the folder's end");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

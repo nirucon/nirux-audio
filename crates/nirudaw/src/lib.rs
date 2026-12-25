@@ -19,6 +19,7 @@ pub mod drumsmidi; // 1.5.2 drums
 pub mod engine;
 pub mod export;
 pub mod flac;
+pub mod folders; // 1.6.2 folders
 pub mod generate;
 pub mod groove;
 pub mod groups;
