@@ -623,7 +623,7 @@ impl EditView {
 
     fn snapped(&self, ctx: &Ctx, b: f64) -> f64 {
         if ctx.ui.snap {
-            super::edit::snap_beat(ctx.tm, b, self.grid(ctx), false)
+            super::edit::snap_beat(ctx.tm, b, self.snap_grid(ctx), false)
         } else {
             b
         }
@@ -930,7 +930,7 @@ impl EditView {
         };
         fast_rect(c, roll, pal.inset, 1.0);
         let (b0, b1) = (self.beat_at(roll.x), self.beat_at(roll.right()));
-        for (b, lvl) in grid_lines(ctx.tm, b0, b1, self.grid(ctx), self.ppb) {
+        for (b, lvl) in grid_lines(ctx.tm, b0, b1, self.snap_grid(ctx), self.ppb) {
             if lvl == 2 {
                 continue;
             }
