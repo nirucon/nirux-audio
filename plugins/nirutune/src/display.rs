@@ -292,6 +292,9 @@ pub fn draw(id: u32, c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
 }
 
 pub fn mouse(id: u32, ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) -> bool {
+    // Relative to the display, as the editor gives it; the layouts are in
+    // editor coordinates, like the drawing.
+    let (x, y) = (x + rect.x, y + rect.y);
     match id {
         DISP_MODE => {
             if let MouseEvent::Down { button: 1, .. } = ev {
@@ -1507,5 +1510,60 @@ pub fn demo_take(sr: f32) -> crate::capture::Take {
             beat: 0.0,
             tempo: 120.0,
         }],
+    }
+}
+
+/// Clicks through the real editor (`gui::probe`, the path a host window
+/// takes), at scale 1.0 and 1.5.
+#[cfg(test)]
+mod click_tests {
+    use super::*;
+    use niruaudio::gui::probe::Probe;
+    use niruaudio::plugin::{new_shared, Plugin};
+
+    #[test]
+    fn mode_lock_and_toolbar_answer_where_they_are_drawn() {
+        for s in [1.0f32, 1.5] {
+            let shared = new_shared::<crate::NiruTune>();
+            // A running instance: the edit view works on its session.
+            let _inst = crate::NiruTune::new(48000.0, 512, shared.clone());
+            let mut p = Probe::with_shared::<crate::NiruTune>(shared.clone(), s);
+            // The VIEW switch: left half LIVE, right half EDIT (just right
+            // of the middle used to stay LIVE).
+            let m = p.display_rect(DISP_MODE).unwrap();
+            p.click(1, m.x + m.w * 0.55, m.cy());
+            assert_eq!(mode(&shared), EDIT, "scale {s}");
+            p.click(1, m.x + m.w * 0.2, m.cy());
+            assert_eq!(mode(&shared), LIVE, "scale {s}");
+            // The key lock in the meter takes the estimated key.
+            shared.set(AUTO_KEY, 1.0);
+            shared.set(KEY, 0.0);
+            shared.scope[SC_KEY_EST].set(7.0);
+            shared.scope[SC_KEY_CONF].set(0.9);
+            shared.set(SCALE, (scales::CHROMATIC + 1) as f32);
+            let lr = lock_rect(p.display_rect(DISP_METER).unwrap());
+            p.click(1, lr.cx(), lr.cy());
+            assert_eq!(shared.get(KEY), 7.0, "scale {s}");
+            assert_eq!(shared.get(AUTO_KEY), 0.0);
+            // The edit view's toolbar.
+            p.click(1, m.x + m.w * 0.8, m.cy());
+            assert_eq!(mode(&shared), EDIT);
+            let lay = edit_layout(p.display_rect(DISP_MAIN).unwrap());
+            let (_, fr) = lay.buttons.iter().find(|(b, _)| *b == Btn::Follow).unwrap();
+            let before = sc(&shared, SC_FOLLOW) > 0.5;
+            p.click(1, fr.cx(), fr.cy());
+            assert_eq!(sc(&shared, SC_FOLLOW) > 0.5, !before, "scale {s}");
+            for (b, tool) in [
+                (Btn::Amount, TOOL_AMOUNT),
+                (Btn::Drift, TOOL_DRIFT),
+                (Btn::Vibrato, TOOL_VIBRATO),
+                (Btn::Split, TOOL_SPLIT),
+                (Btn::Move, TOOL_MOVE),
+            ] {
+                let (_, r) = lay.buttons.iter().find(|(k, _)| *k == b).unwrap();
+                p.click(1, r.cx(), r.cy());
+                assert_eq!(sc(&shared, SC_TOOL), tool as f32, "{b:?} at {s}");
+            }
+        }
     }
 }

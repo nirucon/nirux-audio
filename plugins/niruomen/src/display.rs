@@ -280,6 +280,9 @@ pub fn draw(_id: u32, c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
 }
 
 pub fn mouse(ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) -> bool {
+    // Relative to the display, as the editor gives it; the button and the
+    // roll are laid out in editor coordinates.
+    let (x, y) = (x + rect.x, y + rect.y);
     if let MouseEvent::Down { button: 1, .. } = ev {
         if new_seed_button(rect).grow(2.0).contains(x, y) {
             let cur = shared.get(SEED).round().max(0.0) as u32;
@@ -297,6 +300,9 @@ pub fn mouse(ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) -> bool {
 }
 
 pub fn help(x: f32, y: f32, rect: R) -> Option<String> {
+    // Relative to the display, as the editor gives it; the button and the
+    // roll are laid out in editor coordinates.
+    let (x, y) = (x + rect.x, y + rect.y);
     if new_seed_button(rect).grow(2.0).contains(x, y) {
         return Some("Another seed: other music, the same character".into());
     }
@@ -304,4 +310,31 @@ pub fn help(x: f32, y: f32, rect: R) -> Option<String> {
         return Some("Four bars played, four to come: hollow ones are ahead".into());
     }
     None
+}
+
+/// Clicks through the real editor (`gui::probe`, the path a host window
+/// takes), at scale 1.0 and 1.5.
+#[cfg(test)]
+mod click_tests {
+    use super::*;
+    use niruaudio::gui::probe::Probe;
+
+    #[test]
+    fn the_new_seed_button_and_help_answer_where_they_are_drawn() {
+        for s in [1.0f32, 1.5] {
+            let mut p = Probe::new::<crate::NiruOmen>(s);
+            let r = p.display_rect(SCREEN).unwrap();
+            let b = new_seed_button(r);
+            let before = p.shared.get(SEED);
+            p.click(1, b.cx(), b.cy());
+            assert_ne!(p.shared.get(SEED), before, "scale {s}");
+            let rl = roll(r);
+            assert!(help(b.cx() - r.x, b.cy() - r.y, r)
+                .unwrap()
+                .contains("seed"));
+            assert!(help(rl.cx() - r.x, rl.cy() - r.y, r)
+                .unwrap()
+                .contains("bars"));
+        }
+    }
 }
