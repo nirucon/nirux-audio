@@ -12,7 +12,6 @@ use super::edit::{track_color, AudioGrab, Drag, EditView, Hw};
 use super::edit_draw::{cut, fast_rect, grid_lines};
 use super::menu::{Menu, Out, Row};
 use super::view::{Action, Ctx, Mouse, MouseEv, UiChange};
-use super::widgets as w;
 use crate::engine::media::Peaks;
 use crate::ipc::{ToEngine, TransportCmd};
 use crate::model::{clip_end, db_to_gain, Clip, ClipData};
@@ -1288,6 +1287,12 @@ impl EditView {
             ),
             None => (x_file0, x_file1),
         };
+        // The clip gain's value plate (drawn later, at the clip's left).
+        let plate = {
+            let ty = (self.gain_y(gain) - 15.0).max(roll.y + 2.0);
+            (ty - 2.0, ty + 14.0)
+        };
+        let plate_left = self.x_of_frame(ctx, clip, 0.0).max(roll.x) < roll.x + 26.0;
         for (ch, data) in p.data.iter().enumerate().take(chans) {
             let cy = roll.y + 8.0 + ch_h * (ch as f32 + 0.5);
             let amp = ch_h * 0.48 * vz;
@@ -1303,6 +1308,9 @@ impl EditView {
             // 1.6.3 edmix: labels centred on their lines, the set chosen
             // by the room (`db_marks`), the line starting after its label.
             for (db, a, label) in db_marks(amp, half, DB_TEXT_H) {
+                // Not under the clip gain's value plate (it would peek out).
+                let ly = cy - a - DB_TEXT_H * 0.5;
+                let label = label && !(plate_left && ly < plate.1 && ly + DB_TEXT_H > plate.0);
                 let lx = if label { roll.x + 26.0 } else { roll.x };
                 fast_rect(
                     c,
@@ -1413,7 +1421,7 @@ impl EditView {
                 } else {
                     (dim, 0.3, 0.0)
                 };
-                w::envelope(c, s, col, a, e);
+                wave_fill(c, s, dx, col, a, e);
             }
             // Full scale in the file: red marks at the channel's edges.
             for mx in marks {
@@ -1426,6 +1434,54 @@ impl EditView {
                 );
             }
         }
+    }
+}
+
+/// The wave's body as one device column per point (1.6.3 edmix): the
+/// same look as `widgets::envelope` (a fill and a lighter outline), but
+/// the fill is plain pixel spans, so a tall wave (WAVE AUTO, X8) costs
+/// what a low one does instead of a path fill over its whole area.
+fn wave_fill(c: &mut Canvas, cols: &[(f32, f32, f32)], dx: f32, col: Rgb, a: f32, edge: f32) {
+    if cols.len() < 2 {
+        return;
+    }
+    let h = dx * 0.5;
+    for &(x, t, b) in cols {
+        if b > t {
+            fast_rect(c, R::new(x - h, t, dx, b - t), col, a);
+        }
+    }
+    if edge <= 0.0 {
+        return;
+    }
+    let ec = col.mix(Rgb::WHITE, 0.25);
+    // A dense wave's outline zigzags over its whole height: there a
+    // stroked line costs its length, so it is drawn as one span per
+    // column (what a one pixel line is at that density anyway). A calm
+    // outline (zoomed in, quiet) stays a smooth stroked line.
+    let travel: f32 = cols
+        .windows(2)
+        .map(|w| (w[1].1 - w[0].1).abs() + (w[1].2 - w[0].2).abs())
+        .sum();
+    if travel > 6.0 * cols.len() as f32 {
+        let px = 1.0 / c.scale.max(1.0);
+        for w in cols.windows(2) {
+            let (x0, x1) = (w[0].0, w[1].0);
+            for (a0, a1) in [(w[0].1, w[1].1), (w[0].2, w[1].2)] {
+                let (lo, hi) = (a0.min(a1), a0.max(a1));
+                fast_rect(
+                    c,
+                    R::new(x0, lo - px * 0.5, x1 - x0, hi - lo + px),
+                    ec,
+                    edge,
+                );
+            }
+        }
+    } else {
+        let top: Vec<(f32, f32)> = cols.iter().map(|&(x, t, _)| (x, t)).collect();
+        let bot: Vec<(f32, f32)> = cols.iter().map(|&(x, _, b)| (x, b)).collect();
+        c.polyline(&top, ec, edge, 1.0);
+        c.polyline(&bot, ec, edge, 1.0);
     }
 }
 
