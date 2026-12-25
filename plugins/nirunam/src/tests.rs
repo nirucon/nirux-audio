@@ -619,3 +619,55 @@ fn a_new_cabinet_crosses_over_without_a_click() {
     std::fs::remove_dir_all(&da).unwrap();
     std::fs::remove_dir_all(&db).unwrap();
 }
+
+/// 1.6.3: an offline render that starts right after the plugin is made
+/// (a project just opened) is the same every time: it waits for the model
+/// and the cabinet instead of playing without them for however many
+/// blocks the loader took.
+#[test]
+fn offline_renders_from_a_fresh_instance_are_identical() {
+    let dir = tmp("offline");
+    let model = write_model(&dir, "Amp.nam", "WaveNet", &nt::nano_config(), 4);
+    let ir = write_ir(&dir, 48000, 2400, true);
+    let sr = 48_000.0;
+    let render = |pause_ms: u64| {
+        let shared = new_shared::<NiruNam>();
+        let mut p = NiruNam::new(sr, 1024, shared.clone());
+        shared.set_string(0, &model);
+        shared.set_string(1, &ir);
+        let values = shared.snapshot();
+        let ctx = Context {
+            transport: Transport {
+                offline: true,
+                ..Transport::default()
+            },
+            shared: &shared,
+            sample_rate: sr,
+            notes: &[],
+            block_offset: 0,
+            sidechain: None,
+        };
+        let x = sine(sr, 220.0, -12.0, 256 * 40);
+        let mut out = Vec::new();
+        for c in x.chunks(256) {
+            let mut l = c.to_vec();
+            let mut r = c.to_vec();
+            p.process(&values, &ctx, &mut l, &mut r);
+            out.extend_from_slice(&l);
+            out.extend_from_slice(&r);
+            // However slow or fast the host is, the loader's timing must
+            // not show in the result.
+            std::thread::sleep(Duration::from_millis(pause_ms));
+        }
+        (out, p.has_model() && p.has_ir())
+    };
+    let (a, loaded) = render(0);
+    assert!(loaded, "the model and the cabinet never came in");
+    for pause in [0, 3, 0] {
+        let (b, _) = render(pause);
+        assert!(
+            a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()),
+            "two offline renders differ"
+        );
+    }
+}
