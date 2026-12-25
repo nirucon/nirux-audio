@@ -894,3 +894,42 @@ mod tests {
         let _ = BODY;
     }
 }
+
+/// Hovers the centre of every control of every display through the real
+/// editor (`gui::probe`, the path a host window takes) at scale 1.0 and
+/// 1.5: the display must find that very control, and have help for it.
+#[cfg(test)]
+mod click_tests {
+    use super::*;
+    use niruaudio::gui::editor::{ALL_PAGES, MODAL_PAGE};
+    use niruaudio::gui::probe::Probe;
+
+    #[test]
+    fn every_control_answers_where_it_is_drawn() {
+        for s in [1.0f32, 1.5] {
+            let mut p = Probe::new::<crate::Niru4T>(s);
+            let mut checked = 0;
+            for (id, rect, page) in p.displays() {
+                if page == MODAL_PAGE || id >= crate::ui_app::BASE {
+                    continue;
+                }
+                if page != ALL_PAGES {
+                    p.page(page as usize);
+                }
+                let ctls = controls(id, rect);
+                for (i, c) in ctls.iter().enumerate() {
+                    let (x, y) = (c.rect.cx(), c.rect.cy());
+                    let want = ctls.iter().position(|q| q.rect.contains(x, y));
+                    *HOVER.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    p.move_to(x, y);
+                    let got = HOVER.lock().unwrap_or_else(|e| e.into_inner()).map(|h| h.1);
+                    assert_eq!(got, want, "display {id} control {i} {:?} at {s}", c.kind);
+                    let t = help(id, x - rect.x, y - rect.y, rect, &p.shared);
+                    assert!(t.is_some(), "display {id} control {i}: no help");
+                    checked += 1;
+                }
+            }
+            assert!(checked > 20, "{checked} controls");
+        }
+    }
+}
