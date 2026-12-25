@@ -629,6 +629,14 @@ impl Engine {
         if self.nam_old.is_some() {
             self.mail.nam.give_back(&mut self.nam_old);
         }
+        if offline {
+            // Offline `sync` builds everything at the block that needs
+            // it; a delivery would land wherever the loader's timing put
+            // it (two renders differed before 1.6.3), so they go back.
+            self.discard_mail();
+            self.sync(values);
+            return;
+        }
         if self.fade == 0 && self.cab_old.is_none() {
             let mut tmp: Option<Box<CabIr>> = None;
             if self.mail.cab.take(&mut tmp) {
@@ -673,9 +681,26 @@ impl Engine {
                 std::mem::forget(old); // never free on the audio thread
             }
         }
-        if offline {
-            self.sync(values);
+    }
+
+    /// Offline only: hand back what the loader delivered, unused (and
+    /// drop what waited for a switch fade: `sync` builds it again).
+    fn discard_mail(&mut self) {
+        let mut cab: Option<Box<CabIr>> = None;
+        if self.mail.cab.take_wait(&mut cab) {
+            self.mail.cab.give_back_wait(&mut cab);
         }
+        let mut nam: Option<Box<NamBox>> = None;
+        if self.mail.nam.take_wait(&mut nam) {
+            self.mail.nam.give_back_wait(&mut nam);
+        }
+        let mut pack: Option<Box<PackAmp>> = None;
+        if self.mail.pack_amp.take_wait(&mut pack) {
+            self.mail.pack_amp.give_back_wait(&mut pack);
+        }
+        // Offline the audio thread may free (there is no deadline).
+        self.nam_next = None;
+        self.pack_next = None;
     }
 
     /// Offline only: build anything the values need right now.

@@ -1252,3 +1252,65 @@ fn every_sample_rate_renders_finite() {
         assert!(l.iter().chain(&r).all(|v| v.is_finite()), "rig at {sr}");
     }
 }
+
+/// 1.6.3: an offline render from a fresh instance with its loader (a
+/// project just opened, its amp, cab and NAM model set after the plugin
+/// was made) is the same every time, however the loader's deliveries fall
+/// between the blocks.
+#[test]
+fn offline_renders_from_a_fresh_instance_are_identical() {
+    use niruaudio::engines::nam::model::tests as nt;
+    let dir = std::env::temp_dir().join(format!("nirurig-offline-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let model = dir.join("Amp.nam");
+    let cfg = nt::nano_config();
+    let n = nt::count_for("WaveNet", &cfg);
+    std::fs::write(&model, nt::nam_text("WaveNet", &cfg, n, 4, "")).unwrap();
+    let model = model.to_string_lossy().into_owned();
+    let render = |pause_ms: u64| {
+        let shared = new_shared::<NiruRig>();
+        let mut p = <NiruRig as Plugin>::new(SR, 512, shared.clone());
+        // The project's state arrives after the plugin was made.
+        shared.set(DUAL, 1.0);
+        shared.set(AMP, AMP_NAM as f32);
+        shared.set(AMP_B, 2.0);
+        shared.set(CAB, 3.0);
+        shared.set(CAB_B, 5.0);
+        shared.set_string(STR_NAM, &model);
+        let ctx_shared = shared.clone();
+        let ctx = Context {
+            transport: Transport {
+                offline: true,
+                ..Transport::default()
+            },
+            shared: &ctx_shared,
+            sample_rate: SR,
+            notes: &[],
+            block_offset: 0,
+            sidechain: None,
+        };
+        let mut out = Vec::new();
+        for k in 0..40 {
+            let mut l: Vec<f32> = (0..256)
+                .map(|i| 0.3 * ((k * 256 + i) as f32 * 0.031).sin())
+                .collect();
+            let mut r = l.clone();
+            let values = shared.snapshot();
+            p.process(&values, &ctx, &mut l, &mut r);
+            out.extend_from_slice(&l);
+            out.extend_from_slice(&r);
+            std::thread::sleep(std::time::Duration::from_millis(pause_ms));
+        }
+        out
+    };
+    let a = render(0);
+    for pause in [0, 5, 0, 20] {
+        let b = render(pause);
+        assert!(
+            a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()),
+            "two offline renders differ (pause {pause} ms)"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
