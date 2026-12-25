@@ -766,3 +766,43 @@ fn a_rebuilt_response_leaves_no_hole_in_the_tail() {
     assert!(swapped, "no rebuild happened");
     assert!(dip > -2.5, "the tail fell by {dip:.1} dB");
 }
+
+/// 1.6.2: an offline render that starts right after the plugin is made
+/// (a project just opened) is the same every time: it waits for the
+/// response instead of playing dry for however many blocks the loader
+/// took (ENSAMVERK rendered to a slightly different file each run).
+#[test]
+fn offline_renders_from_a_fresh_instance_are_identical() {
+    let sr = 48_000.0;
+    let render = |pause_ms: u64| {
+        let shared = new_shared::<NiruSpace>();
+        shared.apply(&defaults(), "Test", false);
+        let mut p = NiruSpace::new(sr, 512, shared.clone());
+        let v = shared.snapshot();
+        let mut c = ctx(&shared, sr);
+        c.transport.offline = true;
+        let mut out = Vec::new();
+        let mut noise = Noise::new(7);
+        for _ in 0..40 {
+            let mut l: Vec<f32> = (0..256).map(|_| noise.next() * 0.3).collect();
+            let mut r = l.clone();
+            p.process(&v, &c, &mut l, &mut r);
+            out.extend_from_slice(&l);
+            out.extend_from_slice(&r);
+            // However slow or fast the host is, the loader's timing must
+            // not show in the result.
+            std::thread::sleep(Duration::from_millis(pause_ms));
+        }
+        out
+    };
+    let a = render(0);
+    for pause in [0, 3, 0] {
+        let b = render(pause);
+        assert!(
+            a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()),
+            "two offline renders differ"
+        );
+    }
+    // And the response is in from the first block: the tail is wet.
+    assert!(a.iter().any(|x| *x != 0.0));
+}

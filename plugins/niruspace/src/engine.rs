@@ -11,7 +11,7 @@ use crate::params::*;
 use crate::{resample, sweep, wav};
 use niruaudio::shared::{Gesture, Shared};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -248,6 +248,27 @@ pub struct Link {
     pub cap_back: Slot<Capture>,
     pub cancel: AtomicBool,
     pub quit: AtomicBool,
+    /// The `fingerprint` of the settings the loader has finished with
+    /// (its response for them handed over); `u64::MAX` before the first.
+    /// An offline render waits for it, so the response is the same at the
+    /// same sample in every render.
+    pub settled: AtomicU64,
+}
+
+/// What a response is built from: the space, its shaping and the file
+/// (the strings' generation). Cheap and allocation free (audio thread).
+pub fn fingerprint(shared: &Shared) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut mix = |x: u64| {
+        h ^= x;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    };
+    for k in [SPACE, TRIM, LENGTH, DECAY, REVERSE, SPREAD] {
+        mix(shared.get(k).to_bits() as u64);
+    }
+    mix(shared.strings_gen.load(Ordering::Acquire));
+    // Never the "nothing yet" mark.
+    h.min(u64::MAX - 1)
 }
 
 /// Stops the loader when the plugin goes.
@@ -369,6 +390,7 @@ fn shaping(shared: &Shared) -> Shaping {
 
 /// Start the loader thread for an instance at `host` Hz.
 pub fn spawn(shared: Arc<Shared>, host: f32, link: Arc<Link>) -> Loader {
+    link.settled.store(u64::MAX, Ordering::Release);
     let l2 = link.clone();
     let run = move || Worker::new(shared, host, l2).run();
     if std::thread::Builder::new()
@@ -431,12 +453,18 @@ impl Worker {
     /// One look at everything (also called directly by tests).
     fn tick(&mut self) {
         drop(self.link.spent.take(true));
+        // Read before looking, so a change made meanwhile is never marked
+        // as done.
+        let fp = fingerprint(&self.shared);
         self.strings();
         self.commands();
         if let Some(cap) = self.link.cap_back.take(true) {
             self.captured(*cap);
         }
         self.rebuild();
+        if self.want_since.is_none() && self.built.is_some() && fingerprint(&self.shared) == fp {
+            self.link.settled.store(fp, Ordering::Release);
+        }
     }
 
     fn strings(&mut self) {

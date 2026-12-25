@@ -85,6 +85,12 @@ pub enum Item {
     /// HIDE...: hide it in Record (`HIDE_RECORD`), Mix, or both (3).
     HideMenu,
     Hide(u8),
+    // 1.6.2 sizes
+    /// TRACK SIZE  >: the sizes open in the menu (BACK returns).
+    Sizes,
+    /// A size (`views::SIZES` index) for the track (and the selection
+    /// when the track is in it).
+    SizeTo(u8),
 }
 
 // 1.6.2 folders
@@ -205,6 +211,11 @@ impl Item {
             Item::Hide(1) => "HIDE IN RECORD",
             Item::Hide(2) => "HIDE IN MIX",
             Item::Hide(_) => "HIDE IN RECORD AND MIX",
+            Item::Sizes => "TRACK SIZE  >",
+            Item::SizeTo(0) => "COMPACT",
+            Item::SizeTo(1) => "MEDIUM",
+            Item::SizeTo(2) => "LARGE",
+            Item::SizeTo(_) => "XL",
         }
     }
 
@@ -217,6 +228,7 @@ impl Item {
             Item::Modulate => "Ctrl+Alt+W",
             Item::NewFolder => "Ctrl+Shift+G",
             Item::Hide(3) => "Ctrl+H",
+            Item::Sizes => "Ctrl+Alt+Shift+Up",
             _ => "",
         }
     }
@@ -551,6 +563,20 @@ impl TrackMenu {
         self
     }
 
+    /// 1.6.2 sizes: TRACK SIZE  > (Record) before MODULATE....
+    pub fn with_sizes(mut self) -> TrackMenu {
+        // Before MODULATE..., or before DELETE (a VCA's short menu).
+        let at = self
+            .items
+            .iter()
+            .position(|i| *i == Item::Modulate)
+            .or_else(|| self.items.iter().position(|i| *i == Item::Delete))
+            .unwrap_or(self.items.len());
+        self.items.insert(at, Item::Sizes);
+        self.fit();
+        self
+    }
+
     /// The label row `it` shows (its own, or one made for this menu).
     fn label_of(&self, it: Item) -> &str {
         self.labels
@@ -655,6 +681,16 @@ impl TrackMenu {
                     if self.in_folder {
                         self.items.push(Item::OutOfFolder);
                     }
+                    self.items.push(Item::Back);
+                    self.hover = Some(Pos::Item(0));
+                    self.fit();
+                    Out::Keep
+                }
+                Item::Sizes => {
+                    self.main = std::mem::take(&mut self.items);
+                    self.items = (0..crate::views::SIZES.len())
+                        .map(|k| Item::SizeTo(k as u8))
+                        .collect();
                     self.items.push(Item::Back);
                     self.hover = Some(Pos::Item(0));
                     self.fit();
@@ -868,6 +904,8 @@ pub fn act(track: &Track, proj: &crate::model::Project, p: Pick, out: &mut Vec<A
             | Item::HideMenu
             | Item::Hide(_),
         ) => {}
+        // 1.6.2 sizes: the Record view's own (it knows the selection).
+        Pick::Item(Item::Sizes | Item::SizeTo(_)) => {}
         Pick::Item(Item::Freeze) => out.push(Action::Send(ToEngine::Render {
             track: id,
             freeze: true,

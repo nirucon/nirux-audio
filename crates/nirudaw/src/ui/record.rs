@@ -7,6 +7,7 @@ use super::lanes::{StackAct, TopRow};
 use super::lyrics_lane::{self, Lane as LyricsLane};
 use super::peaks::{self, PeakCache};
 use super::shapes::{self, Shape};
+use super::sizes::{self, SizeAct};
 use super::tempo_lane::{self, THit};
 use super::view::*;
 use super::widgets::{self as w, Glyph};
@@ -408,6 +409,8 @@ enum MenuAct {
     /// A song's row: a text field, go to it, its colours, the export
     /// panel (`songs_menu_act`).
     SongEdit(u32, SongMenu),
+    /// 1.6.2 sizes: a row of the SIZE menu.
+    Size(SizeAct),
 }
 
 /// The song menu rows that are not plain ops.
@@ -494,6 +497,10 @@ pub struct RecordView {
     /// A zoom gliding to (scroll_x, ppb).
     glide: Option<(super::glide::Glide, (f64, f32))>,
     scroll_y: f32,
+    /// 1.6.2 sizes: track heights gliding to a new size, and the heights
+    /// FOCUS goes back to.
+    vglide: Option<sizes::VGlide>,
+    focus_prev: Option<Vec<(u32, u16)>>,
     drag: Option<Drag>,
     hover: Option<(f32, f32)>,
     /// The tooltip shown: its text and the control it explains.
@@ -674,6 +681,10 @@ fn magnets(ctx: &Ctx) -> Vec<f64> {
     let p = ctx.project;
     let mut v = Vec::new();
     for t in &p.tracks {
+        // 1.6.2: a hidden track (or one in a closed folder) is not a magnet.
+        if p.hidden_in_record(t.id) || p.in_closed_folder(t.id) {
+            continue;
+        }
         for c in &t.clips {
             if !ctx.ui.clips.contains(&c.id) {
                 v.push(c.start);
@@ -966,6 +977,8 @@ impl RecordView {
             ppb: 24.0,
             glide: None,
             scroll_y: 0.0,
+            vglide: None,
+            focus_prev: None,
             drag: None,
             hover: None,
             tip: None,
@@ -1063,7 +1076,7 @@ impl RecordView {
                 }
                 continue;
             }
-            let mut h = t.height.clamp(36, 240) as f32;
+            let mut h = self.track_h(t);
             if self.comp_open.contains(&t.id) {
                 // Room for every take's lane (at most 8 shown).
                 let n = t.clips.iter().map(|c| c.takes()).max().unwrap_or(1).min(8);
@@ -1684,6 +1697,342 @@ impl RecordView {
         if x < g.ruler.x || x > g.ruler.right() - 8.0 {
             let span = (g.ruler.w / self.ppb) as f64;
             self.scroll_x = (beat - span * 0.1).max(0.0);
+        }
+    }
+
+    // ------------------------------------------------- 1.6.2 sizes
+
+    /// A track's header height as drawn (gliding to a new size).
+    fn track_h(&self, t: &Track) -> f32 {
+        if let Some(h) = self.vglide.as_ref().and_then(|v| v.height(t.id)) {
+            return h;
+        }
+        crate::views::clamp(t.height) as f32
+    }
+
+    /// A frame of a size glide: the scroll follows; done once the
+    /// project has the new heights.
+    fn vglide_step(&mut self, ctx: &Ctx) {
+        let Some(v) = &self.vglide else {
+            return;
+        };
+        let (s, done) = v.step(ctx.project);
+        self.scroll_y = s.max(0.0);
+        if done {
+            self.vglide = None;
+        }
+    }
+
+    /// The heights shown now and where a size change takes them, as a
+    /// glide; the scroll goes to `scroll`.
+    fn glide_heights(&mut self, op: &Op, scroll: f32, ctx: &Ctx) {
+        let Op::SetHeights { heights } = op else {
+            return;
+        };
+        let from: Vec<(u32, f32)> = ctx
+            .project
+            .tracks
+            .iter()
+            .map(|t| (t.id, self.track_h(t)))
+            .collect();
+        let to: Vec<(u32, f32)> = from
+            .iter()
+            .map(|(id, h)| {
+                let n = heights
+                    .iter()
+                    .find(|x| x.0 == *id)
+                    .map(|x| crate::views::clamp(x.1) as f32)
+                    .unwrap_or_else(|| {
+                        self.vglide
+                            .as_ref()
+                            .and_then(|v| v.target().iter().find(|x| x.0 == *id).map(|x| x.1))
+                            .unwrap_or(*h)
+                    });
+                (*id, n)
+            })
+            .collect();
+        self.vglide = sizes::VGlide::new(from, to, (self.scroll_y, scroll.max(0.0)));
+    }
+
+    /// The heights a running glide ends at (or the project's).
+    fn target_heights(&self, ctx: &Ctx) -> Vec<(u32, u16)> {
+        ctx.project
+            .tracks
+            .iter()
+            .map(|t| {
+                let h = self
+                    .vglide
+                    .as_ref()
+                    .and_then(|v| v.target().iter().find(|x| x.0 == t.id).map(|x| x.1 as u16))
+                    .unwrap_or(t.height);
+                (t.id, h)
+            })
+            .collect()
+    }
+
+    /// Where the view must scroll so the track at `y` stays under the
+    /// mouse once the tracks have `heights`.
+    fn anchored_scroll(&self, g: &Geo, y: f32, heights: &[(u32, u16)], ctx: &Ctx) -> f32 {
+        let mut top_new = 0.0;
+        for row in &g.rows {
+            let (old_h, new_h, id) = match row.kind {
+                RowKind::Track(ti) => {
+                    let t = &ctx.project.tracks[ti];
+                    let base = self.track_h(t);
+                    // A row kept taller by its comp lanes stays that tall.
+                    let comp = if row.h > base + 0.5 { row.h } else { 0.0 };
+                    let n = heights
+                        .iter()
+                        .find(|x| x.0 == t.id)
+                        .map(|x| crate::views::clamp(x.1) as f32)
+                        .unwrap_or(base)
+                        .max(comp);
+                    (row.h, n, Some(t.id))
+                }
+                _ => (row.h, row.h, None),
+            };
+            if id.is_some() && y >= row.y && y < row.y + old_h {
+                let frac = (y - row.y) / old_h.max(1.0);
+                return (g.body.y + top_new + frac * new_h - y).max(0.0);
+            }
+            top_new += new_h;
+        }
+        self.scroll_y
+    }
+
+    /// `Ctrl+Alt+wheel`: every track a little taller or smaller, the one
+    /// under the mouse kept in place.
+    fn zoom_tracks(&mut self, g: &Geo, f: f32, y: f32, ctx: &Ctx, out: &mut Vec<Action>) {
+        let base = self.target_heights(ctx);
+        let heights: Vec<(u32, u16)> = base
+            .iter()
+            .map(|(id, h)| {
+                let n = (*h as f32 * f).round() as u16;
+                // Always at least a pixel's step.
+                let n = if f > 1.0 {
+                    n.max(h + 1)
+                } else {
+                    n.min(h.saturating_sub(1))
+                };
+                (*id, crate::views::clamp(n))
+            })
+            .collect();
+        let Some(op) = sizes::changes(ctx.project, &heights) else {
+            return;
+        };
+        self.focus_prev = None;
+        let scroll = self.anchored_scroll(g, y, &heights, ctx);
+        self.glide_heights(&op, scroll, ctx);
+        out.push(Action::Op(op));
+        out.push(Action::Redraw);
+    }
+
+    /// The SIZE chip and the FOCUS chip (in the PARTS row of the tool
+    /// column).
+    fn size_chips(&self, g: &Geo) -> Option<(R, R)> {
+        if g.parts.h <= 0.0 {
+            return None;
+        }
+        let (y, h) = (g.parts.y + 4.0, g.parts.h - 8.0);
+        let focus = R::new(g.tool.right() - 6.0 - 46.0, y, 46.0, h);
+        let size = R::new(focus.x - 4.0 - 50.0, y, 50.0, h);
+        Some((size, focus))
+    }
+
+    /// The SIZE menu at the chip.
+    fn open_size_menu(&mut self, at: R, ctx: &Ctx, out: &mut Vec<Action>) {
+        let sel = sizes::selected(
+            ctx.project,
+            ctx.ui.track,
+            &ctx.ui.clips,
+            !ctx.status.groups_off,
+        );
+        let items = sizes::menu_items(ctx.project, !sel.is_empty(), self.focus_prev.is_some())
+            .into_iter()
+            .map(|(l, a)| (l, MenuAct::Size(a)))
+            .collect();
+        self.open_menu(items, (at.x, at.bottom() + 2.0, 250.0), out);
+    }
+
+    /// Do a SIZE action (the menu, the chips, the keys).
+    fn size_act(&mut self, act: &SizeAct, ctx: &Ctx, out: &mut Vec<Action>) {
+        let p = ctx.project;
+        let sel = sizes::selected(p, ctx.ui.track, &ctx.ui.clips, !ctx.status.groups_off);
+        let r = self.last_r.get();
+        let g = self.geo(r, ctx);
+        let mut scroll = self.scroll_y;
+        let none_selected = |out: &mut Vec<Action>| {
+            out.push(Action::Say(
+                "select a track (or clips) first: sizes for the selected tracks".into(),
+            ))
+        };
+        let op = match act {
+            SizeAct::All(sz) => {
+                self.focus_prev = None;
+                out.push(Action::Say(format!("All tracks {}", sz.name())));
+                sizes::set(p, &sizes::all(p), sz.height())
+            }
+            SizeAct::Selected(sz) => {
+                if sel.is_empty() {
+                    none_selected(out);
+                    None
+                } else {
+                    self.focus_prev = None;
+                    sizes::set(p, &sel, sz.height())
+                }
+            }
+            SizeAct::Step { up, selected } => {
+                let ids = if *selected {
+                    sel.clone()
+                } else {
+                    sizes::all(p)
+                };
+                if ids.is_empty() {
+                    none_selected(out);
+                    None
+                } else {
+                    self.focus_prev = None;
+                    // From where a glide on its way ends.
+                    let mut q = p.clone();
+                    for (id, h) in self.target_heights(ctx) {
+                        if let Some(t) = q.track_mut(id) {
+                            t.height = h;
+                        }
+                    }
+                    sizes::step(&q, &ids, *up)
+                }
+            }
+            SizeAct::Fit => {
+                self.focus_prev = None;
+                // 1.6.2: only the tracks shown (not hidden, not in a closed
+                // folder) share the window.
+                let shown: Vec<u32> = g
+                    .rows
+                    .iter()
+                    .filter_map(|r| match r.kind {
+                        RowKind::Track(i) => p.tracks.get(i).map(|t| t.id),
+                        _ => None,
+                    })
+                    .collect();
+                let n = shown.len();
+                let lanes: f32 = g
+                    .rows
+                    .iter()
+                    .filter(|r| !matches!(r.kind, RowKind::Track(_)))
+                    .map(|r| r.h)
+                    .sum();
+                let h = sizes::fit_height(n, g.body.h - lanes - 2.0);
+                scroll = 0.0;
+                out.push(Action::Say(format!(
+                    "FIT: {n} tracks at {h} px{}",
+                    if h == crate::views::Size::Compact.height()
+                        && (h as f32) * (n as f32) > g.body.h
+                    {
+                        " (COMPACT, the rest scrolls)"
+                    } else {
+                        ""
+                    }
+                )));
+                sizes::set(p, &shown, h)
+            }
+            SizeAct::Focus => match self.focus_prev.take() {
+                Some(prev) => {
+                    out.push(Action::Say("FOCUS off: the sizes from before".into()));
+                    sizes::changes(p, &prev)
+                }
+                None if sel.is_empty() => {
+                    none_selected(out);
+                    None
+                }
+                None => {
+                    let (prev, now) = sizes::focus(p, &sel);
+                    self.focus_prev = Some(prev);
+                    out.push(Action::Say(
+                        "FOCUS: the selected tracks LARGE, the rest COMPACT (again: back)".into(),
+                    ));
+                    // The first focused track stays where it was.
+                    if let Some(row) = g.rows.iter().find(
+                        |r| matches!(r.kind, RowKind::Track(ti) if sel.contains(&p.tracks[ti].id)),
+                    ) {
+                        scroll = self.anchored_scroll(&g, row.y + 1.0, &now, ctx);
+                        if scroll > 0.0 {
+                            scroll = (scroll - (row.y - g.body.y).max(0.0)).max(0.0);
+                        }
+                    }
+                    let op = sizes::changes(p, &now);
+                    if op.is_none() {
+                        self.focus_prev = None;
+                    }
+                    op
+                }
+            },
+            SizeAct::SaveView(slot) => {
+                let op = sizes::save(p, *slot, self.scroll_y, self.scroll_x, self.ppb);
+                out.push(Action::Say(format!(
+                    "Saved VIEW {slot}: F{} brings it back",
+                    slot + 4
+                )));
+                out.push(Action::Op(op));
+                None
+            }
+            SizeAct::Recall(slot) => match p.views.iter().find(|v| v.slot == *slot) {
+                Some(v) => {
+                    self.focus_prev = None;
+                    self.glide = None;
+                    self.scroll_x = v.scroll_x.max(0.0);
+                    if v.ppb > 0.0 {
+                        self.ppb = v.ppb.clamp(1.5, 480.0);
+                    }
+                    scroll = v.scroll_y;
+                    out.push(Action::Say(v.name.clone()));
+                    let op = sizes::changes(p, &v.heights);
+                    if op.is_none() {
+                        self.scroll_y = scroll.max(0.0);
+                    }
+                    op
+                }
+                None => {
+                    out.push(Action::Say(format!(
+                        "no VIEW {slot} yet: Shift+F{} saves the view as it is",
+                        slot + 4
+                    )));
+                    None
+                }
+            },
+            SizeAct::DeleteView(slot) => {
+                if let Some(op) = sizes::delete(p, *slot) {
+                    out.push(Action::Op(op));
+                    out.push(Action::Say(format!("VIEW {slot} forgotten")));
+                }
+                None
+            }
+        };
+        if let Some(op) = op {
+            self.glide_heights(&op, scroll, ctx);
+            out.push(Action::Op(op));
+        }
+        out.push(Action::Redraw);
+    }
+
+    /// A size key (Record): None when `k` is not one.
+    fn size_key(&self, k: &KeyEvent) -> Option<SizeAct> {
+        const F5: u32 = 0xffc2;
+        if (F5..F5 + crate::views::SLOTS as u32).contains(&k.sym) && !k.ctrl && !k.alt {
+            let slot = (k.sym - F5) as u8 + 1;
+            return Some(if k.shift {
+                SizeAct::SaveView(slot)
+            } else {
+                SizeAct::Recall(slot)
+            });
+        }
+        match (k.key, k.ch().map(|c| c.to_ascii_lowercase())) {
+            (Some(Key::Up), _) | (Some(Key::Down), _) if k.ctrl && k.alt => Some(SizeAct::Step {
+                up: k.key == Some(Key::Up),
+                selected: k.shift,
+            }),
+            (_, Some('f')) if k.ctrl && k.alt && !k.shift => Some(SizeAct::Fit),
+            (_, Some('f')) if k.alt && !k.ctrl && !k.shift => Some(SizeAct::Focus),
+            _ => None,
         }
     }
 
@@ -2436,6 +2785,11 @@ impl RecordView {
                 1.2,
             );
         }
+        // 1.6.2 sizes: SIZE and FOCUS.
+        if let Some((sr, fr)) = self.size_chips(g) {
+            w::button(c, sr, pal, &sizes::chip_label(ctx.project), false, false);
+            w::button(c, fr, pal, "FOCUS", false, self.focus_prev.is_some());
+        }
         if g.tempo.h > 0.0 {
             // The song's tempo and meter, or how many changes it has.
             let tt = &ctx.project.time;
@@ -2489,12 +2843,24 @@ impl RecordView {
         let y = row.y + 24.0;
         let (s, h) = (21.0, 18.0);
         let mut out = [R::default(); 6];
+        // 1.6.2 sizes: COMPACT is one line, the name and then arm, mute
+        // and solo at the right before the meter (monitor, the lanes and
+        // the input are in the larger sizes).
+        if sizes::is_compact(row.h) {
+            let y = row.y + ((row.h - h) * 0.5).floor();
+            let right = g.body.x + g.hw - 18.0;
+            out[3] = R::new(right - s, y, s, h);
+            out[2] = R::new(right - 2.0 * s - 3.0, y, s, h);
+            out[0] = R::new(right - 3.0 * s - 6.0, y, s, h);
+            return out;
+        }
         for (i, o) in out.iter_mut().enumerate().take(5) {
             *o = R::new(x + i as f32 * (s + 3.0), y, s, h);
         }
-        // 1.6.2 folders: an indented header gives the input button less.
+        // 1.6.2: an indented header gives the input button less, and it
+        // stops before the meter (narrow windows).
         let ix = x + 5.0 * (s + 3.0) + 4.0;
-        let iw = (g.body.x + g.hw - 6.0 - ix).clamp(30.0, 52.0);
+        let iw = (g.body.x + g.hw - 16.0 - ix).clamp(18.0, 52.0);
         out[5] = R::new(ix, y, iw, h);
         out
     }
@@ -2768,7 +3134,22 @@ impl RecordView {
             nx = ar.right() + 2.0;
         }
         // The name (or its field while renaming).
-        let name_r = R::new(nx, hr.y + 4.0, hr.right() - 20.0 - nx, 17.0);
+        let name_r = if sizes::is_compact(row.h) {
+            let b = self.header_buttons(g, row);
+            let end = if matches!(t.kind, TrackKind::Bus | TrackKind::Vca) {
+                b[2].x
+            } else {
+                b[0].x
+            };
+            R::new(
+                nx,
+                hr.y + ((row.h - 17.0) * 0.5).floor(),
+                (end - 4.0 - nx).max(20.0),
+                17.0,
+            )
+        } else {
+            R::new(nx, hr.y + 4.0, hr.right() - 20.0 - nx, 17.0)
+        };
         let renaming = matches!(&self.rename, Some((Rename::Track(id), _, _)) if *id == t.id);
         if renaming {
             if let Some((_, ed, rr)) = &mut self.rename {
@@ -2870,32 +3251,36 @@ impl RecordView {
                 Monitor::On => (true, false, ""),
                 Monitor::Off => (false, true, ""),
             };
-            w::icon_toggle(
-                c,
-                b[1],
-                pal,
-                Glyph::Speaker,
-                on,
-                pal.led,
-                hov(b[1]),
-                slash,
-                badge,
-            );
+            if b[1].w > 0.0 {
+                w::icon_toggle(
+                    c,
+                    b[1],
+                    pal,
+                    Glyph::Speaker,
+                    on,
+                    pal.led,
+                    hov(b[1]),
+                    slash,
+                    badge,
+                );
+            }
         }
         w::toggle(c, b[2], pal, "M", t.mute, Rgb(226, 170, 60));
         w::toggle(c, b[3], pal, "S", t.solo, Rgb(120, 190, 120));
-        w::icon_toggle(
-            c,
-            b[4],
-            pal,
-            Glyph::Curve,
-            self.lanes_open.contains(&t.id),
-            pal.accent,
-            hov(b[4]),
-            false,
-            "",
-        );
-        if !matches!(t.kind, TrackKind::Bus | TrackKind::Vca) {
+        if b[4].w > 0.0 {
+            w::icon_toggle(
+                c,
+                b[4],
+                pal,
+                Glyph::Curve,
+                self.lanes_open.contains(&t.id),
+                pal.accent,
+                hov(b[4]),
+                false,
+                "",
+            );
+        }
+        if !matches!(t.kind, TrackKind::Bus | TrackKind::Vca) && b[5].w > 0.0 {
             let inp = match t.input.audio.as_slice() {
                 [] => "IN -".to_string(),
                 [a] => format!("IN {}", a + 1),
@@ -2911,6 +3296,14 @@ impl RecordView {
         // Instrument, preset and effects.
         if let Some(ch) = self.chip_rects(g, row, t) {
             self.draw_chips(c, &ch, t, ctx);
+        }
+        // 1.6.2 sizes: LARGE and XL say what the track is and where it
+        // goes.
+        if sizes::has_info(row.h) {
+            let ir = R::new(hr.x + 10.0, hr.y + 68.0, hr.w - 30.0, 11.0);
+            let line = sizes::info_line(ctx.project, t);
+            let shown = w::fit(c, Face::Sans, 8.0, ir.w, &line);
+            w::text_in(c, ir, Face::Sans, 8.0, Align::Left, pal.label, 1.0, &shown);
         }
         let mr = self.meter_rect(g, row, t);
         w::meter_in(c, mr, Some(g.body), &[0.0], &[], pal, pal.led);
@@ -4071,6 +4464,7 @@ impl RecordView {
         // 1.6.2 snap: the zoom the ADAPTIVE grid follows.
         super::snap::set_view(self.ppb, false);
         let pal = ctx.pal;
+        self.vglide_step(ctx);
         let mut g = self.geo(r, ctx);
         self.glide_step(g.ruler.w);
         // Follow the playhead by pages while playing (unless switched
@@ -4655,7 +5049,7 @@ impl RecordView {
     }
 
     fn body_needs_draw(&self) -> bool {
-        self.follow.get() || self.glide.is_some()
+        self.follow.get() || self.glide.is_some() || self.vglide.is_some()
     }
 
     fn body_mouse(&mut self, m: &Mouse, r: R, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
@@ -4725,6 +5119,12 @@ impl RecordView {
                             return true;
                         }
                     }
+                }
+                // 1.6.2 sizes: Ctrl+Alt+wheel zooms the tracks' heights.
+                if m.mods.ctrl && m.mods.alt && dy != 0.0 {
+                    let f = if dy > 0.0 { 1.15 } else { 1.0 / 1.15 };
+                    self.zoom_tracks(&g, f, m.y, ctx, out);
+                    return true;
                 }
                 if m.mods.ctrl {
                     let at = if g.tl().contains(m.x, m.y) || g.ruler.contains(m.x, m.y) {
@@ -4854,6 +5254,11 @@ impl RecordView {
         if self.menu.is_some() && k.key == Some(Key::Escape) {
             self.menu = None;
             out.push(Action::Redraw);
+            return true;
+        }
+        // 1.6.2 sizes: the size keys and the views (F5 to F8).
+        if let Some(act) = self.size_key(k) {
+            self.size_act(&act, ctx, out);
             return true;
         }
         // Ctrl+Alt+D: a copy of the selected track (with its clips).
@@ -5231,6 +5636,17 @@ impl RecordView {
                 "Ctrl+J",
                 "GLUE the selected clips (or the clips in the range)",
             ),
+            (
+                "Ctrl+Alt+Up / Down",
+                "All tracks one size bigger / smaller (Shift: the selected)",
+            ),
+            ("Ctrl+Alt+wheel", "Zoom the tracks' heights"),
+            ("Ctrl+Alt+F", "FIT: every track in the window"),
+            (
+                "Alt+F",
+                "FOCUS: the selected tracks LARGE, the rest COMPACT (again: back)",
+            ),
+            ("F5 to F8", "A saved view (Shift+F5 to F8 saves one)"),
             ("Click, drag", "Select and move clips"),
             ("Drag clip edges", "Trim"),
             ("Drag on an empty lane", "A new MIDI clip that long"),
@@ -5610,7 +6026,8 @@ impl RecordView {
             super::trackmenu::TrackMenu::open(t, x, y, self.last_r.get())
                 .with_groups(ctx.project, ctx.status.groups_off)
                 .with_vcas(ctx.project)
-                .with_folders(ctx.project, false),
+                .with_folders(ctx.project, false)
+                .with_sizes(),
         );
         out.push(Action::Redraw);
     }
@@ -5762,6 +6179,28 @@ impl RecordView {
         match o {
             Out::Keep => self.track_menu = Some(tm),
             Out::Close => {}
+            // 1.6.2 sizes: the track, or the selection it is in.
+            Out::Pick(super::trackmenu::Pick::Item(super::trackmenu::Item::SizeTo(k))) => {
+                let sz = crate::views::SIZES[(k as usize).min(3)];
+                let sel = sizes::selected(
+                    ctx.project,
+                    ctx.ui.track,
+                    &ctx.ui.clips,
+                    !ctx.status.groups_off,
+                );
+                let ids = if sel.contains(&tm.track) {
+                    sel
+                } else {
+                    // 1.6.2: a folder takes its tracks along.
+                    sizes::with_subtrees(ctx.project, &[tm.track])
+                };
+                if let Some(op) = sizes::set(ctx.project, &ids, sz.height()) {
+                    self.focus_prev = None;
+                    let s = self.scroll_y;
+                    self.glide_heights(&op, s, ctx);
+                    out.push(Action::Op(op));
+                }
+            }
             Out::Pick(p) => {
                 if let Some(t) = ctx.project.track(tm.track) {
                     if super::trackmenu::act(t, ctx.project, p, out) {
@@ -5831,6 +6270,7 @@ impl RecordView {
             }
             let ti = match row.kind {
                 RowKind::Track(i) | RowKind::Lane(i, _) | RowKind::AddLane(i) => i,
+                RowKind::Hidden(_) => continue,
             };
             if let Some(t) = ctx.project.tracks.get(ti) {
                 if !tracks.contains(&t.id) && !matches!(t.kind, TrackKind::Vca | TrackKind::Bus) {
@@ -5853,6 +6293,7 @@ impl RecordView {
         g.rows.iter().any(|row| {
             let ti = match row.kind {
                 RowKind::Track(i) | RowKind::Lane(i, _) | RowKind::AddLane(i) => i,
+                RowKind::Hidden(_) => return false,
             };
             y >= row.y
                 && y < row.y + row.h
@@ -5893,6 +6334,7 @@ impl RecordView {
         for row in &g.rows {
             let ti = match row.kind {
                 RowKind::Track(i) | RowKind::Lane(i, _) | RowKind::AddLane(i) => i,
+                RowKind::Hidden(_) => continue,
             };
             if !ctx
                 .project
@@ -6152,6 +6594,9 @@ impl RecordView {
                     } else if let Some((_, MenuAct::SongEdit(id, what))) = menu.items.get(i) {
                         let (id, what) = (*id, *what);
                         self.song_menu_act(id, what, ctx, out);
+                    } else if let Some((_, MenuAct::Size(act))) = menu.items.get(i) {
+                        let act = act.clone();
+                        self.size_act(&act, ctx, out);
                     } else if let Some((_, MenuAct::RulerTime)) = menu.items.get(i) {
                         self.ruler_time = !self.ruler_time;
                     } else if let Some((_, MenuAct::TimeRow)) = menu.items.get(i) {
@@ -6180,6 +6625,26 @@ impl RecordView {
         }
         // Toolbar.
         if g.tool.contains(x, y) {
+            // 1.6.2 sizes: SIZE (a click: the menu; right click: one step
+            // smaller, Shift: bigger) and FOCUS.
+            if let Some((sr, fr)) = self.size_chips(g) {
+                if sr.contains(x, y) {
+                    if button == 3 {
+                        let act = SizeAct::Step {
+                            up: false,
+                            selected: false,
+                        };
+                        self.size_act(&act, ctx, out);
+                    } else {
+                        self.open_size_menu(sr, ctx, out);
+                    }
+                    return true;
+                }
+                if fr.contains(x, y) {
+                    self.size_act(&SizeAct::Focus, ctx, out);
+                    return true;
+                }
+            }
             let b = self.tool_buttons(g);
             if b[0].contains(x, y) {
                 // 1.6.2 snap: GRID, BAR, FREE (right click goes back).
@@ -7712,7 +8177,8 @@ impl RecordView {
                 return true;
             }
             Drag::TrackHeight { id, h, y0 } => {
-                let nh = (h + m.y - y0).clamp(36.0, 240.0);
+                let nh =
+                    (h + m.y - y0).clamp(crate::views::MIN_H as f32, crate::views::MAX_H as f32);
                 if ctx.project.track(id).is_some_and(|t| t.height != nh as u16) {
                     out.push(Action::Op(Op::SetTrack {
                         id,
@@ -9845,6 +10311,47 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// 1.6.2 int: a clip on a track hidden in Record is not a magnet.
+    #[test]
+    fn a_hidden_tracks_clips_are_no_magnets() {
+        let dir = crate::ui::edit_tests::tmpdir("snaphidden");
+        let mut fx = crate::ui::edit_tests::demo(&dir);
+        fx.ui.clips.clear();
+        // A clip edge no other magnet shares.
+        let others = |p: &Project, id: u32| -> Vec<f64> {
+            let mut v: Vec<f64> = p.markers.iter().map(|m| m.beat).collect();
+            v.extend([0.0, p.looping.start, p.looping.end]);
+            for t in p.tracks.iter().filter(|t| t.id != id) {
+                for c in &t.clips {
+                    v.push(c.start);
+                }
+            }
+            v
+        };
+        let mut pick = None;
+        for t in &fx.p.tracks {
+            let o = others(&fx.p, t.id);
+            if let Some(c) = t
+                .clips
+                .iter()
+                .find(|c| o.iter().all(|b| (b - c.start).abs() > 1e-6))
+            {
+                pick = Some((t.id, c.start));
+                break;
+            }
+        }
+        let (id, edge) = pick.expect("a clip with an edge of its own");
+        let has = |fx: &crate::ui::edit_tests::Fx| {
+            let ctx = fx.ctx();
+            magnets(&ctx).iter().any(|b| (*b - edge).abs() < 1e-9)
+        };
+        assert!(has(&fx), "a shown clip edge is a magnet");
+        let t = std::sync::Arc::make_mut(fx.p.tracks.iter_mut().find(|t| t.id == id).unwrap());
+        t.x.hide = crate::model::HIDE_RECORD;
+        assert!(!has(&fx), "a hidden clip edge is no magnet");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn the_songs_row_makes_moves_and_retimes_songs() {
         let dir = crate::ui::edit_tests::tmpdir("songsrow");
@@ -10730,5 +11237,423 @@ mod tests {
         assert_eq!(fx.p.folder_of(4), Some(f));
         assert_eq!(fx.p.tracks[3].id, 4, "at the folder's end");
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+// 1.6.2 sizes
+#[cfg(test)]
+mod sizes_tests {
+    use super::*;
+    use crate::views::{Size, SIZES};
+
+    fn mv(x: f32, y: f32) -> Mouse {
+        Mouse {
+            ev: MouseEv::Move,
+            x,
+            y,
+            mods: Default::default(),
+        }
+    }
+
+    fn key(k: Option<Key>, ch: Option<&str>, ctrl: bool, alt: bool, shift: bool) -> KeyEvent {
+        let mut e = match ch {
+            Some(t) => KeyEvent::text(t),
+            None => KeyEvent::default(),
+        };
+        e.key = k;
+        e.ctrl = ctrl;
+        e.alt = alt;
+        e.shift = shift;
+        e
+    }
+
+    fn fkey(n: u32, shift: bool) -> KeyEvent {
+        KeyEvent {
+            sym: 0xffbe + n - 1,
+            shift,
+            ..Default::default()
+        }
+    }
+
+    fn heights_of(out: &[Action]) -> Vec<(u32, u16)> {
+        out.iter()
+            .find_map(|a| match a {
+                Action::Op(Op::SetHeights { heights }) => Some(heights.clone()),
+                _ => None,
+            })
+            .expect("a size change")
+    }
+
+    fn apply(fx: &mut crate::ui::edit_tests::Fx, out: &[Action]) {
+        for a in out {
+            if let Action::Op(op) = a {
+                crate::ops::apply(&mut fx.p, op).unwrap();
+            }
+        }
+    }
+
+    fn view() -> RecordView {
+        RecordView::new(Default::default(), Rc::new(RefCell::new(PeakCache::new())))
+    }
+
+    #[test]
+    fn every_size_lays_its_header_out_without_overlaps() {
+        let dir = crate::ui::edit_tests::tmpdir("sizes-layout");
+        let mut fx = crate::ui::edit_tests::demo(&dir);
+        for w in [800.0f32, 1366.0, 1920.0] {
+            for sz in SIZES {
+                for t in fx.p.tracks.iter_mut() {
+                    Arc::make_mut(t).height = sz.height();
+                }
+                let v = view();
+                let ctx = fx.ctx();
+                let g = v.geo(R::new(0.0, 0.0, w, 1000.0), &ctx);
+                for row in g
+                    .rows
+                    .iter()
+                    .filter(|r| matches!(r.kind, RowKind::Track(_)))
+                {
+                    let RowKind::Track(ti) = row.kind else {
+                        unreachable!()
+                    };
+                    let t = &ctx.project.tracks[ti];
+                    let hr = R::new(g.body.x, row.y, g.hw, row.h);
+                    let mut rects: Vec<R> = v
+                        .header_buttons(&g, row)
+                        .into_iter()
+                        .filter(|r| r.w > 0.0)
+                        .collect();
+                    if let Some(ch) = v.chip_rects(&g, row, t) {
+                        rects.extend(
+                            [ch.inst, ch.preset, ch.vary, Some(ch.fx)]
+                                .into_iter()
+                                .flatten(),
+                        );
+                    }
+                    rects.push(v.meter_rect(&g, row, t));
+                    for (i, a) in rects.iter().enumerate() {
+                        assert!(
+                            a.x >= hr.x
+                                && a.right() <= hr.right()
+                                && a.y >= hr.y
+                                && a.bottom() <= hr.bottom() + 0.01,
+                            "{} {w}: {a:?} outside {hr:?}",
+                            sz.name()
+                        );
+                        for b in &rects[i + 1..] {
+                            let o = a.x < b.right()
+                                && b.x < a.right()
+                                && a.y < b.bottom()
+                                && b.y < a.bottom();
+                            assert!(!o, "{} {w}: {a:?} on {b:?}", sz.name());
+                        }
+                    }
+                    if sz == Size::Compact {
+                        // Arm, mute and solo at least; the name before them.
+                        let b = v.header_buttons(&g, row);
+                        assert!(b[0].w > 0.0 && b[2].w > 0.0 && b[3].w > 0.0);
+                        assert!(b[0].x - (hr.x + 10.0) >= 40.0, "room for the name at {w}");
+                    }
+                    if sizes::has_info(row.h) {
+                        assert!(hr.y + 68.0 + 11.0 <= hr.bottom());
+                    }
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn every_size_draws_at_both_screen_sizes() {
+        use niruaudio::gui::canvas::{Canvas, Fonts};
+        let dir = crate::ui::edit_tests::tmpdir("sizes-draw");
+        let mut fx = crate::ui::edit_tests::demo(&dir);
+        let mut fonts = Fonts::new();
+        for (w, h) in [(1920u32, 1080u32), (1366, 768)] {
+            for sz in SIZES {
+                for t in fx.p.tracks.iter_mut() {
+                    Arc::make_mut(t).height = sz.height();
+                }
+                let mut v = view();
+                v.lanes_open.insert(fx.p.tracks[0].id);
+                let mut pm = tiny_skia::Pixmap::new(w, h).unwrap();
+                let mut c = Canvas::new(&mut pm, 1.0, &mut fonts);
+                v.draw(&mut c, R::new(0.0, 0.0, w as f32, h as f32), &fx.ctx());
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn size_keys_step_fit_focus_and_back() {
+        let dir = crate::ui::edit_tests::tmpdir("sizes-keys");
+        let mut fx = crate::ui::edit_tests::demo(&dir);
+        fx.ui.view = ViewId::Record;
+        let r = R::new(0.0, 0.0, 1366.0, 700.0);
+        let mut v = view();
+        let mut out = Vec::new();
+        v.mouse(&mv(1.0, 1.0), r, &fx.ctx(), &mut out);
+        let before: Vec<(u32, u16)> = fx.p.tracks.iter().map(|t| (t.id, t.height)).collect();
+        // All one size smaller: COMPACT.
+        let mut out = Vec::new();
+        assert!(v.key(
+            &key(Some(Key::Down), None, true, true, false),
+            &fx.ctx(),
+            &mut out
+        ));
+        let hs = heights_of(&out);
+        assert!(hs.iter().all(|x| x.1 == 32) && hs.len() == fx.p.tracks.len());
+        apply(&mut fx, &out);
+        v.vglide = None;
+        // The selected track one size bigger.
+        fx.ui.track = Some(fx.p.tracks[1].id);
+        let mut out = Vec::new();
+        v.key(
+            &key(Some(Key::Up), None, true, true, true),
+            &fx.ctx(),
+            &mut out,
+        );
+        assert_eq!(heights_of(&out), vec![(fx.p.tracks[1].id, 64)]);
+        apply(&mut fx, &out);
+        v.vglide = None;
+        // FIT: all the same, filling the list.
+        let mut out = Vec::new();
+        v.key(
+            &key(None, Some("f"), true, true, false),
+            &fx.ctx(),
+            &mut out,
+        );
+        apply(&mut fx, &out);
+        v.vglide = None;
+        let h0 = fx.p.tracks[0].height;
+        assert!(fx.p.tracks.iter().all(|t| t.height == h0));
+        let g = v.geo(r, &fx.ctx());
+        assert!(
+            g.total <= g.body.h + 1.0 || h0 == 32,
+            "{} {}",
+            g.total,
+            g.body.h
+        );
+        assert!(h0 > 64, "a few demo tracks fill the window: {h0}");
+        // FOCUS, and back to exactly what it was.
+        let fitted: Vec<(u32, u16)> = fx.p.tracks.iter().map(|t| (t.id, t.height)).collect();
+        let mut out = Vec::new();
+        v.key(
+            &key(None, Some("f"), false, true, false),
+            &fx.ctx(),
+            &mut out,
+        );
+        apply(&mut fx, &out);
+        v.vglide = None;
+        let sel = fx.p.tracks[1].id;
+        for t in &fx.p.tracks {
+            if t.id == sel {
+                assert!(t.height >= 110);
+            } else {
+                assert_eq!(t.height, 32);
+            }
+        }
+        assert!(v.focus_prev.is_some());
+        let mut out = Vec::new();
+        v.key(
+            &key(None, Some("f"), false, true, false),
+            &fx.ctx(),
+            &mut out,
+        );
+        apply(&mut fx, &out);
+        let now: Vec<(u32, u16)> = fx.p.tracks.iter().map(|t| (t.id, t.height)).collect();
+        assert_eq!(now, fitted);
+        assert!(v.focus_prev.is_none());
+        assert_ne!(before, now);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ctrl_alt_wheel_zooms_the_tracks_and_keeps_the_one_under_the_mouse() {
+        let dir = crate::ui::edit_tests::tmpdir("sizes-wheel");
+        let mut fx = crate::ui::edit_tests::demo(&dir);
+        let r = R::new(0.0, 0.0, 1366.0, 400.0);
+        let mut v = view();
+        let mut out = Vec::new();
+        v.mouse(&mv(1.0, 1.0), r, &fx.ctx(), &mut out);
+        let g = v.geo(r, &fx.ctx());
+        let row = *g
+            .rows
+            .iter()
+            .find(|row| row.kind == RowKind::Track(2))
+            .unwrap();
+        let y = row.y + row.h * 0.5;
+        for _ in 0..3 {
+            let m = Mouse {
+                ev: MouseEv::Wheel { dx: 0.0, dy: 1.0 },
+                x: 600.0,
+                y,
+                mods: Mods {
+                    ctrl: true,
+                    alt: true,
+                    shift: false,
+                },
+            };
+            let mut out = Vec::new();
+            assert!(v.mouse(&m, r, &fx.ctx(), &mut out));
+            let hs = heights_of(&out);
+            assert!(hs
+                .iter()
+                .all(|(id, h)| *h > fx.p.track(*id).unwrap().height));
+            apply(&mut fx, &out);
+            let to = v.vglide.as_ref().unwrap().scroll_to();
+            v.vglide = None;
+            v.scroll_y = to;
+        }
+        let g = v.geo(r, &fx.ctx());
+        let now = g
+            .rows
+            .iter()
+            .find(|row| y >= row.y && y < row.y + row.h)
+            .unwrap();
+        assert_eq!(
+            now.kind,
+            RowKind::Track(2),
+            "the track under the mouse stays"
+        );
+        // The heights stay in range however far it goes.
+        for _ in 0..30 {
+            let m = Mouse {
+                ev: MouseEv::Wheel { dx: 0.0, dy: -1.0 },
+                x: 600.0,
+                y,
+                mods: Mods {
+                    ctrl: true,
+                    alt: true,
+                    shift: false,
+                },
+            };
+            let mut out = Vec::new();
+            v.mouse(&m, r, &fx.ctx(), &mut out);
+            apply(&mut fx, &out);
+            v.vglide = None;
+        }
+        assert!(fx.p.tracks.iter().all(|t| t.height == crate::views::MIN_H));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn views_save_with_shift_f5_and_come_back_with_f5() {
+        let dir = crate::ui::edit_tests::tmpdir("sizes-views");
+        let mut fx = crate::ui::edit_tests::demo(&dir);
+        fx.ui.track = Some(fx.p.tracks[0].id);
+        let r = R::new(0.0, 0.0, 1366.0, 700.0);
+        let mut v = view();
+        let mut out = Vec::new();
+        v.mouse(&mv(1.0, 1.0), r, &fx.ctx(), &mut out);
+        // FOCUS, zoomed in, then saved as VIEW 2.
+        let mut out = Vec::new();
+        v.key(
+            &key(None, Some("f"), false, true, false),
+            &fx.ctx(),
+            &mut out,
+        );
+        apply(&mut fx, &out);
+        v.vglide = None;
+        v.ppb = 60.0;
+        v.scroll_x = 8.0;
+        let saved: Vec<(u32, u16)> = fx.p.tracks.iter().map(|t| (t.id, t.height)).collect();
+        let mut out = Vec::new();
+        v.key(&fkey(6, true), &fx.ctx(), &mut out);
+        apply(&mut fx, &out);
+        assert_eq!(fx.p.views.len(), 1);
+        assert_eq!(fx.p.views[0].slot, 2);
+        assert!(
+            fx.p.views[0].name.starts_with("VIEW 2: DRONE"),
+            "{}",
+            fx.p.views[0].name
+        );
+        // Something else, then F6.
+        let mut out = Vec::new();
+        v.key(
+            &key(Some(Key::Up), None, true, true, false),
+            &fx.ctx(),
+            &mut out,
+        );
+        apply(&mut fx, &out);
+        v.vglide = None;
+        v.ppb = 10.0;
+        v.scroll_x = 0.0;
+        let mut out = Vec::new();
+        v.key(&fkey(6, false), &fx.ctx(), &mut out);
+        apply(&mut fx, &out);
+        let now: Vec<(u32, u16)> = fx.p.tracks.iter().map(|t| (t.id, t.height)).collect();
+        assert_eq!(now, saved);
+        assert_eq!((v.ppb, v.scroll_x), (60.0, 8.0));
+        // An empty slot says how to fill it.
+        let mut out = Vec::new();
+        v.key(&fkey(5, false), &fx.ctx(), &mut out);
+        assert!(out
+            .iter()
+            .any(|a| matches!(a, Action::Say(s) if s.contains("Shift+F5"))));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_size_chip_opens_its_menu_and_the_track_menu_sizes_a_track() {
+        let dir = crate::ui::edit_tests::tmpdir("sizes-menu");
+        let mut fx = crate::ui::edit_tests::demo(&dir);
+        let r = R::new(0.0, 0.0, 1366.0, 700.0);
+        let mut v = view();
+        let mut out = Vec::new();
+        v.mouse(&mv(1.0, 1.0), r, &fx.ctx(), &mut out);
+        let g = v.geo(r, &fx.ctx());
+        let (sr, fr) = v.size_chips(&g).expect("the chips");
+        assert!(!sr.contains(fr.x, fr.y));
+        // Nothing else of the tool column under them.
+        for b in v.tool_buttons(&g) {
+            assert!(
+                !(b.x < sr.right() && sr.x < b.right() && b.y < sr.bottom() && sr.y < b.bottom())
+            );
+        }
+        let down = |x: f32, y: f32, b: u8| Mouse {
+            ev: MouseEv::Down {
+                button: b,
+                double: false,
+            },
+            x,
+            y,
+            mods: Default::default(),
+        };
+        let mut out = Vec::new();
+        v.mouse(&down(sr.cx(), sr.cy(), 1), r, &fx.ctx(), &mut out);
+        let menu = v.menu.as_ref().expect("the SIZE menu");
+        assert!(menu.items.iter().any(|(l, a)| l == "ALL TRACKS LARGE"
+            && matches!(a, MenuAct::Size(SizeAct::All(Size::Large)))));
+        // ALL TRACKS LARGE from the menu.
+        let i = menu
+            .items
+            .iter()
+            .position(|(l, _)| l == "ALL TRACKS LARGE")
+            .unwrap();
+        let at = menu.at;
+        let y = at.y + 4.0 + i as f32 * 20.0 + 10.0;
+        let mut out = Vec::new();
+        v.mouse(&mv(at.cx(), y), r, &fx.ctx(), &mut out);
+        v.mouse(&down(at.cx(), y, 1), r, &fx.ctx(), &mut out);
+        apply(&mut fx, &out);
+        assert!(fx.p.tracks.iter().all(|t| t.height == 110));
+        // The track menu: TRACK SIZE > COMPACT for one track.
+        let t = fx.p.tracks[0].clone();
+        v.open_track_menu(&t, 100.0, 200.0, &fx.ctx(), &mut Vec::new());
+        let tm = v.track_menu.as_ref().unwrap();
+        assert!(tm.items.contains(&super::super::trackmenu::Item::Sizes));
+        let mut out = Vec::new();
+        let tm = v.track_menu.take().unwrap();
+        v.track_menu_out(
+            tm,
+            super::super::trackmenu::Out::Pick(super::super::trackmenu::Pick::Item(
+                super::super::trackmenu::Item::SizeTo(0),
+            )),
+            &fx.ctx(),
+            &mut out,
+        );
+        assert_eq!(heights_of(&out), vec![(t.id, 32)]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

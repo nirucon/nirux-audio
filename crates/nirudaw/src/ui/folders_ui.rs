@@ -75,8 +75,11 @@ pub fn brackets(c: &mut Canvas, p: &Project, t: &Track, x0: f32, r: R, step: f32
 
 /// An eye (the TRACKS panel): open when shown, crossed out when hidden.
 pub fn eye(c: &mut Canvas, cx: f32, cy: f32, shown: bool, col: Rgb) {
-    c.arc(cx, cy + 3.0, 6.0, 3.6, 5.8, col, 1.0, 1.4);
-    c.arc(cx, cy - 3.0, 6.0, 0.48, 2.66, col, 1.0, 1.4);
+    // Canvas arcs: 0 is up, clockwise. The upper lid bows up from a
+    // centre below, the lower lid down from a centre above.
+    c.arc(cx, cy + 3.0, 6.0, -1.1, 1.1, col, 1.0, 1.4);
+    let pi = std::f32::consts::PI;
+    c.arc(cx, cy - 3.0, 6.0, pi - 1.1, pi + 1.1, col, 1.0, 1.4);
     if shown {
         c.circle(cx, cy, 2.2, col, 1.0);
     } else {

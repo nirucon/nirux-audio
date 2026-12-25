@@ -205,6 +205,25 @@ impl NiruSpace {
         r
     }
 
+    /// Rendering faster than real time: wait (at most 30 s) until the
+    /// loader has built the response for the settings now, so it starts
+    /// at the same sample in every render (a render right after opening a
+    /// project began dry for a varying few blocks before 1.6.2).
+    fn wait_offline(&mut self) {
+        use std::time::{Duration, Instant};
+        let fp = engine::fingerprint(&self.shared);
+        if self.link.settled.load(Ordering::Acquire) == fp && !self.link.fresh.is_full() {
+            return;
+        }
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(30)
+            && !self.link.quit.load(Ordering::Acquire)
+            && self.link.settled.load(Ordering::Acquire) != fp
+        {
+            std::thread::sleep(Duration::from_micros(500));
+        }
+    }
+
     /// Whether a response is playing (for tests and the snap).
     pub fn has_ir(&self) -> bool {
         self.conv.as_ref().is_some_and(|e| !e.conv.is_empty())
@@ -530,9 +549,12 @@ impl Plugin for NiruSpace {
         self.duck = 1.0;
     }
 
-    fn process(&mut self, values: &[f32], _ctx: &Context, l: &mut [f32], r: &mut [f32]) {
+    fn process(&mut self, values: &[f32], ctx: &Context, l: &mut [f32], r: &mut [f32]) {
         if self.run_capture(l, r) {
             return;
+        }
+        if ctx.transport.offline {
+            self.wait_offline();
         }
         self.swap_engines();
         let n = l.len();
