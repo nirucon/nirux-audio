@@ -82,6 +82,11 @@ pub struct MultiOptions {
     pub client_name: String,
     /// A `MultiDevice::id` (None: the first JACK device, ALSA "default").
     pub device: Option<String>,
+    /// JACK: take the inputs from this device (a `MultiDevice::id` with
+    /// capture ports) instead of `device`. None, or a device that is not
+    /// there, or one without inputs: the inputs of `device`. ALSA and
+    /// null always use the one device.
+    pub input_device: Option<String>,
     /// Wanted rate for ALSA and null (0: 48000); JACK runs at the server's.
     pub rate: u32,
     /// Wanted buffer in frames (PipeWire's JACK and ALSA take the hint).
@@ -100,6 +105,7 @@ impl Default for MultiOptions {
             backend: Backend::Auto,
             client_name: "NIRUDAW".into(),
             device: None,
+            input_device: None,
             rate: 48_000,
             buffer_frames: Some(256),
             cue: None,
@@ -214,6 +220,31 @@ fn merge_card_halves(out: &mut Vec<(String, Vec<String>, Vec<String>)>) {
         }
         i += 1;
     }
+}
+
+/// The ports a stream connects, from `group_ports`' groups: (capture,
+/// playback, whether the capture comes from `input_device`). The output
+/// is `device`, else the first group with playback ports, else the first;
+/// the inputs are `input_device`'s when it is there and has capture
+/// ports, else the output's.
+pub fn pick_ports(
+    groups: &[(String, Vec<String>, Vec<String>)],
+    device: Option<&str>,
+    input_device: Option<&str>,
+) -> (Vec<String>, Vec<String>, bool) {
+    let chosen = device
+        .and_then(|d| groups.iter().find(|g| g.0 == d))
+        .or_else(|| groups.iter().find(|g| !g.2.is_empty()))
+        .or(groups.first());
+    let from = input_device
+        .filter(|d| Some(*d) != chosen.map(|g| g.0.as_str()))
+        .and_then(|d| groups.iter().find(|g| g.0 == d && !g.1.is_empty()));
+    let playback = chosen.map(|g| g.2.clone()).unwrap_or_default();
+    let capture = from
+        .or(chosen)
+        .map(|g| g.1.iter().take(MAX_INPUTS).cloned().collect())
+        .unwrap_or_default();
+    (capture, playback, from.is_some())
 }
 
 /// The physical JACK ports (capture, playback) through a probe client, or
@@ -613,16 +644,11 @@ fn open_jack_multi(
         let cap = jack_port_list(&api, client, JACK_PORT_IS_PHYSICAL | JACK_PORT_IS_OUTPUT);
         let play = jack_port_list(&api, client, JACK_PORT_IS_PHYSICAL | JACK_PORT_IS_INPUT);
         let groups = group_ports(&cap, &play);
-        let chosen = opts
-            .device
-            .as_deref()
-            .and_then(|d| groups.iter().find(|g| g.0 == d))
-            .or_else(|| groups.iter().find(|g| !g.2.is_empty()))
-            .or(groups.first());
-        let (capture, playback): (Vec<String>, Vec<String>) = match chosen {
-            Some(g) => (g.1.iter().take(MAX_INPUTS).cloned().collect(), g.2.clone()),
-            None => (Vec::new(), Vec::new()),
-        };
+        let (capture, playback, _) = pick_ports(
+            &groups,
+            opts.device.as_deref(),
+            opts.input_device.as_deref(),
+        );
         let mut ins = Vec::with_capacity(capture.len());
         for k in 0..capture.len() {
             let name = CString::new(format!("in_{}", k + 1)).unwrap_or_default();
@@ -1026,6 +1052,46 @@ mod tests {
         let cap2 = s(&["X Pro:capture_1", "X Analog Stereo:capture_FL"]);
         let play2 = s(&["X Analog Surround 4.0:playback_FL"]);
         assert_eq!(group_ports(&cap2, &play2).len(), 3);
+    }
+
+    #[test]
+    fn inputs_come_from_the_input_device_when_it_has_some() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        // A split profile the heuristic does not join (two input clients).
+        let cap = s(&[
+            "Card Pro:capture_AUX0",
+            "Card Pro:capture_AUX1",
+            "Card Analog Stereo:capture_FL",
+            "USB Mic Mono:capture_MONO",
+        ]);
+        let play = s(&["Card Analog Surround 4.0:playback_FL", "Card Analog Surround 4.0:playback_FR"]);
+        let g = group_ports(&cap, &play);
+        let out = Some("Card Analog Surround 4.0");
+        // Same as output: the output has no inputs.
+        let (c, p, other) = pick_ports(&g, out, None);
+        assert!(c.is_empty());
+        assert_eq!(p.len(), 2);
+        assert!(!other);
+        // Another client's capture ports.
+        let (c, p, other) = pick_ports(&g, out, Some("Card Pro"));
+        assert_eq!(c, s(&["Card Pro:capture_AUX0", "Card Pro:capture_AUX1"]));
+        assert_eq!(p.len(), 2);
+        assert!(other);
+        let (c, _, _) = pick_ports(&g, out, Some("USB Mic Mono"));
+        assert_eq!(c, s(&["USB Mic Mono:capture_MONO"]));
+        // Gone, or no inputs, or the output itself: the output's inputs.
+        for d in ["Gone", "Card Analog Surround 4.0"] {
+            let (c, p, other) = pick_ports(&g, out, Some(d));
+            assert!(c.is_empty() && p.len() == 2 && !other, "{d}");
+        }
+        // No device asked for: the first with playback ports.
+        let (_, p, _) = pick_ports(&g, None, None);
+        assert_eq!(p.len(), 2);
+        // At most MAX_INPUTS inputs.
+        let many: Vec<String> = (0..MAX_INPUTS + 4).map(|k| format!("Big:capture_{k}")).collect();
+        let g = group_ports(&many, &s(&["Out:playback_1"]));
+        let (c, _, _) = pick_ports(&g, Some("Out"), Some("Big"));
+        assert_eq!(c.len(), MAX_INPUTS);
     }
 
     #[test]
