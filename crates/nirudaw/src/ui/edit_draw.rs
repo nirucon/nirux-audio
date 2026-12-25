@@ -559,7 +559,7 @@ impl EditView {
         fill(c, R::new(xs, rr.bottom() - 4.0, xe - xs, 3.0), rr, col, 0.9);
         let (b0, b1) = (self.beat_at(rr.x), self.beat_at(rr.right()));
         let mut last_label = f32::MIN;
-        for (b, lvl) in grid_lines(ctx.tm, b0, b1, self.grid(ctx), self.ppb) {
+        for (b, lvl) in grid_lines(ctx.tm, b0, b1, self.snap_grid(ctx), self.ppb) {
             let x = self.x_of(b);
             if x < rr.x || x > rr.right() {
                 continue;
@@ -843,7 +843,7 @@ impl EditView {
         }
         // Time grid.
         let (b0, b1) = (self.beat_at(roll.x), self.beat_at(roll.right()));
-        for (b, lvl) in grid_lines(ctx.tm, b0, b1, self.grid(ctx), self.ppb) {
+        for (b, lvl) in grid_lines(ctx.tm, b0, b1, self.snap_grid(ctx), self.ppb) {
             let x = self.x_of(b).round();
             let a = match lvl {
                 0 => 0.95,
@@ -1126,7 +1126,7 @@ impl EditView {
             ctx.tm,
             self.beat_at(g.roll.x),
             self.beat_at(g.roll.right()),
-            self.grid(ctx),
+            self.snap_grid(ctx),
             self.ppb,
         );
         for &(cc, label, area) in &g.lanes {

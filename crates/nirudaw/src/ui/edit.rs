@@ -951,9 +951,24 @@ impl EditView {
         ctx.ui.grid.max(1.0 / 64.0)
     }
 
+    // 1.6.3 rec
+    /// The grid edits snap to and the lines show. With ADAPTIVE on (the
+    /// grid chip in Record) it follows the zoom like Record's, but never
+    /// finer than the chosen grid: zoomed out it goes to coarser lines
+    /// that stay apart. Quantize, steps and new note lengths keep the
+    /// chosen grid (`grid`).
+    pub(super) fn snap_grid(&self, ctx: &Ctx) -> f64 {
+        let g = self.grid(ctx);
+        if ctx.ui.adaptive {
+            super::snap::adaptive(g, self.ppb).max(g)
+        } else {
+            g
+        }
+    }
+
     fn snap(&self, ctx: &Ctx, beat: f64, floor: bool) -> f64 {
         if ctx.ui.snap {
-            snap_beat(ctx.tm, beat, self.grid(ctx), floor)
+            snap_beat(ctx.tm, beat, self.snap_grid(ctx), floor)
         } else {
             beat
         }

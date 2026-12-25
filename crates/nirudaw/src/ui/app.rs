@@ -515,6 +515,8 @@ impl App {
         // for what is new in 1.5 (each shown once).
         app.ui.time_row = !app.cfg.hide_time_row;
         app.ui.follow = !app.cfg.no_follow;
+        // 1.6.3 rec: zero crossings (Settings > TIME).
+        app.ui.zero = !app.cfg.no_zero;
         // 1.6.2 snap: the snap mode, grid, ADAPTIVE and magnetic.
         if let Some(s) = app.cfg.snap {
             app.ui.set_snap_saved(&s);
@@ -1320,6 +1322,20 @@ impl App {
                     let l = top_layout(size.0);
                     let r = self.perf.rect(l.cpu, size.0);
                     self.perf.draw(&mut c, r, &pal, self.pop_hover);
+                }
+                // 1.6.3 rec: the whole device name when it was cut.
+                if self.hover == Some(TopHit::Project) {
+                    let l = top_layout(size.0);
+                    let line = device_line(&self.conn);
+                    if c.text_width(Face::Sans, 9.0, &line, 0.0) > l.project.w {
+                        w::tooltip(
+                            &mut c,
+                            l.project,
+                            R::new(0.0, 0.0, size.0, size.1),
+                            &pal,
+                            &line,
+                        );
+                    }
                 }
             }
             Kind::View(v) => draw_dock(&mut c, R::new(0.0, 0.0, size.0, DOCK), v, &pal),
@@ -2753,7 +2769,14 @@ impl App {
                             self.ui.snap = b;
                             self.save_snap();
                         }
-                        UiChange::Zero(b) => self.ui.zero = b,
+                        UiChange::Zero(b) => {
+                            // 1.6.3 rec: kept between starts.
+                            self.ui.zero = b;
+                            if self.cfg.no_zero == b {
+                                self.cfg.no_zero = !b;
+                                let _ = self.cfg.save();
+                            }
+                        }
                         UiChange::Grid(g) => {
                             self.ui.grid = g;
                             self.save_snap();
@@ -2848,6 +2871,19 @@ impl App {
                             "Magnetic snap on: clips and clicks also catch clip edges, markers, the play position and the loop"
                         } else {
                             "Magnetic snap off: only the grid"
+                        }
+                        .into(),
+                    ),
+                    Action::Redraw,
+                ]),
+                // 1.6.3 rec
+                PanelOut::Zero(on) => self.act(vec![
+                    Action::Ui(UiChange::Zero(on)),
+                    Action::Say(
+                        if on {
+                            "Zero crossings on: splits and trims of audio snap to a quiet point"
+                        } else {
+                            "Zero crossings off: splits and trims land exactly where you put them"
                         }
                         .into(),
                     ),
@@ -3776,20 +3812,7 @@ fn draw_top(
             1.0,
             &format!("{name}{dirty}"),
         );
-        let dev = if !conn.connected() {
-            "NO ENGINE".to_string()
-        } else if st.device.is_empty() {
-            "no audio device".to_string()
-        } else {
-            st.device.clone()
-        };
-        let mut line = dev;
-        if !st.mirror.is_empty() {
-            line = format!("{}  ·  {line}", st.mirror);
-        }
-        if st.bluetooth {
-            line = format!("BLUETOOTH  ·  {line}");
-        }
+        let line = device_line(conn);
         w::text_in(
             c,
             R::new(pr.x, pr.y + 18.0, pr.w, 13.0),
@@ -3814,6 +3837,28 @@ fn draw_top(
         false,
         pal.accent,
     );
+}
+
+// 1.6.3 rec
+/// The device line under the project's name (cut to fit there; the whole
+/// of it is the tooltip).
+fn device_line(conn: &Conn) -> String {
+    let st = &conn.st.status;
+    let dev = if !conn.connected() {
+        "NO ENGINE".to_string()
+    } else if st.device.is_empty() {
+        "no audio device".to_string()
+    } else {
+        st.device.clone()
+    };
+    let mut line = dev;
+    if !st.mirror.is_empty() {
+        line = format!("{}  ·  {line}", st.mirror);
+    }
+    if st.bluetooth {
+        line = format!("BLUETOOTH  ·  {line}");
+    }
+    line
 }
 
 /// The position, recording time and the CPU lamp (drawn every frame).

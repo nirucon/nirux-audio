@@ -92,6 +92,9 @@ pub struct SavedView {
     /// 1 to 4 (F5 to F8).
     pub slot: u8,
     pub name: String,
+    /// 1.6.3 rec: the name was typed (saving the view again keeps it).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub named: bool,
     /// Track id and header height; tracks added since keep theirs.
     #[serde(default)]
     pub heights: Vec<(u32, u16)>,

@@ -208,6 +208,8 @@ pub enum ClipAct {
     TrackColor,
     Edit,
     ShowFile,
+    /// 1.6.3: SETTINGS > TIME, where zero crossings and ON TOP are.
+    Settings,
     /// A PROCESS row (`cliptools`).
     Tool(super::cliptools::ToolAct),
     /// A PROCESS tool on the selection only.
@@ -514,6 +516,12 @@ fn fade_on(frames: u64, c: &Clip, ctx: &Ctx) -> Option<usize> {
 }
 
 /// The rows of the menu for a right click on `clip`.
+// 1.6.3 rec
+/// JOIN merges MIDI clips as they are (nothing rendered, gaps stay
+/// empty); GLUE makes one new clip over them and renders audio.
+pub const JOIN_LABEL: &str = "JOIN MIDI CLIPS (NO RENDER)";
+pub const GLUE_LABEL: &str = "GLUE INTO ONE CLIP (RENDER)";
+
 pub fn rows(clip: &Clip, ctx: &Ctx) -> Vec<Row<ClipAct>> {
     rows_at(clip, ctx, None, None)
 }
@@ -538,10 +546,8 @@ pub fn rows_across(
     if clip.is_midi() {
         return v;
     }
-    v.push(Row::Sep);
-    v.push(
-        Row::item("SNAP EDITS TO ZERO CROSSINGS", ClipAct::Zero(!ctx.ui.zero)).ticked(ctx.ui.zero),
-    );
+    // 1.6.3: zero crossings and ON TOP are settings (SETTINGS > TIME).
+    v.push(Row::item("AUDIO EDITING SETTINGS...", ClipAct::Settings));
     let Some(s) = sel.filter(|s| s.clip == clip.id && !s.is_empty()) else {
         if !clipboard().is_empty() {
             v.insert(
@@ -596,7 +602,7 @@ pub fn rows_across(
     ];
     // The PROCESS tools that work on a part of a clip.
     use super::cliptools::Tool;
-    let tools: Vec<Row<ClipAct>> = [
+    let tools: Vec<(Tool, Row<ClipAct>)> = [
         Tool::Strip,
         Tool::Slice,
         Tool::Quantize,
@@ -622,8 +628,15 @@ pub fn rows_across(
     ]
     .into_iter()
     .filter(|t| *t != Tool::BestTake || clip.takes() > 1)
-    .map(|t| Row::item(format!("{}...", t.name()), ClipAct::ToolRange(s, t)))
+    .map(|t| {
+        (
+            t,
+            Row::item(format!("{}...", t.name()), ClipAct::ToolRange(s, t)),
+        )
+    })
     .collect();
+    // 1.6.3: in the same groups as the clip's PROCESS.
+    let tools = super::cliptools::grouped(tools, Vec::new());
     r.push(Row::sub(
         if others > 0 {
             "PROCESS SELECTION (THIS CLIP)"
@@ -654,14 +667,16 @@ fn clip_rows(clip: &Clip, ctx: &Ctx, here: Option<f64>) -> Vec<Row<ClipAct>> {
         .len()
         == 1;
     let here = here.filter(|b| *b > clip.start && *b < clip_end(clip, ctx.tm));
+    let midi = clips.iter().filter(|c| c.is_midi()).count();
     let mut v = vec![
         match here {
             Some(b) => Row::item("SPLIT HERE", ClipAct::SplitAt(b)).key("S"),
             None => Row::when("SPLIT AT CURSOR", can_split, ClipAct::Split).key("S"),
         },
         Row::item("DUPLICATE", ClipAct::Duplicate).key("Ctrl+D"),
-        Row::when("JOIN", ids.len() >= 2 && one_track, ClipAct::Join).key("J"),
-        Row::when("GLUE", ids.len() >= 2 && one_track, ClipAct::Glue).key("Ctrl+J"),
+        // 1.6.3: what each one does, in its name.
+        Row::when(JOIN_LABEL, midi >= 2 && one_track, ClipAct::Join).key("J"),
+        Row::when(GLUE_LABEL, ids.len() >= 2 && one_track, ClipAct::Glue).key("Ctrl+J"),
         Row::item("DELETE", ClipAct::Delete).key(key(ctx, "delete")),
         Row::Sep,
         Row::item(
@@ -1296,6 +1311,10 @@ pub fn act(a: &ClipAct, clip: u32, ctx: &Ctx, out: &mut Vec<Action>) -> Local {
                 out.push(Action::Say(format!("{} in the file manager", take.file)));
             }
         }
+        ClipAct::Settings => {
+            super::panels::settings_tab(super::panels::TIME_TAB);
+            super::trackmenu::open_panel(super::app::PanelKind::Settings);
+        }
     }
     out.push(Action::Redraw);
     Local::None
@@ -1471,6 +1490,8 @@ pub fn zero_sel(c: &Clip, s: Sel, ctx: &Ctx) -> Sel {
 mod tests {
     use super::*;
     use crate::ui::edit_tests::{demo, tmpdir, AUDIO, MELODY};
+    use crate::ui::view::ViewId;
+    use niruaudio::gui::canvas::R;
 
     /// 1.5.1 tune: TUNING CHECK's marks are listed in the CLIP MARKS row,
     /// stepped through and cleared in one step.
@@ -1594,6 +1615,175 @@ mod tests {
         );
         let last = menu.row_rect(menu.rows.len() - 1);
         assert!(last.bottom() <= menu.at.bottom() + 0.5, "all rows shown");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    // 1.6.3 rec
+    /// Every row of `m` and of every submenu inside `b`, shown without
+    /// scrolling; the submenus opened one by one (`path` for messages).
+    fn fits_all<A: Clone>(m: &mut super::super::menu::Menu<A>, b: R, path: &str) {
+        use super::super::menu::Row as MR;
+        assert!(
+            m.at.x >= b.x - 0.01
+                && m.at.y >= b.y - 0.01
+                && m.at.right() <= b.right() + 0.01
+                && m.at.bottom() <= b.bottom() + 0.01,
+            "{path}: {:?} outside {b:?}",
+            m.at
+        );
+        assert!(!m.scrolls(), "{path}: {} px high in {b:?}", m.at.h);
+        for i in 0..m.rows.len() {
+            assert!(m.row_shown(i), "{path}: row {i}");
+            let MR::Sub { label, .. } = &m.rows[i] else {
+                continue;
+            };
+            let label = label.clone();
+            let r = m.row_rect(i);
+            m.hover_at(r.cx(), r.cy());
+            let (_, s) = m.sub.as_mut().expect("a submenu");
+            fits_all(s, b, &format!("{path} > {label}"));
+        }
+    }
+
+    #[test]
+    fn every_clip_menu_fits_small_windows_without_scrolling() {
+        use super::super::menu::Menu;
+        let d = tmpdir("clipmenu-fit");
+        let mut fx = demo(&d);
+        fx.ui.view = ViewId::Record;
+        let ctx = fx.ctx();
+        let a = fx.clip(AUDIO);
+        let m = fx.clip(MELODY);
+        let frames = frames_of(&a);
+        let sel = Sel::new(a.id, frames / 4, frames / 2);
+        let menus: Vec<(&str, Vec<Row<ClipAct>>)> = vec![
+            ("audio", rows(&a, &ctx)),
+            ("audio here", rows_at(&a, &ctx, Some(a.start + 1.0), None)),
+            ("selection", rows_at(&a, &ctx, None, Some(sel))),
+            (
+                "selection across",
+                rows_across(&a, &ctx, None, Some(sel), 2),
+            ),
+            ("midi", rows(&m, &ctx)),
+        ];
+        // The window at scale 1.0, less the top bar and the status line
+        // (where Record is).
+        for (w, h) in [(1366.0f32, 768.0f32), (1280.0, 720.0)] {
+            let b = R::new(0.0, 41.0, w, h - 65.0);
+            for (name, rows) in &menus {
+                // Opened at the corners and the middle.
+                for (x, y) in [(2.0, 45.0), (w * 0.5, h * 0.5), (w - 5.0, h - 30.0)] {
+                    let mut menu = Menu::open(rows.clone(), x, y, b);
+                    fits_all(&mut menu, b, &format!("{name} {w}x{h} at {x},{y}"));
+                }
+            }
+        }
+        // PROCESS is in groups, none of them long.
+        let process = rows(&a, &ctx)
+            .into_iter()
+            .find_map(|r| match r {
+                Row::Sub { label, rows } if label == "PROCESS" => Some(rows),
+                _ => None,
+            })
+            .expect("PROCESS");
+        let names: Vec<String> = process
+            .iter()
+            .filter_map(|r| match r {
+                Row::Sub { label, rows } => {
+                    assert!(rows.len() <= 9, "{label}: {}", rows.len());
+                    Some(label.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "TIME AND PITCH",
+                "ALIGN",
+                "VOCAL",
+                "CLEAN UP",
+                "MIDI AND INSTRUMENTS",
+                "CHANNELS",
+                "CROSSFADES"
+            ]
+        );
+        // The settings moved out; a row leads to them.
+        let all = rows(&a, &ctx);
+        let labels = |rows: &[Row<ClipAct>]| -> Vec<String> {
+            rows.iter()
+                .filter_map(|r| match r {
+                    Row::Item { label, .. } | Row::Sub { label, .. } => Some(label.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let top = labels(&all);
+        assert!(!top.iter().any(|l| l.contains("ZERO CROSSINGS")));
+        assert!(top.iter().any(|l| l == "AUDIO EDITING SETTINGS..."));
+        assert!(top.iter().any(|l| l == JOIN_LABEL) && top.iter().any(|l| l == GLUE_LABEL));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn join_is_for_midi_and_glue_for_any_clips() {
+        let d = tmpdir("clipmenu-join");
+        let mut fx = demo(&d);
+        let enabled = |rows: &[Row<ClipAct>], l: &str| {
+            rows.iter()
+                .any(|r| matches!(r, Row::Item { label, act: Some(_), .. } if label == l))
+        };
+        // Two audio clips on one track: GLUE, not JOIN.
+        let a = fx.clip(AUDIO);
+        let mut b = a.clone();
+        b.start = a.start + 20.0;
+        let track = fx.p.find_clip(AUDIO).unwrap().0.id;
+        let before: Vec<u32> =
+            fx.p.track(track)
+                .unwrap()
+                .clips
+                .iter()
+                .map(|c| c.id)
+                .collect();
+        crate::ops::apply(&mut fx.p, &Op::AddClip { track, clip: b }).unwrap();
+        let new =
+            fx.p.track(track)
+                .unwrap()
+                .clips
+                .iter()
+                .map(|c| c.id)
+                .find(|i| !before.contains(i))
+                .unwrap();
+        fx.ui.clips = vec![AUDIO, new];
+        let ctx = fx.ctx();
+        let r = rows(&fx.clip(AUDIO), &ctx);
+        assert!(!enabled(&r, JOIN_LABEL) && enabled(&r, GLUE_LABEL));
+        // Two MIDI clips on one track: both.
+        let mut fx = demo(&d);
+        let m = fx.clip(MELODY);
+        let mut m2 = m.clone();
+        m2.start = 40.0;
+        let track = fx.p.find_clip(MELODY).unwrap().0.id;
+        let before: Vec<u32> =
+            fx.p.track(track)
+                .unwrap()
+                .clips
+                .iter()
+                .map(|c| c.id)
+                .collect();
+        crate::ops::apply(&mut fx.p, &Op::AddClip { track, clip: m2 }).unwrap();
+        let new =
+            fx.p.track(track)
+                .unwrap()
+                .clips
+                .iter()
+                .map(|c| c.id)
+                .find(|i| !before.contains(i))
+                .unwrap();
+        fx.ui.clips = vec![MELODY, new];
+        let ctx = fx.ctx();
+        let r = rows(&fx.clip(MELODY), &ctx);
+        assert!(enabled(&r, JOIN_LABEL) && enabled(&r, GLUE_LABEL));
         let _ = std::fs::remove_dir_all(d);
     }
 

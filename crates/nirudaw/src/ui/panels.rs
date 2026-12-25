@@ -47,6 +47,8 @@ pub enum PanelOut {
     OpenAssist,
     /// 1.6.2 snap: Settings > TIME: MAGNETIC on or off.
     Magnetic(bool),
+    /// 1.6.3 rec: Settings > TIME: audio edits snap to zero crossings.
+    Zero(bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,6 +122,10 @@ enum Hit {
     TimeMode(TimeMode),
     /// 1.6.2 snap
     Magnetic,
+    // 1.6.3 rec: the audio editing switches (were in the clip menu).
+    Zero,
+    XFades,
+    OnTop,
     ClickOut(ClickOut),
     /// Voice cues on or off, and their level.
     Voice,
@@ -413,6 +419,18 @@ const SLIDE_MS: f32 = 140.0;
 
 /// The settings tab with the keys.
 const KEYS_TAB: u8 = 4;
+// 1.6.3 rec
+/// SETTINGS > TIME (zero crossings, ON TOP, crossfades).
+pub const TIME_TAB: u8 = 3;
+
+thread_local! {
+    static NEXT_TAB: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) };
+}
+
+/// The tab SETTINGS opens on next (a menu's SETTINGS... row).
+pub fn settings_tab(t: u8) {
+    NEXT_TAB.with(|c| c.set(Some(t)));
+}
 
 /// What MIDI learn binds for a key action: the engine's own action when
 /// there is one ("record"), else the key ("key:zoom_in").
@@ -643,6 +661,9 @@ impl Panels {
         self.chain_drag = None;
         if !matches!(kind, PanelKind::Settings) {
             self.end_test();
+        } else if let Some(t) = NEXT_TAB.with(|c| c.take()) {
+            self.tab = t;
+            self.focus = None;
         }
         // 1.5.1 di: another panel in its place stops a SOUNDCHECK.
         if matches!(self.open, Some(PanelKind::Soundcheck { .. }))
@@ -2427,7 +2448,40 @@ impl Panels {
                     1.0,
                     "Free time: minutes and seconds, no grid, no click.",
                 );
-                y += 26.0;
+                y += 22.0;
+                // 1.6.3 rec: how audio edits and overlaps behave (they
+                // were in the clip menu, but they are for every clip).
+                Self::section(c, b.x, y, pal, "Audio editing");
+                y += 16.0;
+                for (k, (label, on, h)) in [
+                    ("ZERO CROSSINGS", ctx.ui.zero, Hit::Zero),
+                    ("AUTO CROSSFADES", p.xfades, Hit::XFades),
+                    ("INSIDE PLAYS ON TOP", p.on_top, Hit::OnTop),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    self.btn(
+                        c,
+                        R::new(b.x + k as f32 * 156.0, y, 150.0, 26.0),
+                        pal,
+                        label,
+                        on,
+                        h,
+                    );
+                }
+                y += 32.0;
+                w::text_in(
+                    c,
+                    R::new(b.x, y - 4.0, b.w, 12.0),
+                    Face::Sans,
+                    9.0,
+                    Align::Left,
+                    pal.label,
+                    1.0,
+                    "Splits and trims snap to a quiet point; a clip inside another plays over it, crossfaded.",
+                );
+                y += 22.0;
                 Self::section(c, b.x, y, pal, "Click");
                 y += 16.0;
                 for (k, (o, l)) in [
@@ -4903,6 +4957,34 @@ impl Panels {
                 },
             ),
             Hit::Magnetic => out.push(PanelOut::Magnetic(!ctx.ui.magnetic)),
+            // 1.6.3 rec
+            Hit::Zero => out.push(PanelOut::Zero(!ctx.ui.zero)),
+            Hit::XFades => {
+                let on = !ctx.project.xfades;
+                out.push(PanelOut::Op(Op::SetXFades { on }));
+                out.push(PanelOut::Say(
+                    if on {
+                        "Overlapping audio clips crossfade"
+                    } else {
+                        "Overlapping audio clips play together (no crossfades)"
+                    }
+                    .into(),
+                    false,
+                ));
+            }
+            Hit::OnTop => {
+                let on = !ctx.project.on_top;
+                out.push(PanelOut::Op(Op::SetOnTop { on }));
+                out.push(PanelOut::Say(
+                    if on {
+                        "A clip inside another plays on top of it, crossfaded"
+                    } else {
+                        "A clip inside another plays together with it"
+                    }
+                    .into(),
+                    false,
+                ));
+            }
             Hit::TimeMode(mode) => {
                 let mut t = ctx.project.time.clone();
                 if t.mode != mode {

@@ -6,7 +6,9 @@
 //! into and out of a submenu, Return picks, Escape closes (a submenu
 //! first). It looks like the track menu and stays inside the window;
 //! while open it is marked `w::on_top` so meters and the playhead never
-//! paint over it.
+//! paint over it. A menu taller than the window (1.6.3) scrolls: the
+//! wheel, the arrows at its top and bottom, or the keys moving past the
+//! last row shown.
 use super::widgets as w;
 use niruaudio::gui::canvas::{Align, Canvas, Face, R};
 use niruaudio::gui::keys::{Key, KeyEvent};
@@ -156,6 +158,11 @@ const GAP: f32 = 4.0;
 const PER_ROW: usize = 8;
 /// The chip row's label column.
 const CHIP_LABEL: f32 = 74.0;
+/// 1.6.3: the scroll arrows' strip at the top and the bottom of a menu
+/// that does not fit.
+const ARROW: f32 = 12.0;
+/// Rows a wheel step or an arrow click scrolls.
+const SCROLL_ROWS: usize = 3;
 
 pub struct Menu<A> {
     pub rows: Vec<Row<A>>,
@@ -167,6 +174,8 @@ pub struct Menu<A> {
     bounds: R,
     /// A title above the rows ("" none).
     pub title: String,
+    /// 1.6.3: the first row shown (a menu taller than the window).
+    first: usize,
 }
 
 /// The width a menu of these rows wants (labels and keys at the menu's
@@ -223,22 +232,126 @@ impl<A: Clone> Menu<A> {
             sub: None,
             bounds,
             title: title.to_string(),
+            first: 0,
         }
     }
 
-    fn top(&self) -> f32 {
-        self.at.y + PAD + if self.title.is_empty() { 0.0 } else { 18.0 }
+    fn title_h(&self) -> f32 {
+        if self.title.is_empty() {
+            0.0
+        } else {
+            18.0
+        }
     }
 
-    /// The rectangle of row `i`.
+    /// 1.6.3: the rows do not all fit; the menu scrolls.
+    pub fn scrolls(&self) -> bool {
+        PAD * 2.0 + self.title_h() + self.rows.iter().map(|r| r.height()).sum::<f32>()
+            > self.at.h + 0.5
+    }
+
+    /// Where the rows are shown (between the scroll arrows when it
+    /// scrolls).
+    fn area(&self) -> R {
+        let arrow = if self.scrolls() { ARROW } else { 0.0 };
+        let top = self.at.y + PAD + self.title_h() + arrow;
+        R::new(
+            self.at.x,
+            top,
+            self.at.w,
+            (self.at.bottom() - PAD - arrow - top).max(0.0),
+        )
+    }
+
+    fn top(&self) -> f32 {
+        self.area().y
+    }
+
+    /// The rectangle of row `i` (above or below the area when it is
+    /// scrolled out of sight).
     pub fn row_rect(&self, i: usize) -> R {
-        let y = self.top() + self.rows[..i].iter().map(|r| r.height()).sum::<f32>();
+        let h = |a: usize, b: usize| self.rows[a..b].iter().map(|r| r.height()).sum::<f32>();
+        let y = if i >= self.first {
+            self.top() + h(self.first, i)
+        } else {
+            self.top() - h(i, self.first)
+        };
         R::new(
             self.at.x + PAD,
             y,
             self.at.w - PAD * 2.0,
             self.rows[i].height(),
         )
+    }
+
+    /// Row `i` is shown whole.
+    pub fn row_shown(&self, i: usize) -> bool {
+        let r = self.row_rect(i);
+        let a = self.area();
+        r.y >= a.y - 0.01 && r.bottom() <= a.bottom() + 0.01
+    }
+
+    /// The first row shown when the menu is scrolled to its end.
+    fn last_first(&self) -> usize {
+        let room = self.area().h + 0.01;
+        let mut used = 0.0;
+        let mut f = self.rows.len();
+        while f > 0 && used + self.rows[f - 1].height() <= room {
+            used += self.rows[f - 1].height();
+            f -= 1;
+        }
+        f.min(self.rows.len().saturating_sub(1))
+    }
+
+    /// Scroll by `d` rows (up when negative); true when it moved.
+    pub fn scroll_by(&mut self, d: i32) -> bool {
+        if !self.scrolls() {
+            return false;
+        }
+        let f = (self.first as i32 + d).clamp(0, self.last_first() as i32) as usize;
+        if f == self.first {
+            return false;
+        }
+        self.first = f;
+        // The submenu belonged to a row that moved.
+        self.sub = None;
+        true
+    }
+
+    /// The wheel over the menu (`dy` > 0 is up): true when something
+    /// moved. A submenu under the pointer scrolls first.
+    pub fn wheel(&mut self, x: f32, y: f32, dy: f32) -> bool {
+        if let Some((_, s)) = &mut self.sub {
+            if s.contains(x, y) {
+                return s.wheel(x, y, dy);
+            }
+        }
+        if !self.at.contains(x, y) || dy == 0.0 {
+            return false;
+        }
+        let d = if dy > 0.0 { -1 } else { 1 } * SCROLL_ROWS as i32;
+        self.scroll_by(d)
+    }
+
+    /// Scroll so that row `i` is shown.
+    fn show_row(&mut self, i: usize) {
+        if !self.scrolls() {
+            return;
+        }
+        while i < self.first && self.scroll_by(-1) {}
+        while !self.row_shown(i) && i > self.first && self.scroll_by(1) {}
+    }
+
+    /// The scroll arrows (top, bottom) of a menu that scrolls.
+    fn arrows(&self) -> Option<(R, R)> {
+        if !self.scrolls() {
+            return None;
+        }
+        let a = self.area();
+        Some((
+            R::new(self.at.x, a.y - ARROW, self.at.w, ARROW),
+            R::new(self.at.x, a.bottom(), self.at.w, ARROW),
+        ))
     }
 
     /// The rectangle of column `k` of a chip or swatch row `i`.
@@ -282,7 +395,8 @@ impl<A: Clone> Menu<A> {
         if !self.at.contains(x, y) {
             return None;
         }
-        let i = (0..self.rows.len()).find(|&i| self.row_rect(i).contains(x, y))?;
+        let i =
+            (0..self.rows.len()).find(|&i| self.row_shown(i) && self.row_rect(i).contains(x, y))?;
         if !self.rows[i].takes() {
             return None;
         }
@@ -376,6 +490,16 @@ impl<A: Clone> Menu<A> {
         if !self.at.contains(x, y) {
             return Out::Close;
         }
+        if let Some((up, down)) = self.arrows() {
+            if up.contains(x, y) {
+                self.scroll_by(-(SCROLL_ROWS as i32));
+                return Out::Keep;
+            }
+            if down.contains(x, y) {
+                self.scroll_by(SCROLL_ROWS as i32);
+                return Out::Keep;
+            }
+        }
         match self.pos_at(x, y) {
             Some(p) => {
                 self.hover = Some(p);
@@ -466,6 +590,7 @@ impl<A: Clone> Menu<A> {
                         row: i,
                         col: self.start_col(i),
                     });
+                    self.show_row(i);
                 }
             }
             Some(Key::Left) | Some(Key::Right) => {
@@ -509,11 +634,28 @@ impl<A: Clone> Menu<A> {
             );
         }
         let open = self.sub.as_ref().map(|s| s.0);
-        for (i, row) in self.rows.iter().enumerate() {
-            let ir = self.row_rect(i);
-            if ir.bottom() > r.bottom() + 0.5 {
-                break;
+        if let Some((up, down)) = self.arrows() {
+            // Lit when there is more that way.
+            let more_up = self.first > 0;
+            let more_down = !self.row_shown(self.rows.len() - 1);
+            for (ar, dir, on) in [(up, -1.0f32, more_up), (down, 1.0, more_down)] {
+                let (cx, cy) = (ar.cx(), ar.cy());
+                c.polygon(
+                    &[
+                        (cx - 5.0, cy - 2.5 * dir),
+                        (cx + 5.0, cy - 2.5 * dir),
+                        (cx, cy + 2.5 * dir),
+                    ],
+                    pal.label,
+                    if on { 1.0 } else { 0.25 },
+                );
             }
+        }
+        for (i, row) in self.rows.iter().enumerate() {
+            if !self.row_shown(i) {
+                continue;
+            }
+            let ir = self.row_rect(i);
             let hot = self.hover.filter(|p| p.row == i);
             match row {
                 Row::Sep => c.rect(
@@ -766,6 +908,56 @@ mod tests {
         assert_eq!(m.key(&key(Key::Enter)), Out::Pick(9));
         let mut m = Menu::open(rows(), 100.0, 100.0, b);
         assert_eq!(m.key(&key(Key::Escape)), Out::Close);
+    }
+
+    // 1.6.3 rec
+    #[test]
+    fn a_menu_taller_than_the_window_scrolls_by_wheel_arrows_and_keys() {
+        let long: Vec<Row<u32>> = (0..40).map(|i| Row::item(format!("ROW {i}"), i)).collect();
+        let b = R::new(0.0, 0.0, 800.0, 300.0);
+        let mut m = Menu::open(long.clone(), 100.0, 10.0, b);
+        assert!(m.scrolls());
+        assert!(m.at.bottom() <= b.bottom());
+        // Only whole rows inside the menu are shown.
+        let shown: Vec<usize> = (0..40).filter(|&i| m.row_shown(i)).collect();
+        assert!(shown.len() >= 8 && shown[0] == 0, "{shown:?}");
+        for &i in &shown {
+            let r = m.row_rect(i);
+            assert!(r.y >= m.at.y && r.bottom() <= m.at.bottom());
+        }
+        // The wheel scrolls down and back up; not past the ends.
+        let (x, y) = (m.at.cx(), m.at.cy());
+        assert!(m.wheel(x, y, -1.0));
+        assert!(!m.row_shown(0) && m.row_shown(3));
+        assert!(m.wheel(x, y, 1.0));
+        assert!(m.row_shown(0));
+        assert!(!m.wheel(x, y, 1.0));
+        for _ in 0..40 {
+            m.wheel(x, y, -1.0);
+        }
+        assert!(m.row_shown(39));
+        // A click on the top arrow scrolls up; a click on a row picks it.
+        let top = m.at.y + PAD + 2.0;
+        assert_eq!(m.click(x, top), Out::Keep);
+        assert!(m.row_shown(36) || m.row_shown(35));
+        let i = (0..40).find(|&i| m.row_shown(i)).unwrap();
+        let r = m.row_rect(i);
+        assert_eq!(m.click(r.cx(), r.cy()), Out::Pick(i as u32));
+        // Keys: Up from the top wraps to the last row and shows it.
+        let mut m = Menu::open(long, 100.0, 10.0, b);
+        m.key(&key(Key::Up));
+        assert_eq!(m.hover.unwrap().row, 39);
+        assert!(m.row_shown(39));
+        m.key(&key(Key::Down));
+        assert!(m.row_shown(0));
+        // A submenu never leaves the window: a menu at the right edge
+        // opens it to the left.
+        let mut m = Menu::open(rows(), 780.0, 20.0, b);
+        let f = m.row_rect(3);
+        m.hover_at(f.cx(), f.cy());
+        let s = &m.sub.as_ref().unwrap().1;
+        assert!(s.at.x >= b.x && s.at.right() <= b.right());
+        assert!(s.at.y >= b.y && s.at.bottom() <= b.bottom());
     }
 
     #[test]

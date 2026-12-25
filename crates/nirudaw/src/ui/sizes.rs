@@ -28,6 +28,8 @@ pub enum SizeAct {
     SaveView(u8),
     Recall(u8),
     DeleteView(u8),
+    /// 1.6.3 rec: type a name for a saved view.
+    RenameView(u8),
 }
 
 /// The selected tracks: the selected track (with its edit group while
@@ -178,11 +180,19 @@ pub fn view_name(p: &Project, slot: u8, heights: &[(u32, u16)]) -> String {
 /// SAVE VIEW into `slot`: the project's views with this one in it.
 pub fn save(p: &Project, slot: u8, scroll_y: f32, scroll_x: f64, ppb: f32) -> Op {
     let heights: Vec<(u32, u16)> = p.tracks.iter().map(|t| (t.id, t.height)).collect();
-    let name = view_name(p, slot, &heights);
+    // 1.6.3 rec: a typed name stays when the view is saved again.
+    let typed = p
+        .views
+        .iter()
+        .find(|v| v.slot == slot && v.named)
+        .map(|v| v.name.clone());
+    let named = typed.is_some();
+    let name = typed.unwrap_or_else(|| view_name(p, slot, &heights));
     let mut views: Vec<SavedView> = p.views.iter().filter(|v| v.slot != slot).cloned().collect();
     views.push(SavedView {
         slot,
         name,
+        named,
         heights,
         scroll_y,
         scroll_x,
@@ -190,6 +200,26 @@ pub fn save(p: &Project, slot: u8, scroll_y: f32, scroll_x: f64, ppb: f32) -> Op
     });
     views.sort_by_key(|v| v.slot);
     Op::SetViews { views }
+}
+
+// 1.6.3 rec
+/// View `slot` named `name` (empty: its own name, made from what it
+/// shows, again). None when there is no such view or nothing changes.
+pub fn rename(p: &Project, slot: u8, name: &str) -> Option<Op> {
+    let name = name.trim();
+    let mut views = p.views.clone();
+    let v = views.iter_mut().find(|v| v.slot == slot)?;
+    let (new, named) = if name.is_empty() {
+        (view_name(p, slot, &v.heights), false)
+    } else {
+        (name.to_string(), true)
+    };
+    if v.name == new && v.named == named {
+        return None;
+    }
+    v.name = new;
+    v.named = named;
+    Some(Op::SetViews { views })
 }
 
 /// The views without `slot`.
@@ -239,6 +269,12 @@ pub fn menu_items(p: &Project, has_sel: bool, focused: bool) -> Vec<(String, Siz
                 SizeAct::SaveView(s),
             )),
         }
+    }
+    for x in &p.views {
+        v.push((
+            format!("RENAME VIEW {}...", x.slot),
+            SizeAct::RenameView(x.slot),
+        ));
     }
     for x in &p.views {
         v.push((

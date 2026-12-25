@@ -255,7 +255,10 @@ zoom so its lines stay at least about 14 pixels apart, and the chip shows
 the grid in use (`ADAPT 1/16`). Click the GRID chip to step through
 ADAPTIVE and the grids (right click: back). The lanes draw the grid in
 use: bar lines strongest, then beats, then the grid's lines. Edit shares
-the grid (a fixed grid; ADAPTIVE is Record's).
+the grid. With ADAPTIVE on, Edit's piano roll, controller lanes and audio
+editor snap to and draw the chosen grid, but never finer: zoomed out they
+go to coarser lines that stay about 14 pixels apart. Quantize, step input
+and new note lengths keep the chosen grid.
 
 **Magnetic snap** (Settings, TIME, MAGNETIC SNAP, on by default): in SNAP
 GRID and SNAP BAR a move, trim or click near (about 8 pixels) the edge of a
@@ -275,8 +278,12 @@ The snap mode, the grid, ADAPTIVE and MAGNETIC are kept between sessions
   rendered into a new file on a worker thread (the status line shows the
   progress): clip gain, fades, the gain envelope, the channel options,
   slip, stretch, comps and crossfades are baked in, so the glued clip
-  sounds exactly like the clips did. `J` (JOIN) still joins MIDI clips
-  the old way.
+  sounds exactly like the clips did. The clip menu calls it GLUE INTO ONE
+  CLIP (RENDER).
+- **JOIN** (`J`, JOIN MIDI CLIPS (NO RENDER) in the clip menu): two or
+  more MIDI clips on a track become one clip at once, their notes as they
+  are, gaps left empty; nothing is rendered. It is for MIDI only: `J` on
+  audio clips says to use GLUE.
 - **Time range**: `Ctrl` + drag on an empty part of the lanes marks a time
   range over the tracks you drag across (it follows the snap; busses,
   folders and hidden tracks hold no clips and are left out). Right click
@@ -306,10 +313,12 @@ ready to use:
 | LARGE | 110 px | the same with room for the clips, and a line that says what the track is and where it goes |
 | XL | 180 px | the same, taller still |
 
-- **SIZE** in the PARTS row at the left (the chip says which size all
-  tracks have, `*` when they differ): a click opens the menu, with ALL
-  TRACKS and SELECTED for each size, FIT, FOCUS and the views; a right
-  click makes all tracks one size smaller.
+- **SIZE** in the toolbar at the left, beside TRACK + (the chip says
+  which size all tracks have, `*` when they differ): a click opens the
+  menu, with ALL TRACKS and SELECTED for each size, FIT, FOCUS and the
+  views; a right click makes all tracks one size smaller. TRACK +, SIZE
+  and FOCUS are the toolbar's track group, after SNAP, the grid and AUTO;
+  every chip has a tooltip.
 - **The track menu**: TRACK SIZE  > gives one track a size, or every
   selected track when the one you clicked is among them. On a folder it
   sizes the folder and everything in it, and FOCUS with a folder
@@ -325,15 +334,18 @@ ready to use:
   closed folder) at the height that fills the window. With too many
   tracks for that they go COMPACT and the list scrolls.
 - **FOCUS** (`Alt+F`, or the FOCUS chip): the selected tracks LARGE (or
-  as they are when larger), the rest COMPACT. The chip is lit while it
-  is on; press it again and every track gets back the exact height it
+  as they are when larger), the rest COMPACT. The chip is lit (FOCUS ON)
+  while it is on; press it again and every track gets back the exact height it
   had before. Choosing another size ends FOCUS.
 - **Views** (`F5` to `F8`): `Shift+F5` saves the view as it is (the
   track heights, how far down the list is scrolled, where the timeline
   is and how far it is zoomed) as VIEW 1, and `F5` brings it back;
   `F6` to `F8` are VIEW 2 to 4. A view is named after the tracks that
   are bigger than the rest ("VIEW 2: KICK, SNARE +2"). The SIZE menu
-  lists them and can forget one.
+  lists them, can forget one and can rename one: RENAME VIEW 2... opens a
+  field under the SIZE chip; `Enter` keeps the name (saved with the
+  project, and kept when the view is saved again), an empty name gives
+  the view its own name back, `Escape` leaves it as it was.
 
 Sizes glide to their new height. They are saved with the project but are
 not undo steps (like dragging a track's height), and they never change
@@ -498,8 +510,9 @@ another clip while a menu is open opens that clip's menu. Each row shows
 the key that does the same, where there is one:
 
 - SPLIT HERE (`S`: where you clicked; the menu says SPLIT AT CURSOR when
-  it was opened another way), DUPLICATE (`Ctrl+D`), JOIN (`J`), GLUE
-  (`Ctrl+J`, see [Glue](#glue-one-clip-from-several)), DELETE.
+  it was opened another way), DUPLICATE (`Ctrl+D`), JOIN MIDI CLIPS (NO
+  RENDER) (`J`), GLUE INTO ONE CLIP (RENDER) (`Ctrl+J`, see
+  [Glue](#glue-one-clip-from-several)), DELETE.
 - MUTE CLIP / UNMUTE CLIP (a right click used to mute; it is a row now).
 - FADES (audio): FADE IN and FADE OUT lengths (off, 10 ms, 50 ms, a
   quarter beat, a beat, a bar) and the CURVE: LINEAR, SMOOTH (equal power),
@@ -508,11 +521,16 @@ the key that does the same, where there is one:
 - NORMALIZE: audio clips get the gain that puts their peak at -1 dBFS;
   MIDI clips get velocities scaled so the loudest note is 127.
 - REVERSE and CLIP FX: the clip effects (a new take, see Clip effects).
-- PROCESS (audio): the audio tools (STRIP SILENCE, SLICE AT TRANSIENTS,
-  QUANTIZE AUDIO, STRETCH TO TEMPO, TEMPO FROM PLAYING, PITCH, VOCAL ALIGN, TIGHTEN DOUBLES, ALIGN PHASE, LOWER BREATHS, EVEN OUT VOCALS,
-  TAME ESSES, TAME PLOSIVES, REMOVE CLICKS, CLEAN VOCAL, CLEAN TOMS, MAKE AN
-  INSTRUMENT, DRUMS TO MIDI, TUNING CHECK, BEST TAKE PER PHRASE), the CHANNELS, POLARITY and the
-  crossfades (see Audio tools).
+- PROCESS (audio): the audio tools in groups, each its own submenu:
+  TIME AND PITCH (STRIP SILENCE, SLICE AT TRANSIENTS, QUANTIZE AUDIO,
+  STRETCH TO TEMPO, TEMPO FROM PLAYING, PITCH), ALIGN (VOCAL ALIGN,
+  TIGHTEN DOUBLES, ALIGN PHASE), VOCAL (LOWER BREATHS, EVEN OUT VOCALS,
+  TAME ESSES, TAME PLOSIVES, CLEAN VOCAL, SYNC LYRICS, TUNING CHECK, BEST
+  TAKE PER PHRASE), CLEAN UP (REMOVE CLICKS, CLEAN TOMS, CLEAR GAIN
+  ENVELOPE), MIDI AND INSTRUMENTS (MAKE AN INSTRUMENT, DRUMS TO MIDI),
+  CHANNELS (the channels and POLARITY FLIPPED) and CROSSFADES (AUTO
+  CROSSFADES, this clip's XFADE and LENGTH); see Audio tools. PROCESS
+  SELECTION uses the same groups.
 - TAKES: every take has its own row (play it, give it stars and a
   colour), then COMP LANES (`Alt+T`), SUGGEST A COMP..., TAKES TO TRACKS
   and DELETE UNUSED TAKES (see Take tools).
@@ -525,12 +543,21 @@ the key that does the same, where there is one:
   room the other parts leave), LOOP/REPEAT X2, X4, X8 (the clip loops:
   a MIDI clip repeats its notes, an audio clip plays its audio again with
   no copies; OFF ends it).
-- SNAP EDITS TO ZERO CROSSINGS (audio, on by default): splits, trims and
-  the edges of a selection land on the nearest place (within 5 ms) where
-  the wave crosses zero, so a cut never clicks.
 - RENAME (`Shift+N`), COLOUR (the swatches, or the track's colour), OPEN
   IN EDIT (`Enter`), SHOW FILE (audio: its folder in NIRUFM, or the
   desktop's file manager).
+- AUDIO EDITING SETTINGS... (audio): opens Settings, TIME, where the
+  switches for every clip are (see below).
+
+**Audio editing** (Settings, TIME): ZERO CROSSINGS (on by default, kept
+between sessions): splits, trims and the edges of a selection land on the
+nearest place (within 5 ms) where the wave crosses zero, so a cut never
+clicks. AUTO CROSSFADES and INSIDE PLAYS ON TOP are the project's (see
+below and Audio tools).
+
+A menu taller than the window scrolls: the wheel over it, the arrows at
+its top and bottom, or the keys past the last row shown. Submenus open to
+the right, or to the left when there is no room, and stay in the window.
 
 The menu works from the keys too: `Up` and `Down` through the rows, `Right`
 into a submenu or along a row of values, `Left` back, `Return` picks,
@@ -589,7 +616,8 @@ a gain change is one undo step and the recording stays as it was.
   file reaches full scale (it clipped when recorded). `Alt+wheel` or the
   WAVE button makes the wave taller (x2, x4, x8; the sound does not
   change). A trim edge lights up under the mouse. ZERO X in the Edit
-  header turns the zero crossing snap on and off.
+  header turns the zero crossing snap on and off (the same switch as
+  Settings, TIME, ZERO CROSSINGS).
 
 ### Track templates
 
@@ -1115,8 +1143,8 @@ while it was recorded.
 inside another on the same track plays on top of it, with a 20 ms
 crossfade at both of its edges (the clip's own crossfade length when it
 has one). Projects from before 1.4.1 play both together, as they did;
-the clip menu's PROCESS rows have A CLIP INSIDE ANOTHER PLAYS ON TOP to
-change it.
+Settings, TIME, INSIDE PLAYS ON TOP changes it (it was a row in the clip
+menu before 1.6.3).
 
 Starting to play in the middle of a clip starts the notes that are held
 there, with the controllers and pitch bend they had (a drone note that
@@ -1135,7 +1163,7 @@ The piano roll is made for the keyboard:
 | `Q` / `Shift+Q` | quantize / the quantize strip (strength, what moves, swing, groove, record quantize, humanize) |
 | `H` | humanize |
 | `G` | legato |
-| `S` / `J` | split at the mouse (audio) or the play position / join |
+| `S` / `J` | split at the mouse (audio) or the play position / join MIDI clips (no render; `Ctrl+J` glues and renders) |
 | `Ctrl+D`, `Ctrl+C`, `Ctrl+X`, `Ctrl+V` | duplicate, copy, cut, paste at the play position |
 | `1` to `7`, `T` | grid, triplets |
 | `D` | draw mode |
@@ -1337,7 +1365,9 @@ clip the same effects apply to the notes at once (reverse, longer, or
 moved in pitch).
 ## Audio tools
 
-The PROCESS submenu of an audio clip's menu holds the tools for audio.
+The PROCESS submenu of an audio clip's menu holds the tools for audio,
+in groups (TIME AND PITCH, ALIGN, VOCAL, CLEAN UP, MIDI AND INSTRUMENTS,
+CHANNELS, CROSSFADES).
 The ones with settings open a small window over NIRUDAW: it listens to
 the clip once, then shows what the settings would do on the clip's
 waveform at once while you change them (drag a slider, click `-`/`+`,
@@ -1612,7 +1642,8 @@ The rest of PROCESS works at once:
   sides, SWAP; POLARITY FLIPPED turns the sound upside down (for a second
   microphone that pushes when the first pulls).
 - CLEAR GAIN ENVELOPE.
-- AUTO CROSSFADES (for the whole project): where an audio clip starts
+- CROSSFADES > AUTO CROSSFADES (for the whole project, also in Settings,
+  TIME): where an audio clip starts
   inside an earlier one on the same track and goes on past its end, the
   two crossfade over the overlap and only the later one plays after it.
   The Record view draws an X over each crossfade. XFADE picks the shape
@@ -2981,7 +3012,7 @@ The defaults:
 | `I` | input monitoring (auto, on, off) | | `L` | loop |
 | `Enter`, `F2` | edit the selected clip | | `Insert` | new MIDI clip |
 | `M`, `Alt+S` | mute, solo the selected track | | `N`, `Ctrl+T` | new track |
-| `Ctrl+B` | new bus | | `S`, `J` | split (at the mouse over a clip), join |
+| `Ctrl+B` | new bus | | `S`, `J` | split (at the mouse over a clip), join MIDI clips |
 | `Ctrl+Z`, `Ctrl+Shift+Z` | undo, redo | | `Delete` | delete |
 | `Ctrl+S` | save | | `Ctrl+O` | projects |
 | `Ctrl+Alt+Z` | undo history | | `Ctrl+Alt+O` | versions of the project |
