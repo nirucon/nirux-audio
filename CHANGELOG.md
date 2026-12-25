@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.50.0 (2026-12-25)
+
+- NIRUDAW 1.6.3 POLISH: fixes and finish from a first real session with
+  1.6.2. Old projects open and render exactly as before.
+- NIRURIG 1.0.1: clicks now land where the controls are drawn. In 1.0 a
+  click on a preset loaded one about four rows higher, and the top rows
+  and many controls did nothing, most visibly at 1.5x scale. The amp
+  ALBION is now THAMES (ALBION is NIRUDAW's console model); old projects
+  and presets that use ALBION open with THAMES and sound the same. The
+  standalone app's gear menu chooses the audio input, which input
+  channels the rig hears and the audio output, and keeps the choice
+  (every effect app gets this menu).
+- The same click fix in NIRUTUNE (the key lock and the EDIT view did not
+  answer), NIRUOMEN (the new-seed button), NIRUDRONE, NIRUSVARTSYNTH and
+  NIRUPULSE (key row, macros, pads, keyboard and sound picker), with
+  click tests for every plugin display.
+- Repeatable renders: NIRU 4T DARKNESS, NIRUDAMB, NIRUDECAY, NIRUPULSE,
+  NIRUNAM, NIRUTUNE and NIRURIG wait for what they load in the background
+  (samples, kits, impulse responses, NAM models, kept loops, takes) when
+  rendering offline, so the same project renders to the same file every
+  time. Playback is unchanged.
+- Record: track headers shorten plugin names (SVARTSYNTH, not NIRUSVA...)
+  and show the full plugin and preset name on hover; clip headers never
+  draw over their loop icon or take badge; SIZE and FOCUS moved to the
+  toolbar; saved views (`F5` to `F8`) can be renamed.
+- The clip menu fits small screens: PROCESS is grouped (TIME AND PITCH,
+  ALIGN, VOCAL, CLEAN UP, MIDI AND INSTRUMENTS, CHANNELS, CROSSFADES) and
+  any menu taller than the window scrolls. JOIN MIDI CLIPS (NO RENDER)
+  and GLUE INTO ONE CLIP (RENDER) say what they do. Zero crossings, auto
+  crossfades and inside plays on top live in Settings, TIME, Audio
+  editing.
+- Edit: the ADAPTIVE grid works in the piano roll and the audio editor
+  too; WAVE AUTO (the default) fits a quiet take to its lane, display
+  only; dB labels never touch; waveforms load in the background and a
+  long clip draws much faster; the drum editor grows its rows and has a
+  VELOCITY lane.
+- Mix: the empty room after the last channel holds + TRACK and + BUS
+  instead of blank plates, the console master shows its level in dB, and
+  the header hint fits.
+
 ## 0.49.0 (2026-12-25)
 
 - New plugin: NIRURIG 1.0, a guitar and bass rig (CLAP, VST3 and a
