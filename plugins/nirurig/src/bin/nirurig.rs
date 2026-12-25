@@ -12,7 +12,8 @@
 //! (ALSA) unless `--input` or `input =` in
 //! ~/.config/nirux-audio/nirurig/app.conf names one; the rig hears the
 //! left (first) input on both sides unless `--input-mode` or
-//! `input_mode =` says otherwise. A small buffer (64 or 128 frames) keeps
+//! `input_mode =` says otherwise; the window's gear menu chooses both (and
+//! the output) too. A small buffer (64 or 128 frames) keeps
 //! the delay between string and speaker short. RECORD writes the output
 //! as 32-bit float WAV to ~/Music/NIRURIG; the session is saved to
 //! ~/.config/nirux-audio/nirurig/session.txt.
@@ -24,7 +25,8 @@ const USAGE: &str = "usage: nirurig [--no-gui] [--backend auto|jack|alsa|null] [
                [--list-inputs] [--version]
 
 Plays the guitar on the audio input (input 1 by default) through NIRURIG.
---list-inputs shows the capture devices for --input; the choice is kept in
+--list-inputs shows the capture devices for --input. In the window the gear
+menu chooses the input, its channels and the output; the choice is kept in
 ~/.config/nirux-audio/nirurig/app.conf.";
 
 fn main() {

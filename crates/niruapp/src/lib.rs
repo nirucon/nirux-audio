@@ -25,7 +25,9 @@
 //! duplex, `--input ID` (or `input =` in `app.conf`) picks the capture
 //! device (`--list-inputs` lists them; the default is the first physical
 //! inputs) and `--input-mode left|right|mono|stereo` (`input_mode =`)
-//! which channels the plugin hears. Instruments open no input.
+//! which channels the plugin hears. Instruments open no input. Since
+//! 0.50 the window's gear menu also chooses them (and the output), and
+//! keeps the choice in `app.conf` ([`menu_rows`], [`menu_pick`]).
 //!
 //! **NIRU SYNC** (since 0.31, `niruio::sync`): with SYNC on AUTO (the
 //! default) the apps on this computer share one tempo, one beat and PLAY;
@@ -40,6 +42,7 @@
 //! [`AppState`] through [`APP`] and act with [`AppAction`]; the plugin
 //! draws them in its own style. Moved here from NIRU 4T DARKNESS in 0.28
 //! for NIRUPULSE; both run on it.
+use niruaudio::gui::editor::AppMenuRow;
 use niruaudio::plugin::{new_shared, Note, Plugin, Transport};
 use niruaudio::shared::{Edit, Shared};
 use niruio::app::{self as appx, Instance};
@@ -204,6 +207,14 @@ pub struct AppState {
     pub clock_out: String,
     /// This app sends MIDI clock now.
     pub clock_sending: bool,
+    /// An effect app: it plays its audio input (`AppPlugin::app_input`).
+    pub takes_input: bool,
+    /// Capture devices: entry 0 is the default (the first physical
+    /// inputs), a remembered one that is not plugged in comes last.
+    pub inputs: Vec<String>,
+    pub input: usize,
+    /// Which input channels the plugin hears.
+    pub input_mode: CaptureMode,
 }
 
 impl AppState {
@@ -235,11 +246,18 @@ pub enum AppAction {
     ClockOut,
     Record,
     Fullscreen,
+    /// An entry of `AppState::inputs`.
+    Input(usize),
+    /// The input channels the plugin hears.
+    InputMode(CaptureMode),
 }
 
 pub trait AppHooks: Send + Sync {
     fn state(&self) -> AppState;
     fn act(&self, a: AppAction);
+    /// List the capture devices again (in the background), for an effect
+    /// app's input menu.
+    fn refresh_inputs(&self) {}
 }
 
 /// The running app's hooks (set before the window opens; empty in the
@@ -256,6 +274,140 @@ pub fn act(a: AppAction) {
     if let Some(h) = APP.get() {
         h.act(a);
     }
+}
+
+// ---------------------------------------------------------------- the gear menu
+
+/// The input channel choices, in menu order, with their rows' labels.
+pub const INPUT_MODES: [(CaptureMode, &str); 4] = [
+    (CaptureMode::Left, "Input 1 (left) on both sides"),
+    (CaptureMode::Right, "Input 2 (right) on both sides"),
+    (CaptureMode::Mono, "Inputs 1 and 2 mixed (mono)"),
+    (CaptureMode::Stereo, "Stereo: inputs 1 and 2 as they come"),
+];
+
+const ROW_INPUT: u32 = 1000;
+const ROW_MODE: u32 = 2000;
+const ROW_OUTPUT: u32 = 3000;
+const ROWS_EACH: u32 = 1000;
+
+fn menu_row(label: impl Into<String>, header: bool, checked: bool, id: u32) -> AppMenuRow {
+    AppMenuRow {
+        label: label.into(),
+        header,
+        checked,
+        id,
+    }
+}
+
+/// The rows an app adds to the gear menu for `st`: an effect app's audio
+/// input, its input channels and the output. Instruments add none (their
+/// SETUP page chooses the output).
+pub fn menu_rows_for(st: &AppState) -> Vec<AppMenuRow> {
+    if !st.takes_input {
+        return Vec::new();
+    }
+    let mut v = vec![menu_row("AUDIO INPUT", true, false, 0)];
+    for (i, name) in st.inputs.iter().enumerate().take(ROWS_EACH as usize) {
+        v.push(menu_row(
+            name.clone(),
+            false,
+            i == st.input,
+            ROW_INPUT + i as u32,
+        ));
+    }
+    v.push(menu_row("INPUT CHANNELS", true, false, 0));
+    for (k, (m, label)) in INPUT_MODES.iter().enumerate() {
+        v.push(menu_row(
+            *label,
+            false,
+            *m == st.input_mode,
+            ROW_MODE + k as u32,
+        ));
+    }
+    v.push(menu_row("AUDIO OUTPUT", true, false, 0));
+    for (i, name) in st.devices.iter().enumerate().take(ROWS_EACH as usize) {
+        v.push(menu_row(
+            name.clone(),
+            false,
+            i == st.device,
+            ROW_OUTPUT + i as u32,
+        ));
+    }
+    v
+}
+
+/// What choosing row `id` of `menu_rows_for` does.
+pub fn menu_action(id: u32) -> Option<AppAction> {
+    let k = (id % ROWS_EACH) as usize;
+    match id - id % ROWS_EACH {
+        ROW_INPUT => Some(AppAction::Input(k)),
+        ROW_MODE => INPUT_MODES.get(k).map(|m| AppAction::InputMode(m.0)),
+        ROW_OUTPUT => Some(AppAction::Device(k)),
+        _ => None,
+    }
+}
+
+/// `EditorSpec::app_menu` of a running app (none without one). Opening
+/// the menu also looks for capture devices plugged in since.
+pub fn menu_rows() -> Vec<AppMenuRow> {
+    if let Some(h) = APP.get() {
+        h.refresh_inputs();
+    }
+    menu_rows_for(&app_state())
+}
+
+/// `EditorSpec::app_pick` of a running app.
+pub fn menu_pick(id: u32) {
+    if let Some(a) = menu_action(id) {
+        act(a);
+    }
+}
+
+/// `NIRUAPP_FAKE_INPUTS="A;B"`: capture devices named A and B instead of
+/// the real list (tests and pictures; nothing is opened by listing).
+fn fake_inputs() -> Option<Vec<Device>> {
+    std::env::var("NIRUAPP_FAKE_INPUTS")
+        .ok()
+        .map(|v| fake_devices(&v))
+}
+
+fn fake_devices(v: &str) -> Vec<Device> {
+    v.split(';')
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(|n| Device {
+            backend: Backend::Jack,
+            id: n.to_string(),
+            name: n.to_string(),
+        })
+        .collect()
+}
+
+/// The input rows: default, the devices, a remembered one not plugged in
+/// (names, the chosen row, each row's id).
+fn input_rows(
+    devices: &[Device],
+    chosen: Option<&str>,
+) -> (Vec<String>, usize, Vec<Option<String>>) {
+    let mut names = vec!["Default: the first physical inputs".to_string()];
+    let mut ids = vec![None];
+    for d in devices {
+        names.push(d.name.clone());
+        ids.push(Some(d.id.clone()));
+    }
+    let sel = match chosen {
+        None => 0,
+        Some(c) => match ids.iter().position(|i| i.as_deref() == Some(c)) {
+            Some(k) => k,
+            None => {
+                names.push(format!("{c} (not plugged in)"));
+                ids.push(Some(c.to_string()));
+                names.len() - 1
+            }
+        },
+    };
+    (names, sel, ids)
 }
 
 // ---------------------------------------------------------------- the host
@@ -631,6 +783,9 @@ struct App<P: AppPlugin> {
     live: Arc<Live>,
     output: Mutex<Option<Output>>,
     devices: Mutex<Vec<Device>>,
+    /// Capture devices (effect apps), and a listing under way.
+    inputs: Mutex<Vec<Device>>,
+    listing_inputs: AtomicBool,
     settings: Mutex<Settings>,
     midi: Option<MidiIn>,
     recorder: Mutex<Recorder>,
@@ -715,6 +870,27 @@ impl<P: AppPlugin> App<P> {
             }
             Err(e) => self.say(&format!("NO AUDIO: {e}")),
         }
+    }
+
+    /// List the capture devices in the background (an effect app; one
+    /// listing at a time).
+    fn list_inputs(self: &Arc<Self>) {
+        if INPUT.get().is_none() || self.listing_inputs.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let app = self.clone();
+        std::thread::spawn(move || {
+            let list = fake_inputs().unwrap_or_else(|| audio::list_capture_devices(&app.options()));
+            *app.inputs.lock().unwrap_or_else(|e| e.into_inner()) = list;
+            app.listing_inputs.store(false, Ordering::Release);
+            app.shared.wake();
+        });
+    }
+
+    fn input_rows(&self) -> (Vec<String>, usize, Vec<Option<String>>) {
+        let s = self.settings();
+        let d = self.inputs.lock().unwrap_or_else(|e| e.into_inner());
+        input_rows(&d, s.input.as_deref())
     }
 
     /// The chosen device's index in `devices` (None: the default).
@@ -920,6 +1096,7 @@ impl<P: AppPlugin> AppHooks for App<P> {
         let home = std::env::var("HOME").unwrap_or_default();
         let dir = music_dir().to_string_lossy().into_owned();
         let sv = self.sync.view(self.pos(), self.ext());
+        let (inputs, input, _) = self.input_rows();
         AppState {
             audio,
             devices,
@@ -958,6 +1135,10 @@ impl<P: AppPlugin> AppHooks for App<P> {
             sync_bar: sv.bar,
             clock_out: s.clock_out.key().to_uppercase(),
             clock_sending: self.sync.clock_sending(),
+            takes_input: INPUT.get().is_some(),
+            inputs,
+            input,
+            input_mode: s.input_mode.or(INPUT.get().copied()).unwrap_or_default(),
         }
     }
 
@@ -1053,6 +1234,18 @@ impl<P: AppPlugin> AppHooks for App<P> {
                 }
             }
             AppAction::Record => self.record(),
+            AppAction::Input(i) => {
+                let (_, _, ids) = self.input_rows();
+                let Some(id) = ids.get(i).cloned() else {
+                    return;
+                };
+                self.change(|s| s.input = id);
+                self.open_output();
+            }
+            AppAction::InputMode(m) => {
+                self.change(|s| s.input_mode = Some(m));
+                self.open_output();
+            }
             AppAction::Fullscreen => {
                 let on = !self.fullscreen.load(Ordering::Relaxed);
                 self.fullscreen.store(on, Ordering::Relaxed);
@@ -1324,6 +1517,8 @@ pub fn run<P: AppPlugin>(app_spec: AppSpec) {
         live: live.clone(),
         output: Mutex::new(None),
         devices: Mutex::new(Vec::new()),
+        inputs: Mutex::new(Vec::new()),
+        listing_inputs: AtomicBool::new(false),
         settings: Mutex::new(settings),
         midi,
         recorder: Mutex::new(recorder),
@@ -1344,6 +1539,7 @@ pub fn run<P: AppPlugin>(app_spec: AppSpec) {
             app.shared.wake();
         });
     }
+    app.list_inputs();
     let _ = APP.set(Box::new(Hooks::<P>(app.clone())));
     if let Some(path) = record {
         let mut rec = app.recorder.lock().unwrap_or_else(|e| e.into_inner());
@@ -1442,7 +1638,10 @@ pub fn run<P: AppPlugin>(app_spec: AppSpec) {
     };
     let mut code = 0;
     if gui {
-        let espec = niruaudio::plugin::editor_spec::<P>();
+        let mut espec = niruaudio::plugin::editor_spec::<P>();
+        // The gear menu chooses an effect app's input and output.
+        espec.app_menu = Some(menu_rows);
+        espec.app_pick = Some(menu_pick);
         if let Err(e) = niruaudio::gui::window::run_app(
             espec,
             P::info(),
@@ -1495,6 +1694,9 @@ impl<P: AppPlugin> AppHooks for Hooks<P> {
     fn act(&self, a: AppAction) {
         self.0.act(a)
     }
+    fn refresh_inputs(&self) {
+        self.0.list_inputs()
+    }
 }
 
 #[cfg(test)]
@@ -1526,6 +1728,82 @@ mod tests {
         assert!(Settings::parse("backend = auto\n").sync);
         assert_eq!(Settings::parse(""), Settings::default());
         assert_eq!(Settings::parse("channel = 99\n").channel, 16);
+    }
+
+    fn state(inputs: &[&str], input: usize, mode: CaptureMode) -> AppState {
+        AppState {
+            takes_input: true,
+            inputs: inputs.iter().map(|s| s.to_string()).collect(),
+            input,
+            input_mode: mode,
+            devices: vec!["DEFAULT".into(), "JACK  Fake Out".into()],
+            device: 1,
+            ..Default::default()
+        }
+    }
+
+    /// An effect app's gear menu: the inputs, the channels and the output,
+    /// each with its choice ticked; every row comes back as its action.
+    #[test]
+    fn the_gear_menu_chooses_input_channels_and_output() {
+        let st = state(
+            &["Default", "Fake Interface", "USB Guitar"],
+            2,
+            CaptureMode::Left,
+        );
+        let rows = menu_rows_for(&st);
+        let labels: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(labels[0], "AUDIO INPUT");
+        assert_eq!(&labels[1..4], ["Default", "Fake Interface", "USB Guitar"]);
+        assert_eq!(labels[4], "INPUT CHANNELS");
+        assert_eq!(labels[9], "AUDIO OUTPUT");
+        let ticked: Vec<&str> = rows
+            .iter()
+            .filter(|r| r.checked)
+            .map(|r| r.label.as_str())
+            .collect();
+        assert_eq!(ticked, ["USB Guitar", INPUT_MODES[0].1, "JACK  Fake Out"]);
+        for r in &rows {
+            assert_eq!(r.header, menu_action(r.id).is_none(), "{}", r.label);
+        }
+        assert_eq!(menu_action(rows[2].id), Some(AppAction::Input(1)));
+        assert_eq!(
+            menu_action(rows[8].id),
+            Some(AppAction::InputMode(CaptureMode::Stereo))
+        );
+        assert_eq!(menu_action(rows[11].id), Some(AppAction::Device(1)));
+        // Instruments keep their SETUP page: no rows.
+        let inst = AppState {
+            takes_input: false,
+            ..st
+        };
+        assert!(menu_rows_for(&inst).is_empty());
+    }
+
+    #[test]
+    fn input_rows_keep_a_device_that_is_not_plugged_in() {
+        let devs = fake_devices("system:; Fake Interface: ;;");
+        assert_eq!(devs.len(), 2);
+        let (names, sel, ids) = input_rows(&devs, None);
+        assert_eq!((names.len(), sel), (3, 0));
+        assert_eq!(ids[2].as_deref(), Some("Fake Interface:"));
+        let (_, sel, _) = input_rows(&devs, Some("system:"));
+        assert_eq!(sel, 1);
+        let (names, sel, ids) = input_rows(&devs, Some("Gone:"));
+        assert_eq!(sel, 3);
+        assert_eq!(names[3], "Gone: (not plugged in)");
+        assert_eq!(ids[3].as_deref(), Some("Gone:"));
+        // The choice is what app.conf keeps.
+        let s = Settings {
+            input: ids[1].clone(),
+            input_mode: Some(CaptureMode::Mono),
+            ..Default::default()
+        };
+        let t = Settings::parse(&format!(
+            "input = system:\ninput_mode = {}\n",
+            s.input_mode.unwrap().name()
+        ));
+        assert_eq!((t.input, t.input_mode), (s.input, s.input_mode));
     }
 
     #[test]

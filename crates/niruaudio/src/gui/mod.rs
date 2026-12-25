@@ -12,6 +12,6 @@ pub mod theme;
 pub mod window;
 pub mod xdnd;
 
-pub use editor::{Editor, EditorSpec, MeterSource, Widget};
+pub use editor::{AppMenuRow, Editor, EditorSpec, MeterSource, Widget};
 pub use keys::{Key, KeyEvent};
 pub use textfield::{draw_text_field, EditResult, FieldState, TextEdit};
