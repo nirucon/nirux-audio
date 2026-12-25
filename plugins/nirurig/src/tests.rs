@@ -1228,3 +1228,27 @@ fn amp_blocks_match_ticks() {
         }
     }
 }
+
+#[test]
+fn every_sample_rate_renders_finite() {
+    // Hosts and validators use odd rates; the cab IR must fit its FFT.
+    for &sr in &[
+        8_000.0f32, 22_050.0, 44_100.0, 96_000.0, 192_000.0, 384_000.0, 768_000.0,
+    ] {
+        let a = MicPlace {
+            mic: Mic::Dynamic,
+            pos: 0.3,
+            dist_cm: 2.0,
+            axis: 0.0,
+        };
+        let h = cabgen::generate(&crate::voicing::builtin_cabs()[0], &a, &a, 0.0, sr);
+        assert!(
+            !h.is_empty() && h.iter().all(|v| v.is_finite()),
+            "cab at {sr}"
+        );
+        let mut rig = Rig::new(sr);
+        let x = sine(sr, 110.0, -18.0, 4096);
+        let (l, r) = rig.render(&x);
+        assert!(l.iter().chain(&r).all(|v| v.is_finite()), "rig at {sr}");
+    }
+}

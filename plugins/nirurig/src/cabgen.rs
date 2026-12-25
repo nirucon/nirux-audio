@@ -204,9 +204,10 @@ fn add_delayed(dst: &mut [f32], src: &[f32], d: f64, g: f32) {
     }
 }
 
-/// The length of a generated IR at `sr` (about 46 ms).
+/// The length of a generated IR at `sr` (about 46 ms, at most the FFT
+/// size, so very high rates get a slightly shorter IR).
 pub fn ir_len(sr: f32) -> usize {
-    ((0.046 * sr) as usize).max(256)
+    ((0.046 * sr) as usize).clamp(256, NFFT)
 }
 
 /// One mic on one cab, at `sr`, with the given lead delay (samples).
