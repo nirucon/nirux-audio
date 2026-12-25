@@ -860,3 +860,50 @@ fn the_starting_room_is_made_with_the_instance() {
         );
     }
 }
+
+/// 1.6.3: an offline render that starts right after the plugin is made
+/// (a project just opened, a Space room in its settings) is the same
+/// every time: it waits for the loader's room instead of playing dry for
+/// however many blocks the loader took.
+#[test]
+fn offline_renders_from_a_fresh_instance_are_identical() {
+    let mut v = solo(0, SRC_STRINGS, 0);
+    v[SPACE] = 2.0;
+    v[SPACE_MIX] = 60.0;
+    let take = |pause_ms: u64| {
+        let mut p = instance(SR);
+        std::thread::sleep(std::time::Duration::from_millis(pause_ms));
+        // The project's settings after the plugin was made.
+        p.shared.apply(&v, "test", false);
+        let t = Transport {
+            offline: true,
+            playing: true,
+            tempo: 120.0,
+            ..Default::default()
+        };
+        let mut out = Vec::new();
+        for k in 0..120 {
+            let mut l = vec![0.0f32; 256];
+            let mut r = vec![0.0f32; 256];
+            let notes = [Note {
+                offset: 0,
+                kind: on(52, 0.8),
+                channel: 0,
+            }];
+            let ns: &[Note] = if k == 0 { &notes } else { &[] };
+            p.damb.process(&v, &t, ns, &mut l, &mut r, &mut []);
+            out.extend(l);
+            out.extend(r);
+        }
+        out
+    };
+    let a = take(0);
+    assert!(peak(&a) > 1e-3, "it plays");
+    for pause in [0, 3, 60] {
+        let b = take(pause);
+        assert!(
+            a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()),
+            "two offline renders differ"
+        );
+    }
+}

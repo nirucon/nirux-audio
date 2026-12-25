@@ -167,13 +167,7 @@ impl Plugin for NiruPulse {
         let sr = sr.max(8000.0);
         let hand = Arc::new(Hand::new());
         let engine = Engine::new(sr, shared.clone(), hand.clone());
-        let loader = {
-            let (s, h) = (shared.clone(), hand.clone());
-            std::thread::Builder::new()
-                .name("nirupulse-loader".into())
-                .spawn(move || loader::run(s, h))
-                .ok()
-        };
+        let loader = loader::spawn(shared.clone(), hand.clone());
         NiruPulse {
             engine,
             shared,

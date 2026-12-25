@@ -18,6 +18,7 @@ use niruaudio::param::ParamInfo;
 use niruaudio::plugin::{Context, Plugin, PluginInfo};
 use niruaudio::shared::Shared;
 use params::*;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use tone::{Cut, DcBlock, Delay, Eq, Gate};
 
@@ -158,6 +159,8 @@ pub struct NiruNam {
     amp_box: Arc<Mailbox<AmpEngine>>,
     cab_box: Arc<Mailbox<CabEngine>>,
     _loader: Loader,
+    /// Rendering offline: deliveries are waited for (1.6.3).
+    offline: bool,
     /// Reported latency (a 48 kHz model at this host rate).
     latency: usize,
     gate: [Gate; 2],
@@ -200,6 +203,19 @@ impl NiruNam {
         r
     }
 
+    /// Rendering faster than real time: wait (at most 30 s) until the
+    /// loader has handed over the model and IR the text slots name, so
+    /// they come in at the same sample in every render (a render right
+    /// after opening a project played the first blocks without them
+    /// before 1.6.3).
+    fn wait_offline(&self) {
+        let (shared, l) = (&self.shared, &self._loader);
+        niruaudio::settle::wait(|| {
+            l.settled.is(shared.strings_gen.load(Ordering::Acquire))
+                || l.quit.load(Ordering::Acquire)
+        });
+    }
+
     /// The amp engine now playing (for tests).
     pub fn has_model(&self) -> bool {
         self.amp.is_some()
@@ -232,7 +248,11 @@ impl NiruNam {
         }
         if self.fade_state == Fade::Out
             && !self.fade.is_moving()
-            && self.amp_box.take(&mut self.amp)
+            && if self.offline {
+                self.amp_box.take_wait(&mut self.amp)
+            } else {
+                self.amp_box.take(&mut self.amp)
+            }
         {
             self.fade_state = Fade::Steady;
             self.fade.set(1.0);
@@ -246,20 +266,33 @@ impl NiruNam {
         // 30 ms; otherwise it comes in at once.
         if self.cab_prev.is_some() && !self.cab_xf.is_moving() {
             // The cross is over: the old one goes back to the loader.
-            self.cab_box.give_back(&mut self.cab_prev);
+            if self.offline {
+                self.cab_box.give_back_wait(&mut self.cab_prev);
+            } else {
+                self.cab_box.give_back(&mut self.cab_prev);
+            }
         }
         if self.cab_box.pending() && self.cab_prev.is_none() {
             let sounding =
                 self.cab.is_some() && (self.cab_mix.is_moving() || self.cab_mix.value() > 0.0);
             if sounding {
                 let mut incoming = None;
-                if self.cab_box.take(&mut incoming) {
+                let took = if self.offline {
+                    self.cab_box.take_wait(&mut incoming)
+                } else {
+                    self.cab_box.take(&mut incoming)
+                };
+                if took {
                     self.cab_prev = std::mem::replace(&mut self.cab, incoming);
                     self.cab_live = false;
                     self.cab_xf.reset(0.0);
                     self.cab_xf.set(1.0);
                 }
-            } else if self.cab_box.take(&mut self.cab) {
+            } else if if self.offline {
+                self.cab_box.take_wait(&mut self.cab)
+            } else {
+                self.cab_box.take(&mut self.cab)
+            } {
                 self.cab_live = false;
             }
         }
@@ -430,6 +463,7 @@ impl Plugin for NiruNam {
             amp_box,
             cab_box,
             _loader: loader,
+            offline: false,
             latency,
             gate: [Gate::new(sr), Gate::new(sr)],
             tight: [Cut::new(sr, true), Cut::new(sr, true)],
@@ -475,7 +509,11 @@ impl Plugin for NiruNam {
         }
     }
 
-    fn process(&mut self, values: &[f32], _ctx: &Context, l: &mut [f32], r: &mut [f32]) {
+    fn process(&mut self, values: &[f32], ctx: &Context, l: &mut [f32], r: &mut [f32]) {
+        self.offline = ctx.transport.offline;
+        if self.offline {
+            self.wait_offline();
+        }
         let n = l.len();
         let mut at = 0;
         while at < n {

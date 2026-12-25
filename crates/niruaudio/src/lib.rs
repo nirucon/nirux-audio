@@ -30,6 +30,7 @@ pub mod preview;
 pub mod rack;
 #[cfg(all(feature = "decoders", feature = "engines"))]
 pub mod samplekit;
+pub mod settle;
 pub mod shared;
 pub mod simd;
 pub mod wav;

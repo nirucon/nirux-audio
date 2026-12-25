@@ -79,6 +79,21 @@ impl<T> Mailbox<T> {
         self.pending.load(Ordering::Acquire)
     }
 
+    /// `take` that waits (a second at most) while the worker holds the
+    /// slot or has not collected the last one: offline renders only, so
+    /// a delivery is taken in the block it is first seen.
+    pub fn take_wait(&self, cur: &mut Option<Box<T>>) -> bool {
+        let mut took = false;
+        niruaudio::settle::wait_for(Duration::from_secs(1), || {
+            if !self.pending() {
+                return true;
+            }
+            took = self.take(cur);
+            took
+        });
+        took
+    }
+
     /// Audio thread: swap in a delivery, never blocking or freeing.
     pub fn take(&self, cur: &mut Option<Box<T>>) -> bool {
         if !self.pending() {
@@ -136,6 +151,9 @@ pub struct Session {
     pub range: usize,
     /// Renders done (for tests).
     pub renders: AtomicU64,
+    /// The strings generation whose take and render are handed over (an
+    /// offline render waits for it, 1.6.3).
+    pub settled: niruaudio::settle::Settled,
 }
 
 impl Session {
@@ -151,6 +169,7 @@ impl Session {
             latency,
             range,
             renders: AtomicU64::new(0),
+            settled: niruaudio::settle::Settled::new(),
         }
     }
 
@@ -602,6 +621,11 @@ impl Worker {
                 if self.since_edit >= 3 {
                     self.render_now();
                 }
+            }
+            // Everything for these strings is handed over (a take being
+            // captured is not waited for: it ends with new strings).
+            if !self.dirty && self.shared.strings_gen.load(Ordering::Acquire) == g {
+                self.s.settled.mark(g);
             }
             self.s.render.collect();
             let busy = self.dirty || self.rec.is_some() || g != before;

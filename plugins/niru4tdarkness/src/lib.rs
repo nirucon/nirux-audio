@@ -213,13 +213,7 @@ impl Plugin for Niru4T {
         let sr = sr.max(8000.0);
         let hand = Arc::new(Hand::new());
         let four = Four::new(sr, shared.clone(), hand.clone());
-        let loader = {
-            let (s, h) = (shared.clone(), hand.clone());
-            std::thread::Builder::new()
-                .name("niru4t-loader".into())
-                .spawn(move || loader::run(s, h))
-                .ok()
-        };
+        let loader = loader::spawn(shared.clone(), hand.clone());
         Niru4T {
             four,
             shared,

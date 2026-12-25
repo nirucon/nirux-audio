@@ -313,7 +313,18 @@ impl Four {
         self.eff.copy_from_slice(&values[..PARAM_COUNT]);
         self.morph
             .block(&self.shared, values, &mut self.eff, n as f32 / self.sr);
-        // Samples and bounces from the loader thread.
+        // Samples and bounces from the loader thread; rendering faster
+        // than real time, first wait (at most 30 s) until it has put in
+        // what the text slots name, so a render right after opening a
+        // project has its tape loops from the first block (1.6.3).
+        if transport.offline && self.hand.served.load(std::sync::atomic::Ordering::Acquire) {
+            let (h, sh) = (&self.hand, &self.shared);
+            niruaudio::settle::wait(|| {
+                h.settled
+                    .is(sh.strings_gen.load(std::sync::atomic::Ordering::Acquire))
+                    || h.stop.load(std::sync::atomic::Ordering::Acquire)
+            });
+        }
         {
             let tracks = &mut self.tracks;
             self.hand

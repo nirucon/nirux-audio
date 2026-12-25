@@ -480,7 +480,12 @@ impl Engine {
                     v.fade_step = v.fade_step.max(step);
                 }
             } else if self.active_voices() == 0 {
-                if self.mail.take(&mut self.kit) {
+                let took = if ctx.transport.offline {
+                    self.mail.take_wait(&mut self.kit)
+                } else {
+                    self.mail.take(&mut self.kit)
+                };
+                if took {
                     self.slot_used = [false; SLOTS];
                     for h in self.hist.iter_mut() {
                         *h = History::default();

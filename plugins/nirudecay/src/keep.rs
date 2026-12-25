@@ -62,6 +62,12 @@ pub struct Link {
     /// Bumped whenever the loop's audio changed.
     pub loop_gen: AtomicU32,
     pub phase: AtomicU32,
+    /// The strings generation whose kept loop is handed over (an offline
+    /// render waits for it, 1.6.3).
+    pub settled: niruaudio::settle::Settled,
+    /// A keeper serves this link (`spawn`): only then does an offline
+    /// render wait for it.
+    pub served: AtomicBool,
 }
 
 /// Peaks per column and the level of a loop.
@@ -304,6 +310,7 @@ impl Keeper {
 
 /// Start the keeper of one instance; it ends when `link.quit` is set.
 pub fn spawn(shared: Arc<Shared>, link: Arc<Link>) {
+    link.served.store(true, Ordering::Release);
     let mut k = Keeper {
         mine: [shared.string(STR_LOOP), shared.string(STR_ORIGIN)],
         seen_strings: 0,
@@ -314,14 +321,20 @@ pub fn spawn(shared: Arc<Shared>, link: Arc<Link>) {
         asked: false,
         pending_loop: None,
     };
-    let _ = std::thread::Builder::new()
+    let served = k.link.clone();
+    let made = std::thread::Builder::new()
         .name("nirudecay-keep".into())
         .spawn(move || {
             // A state loaded before the engine existed: bring it in.
             k.mine = [String::new(), String::new()];
             while !k.link.quit.load(Ordering::Acquire) {
                 k.poll();
+                // Everything for the strings it has seen is handed over.
+                k.link.settled.mark(k.seen_strings);
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
         });
+    if made.is_err() {
+        served.served.store(false, Ordering::Release);
+    }
 }

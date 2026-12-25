@@ -304,3 +304,51 @@ fn the_hardware_knobs_are_shown_in_the_editor() {
         assert!(on_deck.contains(&k.param), "{} is not on the deck", k.label);
     }
 }
+
+/// 1.6.3: an offline render that starts right after the instrument is
+/// made (a project just opened, a Tape Loop sample in its state) is the
+/// same every time: it waits for the loader instead of playing without
+/// the sample for however many blocks the loader took.
+#[test]
+fn offline_renders_from_a_fresh_instance_are_identical() {
+    let dir = std::env::temp_dir().join(format!("niru4t-offline-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let wav = dir.join("loop.wav");
+    let tone: Vec<f32> = (0..48_000)
+        .map(|i| 0.5 * (i as f32 * 0.05).sin() * (i as f32 * 0.0007).cos())
+        .collect();
+    std::fs::write(&wav, niruaudio::wav::write(48_000, 24, false, &[tone])).unwrap();
+    let path = wav.to_string_lossy().into_owned();
+    let offline = Transport {
+        offline: true,
+        playing: false,
+        tempo: 90.0,
+        ..Default::default()
+    };
+    let take = |pause_ms: u64| {
+        let (mut f, s, h) = four(48000.0);
+        let lh = crate::loader::spawn(s.clone(), h.clone()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(pause_ms));
+        // The project's state after the instrument was made.
+        s.set(tp(0, T_SOURCE), SRC_TAPE as f32);
+        s.set_string(STR_SAMPLE, &path);
+        let (l, r, _) = render(&mut f, &s, 0.4, &[on(0, 57, 0.9, 0)], &offline);
+        h.stop.store(true, std::sync::atomic::Ordering::Release);
+        lh.join().unwrap();
+        (l, r)
+    };
+    let (a, ar) = take(0);
+    assert!(peak(&a) > 1e-3, "the loop plays");
+    for pause in [0, 3, 50] {
+        let (b, br) = take(pause);
+        assert!(
+            a.iter()
+                .chain(&ar)
+                .zip(b.iter().chain(&br))
+                .all(|(x, y)| x.to_bits() == y.to_bits()),
+            "two offline renders differ"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

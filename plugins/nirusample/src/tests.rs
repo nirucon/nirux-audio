@@ -1340,3 +1340,66 @@ fn an_offline_render_waits_for_the_sample() {
     assert!(p.has_sample());
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// 1.6.3: offline renders from fresh instances are the same every time,
+/// however the loader's timing falls (the sample is taken in the first
+/// block even while the loader holds its mailbox).
+#[test]
+fn offline_renders_from_a_fresh_instance_are_identical() {
+    let _s = serial();
+    let dir = std::env::temp_dir().join(format!("nirusample-offrep-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("tone.wav");
+    std::fs::write(
+        &path,
+        wav::write(44100, 16, false, &[sine(220.0, 1.0, 44100.0, 0.5)]),
+    )
+    .unwrap();
+    let take = |pause_ms: u64| {
+        let shared = niruaudio::plugin::new_shared::<NiruSample>();
+        let mut p = NiruSample::new(SR, 512, shared.clone());
+        std::thread::sleep(std::time::Duration::from_millis(pause_ms));
+        shared.set_string(0, &path.to_string_lossy());
+        let (at, kind) = on(0, 60);
+        let note = Note {
+            offset: at as u32,
+            kind,
+            channel: 0,
+        };
+        let mut out = Vec::new();
+        for k in 0..40 {
+            let notes: &[Note] = if k == 0 {
+                std::slice::from_ref(&note)
+            } else {
+                &[]
+            };
+            let ctx = Context {
+                transport: Transport {
+                    offline: true,
+                    ..Transport::default()
+                },
+                shared: &shared,
+                sample_rate: SR,
+                notes,
+                block_offset: 0,
+                sidechain: None,
+            };
+            let mut l = vec![0.0; 256];
+            let mut r = vec![0.0; 256];
+            p.process(&shared.snapshot(), &ctx, &mut l, &mut r);
+            out.extend(l);
+            out.extend(r);
+        }
+        out
+    };
+    let a = take(0);
+    assert!(a.iter().any(|x| x.abs() > 1e-3), "it plays");
+    for pause in [0, 3, 40] {
+        let b = take(pause);
+        assert!(
+            a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()),
+            "two offline renders differ"
+        );
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -172,6 +172,33 @@ impl<T> Mailbox<T> {
         true
     }
 
+    /// `give_back` that waits (a second at most) while the loader holds
+    /// the slot: offline renders only, so the hand-back never depends on
+    /// thread timing.
+    pub fn give_back_wait(&self, v: &mut Option<Box<T>>) -> bool {
+        let mut done = false;
+        crate::settle::wait_for(Duration::from_secs(1), || {
+            done = self.give_back(v);
+            done
+        });
+        done
+    }
+
+    /// `take` that waits (a second at most) while the loader holds the
+    /// slot or has not collected the last one: offline renders only, so
+    /// a delivery is taken in the block it is first seen.
+    pub fn take_wait(&self, cur: &mut Option<Box<T>>) -> bool {
+        let mut took = false;
+        crate::settle::wait_for(Duration::from_secs(1), || {
+            if !self.pending() {
+                return true;
+            }
+            took = self.take(cur);
+            took
+        });
+        took
+    }
+
     /// Audio thread: swap in a delivery, never blocking or freeing.
     /// Returns whether `cur` changed.
     pub fn take(&self, cur: &mut Option<Box<T>>) -> bool {
@@ -250,6 +277,9 @@ pub fn load_ir(
 
 pub struct Loader {
     pub quit: Arc<AtomicBool>,
+    /// The strings generation whose model and IR are handed over (an
+    /// offline render waits for it, 1.6.3).
+    pub settled: Arc<crate::settle::Settled>,
 }
 
 impl Drop for Loader {
@@ -267,6 +297,8 @@ pub fn spawn(
 ) -> Loader {
     let quit = Arc::new(AtomicBool::new(false));
     let q = quit.clone();
+    let settled = Arc::new(crate::settle::Settled::new());
+    let done = settled.clone();
     let run = move || {
         let mut seen = u64::MAX;
         let mut loaded = [String::new(), String::new()];
@@ -284,6 +316,7 @@ pub fn spawn(
                     loaded[1] = ir.clone();
                     ir_slot(&shared, &ir, host, &cab);
                 }
+                done.mark(g);
             }
             amp.collect();
             cab.collect();
@@ -297,7 +330,7 @@ pub fn spawn(
     {
         quit.store(true, Ordering::Release);
     }
-    Loader { quit }
+    Loader { quit, settled }
 }
 
 fn model_slot(shared: &Shared, path: &str, host: f32, amp: &Mailbox<AmpEngine>) {

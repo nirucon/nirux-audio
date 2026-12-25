@@ -279,6 +279,12 @@ pub struct Handoff {
     pub loop_audio: [Mutex<Option<Arc<crate::looper::LoopAudio>>>; CHANNELS],
     /// 0.23 kits: waveforms, field recordings (`kit::KitJobs`).
     pub kit: crate::kit::KitJobs,
+    /// The `settle_print` of the settings whose deliveries are all in
+    /// the inbox (an offline render waits for it, 1.6.3).
+    pub settled: niruaudio::settle::Settled,
+    /// A loader thread serves this hand-off: only then does an offline
+    /// render wait for it.
+    pub served: AtomicBool,
 }
 
 impl Handoff {
@@ -304,8 +310,31 @@ impl Handoff {
             keep_loops: AtomicBool::new(true),
             loop_audio: std::array::from_fn(|_| Mutex::new(None)),
             kit: Default::default(),
+            settled: niruaudio::settle::Settled::new(),
+            served: AtomicBool::new(false),
         }
     }
+}
+
+/// What the loader's deliveries are made from: the text slots, the Space
+/// choice, the pads' edits and what the engine asked for (looper buffers,
+/// a Resample buffer). The loader and the audio thread both compute it
+/// (cheap and allocation free).
+pub fn settle_print(shared: &Shared) -> u64 {
+    use crate::damb::scope;
+    let mut p = niruaudio::settle::Print::new()
+        .u64(shared.strings_gen.load(Ordering::Acquire))
+        .f32(shared.get(SPACE));
+    for v in 0..PULSE_VOICES {
+        let [a, b] = crate::kit::edit_words(shared, v);
+        p = p.u64(a as u64).u64(b as u64);
+    }
+    if shared.scope.len() >= scope::END {
+        p = p
+            .f32(shared.scope[scope::LOOP_WANT].get())
+            .f32(shared.scope[scope::RS_STATE].get());
+    }
+    p.done()
 }
 
 impl Default for Handoff {
@@ -576,6 +605,8 @@ pub fn run_loader(shared: Arc<Shared>, hand: Arc<Handoff>, factory: &'static [&'
         polls: 0,
     };
     while !hand.stop.load(Ordering::Acquire) {
+        // Read first, so a change made meanwhile is never marked as done.
+        let print = settle_print(&shared);
         // Drop what the audio thread gave back.
         if let Some(mut inbox) = hand.lock_inbox() {
             // A fresh list with room, so the audio thread can always give back.
@@ -671,10 +702,13 @@ pub fn run_loader(shared: Arc<Shared>, hand: Arc<Handoff>, factory: &'static [&'
         crate::kit::loader_poll(&shared, &hand, &mut cache, &mut pads);
         crate::kit::field_poll(&shared, &hand);
         crate::register::poll_defaults(&shared, &mut reg_watch);
-        space.poll(&shared, &hand);
+        let room_in = space.poll(&shared, &hand);
         resample_poll(&shared, &hand, &mut cache, &mut last);
         loops_poll(&shared, &hand, &mut loops_given);
         keep.poll(&shared, &hand);
+        if room_in && settle_print(&shared) == print {
+            hand.settled.mark(print);
+        }
         std::thread::sleep(std::time::Duration::from_millis(40));
     }
 }
@@ -723,7 +757,8 @@ const PREBUILD_AFTER_POLLS: u32 = 50;
 const PREBUILD_MAX_RATE: f32 = 96000.0;
 
 impl SpaceState {
-    fn poll(&mut self, shared: &Shared, hand: &Handoff) {
+    /// Whether the room Space plays is made (or none is chosen).
+    fn poll(&mut self, shared: &Shared, hand: &Handoff) -> bool {
         if let Ok(mut inbox) = hand.inbox.try_lock() {
             inbox.space_trash.clear();
         }
@@ -738,12 +773,16 @@ impl SpaceState {
             chosen
         } else if self.polls >= PREBUILD_AFTER_POLLS
             && shared.sample_rate.get() <= PREBUILD_MAX_RATE
+            && !shared.offline.load(Ordering::Relaxed)
         {
+            // Not while rendering offline: a room made at a moment the
+            // clock gives could hold up the one a render chooses.
             (1..=4).find(|k| missing(*k)).unwrap_or(0)
         } else {
             0
         };
         let bit = 1u32 << room.saturating_sub(1);
+        let mut failed = false;
         if room > 0 {
             let free = hand.lock_inbox().map(|i| i.room.is_none()).unwrap_or(false);
             if free {
@@ -756,6 +795,8 @@ impl SpaceState {
                     }
                     hand.rooms.fetch_or(bit, Ordering::AcqRel);
                     hand.pending.store(true, Ordering::Release);
+                } else {
+                    failed = room == chosen;
                 }
             }
         }
@@ -764,9 +805,13 @@ impl SpaceState {
         let kind = SPACES.len() - 1;
         let path = shared.string(STR_IR);
         let rate = shared.sample_rate.get().max(8000.0) as u32;
+        // The chosen room is in (or cannot be made: nothing to wait for).
+        let made = !(1..=4).contains(&chosen)
+            || hand.rooms.load(Ordering::Acquire) & (1 << (chosen - 1)) != 0
+            || failed;
         let want = (kind, path.clone(), rate);
         if want == self.built {
-            return;
+            return made;
         }
         self.built = want;
         let conv = if path.is_empty() {
@@ -781,6 +826,7 @@ impl SpaceState {
             inbox.space = Some(conv);
         }
         hand.pending.store(true, Ordering::Release);
+        made
     }
 }
 

@@ -1147,3 +1147,60 @@ fn an_offline_render_waits_for_the_samples() {
     assert!(rig.p.has_sample(CLAP));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 1.6.3: offline renders from fresh instances are the same every time,
+/// however the loader's timing falls (the sample is taken in the first
+/// block even while the loader holds its mailbox).
+#[test]
+fn offline_renders_from_a_fresh_instance_are_identical() {
+    let dir = tmp("offline-rep");
+    let tone: Vec<f32> = (0..4410)
+        .map(|i| 0.5 * (std::f32::consts::TAU * 1000.0 * i as f32 / 44100.0).sin())
+        .collect();
+    let path = dir.join("tone.wav");
+    std::fs::write(
+        &path,
+        wav::write(44100, 24, false, std::slice::from_ref(&tone)),
+    )
+    .unwrap();
+    let take = |pause_ms: u64| {
+        let mut rig = Rig::new(48000.0);
+        std::thread::sleep(Duration::from_millis(pause_ms));
+        rig.shared.set_string(CLAP, path.to_str().unwrap());
+        let t = Transport {
+            offline: true,
+            ..Transport::default()
+        };
+        let note = Note {
+            offset: 7,
+            kind: NoteKind::On {
+                key: 24 + CLAP as u8,
+                velocity: 0.8,
+            },
+            channel: 0,
+        };
+        let mut out = Vec::new();
+        for k in 0..40 {
+            let notes: &[Note] = if k == 0 {
+                std::slice::from_ref(&note)
+            } else {
+                &[]
+            };
+            let (l, r) = rig.block(256, t, notes, 0);
+            out.extend(l);
+            out.extend(r);
+        }
+        assert!(rig.p.has_sample(CLAP));
+        out
+    };
+    let a = take(0);
+    assert!(a.iter().any(|x| x.abs() > 1e-3), "it plays");
+    for pause in [0, 3, 40] {
+        let b = take(pause);
+        assert!(
+            a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()),
+            "two offline renders differ"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
