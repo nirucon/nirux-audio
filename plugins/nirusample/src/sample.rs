@@ -5,7 +5,7 @@
 //! thread, builds a `Sample` and posts it in a mailbox the audio thread
 //! opens with `try_lock`; the replaced sample goes back to the loader,
 //! which drops it. The mailbox and the loader loop are copied from NIRUNAM
-//! (plugins/nirunam/src/engine.rs).
+//! (crates/niruaudio/src/engines/nam/engine.rs).
 use crate::resample;
 use niruaudio::shared::Shared;
 use std::sync::atomic::{AtomicBool, Ordering};

@@ -2,7 +2,7 @@
 //! bit, float 32 and 64 bit, plain or WAVE_FORMAT_EXTENSIBLE. Mono, stereo
 //! and true stereo (four channels: L to L, L to R, R to L, R to R) are kept;
 //! of other layouts the first two channels are used.
-//! Copied from plugins/nirunam/src/wav.rs and extended (four channels,
+//! Copied from crates/niruaudio/src/engines/nam/wav.rs and extended (four channels,
 //! files on disk).
 
 #[derive(Clone, Debug, PartialEq)]

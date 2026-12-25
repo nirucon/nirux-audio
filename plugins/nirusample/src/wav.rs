@@ -1,4 +1,4 @@
-//! WAV reading, copied from NIRUNAM (plugins/nirunam/src/wav.rs).
+//! WAV reading, copied from NIRUNAM (crates/niruaudio/src/engines/nam/wav.rs).
 //!
 //! Reading samples from WAV files: PCM 16, 24 and 32 bit, float
 //! 32 and 64 bit, plain or WAVE_FORMAT_EXTENSIBLE, mono or more channels

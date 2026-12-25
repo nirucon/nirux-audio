@@ -1,4 +1,4 @@
-// Copied from plugins/nirunam/src/wav.rs (NIRUNAM), unchanged apart from this line.
+// Copied from crates/niruaudio/src/engines/nam/wav.rs (NIRUNAM), unchanged apart from this line.
 //! Reading impulse responses from WAV files: PCM 16, 24 and 32 bit, float
 //! 32 and 64 bit, plain or WAVE_FORMAT_EXTENSIBLE, mono or more channels
 //! (the first two are kept).

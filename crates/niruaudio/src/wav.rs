@@ -1,4 +1,4 @@
-// Copied from plugins/nirunam/src/wav.rs (NIRUNAM), unchanged apart from this line;
+// Copied from crates/niruaudio/src/engines/nam/wav.rs (NIRUNAM), unchanged apart from this line;
 // the kit uses it to decode file previews (`preview`).
 //! 32 and 64 bit, plain or WAVE_FORMAT_EXTENSIBLE, mono or more channels
 //! (the first two are kept).

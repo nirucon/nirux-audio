@@ -28,7 +28,7 @@
 //! stereo (left to left, right to right) or true stereo (four filters).
 //!
 //! The structure follows NIRUNAM's cabinet convolver
-//! (plugins/nirunam/src/cab.rs), which has a direct head and one level.
+//! (crates/niruaudio/src/engines/nam/cab.rs), which has a direct head and one level.
 use crate::dsp::fft::Complex;
 use crate::engines::space::fft::{Fft, Piece};
 
