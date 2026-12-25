@@ -445,7 +445,6 @@ pub struct Engine {
     tune_cnt: usize,
     tune_w: usize,
     // Scratch.
-    pcache: [f32; 4],
 }
 
 const FADE_LEN: usize = 1024;
@@ -551,7 +550,6 @@ impl Engine {
             tune_dec: dec,
             tune_cnt: 0,
             tune_w: 0,
-            pcache: [0.0; 4],
         };
         // The first block starts from the saved values, not from a glide.
         let v = e.shared.snapshot();
@@ -954,59 +952,53 @@ impl Engine {
             dual && self.voicing(amp_ids[1]).is_some(),
         ];
         let any_pedal = self.pre.iter().any(|p| p.active());
-        {
-            let pre = &mut self.pre;
-            let amps = &mut self.amps;
-            let cache = &mut self.pcache;
-            if dual {
-                for k in 0..n {
-                    let x = a[k];
-                    let (mut i0, mut i1) = (0usize, 0usize);
-                    let y = self.os2.process([x, x], |c, v| {
-                        if c == 0 {
-                            let mut p = v;
-                            if any_pedal {
-                                for s in pre.iter_mut() {
-                                    p = s.tick(p);
-                                }
-                            }
-                            cache[i0 & 3] = p;
-                            i0 += 1;
-                            if modelled[0] {
-                                amps[0].tick(p)
-                            } else {
-                                p
-                            }
-                        } else {
-                            let p = cache[i1 & 3];
-                            i1 += 1;
-                            if modelled[1] {
-                                amps[1].tick(p)
-                            } else {
-                                p
-                            }
-                        }
-                    });
-                    a[k] = y[0];
-                    b[k] = y[1];
-                }
-            } else if any_pedal || modelled[0] {
-                for v in a.iter_mut().take(n) {
-                    *v = self.os1.process(*v, |x| {
-                        let mut p = x;
-                        if any_pedal {
-                            for s in pre.iter_mut() {
-                                p = s.tick(p);
-                            }
-                        }
-                        if modelled[0] {
-                            amps[0].tick(p)
-                        } else {
-                            p
-                        }
-                    });
+        // A block at a time at the oversampled rate (the same samples as
+        // one sample at a time through the whole chain; see
+        // `AmpDsp::process_block`).
+        let f = self.factor;
+        let mut ua = [0.0f32; CH * 4];
+        let mut ub = [0.0f32; CH * 4];
+        let m = n * f;
+        if dual {
+            let (xa, xb) = (a, a);
+            self.os2
+                .up_block(&xa[..n], &xb[..n], &mut ua[..m], &mut ub[..m]);
+            if any_pedal {
+                for s in self.pre.iter_mut() {
+                    if s.idle() {
+                        continue;
+                    }
+                    for v in ua[..m].iter_mut() {
+                        *v = s.tick(*v);
+                    }
                 }
             }
+            // The pedals run once: amp B hears what amp A hears.
+            ub[..m].copy_from_slice(&ua[..m]);
+            if modelled[0] {
+                self.amps[0].process_block(&mut ua[..m]);
+            }
+            if modelled[1] {
+                self.amps[1].process_block(&mut ub[..m]);
+            }
+            self.os2
+                .down_block(&ua[..m], &ub[..m], &mut a[..n], &mut b[..n]);
+        } else if any_pedal || modelled[0] {
+            self.os1.up_block(&a[..n], &mut ua[..m]);
+            if any_pedal {
+                for s in self.pre.iter_mut() {
+                    if s.idle() {
+                        continue;
+                    }
+                    for v in ua[..m].iter_mut() {
+                        *v = s.tick(*v);
+                    }
+                }
+            }
+            if modelled[0] {
+                self.amps[0].process_block(&mut ua[..m]);
+            }
+            self.os1.down_block(&ua[..m], &mut a[..n]);
         }
         // ---- After the amp: transformer, level, or the NAM capture -------
         let level = db_to_gain(values[AMP_LEVEL]);

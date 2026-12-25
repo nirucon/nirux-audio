@@ -1091,3 +1091,140 @@ fn cab_cuts_sweep_smoothly() {
         assert!(ratio < 3.0, "{} clicks: {ratio:.1} dB", info.name);
     }
 }
+
+/// Where the time goes: `cargo test -p nirurig --release -- --ignored profile --nocapture`.
+#[test]
+#[ignore]
+fn profile() {
+    let base = |i: usize| FACTORY[i].to_string();
+    let variants: Vec<(String, String)> = vec![
+        ("init".into(), base(0)),
+        (
+            "init cab off".into(),
+            format!("{}\ncab = \"Off\"\n", base(0)),
+        ),
+        ("init 2x".into(), format!("{}\nquality = \"2x\"\n", base(0))),
+        (
+            "init amp off".into(),
+            format!("{}\namp = \"Off\"\n", base(0)),
+        ),
+        ("init room 0".into(), format!("{}\nroom = 0\n", base(0))),
+        ("metal z".into(), base(3)),
+        (
+            "metal z cab off".into(),
+            format!("{}\ncab = \"Off\"\ncab_b = \"Off\"\n", base(3)),
+        ),
+        (
+            "metal z no pedal".into(),
+            format!("{}\np1_on = \"Off\"\n", base(3)),
+        ),
+        (
+            "metal z single".into(),
+            format!("{}\ndual = \"Off\"\n", base(3)),
+        ),
+        (
+            "metal z 2x".into(),
+            format!("{}\nquality = \"2x\"\n", base(3)),
+        ),
+        ("drone wall".into(), base(17)),
+        (
+            "drone wall rev off".into(),
+            format!("{}\nrev_on = \"Off\"\n", base(17)),
+        ),
+    ];
+    for (n, t) in variants {
+        eprintln!("{n:22} {:5.2} %", cost_of(&t, 2.0));
+    }
+}
+
+/// Nanoseconds per call of the amp's parts: `--ignored parts --nocapture`.
+#[test]
+#[ignore]
+fn parts() {
+    let os_sr = SR * 4.0;
+    let x = riff(os_sr, 1.0);
+    let n = x.len();
+    let _g = niruaudio::dsp::DenormalGuard::new();
+    let time = |f: &mut dyn FnMut(f32) -> f32| {
+        let mut acc = 0.0;
+        let t = Instant::now();
+        for _ in 0..3 {
+            for v in &x {
+                acc += f(*v);
+            }
+        }
+        std::hint::black_box(acc);
+        t.elapsed().as_secs_f64() * 1e9 / (3 * n) as f64
+    };
+    for (a, v) in builtin_amps().iter().enumerate() {
+        for ch in 0..v.channels.len() {
+            let mut amp = AmpDsp::new(os_sr, SR);
+            let k = Knobs {
+                gain: 6.0,
+                channel: ch,
+                ..Knobs::default()
+            };
+            amp.configure(v, a as u64, &k, 0.0);
+            let ns = time(&mut |s| amp.tick(s * 0.5));
+            // A share of one core for one amp at 48 kHz x4.
+            eprintln!(
+                "{} {ch}: {ns:.1} ns per tick, {:.2} % at 4x",
+                v.id,
+                ns * os_sr as f64 * 1e-7
+            );
+        }
+    }
+    for amp in [0.3f32, 1.0, 2.5, 6.0, 20.0] {
+        let mut ad = crate::amp::Adaa::default();
+        let ns = time(&mut |s| ad.asym(s * amp * 4.0, 1.0, 1.2));
+        eprintln!("adaa at {amp}: {ns:.1} ns");
+    }
+    let mut bq = niruaudio::dsp::Biquad::default();
+    bq.design(niruaudio::dsp::Shape::Peak, os_sr, 1000.0, 0.7, 3.0);
+    let ns = time(&mut |s| bq.tick(s));
+    eprintln!("biquad: {ns:.1} ns");
+    let mut os = niruaudio::dsp::oversample::Oversampler::new();
+    os.set_factor(4);
+    let ns = time(&mut |s| os.process(s, |y| y));
+    eprintln!(
+        "oversampler 4x: {ns:.1} ns per host sample, {:.2} %",
+        ns * SR as f64 * 1e-7
+    );
+}
+
+/// The amp a block at a time is the amp a sample at a time, to the bit.
+#[test]
+fn amp_blocks_match_ticks() {
+    let os_sr = SR * 4.0;
+    let x: Vec<f32> = riff(os_sr, 1.0)
+        .iter()
+        .take(20000)
+        .map(|v| v * 3.0)
+        .collect();
+    for (a, v) in builtin_amps().iter().enumerate() {
+        for ch in 0..v.channels.len() {
+            let k = Knobs {
+                gain: 7.0,
+                channel: ch,
+                bright: true,
+                ..Knobs::default()
+            };
+            let mut one = AmpDsp::new(os_sr, SR);
+            let mut blk = AmpDsp::new(os_sr, SR);
+            one.configure(v, a as u64, &k, 0.0);
+            blk.configure(v, a as u64, &k, 0.0);
+            let want: Vec<f32> = x.iter().map(|s| one.tick(*s)).collect();
+            let mut got = x.clone();
+            for c in got.chunks_mut(1000) {
+                blk.process_block(c);
+            }
+            assert!(
+                want.iter()
+                    .zip(&got)
+                    .all(|(a, b)| a.to_bits() == b.to_bits()),
+                "{} {ch}",
+                v.id
+            );
+        }
+    }
+}

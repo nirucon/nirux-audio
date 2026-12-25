@@ -53,38 +53,105 @@ fn asym_int(v: f64, kp: f64, kn: f64) -> f64 {
 /// the curve over the step from the last input to this one. On top of
 /// the oversampling it takes the aliases of hard drive down by another
 /// 15 to 25 dB, for half a sample of delay.
+///
+/// Most steps stay on one half of the curve and inside its bend, where
+/// the average has a closed form without a logarithm (see `asym`); the
+/// rest (across zero, into or out of the flat part) take the difference
+/// of the antiderivative in f64.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Adaa {
-    x1: f64,
+    /// The last input, and the same scaled by its half's knee.
+    x1: f32,
+    u1: f32,
+    /// 1 / (3 + u1^2).
+    q1: f32,
+    /// The antiderivative at the last input (NaN: not known).
     f1: f64,
+    kp: f32,
+    kn: f32,
+    ikp: f32,
+    ikn: f32,
     primed: bool,
 }
 
 impl Adaa {
     #[inline]
     pub fn asym(&mut self, x: f32, kp: f32, kn: f32) -> f32 {
-        let x = x as f64;
-        let (kp, kn) = (kp as f64, kn as f64);
-        let f = asym_int(x, kp, kn);
+        if kp != self.kp || kn != self.kn {
+            self.kp = kp;
+            self.kn = kn;
+            self.ikp = 1.0 / kp;
+            self.ikn = 1.0 / kn;
+        }
+        let pos = x >= 0.0;
+        let (k, ik) = if pos { (kp, self.ikp) } else { (kn, self.ikn) };
+        let u = x * ik;
         if !self.primed {
             // The first sample has no step to average over.
             self.primed = true;
-            self.x1 = x;
-            self.f1 = f;
-            let k = if x >= 0.0 { kp } else { kn };
-            return (k * soft((x / k) as f32) as f64) as f32;
+            self.f1 = f64::NAN;
+            self.remember(x, u);
+            return k * soft(u);
         }
-        let d = x - self.x1;
-        let y = if d.abs() > 1e-5 {
-            (f - self.f1) / d
+        let x1 = self.x1;
+        if pos == (x1 >= 0.0) {
+            let w = self.u1;
+            let (au, aw) = (u.abs(), w.abs());
+            if au < 3.0 && aw < 3.0 {
+                // Inside the bend, S(u) = u^2/18 + 4/3 ln(1 + u^2/3):
+                //   (S(u) - S(w)) / (u - w) = (u + w)/18
+                //       + 4/3 (u + w)/(3 + w^2) * ln(1 + z)/z,
+                //   z = (u^2 - w^2)/(3 + w^2),
+                // with ln(1 + z)/z from its series for small z: no
+                // cancellation however small the step.
+                let s = u + w;
+                let q = self.q1;
+                let z = s * (u - w) * q;
+                let l = if z.abs() < 0.05 {
+                    let z2 = z * z;
+                    (1.0 - 0.5 * z) + z2 * ((1.0 / 3.0 - 0.25 * z) + 0.2 * z2)
+                } else {
+                    z.ln_1p() / z
+                };
+                self.f1 = f64::NAN;
+                self.remember(x, u);
+                return k * (s * (1.0 / 18.0) + (4.0 / 3.0) * s * q * l);
+            }
+            if au >= 3.0 && aw >= 3.0 {
+                // Both on the flat part: the curve is at its limit.
+                self.f1 = f64::NAN;
+                self.remember(x, u);
+                return if pos { k } else { -k };
+            }
+        }
+        // The general case: the antiderivative at both ends.
+        let (kp64, kn64) = (kp as f64, kn as f64);
+        let xd = x as f64;
+        let x1d = x1 as f64;
+        let f = asym_int(xd, kp64, kn64);
+        let f1 = if self.f1.is_nan() {
+            asym_int(x1d, kp64, kn64)
         } else {
-            let m = 0.5 * (x + self.x1);
-            let k = if m >= 0.0 { kp } else { kn };
+            self.f1
+        };
+        let d = xd - x1d;
+        let y = if d.abs() > 1e-5 {
+            (f - f1) / d
+        } else {
+            let m = 0.5 * (xd + x1d);
+            let k = if m >= 0.0 { kp64 } else { kn64 };
             k * soft((m / k) as f32) as f64
         };
-        self.x1 = x;
         self.f1 = f;
+        self.remember(x, u);
         y as f32
+    }
+
+    #[inline(always)]
+    fn remember(&mut self, x: f32, u: f32) {
+        self.x1 = x;
+        self.u1 = u;
+        self.q1 = 1.0 / (3.0 + u * u);
     }
 
     #[inline]
@@ -150,6 +217,7 @@ struct StageDsp {
     shelf: Lp1,
     shelf_g: f32,
     blocking: f32,
+    bias_off: f32,
     env: f32,
     env_a: f32,
     env_r: f32,
@@ -170,6 +238,7 @@ impl StageDsp {
             self.shelf_g = 0.0;
         }
         self.blocking = s.blocking.max(0.0);
+        self.bias_off = asym(self.bias, self.kp, self.kn);
         self.env_a = 1.0 - (-1.0 / (0.002 * sr)).exp();
         self.env_r = 1.0 - (-1.0 / (0.08 * sr)).exp();
     }
@@ -186,8 +255,13 @@ impl StageDsp {
         let e = v.clamp(0.0, 4.0);
         let c = if e > self.env { self.env_a } else { self.env_r };
         self.env += c * (e - self.env);
-        let b = self.bias - self.blocking * 0.25 * self.env;
-        let y = self.adaa.asym(v + b, self.kp, self.kn) - asym(b, self.kp, self.kn);
+        let (b, off) = if self.blocking > 0.0 {
+            let b = self.bias - self.blocking * 0.25 * self.env;
+            (b, asym(b, self.kp, self.kn))
+        } else {
+            (self.bias, self.bias_off)
+        };
+        let y = self.adaa.asym(v + b, self.kp, self.kn) - off;
         // A triode inverts.
         self.lp.tick(-y)
     }
@@ -654,7 +728,76 @@ impl AmpDsp {
         // Power amp.
         y *= self.power.next();
         y = self.depth.tick(self.presence.tick(y));
+        self.power_tick(y)
+    }
+
+    /// `tick` over a block, one part of the circuit after the other: the
+    /// same operations on every sample in the same order (the samples to
+    /// the bit), but each loop only waits on its own part's state, so the
+    /// processor works on many samples at once instead of on one long
+    /// chain per sample.
+    pub fn process_block(&mut self, buf: &mut [f32]) {
+        for v in buf.iter_mut() {
+            *v = self.tight[0].tick(*v);
+        }
+        for v in buf.iter_mut() {
+            *v = self.tight[1].tick(*v);
+        }
+        if self.bright_on {
+            for v in buf.iter_mut() {
+                *v = self.bright.tick(*v);
+            }
+        }
+        for v in buf.iter_mut() {
+            *v = self.mid.tick(*v);
+        }
+        for i in 0..self.n {
+            if i == self.drive_at {
+                for v in buf.iter_mut() {
+                    *v *= self.drive.next();
+                }
+            }
+            let st = &mut self.stages[i];
+            for v in buf.iter_mut() {
+                *v = st.tick(*v);
+            }
+        }
+        if self.drive_at >= self.n {
+            for v in buf.iter_mut() {
+                *v *= self.drive.next();
+            }
+        }
+        if self.is_active {
+            for a in &mut self.active {
+                for v in buf.iter_mut() {
+                    *v = a.tick(*v);
+                }
+            }
+        } else {
+            for v in buf.iter_mut() {
+                *v = self.fmv.tick(*v);
+            }
+        }
+        for v in buf.iter_mut() {
+            *v *= self.stack_g.next();
+            *v *= self.power.next();
+        }
+        for v in buf.iter_mut() {
+            *v = self.presence.tick(*v);
+        }
+        for v in buf.iter_mut() {
+            *v = self.depth.tick(*v);
+        }
+        for v in buf.iter_mut() {
+            *v = self.power_tick(*v);
+        }
+    }
+
+    /// The power amp for one sample (after presence and depth).
+    #[inline(always)]
+    fn power_tick(&mut self, y: f32) -> f32 {
         let h = (1.0 - 0.45 * self.sag_amt * self.sag_env).max(0.35);
+        let ih = 1.0 / h;
         let mut out = 0.0;
         for ((c, eq), ad) in self
             .pc
@@ -662,7 +805,7 @@ impl AmpDsp {
             .zip(self.tube_eq.iter_mut())
             .zip(self.p_adaa.iter_mut())
         {
-            let u = eq.tick(y) / h;
+            let u = eq.tick(y) * ih;
             out += 0.5 * h * ad.asym(u, c.kp, c.kn);
         }
         let e = out.abs();

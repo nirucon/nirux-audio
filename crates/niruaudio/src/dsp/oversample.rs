@@ -214,6 +214,58 @@ impl Oversampler {
             }
         }
     }
+
+    /// `process` split in two for work done a block at a time: `up`
+    /// writes `factor` samples per input sample into `out` (in the order
+    /// `process` calls its function), `down` takes them back. The same
+    /// samples to the bit as `process`.
+    #[inline]
+    pub fn up_block(&mut self, x: &[f32], out: &mut [f32]) {
+        match self.factor {
+            1 => out[..x.len()].copy_from_slice(x),
+            2 => {
+                for (v, o) in x.iter().zip(out.chunks_exact_mut(2)) {
+                    let [a, b] = self.s1.up(*v);
+                    o[0] = a;
+                    o[1] = b;
+                }
+            }
+            _ => {
+                for (v, o) in x.iter().zip(out.chunks_exact_mut(4)) {
+                    let [a, b] = self.s1.up(*v);
+                    let [a0, a1] = self.s2.up(a);
+                    let [b0, b1] = self.s2.up(b);
+                    o[0] = a0;
+                    o[1] = a1;
+                    o[2] = b0;
+                    o[3] = b1;
+                }
+            }
+        }
+    }
+
+    /// See `up_block`: `inp` holds `factor` samples per output sample.
+    #[inline]
+    pub fn down_block(&mut self, inp: &[f32], out: &mut [f32]) {
+        match self.factor {
+            1 => {
+                let n = out.len();
+                out.copy_from_slice(&inp[..n]);
+            }
+            2 => {
+                for (o, s) in out.iter_mut().zip(inp.chunks_exact(2)) {
+                    *o = self.s1.down([s[0], s[1]]);
+                }
+            }
+            _ => {
+                for (o, s) in out.iter_mut().zip(inp.chunks_exact(4)) {
+                    let ya = self.s2.down([s[0], s[1]]);
+                    let yb = self.s2.down([s[2], s[3]]);
+                    *o = self.s1.down([ya, yb]);
+                }
+            }
+        }
+    }
 }
 
 /// Four all-pass chains run side by side (one SIMD lane each): the two
@@ -386,6 +438,59 @@ impl Oversampler2 {
             }
         }
     }
+
+    /// `Oversampler::up_block` for both channels: `factor` samples per
+    /// input sample into `ol` and `or`, the same samples to the bit as
+    /// `process` hands its function.
+    #[inline]
+    pub fn up_block(&mut self, l: &[f32], r: &[f32], ol: &mut [f32], or: &mut [f32]) {
+        let f = self.factor;
+        for k in 0..l.len().min(r.len()) {
+            let x = [l[k], r[k]];
+            match f {
+                1 => {
+                    ol[k] = x[0];
+                    or[k] = x[1];
+                }
+                2 => {
+                    let u = self.s1.up(x);
+                    ol[2 * k] = u[0];
+                    ol[2 * k + 1] = u[1];
+                    or[2 * k] = u[2];
+                    or[2 * k + 1] = u[3];
+                }
+                _ => {
+                    let u = self.s1.up(x);
+                    let ua = self.s2.up([u[0], u[2]]);
+                    let ub = self.s2.up([u[1], u[3]]);
+                    ol[4 * k..4 * k + 4].copy_from_slice(&[ua[0], ua[1], ub[0], ub[1]]);
+                    or[4 * k..4 * k + 4].copy_from_slice(&[ua[2], ua[3], ub[2], ub[3]]);
+                }
+            }
+        }
+    }
+
+    /// See `up_block`.
+    #[inline]
+    pub fn down_block(&mut self, il: &[f32], ir: &[f32], l: &mut [f32], r: &mut [f32]) {
+        let f = self.factor;
+        for k in 0..l.len().min(r.len()) {
+            let y = match f {
+                1 => [il[k], ir[k]],
+                2 => self
+                    .s1
+                    .down([il[2 * k], il[2 * k + 1], ir[2 * k], ir[2 * k + 1]]),
+                _ => {
+                    let (a, b) = (&il[4 * k..4 * k + 4], &ir[4 * k..4 * k + 4]);
+                    let ya = self.s2.down([a[0], a[1], b[0], b[1]]);
+                    let yb = self.s2.down([a[2], a[3], b[2], b[3]]);
+                    self.s1.down([ya[0], yb[0], ya[1], yb[1]])
+                }
+            };
+            l[k] = y[0];
+            r[k] = y[1];
+        }
+    }
 }
 
 impl Default for Oversampler2 {
@@ -406,6 +511,46 @@ mod tests {
 
     fn rms(x: &[f32]) -> f32 {
         (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt()
+    }
+
+    #[test]
+    fn blocks_match_process_to_the_bit() {
+        let x: Vec<f32> = (0..300).map(|i| ((i as f32) * 0.37).sin() * 0.8).collect();
+        let shape = |v: f32| (2.0 * v).tanh();
+        for factor in [1, 2, 4] {
+            let mut a = Oversampler::new();
+            let mut b = Oversampler::new();
+            a.set_factor(factor);
+            b.set_factor(factor);
+            let want: Vec<f32> = x.iter().map(|v| a.process(*v, shape)).collect();
+            let mut up = vec![0.0; x.len() * factor];
+            b.up_block(&x, &mut up);
+            for v in &mut up {
+                *v = shape(*v);
+            }
+            let mut got = vec![0.0; x.len()];
+            b.down_block(&up, &mut got);
+            assert_eq!(want, got, "factor {factor}");
+            let mut c = Oversampler2::new();
+            let mut d = Oversampler2::new();
+            c.set_factor(factor);
+            d.set_factor(factor);
+            let r: Vec<f32> = x.iter().map(|v| -0.5 * v).collect();
+            let want2: Vec<[f32; 2]> = x
+                .iter()
+                .zip(&r)
+                .map(|(l, r)| c.process([*l, *r], |_, v| shape(v)))
+                .collect();
+            let (mut ul, mut ur) = (vec![0.0; x.len() * factor], vec![0.0; x.len() * factor]);
+            d.up_block(&x, &r, &mut ul, &mut ur);
+            for v in ul.iter_mut().chain(ur.iter_mut()) {
+                *v = shape(*v);
+            }
+            let (mut gl, mut gr) = (vec![0.0; x.len()], vec![0.0; x.len()]);
+            d.down_block(&ul, &ur, &mut gl, &mut gr);
+            let got2: Vec<[f32; 2]> = gl.iter().zip(&gr).map(|(a, b)| [*a, *b]).collect();
+            assert_eq!(want2, got2, "factor {factor} (two channels)");
+        }
     }
 
     #[test]

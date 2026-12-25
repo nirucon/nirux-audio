@@ -160,6 +160,13 @@ impl Pedal {
         self.kind
     }
 
+    /// Off and fully faded: `tick` would pass every sample through and
+    /// change nothing, so it may be skipped.
+    #[inline]
+    pub fn idle(&self) -> bool {
+        !self.on && self.wet.v == 0.0
+    }
+
     /// Whether the pedal does anything now (on, or fading out).
     pub fn active(&self) -> bool {
         self.kind != Kind::Empty && (self.on || self.wet.v > 1e-4)
