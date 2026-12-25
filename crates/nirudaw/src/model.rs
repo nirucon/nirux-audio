@@ -1564,6 +1564,10 @@ pub struct Project {
     /// Modulators (LFO, DRIFT, FOLLOWER, STEPS) and what they move.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mods: Vec<crate::modulate::Modulator>,
+    // 1.6.2 sizes
+    /// Saved looks of the Record view (F5 to F8).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub views: Vec<crate::views::SavedView>,
 }
 
 impl Project {
@@ -1599,6 +1603,7 @@ impl Project {
             links: Vec::new(),
             cues: Vec::new(),
             mods: Vec::new(),
+            views: Vec::new(),
         }
     }
 

@@ -231,6 +231,49 @@ marker or a part gives it its own colour (or "the track's colour" back).
 NIRUX AUDIO settings), Record and Edit get thin wooden cheeks at the sides
 and the CONSOLE a wooden frame. Off, they are plain.
 
+### Track sizes, FOCUS and views
+
+Each track's header has a height, kept in the project. Four sizes are
+ready to use:
+
+| Size | Height | Shows |
+| --- | --- | --- |
+| COMPACT | 32 px | the name, arm, mute, solo and the meter on one line |
+| MEDIUM | 64 px | as before: the buttons, the instrument, its preset and the effects (the default) |
+| LARGE | 110 px | the same with room for the clips, and a line that says what the track is and where it goes |
+| XL | 180 px | the same, taller still |
+
+- **SIZE** in the PARTS row at the left (the chip says which size all
+  tracks have, `*` when they differ): a click opens the menu, with ALL
+  TRACKS and SELECTED for each size, FIT, FOCUS and the views; a right
+  click makes all tracks one size smaller.
+- **The track menu**: TRACK SIZE  > gives one track a size, or every
+  selected track when the one you clicked is among them.
+- `Ctrl+Alt+Up` and `Ctrl+Alt+Down` make all tracks one size bigger or
+  smaller; with `Shift` only the selected tracks. The selected tracks are
+  the selected track (with its edit group while group editing is on) and
+  the tracks of the selected clips.
+- **Free zoom**: `Ctrl+Alt+wheel` makes every track a little taller or
+  smaller (28 to 240 px); the track under the mouse stays under it.
+  Dragging a track's bottom edge still sets that one track.
+- **FIT** (`Ctrl+Alt+F`): every track at the height that fills the
+  window. With too many tracks for that they go COMPACT and the list
+  scrolls.
+- **FOCUS** (`Alt+F`, or the FOCUS chip): the selected tracks LARGE (or
+  as they are when larger), the rest COMPACT. The chip is lit while it
+  is on; press it again and every track gets back the exact height it
+  had before. Choosing another size ends FOCUS.
+- **Views** (`F5` to `F8`): `Shift+F5` saves the view as it is (the
+  track heights, how far down the list is scrolled, where the timeline
+  is and how far it is zoomed) as VIEW 1, and `F5` brings it back;
+  `F6` to `F8` are VIEW 2 to 4. A view is named after the tracks that
+  are bigger than the rest ("VIEW 2: KICK, SNARE +2"). The SIZE menu
+  lists them and can forget one.
+
+Sizes glide to their new height. They are saved with the project but are
+not undo steps (like dragging a track's height), and they never change
+the sound.
+
 ### The sample panel
 
 `B` in Record opens the sample panel at the right: MUSIC (`~/Music`, or
@@ -2808,7 +2851,10 @@ The defaults:
 | `Alt+M` | monitor: MONO | | `Alt+Shift+M` | monitor: DIM |
 | `Alt+Shift+P` | monitor: PHONE check | | `Ctrl+Alt+0` | monitor: speakers off |
 | `Ctrl+Alt+1` to `3` | speakers A, B, C | | `Alt+Shift+C` | Mix: the next cue mix |
-| `Ctrl+Alt+W` | MODULATORS for the selected track | | | |
+| `Ctrl+Alt+W` | MODULATORS for the selected track | | `Ctrl+Alt+F` | Record: every track in the window (FIT) |
+| `Ctrl+Alt+Up`, `Ctrl+Alt+Down` | Record: all tracks one size bigger, smaller | | `Ctrl+Alt+Shift+Up`, `Ctrl+Alt+Shift+Down` | Record: the selected tracks one size bigger, smaller |
+| `Alt+F` | Record: FOCUS on the selected tracks, and back | | `Ctrl+Alt+wheel` | Record: zoom the tracks' heights |
+| `F5` to `F8` | Record: VIEW 1 to 4 | | `Shift+F5` to `Shift+F8` | Record: save VIEW 1 to 4 |
 
 The version you run shows quietly at the right end of the status line, in
 Settings and on the `?` card.

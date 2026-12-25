@@ -1420,7 +1420,18 @@ impl Engine {
                     });
                 }
                 self.notify(Notice::Applied(&op, v));
-                if !matches!(op, Op::SetSlotState { .. }) {
+                // (1.6.2 sizes: how the tracks look does not touch the
+                // program.)
+                if !matches!(
+                    op,
+                    Op::SetSlotState { .. }
+                        | Op::SetHeights { .. }
+                        | Op::SetViews { .. }
+                        | Op::SetTrack {
+                            field: TrackField::Height(_),
+                            ..
+                        }
+                ) {
                     self.need_sync = true;
                 }
                 // (An edit with linked parts' copies is a batch.)

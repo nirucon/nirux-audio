@@ -67,6 +67,12 @@ pub enum Item {
     /// Follow or leave the k-th VCA fader (k from 0, its track id).
     JoinVca(u8, u32),
     LeaveVca(u8, u32),
+    // 1.6.2 sizes
+    /// TRACK SIZE  >: the sizes open in the menu (BACK returns).
+    Sizes,
+    /// A size (`views::SIZES` index) for the track (and the selection
+    /// when the track is in it).
+    SizeTo(u8),
 }
 
 // 1.6.1 route
@@ -168,6 +174,11 @@ impl Item {
             Item::NewVca => "NEW VCA FROM SELECTED",
             Item::JoinVca(k, _) => JOIN_VCA.get(k as usize).copied().unwrap_or("FOLLOW VCA"),
             Item::LeaveVca(k, _) => LEAVE_VCA.get(k as usize).copied().unwrap_or("LEAVE VCA"),
+            Item::Sizes => "TRACK SIZE  >",
+            Item::SizeTo(0) => "COMPACT",
+            Item::SizeTo(1) => "MEDIUM",
+            Item::SizeTo(2) => "LARGE",
+            Item::SizeTo(_) => "XL",
         }
     }
 
@@ -178,6 +189,7 @@ impl Item {
             Item::GroupEditOff | Item::GroupEditOn => "Ctrl+Alt+G",
             Item::Soundcheck => "Ctrl+Alt+S",
             Item::Modulate => "Ctrl+Alt+W",
+            Item::Sizes => "Ctrl+Alt+Shift+Up",
             _ => "",
         }
     }
@@ -456,6 +468,20 @@ impl TrackMenu {
         self
     }
 
+    /// 1.6.2 sizes: TRACK SIZE  > (Record) before MODULATE....
+    pub fn with_sizes(mut self) -> TrackMenu {
+        // Before MODULATE..., or before DELETE (a VCA's short menu).
+        let at = self
+            .items
+            .iter()
+            .position(|i| *i == Item::Modulate)
+            .or_else(|| self.items.iter().position(|i| *i == Item::Delete))
+            .unwrap_or(self.items.len());
+        self.items.insert(at, Item::Sizes);
+        self.fit();
+        self
+    }
+
     /// Height and place for the rows it has now.
     fn fit(&mut self) {
         let h = Self::height(self.items.len());
@@ -533,6 +559,16 @@ impl TrackMenu {
                     self.main = std::mem::take(&mut self.items);
                     self.items = (0..crate::strip::PRESETS.len())
                         .map(|k| Item::StripPreset(k as u8))
+                        .collect();
+                    self.items.push(Item::Back);
+                    self.hover = Some(Pos::Item(0));
+                    self.fit();
+                    Out::Keep
+                }
+                Item::Sizes => {
+                    self.main = std::mem::take(&mut self.items);
+                    self.items = (0..crate::views::SIZES.len())
+                        .map(|k| Item::SizeTo(k as u8))
                         .collect();
                     self.items.push(Item::Back);
                     self.hover = Some(Pos::Item(0));
@@ -720,6 +756,8 @@ pub fn act(track: &Track, p: Pick, out: &mut Vec<Action>) -> bool {
             | Item::StripPreset(_)
             | Item::Back,
         ) => {}
+        // 1.6.2 sizes: the Record view's own (it knows the selection).
+        Pick::Item(Item::Sizes | Item::SizeTo(_)) => {}
         Pick::Item(Item::Freeze) => out.push(Action::Send(ToEngine::Render {
             track: id,
             freeze: true,

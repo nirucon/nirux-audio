@@ -44,6 +44,7 @@ pub mod record;
 pub mod samples;
 pub mod seg;
 pub mod shapes;
+pub mod sizes; // 1.6.2 sizes
 pub mod songs_lane;
 pub mod taketools;
 pub mod tempo_lane;

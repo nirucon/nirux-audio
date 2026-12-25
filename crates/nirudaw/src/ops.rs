@@ -358,6 +358,16 @@ pub enum Op {
     RemoveMod {
         id: u32,
     },
+    // 1.6.2 sizes
+    /// Track header heights (track id, height), one message for many
+    /// tracks (a size step, FIT, FOCUS, a view). Not an undo step.
+    SetHeights {
+        heights: Vec<(u32, u16)>,
+    },
+    /// The saved views (`views::SavedView`). Not an undo step.
+    SetViews {
+        views: Vec<crate::views::SavedView>,
+    },
     /// Several Ops as one undo step.
     Batch {
         ops: Vec<Op>,
@@ -374,6 +384,8 @@ impl Op {
                 field: TrackField::Arm(_) | TrackField::Monitor(_) | TrackField::Height(_),
                 ..
             } | Op::FollowTempo { .. }
+                | Op::SetHeights { .. }
+                | Op::SetViews { .. }
         )
     }
 
@@ -498,6 +510,8 @@ impl Op {
             Op::AddMod { kind, .. } => format!("Add {}", kind.word()),
             Op::SetMod { m } => format!("Modulator {}", m.name),
             Op::RemoveMod { .. } => "Delete modulator".into(),
+            Op::SetHeights { .. } => "Track sizes".into(),
+            Op::SetViews { .. } => "Views".into(),
             Op::Batch { ops } => ops.first().map(|o| o.describe()).unwrap_or_default(),
         }
     }
@@ -925,7 +939,7 @@ fn apply_op(p: &mut Project, op: &Op) -> Result<(), String> {
                 TrackField::Monitor(v) => t.monitor = v,
                 TrackField::Input(v) => t.input = v,
                 TrackField::Output(v) => t.output = v,
-                TrackField::Height(v) => t.height = v.clamp(24, 400),
+                TrackField::Height(v) => t.height = crate::views::clamp(v),
                 TrackField::Frozen(v) => t.frozen = v,
                 TrackField::Drum(v) => t.drum = v,
                 TrackField::Group(v) => t.x.group = v,
@@ -1510,6 +1524,20 @@ fn apply_op(p: &mut Project, op: &Op) -> Result<(), String> {
                 .position(|x| x.id == *id)
                 .ok_or("no such modulator")?;
             p.mods.remove(k);
+        }
+        Op::SetHeights { heights } => {
+            for (id, h) in heights {
+                if let Some(t) = p.track_mut(*id) {
+                    t.height = crate::views::clamp(*h);
+                }
+            }
+        }
+        Op::SetViews { views } => {
+            let mut v = views.clone();
+            v.retain(|x| (1..=crate::views::SLOTS).contains(&x.slot));
+            v.sort_by_key(|x| x.slot);
+            v.dedup_by_key(|x| x.slot);
+            p.views = v;
         }
         Op::Batch { ops } => {
             for o in ops {
