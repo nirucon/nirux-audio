@@ -349,6 +349,8 @@ enum Rename {
     NewLyric(f64, LyricKind),
     /// A song's name, tempo (BPM) or key (`SongField`).
     Song(u32, SongField),
+    /// 1.6.3 rec: a saved view's name (its slot, 1 to 4).
+    View(u8),
 }
 
 /// What a song's text field edits.
@@ -953,6 +955,142 @@ fn copy_ops(ctx: &Ctx, ids: &[u32], beats: f64, tracks: i32) -> Vec<Op> {
         }
     }
     ops
+}
+
+// 1.6.3 rec
+/// A track's instrument name ("NIRUSVARTSYNTH", or "+ INSTRUMENT") and
+/// its preset ("Spirit Throat Chant", a * when changed; "" without one).
+fn chip_names(t: &Track) -> (String, String) {
+    match &t.instrument {
+        Some(i) => {
+            let name = crate::plugins::find(&i.plugin)
+                .map(|e| e.name.to_string())
+                .unwrap_or_else(|| i.plugin.to_uppercase());
+            let (p, changed) = super::presets::state_preset(&i.state);
+            (name, format!("{p}{}", if changed { "*" } else { "" }))
+        }
+        None => ("+ INSTRUMENT".into(), String::new()),
+    }
+}
+
+/// The suite's plugins without their "NIRU" ("SVARTSYNTH").
+pub fn short_plugin_name(full: &str) -> &str {
+    match full.strip_prefix("NIRU") {
+        Some(rest) if rest.len() >= 3 => rest,
+        _ => full,
+    }
+}
+
+/// The plugin name for a chip: the whole name when it `fits`, else the
+/// short one, cut with an ellipsis when even that is too long.
+pub fn chip_plugin_name(full: &str, fits: &mut dyn FnMut(&str) -> bool) -> String {
+    if fits(full) {
+        return full.to_string();
+    }
+    let short = short_plugin_name(full);
+    if fits(short) {
+        return short.to_string();
+    }
+    let mut s: String = short.to_string();
+    while !s.is_empty() {
+        s.pop();
+        let t = format!("{s}\u{2026}");
+        if fits(&t) {
+            return t;
+        }
+    }
+    String::new()
+}
+
+/// About how wide a chip label is (8.5 px Sans; capitals wider).
+fn est_w(s: &str) -> f32 {
+    s.chars()
+        .map(|c| {
+            if c.is_uppercase() || c.is_ascii_digit() {
+                5.0
+            } else {
+                4.3
+            }
+        })
+        .sum()
+}
+
+/// The instrument chip's width in `room` (it and the preset field): the
+/// whole name when both fit, else the short name's (at most 55 % of the
+/// room), so the preset gets what is left.
+fn inst_chip_w(full: &str, preset: &str, room: f32) -> f32 {
+    let pad = 11.0;
+    let preset_w = (est_w(preset) + 26.0).max(60.0);
+    let full_w = est_w(full) + pad;
+    let w = if full_w + 4.0 + preset_w <= room {
+        full_w
+    } else {
+        (est_w(short_plugin_name(full)) + pad).min(room * 0.55)
+    };
+    w.clamp(40.0, (room - 34.0).max(40.0)).floor()
+}
+
+/// A two-line toolbar chip: a small label over the value (SNAP over
+/// GRID, SIZE over M).
+fn two_line_chip(c: &mut Canvas, r: R, pal: &Palette, top: &str, main: &str, lit: bool) {
+    w::button(c, r, pal, "", false, lit);
+    let col = if lit { pal.accent } else { pal.text };
+    let top = w::fit(c, Face::Sans, 6.0, r.w - 2.0, top);
+    c.text_spaced(
+        Face::Sans,
+        6.0,
+        r.cx(),
+        r.y + 2.0,
+        Align::Center,
+        pal.label,
+        0.9,
+        &top,
+        0.5,
+    );
+    let main = w::fit(c, Face::Sans, 8.5, r.w - 4.0, main);
+    c.text_spaced(
+        Face::Sans,
+        8.5,
+        r.cx(),
+        r.y + r.h * 0.42,
+        Align::Center,
+        col,
+        1.0,
+        &main,
+        0.5,
+    );
+}
+
+/// How far the take badge's left edge is from the clip's right end.
+const BADGE_RIGHT: f32 = 52.0;
+
+/// A clip header's parts (1.6.3): the take badge shown, and the width
+/// the name has (under 14 px: no name).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Head {
+    badge: bool,
+    name_w: f32,
+}
+
+/// What fits in a clip header `vis_w` wide (the part in sight), in
+/// order: the loop icon, the take badge, the name. `end`: the clip's
+/// right end is in sight (both sit there).
+fn head_layout(vis_w: f32, end: bool, icon: bool, badge: bool) -> Head {
+    let icon = icon && end && vis_w > 24.0;
+    // The badge and 5 px of the clip left of it.
+    let badge = badge && end && vis_w >= BADGE_RIGHT + 5.0;
+    let right = if badge {
+        BADGE_RIGHT + 4.0
+    } else if icon {
+        // The loop icon: 14 px from the end, and its arrow.
+        18.0
+    } else {
+        5.0
+    };
+    Head {
+        badge,
+        name_w: (vis_w - 5.0 - right).max(0.0),
+    }
 }
 
 /// The plugin line of a track header.
@@ -1830,13 +1968,10 @@ impl RecordView {
     /// The SIZE chip and the FOCUS chip (in the PARTS row of the tool
     /// column).
     fn size_chips(&self, g: &Geo) -> Option<(R, R)> {
-        if g.parts.h <= 0.0 {
-            return None;
-        }
-        let (y, h) = (g.parts.y + 4.0, g.parts.h - 8.0);
-        let focus = R::new(g.tool.right() - 6.0 - 46.0, y, 46.0, h);
-        let size = R::new(focus.x - 4.0 - 50.0, y, 50.0, h);
-        Some((size, focus))
+        // 1.6.3 rec: in the toolbar with + TRACK (they size tracks), no
+        // longer on the PARTS row.
+        let b = self.tool_layout(g);
+        Some((b[4], b[5]))
     }
 
     /// The SIZE menu at the chip.
@@ -1999,6 +2134,18 @@ impl RecordView {
                     None
                 }
             },
+            SizeAct::RenameView(slot) => {
+                if let Some(v) = p.views.iter().find(|v| v.slot == *slot) {
+                    let mut ed = TextEdit::new(&v.name).with_max_len(40);
+                    ed.select_all();
+                    self.rename = Some((Rename::View(*slot), ed, R::default()));
+                    out.push(Action::Say(format!(
+                        "Type a name for VIEW {slot} (F{}); Enter keeps it, empty: its own name",
+                        slot + 4
+                    )));
+                }
+                None
+            }
             SizeAct::DeleteView(slot) => {
                 if let Some(op) = sizes::delete(p, *slot) {
                     out.push(Action::Op(op));
@@ -2699,7 +2846,7 @@ impl RecordView {
         w::plate(c, r, pal);
         c.rect(R::new(r.right() - 1.0, r.y, 1.0, r.h), Rgb::BLACK, 0.5);
         for (i, rr) in self.tool_buttons(g).iter().enumerate() {
-            let (label, lit) = match i {
+            match i {
                 0 | 1 => {
                     // 1.6.2 snap: SNAP over GRID, BAR or FREE; the grid
                     // under ADAPT (following the zoom) or GRID.
@@ -2720,31 +2867,7 @@ impl RecordView {
                         let top = if ctx.ui.adaptive { "ADAPT" } else { "GRID" };
                         (top, grid_label(ctx), false)
                     };
-                    w::button(c, *rr, pal, "", false, lit);
-                    let col = if lit { pal.accent } else { pal.text };
-                    c.text_spaced(
-                        Face::Sans,
-                        6.0,
-                        rr.cx(),
-                        rr.y + 2.0,
-                        Align::Center,
-                        pal.label,
-                        0.9,
-                        top,
-                        0.5,
-                    );
-                    c.text_spaced(
-                        Face::Sans,
-                        8.5,
-                        rr.cx(),
-                        rr.y + rr.h * 0.42,
-                        Align::Center,
-                        col,
-                        1.0,
-                        &main,
-                        0.5,
-                    );
-                    continue;
+                    two_line_chip(c, *rr, pal, top, &main, lit);
                 }
                 2 => {
                     // Automation writing: lit when armed, red while it writes.
@@ -2760,12 +2883,20 @@ impl RecordView {
                         pal.accent
                     };
                     w::toggle(c, *rr, pal, label, on, col);
-                    continue;
                 }
-                _ => ("+ TRACK", false),
-            };
-            w::button(c, *rr, pal, label, false, lit);
+                _ => {
+                    // 1.6.3 rec: + TRACK leads the track group.
+                    two_line_chip(c, *rr, pal, "TRACK", "+", false);
+                }
+            }
         }
+        // A line before the track group.
+        let lay = self.tool_layout(g);
+        c.rect(
+            R::new(lay[3].x - 3.0, lay[3].y + 3.0, 1.0, lay[3].h - 6.0),
+            Rgb::BLACK,
+            0.35,
+        );
         // Each row's name at the left of it.
         for (row, rr) in &g.stack.rows {
             let label = row.label();
@@ -2785,10 +2916,13 @@ impl RecordView {
                 1.2,
             );
         }
-        // 1.6.2 sizes: SIZE and FOCUS.
+        // 1.6.2 sizes: SIZE and FOCUS (1.6.3: in the track group).
         if let Some((sr, fr)) = self.size_chips(g) {
-            w::button(c, sr, pal, &sizes::chip_label(ctx.project), false, false);
-            w::button(c, fr, pal, "FOCUS", false, self.focus_prev.is_some());
+            let size = sizes::chip_label(ctx.project);
+            let size = size.trim_start_matches("SIZE ");
+            two_line_chip(c, sr, pal, "SIZE", size, false);
+            let on = self.focus_prev.is_some();
+            two_line_chip(c, fr, pal, "FOCUS", if on { "ON" } else { "OFF" }, on);
         }
         if g.tempo.h > 0.0 {
             // The song's tempo and meter, or how many changes it has.
@@ -2817,22 +2951,37 @@ impl RecordView {
     }
 
     fn tool_buttons(&self, g: &Geo) -> [R; 4] {
+        let b = self.tool_layout(g);
+        [b[0], b[1], b[2], b[3]]
+    }
+
+    /// The toolbar: SNAP, the grid, AUTO, then the track group: + TRACK,
+    /// SIZE and FOCUS (1.6.3 rec; two-line chips like SNAP and the grid).
+    fn tool_layout(&self, g: &Geo) -> [R; 6] {
         let r = g.tool;
         let y = g.ruler.y + 3.0;
         let h = RULER - 6.0;
         // 1.6.2 snap: the snap mode and the grid are two-line chips.
-        let ws = if r.w >= 220.0 {
-            [48.0, 50.0, 44.0]
+        let (ws, gap, group) = if r.w >= 220.0 {
+            ([40.0, 42.0, 36.0, 28.0, 26.0, 30.0], 3.0, 3.0)
         } else {
-            [42.0, 44.0, 40.0]
+            ([34.0, 36.0, 30.0, 22.0, 21.0, 24.0], 1.0, 1.0)
         };
         let mut x = r.x + 6.0;
-        let mut out = [R::default(); 4];
+        let mut out = [R::default(); 6];
         for (i, wd) in ws.iter().enumerate() {
+            if i == 3 {
+                // A little more space before the track group.
+                x += group;
+            }
             out[i] = R::new(x, y, *wd, h);
-            x += wd + 4.0;
+            x += wd + gap;
         }
-        out[3] = R::new(x, y, (r.right() - 6.0 - x).max(20.0), h);
+        // What is left goes to + TRACK's chip.
+        let spare = (r.right() - 6.0 - (x - gap)).max(0.0);
+        out[3].w += spare;
+        out[4].x += spare;
+        out[5].x += spare;
         out
     }
 
@@ -2893,7 +3042,10 @@ impl RecordView {
         let vary = R::new(fx.x - 4.0 - 18.0, y, 18.0, h);
         let fx_x = vary.x;
         let room = fx_x - 4.0 - x0;
-        let iw = (room * 0.38).clamp(40.0, 110.0);
+        // 1.6.3 rec: the instrument chip as wide as its name needs (the
+        // short name when the preset needs the room), the preset the rest.
+        let (full, preset) = chip_names(t);
+        let iw = inst_chip_w(&full, &preset, room);
         let inst = R::new(x0, y, iw, h);
         let pr = R::new(
             x0 + iw + 4.0,
@@ -2916,15 +3068,11 @@ impl RecordView {
                 .instrument
                 .as_ref()
                 .is_some_and(|s| ctx.editors.contains(&s.id));
-            let name = t
-                .instrument
-                .as_ref()
-                .map(|i| {
-                    crate::plugins::find(&i.plugin)
-                        .map(|e| e.name.to_string())
-                        .unwrap_or_else(|| i.plugin.to_uppercase())
-                })
-                .unwrap_or_else(|| "+ INSTRUMENT".into());
+            let (full, _) = chip_names(t);
+            // 1.6.3 rec: the whole name, else the short one ("SVARTSYNTH").
+            let name = chip_plugin_name(&full, &mut |s: &str| {
+                c.text_width(Face::Sans, 8.5, s, 0.0) <= ir.w - 10.0
+            });
             let bypassed = t.instrument.as_ref().is_some_and(|i| i.bypass);
             let bg = if open { pal.accent } else { pal.inset };
             c.rrect(ir, 3.0, bg, 1.0);
@@ -2965,7 +3113,7 @@ impl RecordView {
                 }
                 w::text_in(
                     c,
-                    R::new(pr.x + 14.0, pr.y + 2.5, pr.w - 28.0, 12.0),
+                    R::new(pr.x + 12.0, pr.y + 2.5, pr.w - 24.0, 12.0),
                     Face::Sans,
                     8.5,
                     Align::Center,
@@ -3024,16 +3172,21 @@ impl RecordView {
         };
         let t = &ctx.project.tracks[ti];
         if let Some(ch) = self.chip_rects(g, row, t) {
+            // 1.6.3 rec: the whole names (the chips cut them).
+            let (full, preset) = chip_names(t);
             if let Some(ir) = ch.inst.filter(|r| r.contains(x, y)) {
-                return Some((
-                    "The instrument: click opens its window (F), right click swaps it".into(),
-                    ir,
-                ));
+                let text = if t.instrument.is_some() {
+                    format!("{full}: click opens its window (F), right click swaps it")
+                } else {
+                    "Choose an instrument for this track".into()
+                };
+                return Some((text, ir));
             }
             if let Some(pr) = ch.preset.filter(|r| r.contains(x, y)) {
                 return Some((
-                    "Preset: the arrows or the wheel step (Ctrl+Left/Right), click for the list"
-                        .into(),
+                    format!(
+                        "Preset {preset}: the arrows or the wheel step (Ctrl+Left/Right), click for the list"
+                    ),
                     pr,
                 ));
             }
@@ -3100,6 +3253,22 @@ impl RecordView {
             _ => return None,
         };
         Some((text, b[i]))
+    }
+
+    // 1.6.3 rec
+    /// The tooltip of a toolbar chip.
+    fn tool_tip(&self, g: &Geo, x: f32, y: f32) -> Option<(String, R)> {
+        let b = self.tool_layout(g);
+        let i = b.iter().position(|r| r.contains(x, y))?;
+        let text = match i {
+            0 => "Snap: GRID, BAR or FREE (click; right click goes back; Shift while dragging: the other)",
+            1 => "The grid: ADAPT follows the zoom, or a fixed grid (click; keys 1 to 7, 0 ADAPTIVE, Shift+T triplets)",
+            2 => "Automation: AUTO plays it, TOUCH and LATCH write it (click; right click goes back)",
+            3 => "Add a track (N, Ctrl+T)",
+            4 => "Track sizes and the saved views F5 to F8 (right click: all one size smaller; Ctrl+Alt+Up/Down)",
+            _ => "FOCUS: the selected tracks LARGE, the rest COMPACT; again: the sizes before (Alt+F)",
+        };
+        Some((text.to_string(), b[i]))
     }
 
     /// The header's meter; an input meter leaves room for its "IN" mark.
@@ -3380,14 +3549,20 @@ impl RecordView {
             Rgb::WHITE
         };
         let takes = clip.takes();
-        let badge_w = if takes > 1 { 52.0 } else { 0.0 };
-        if vr.w > 14.0 {
+        // 1.6.3 rec: the loop icon first, then the take badge, then the
+        // name in what is left; nothing draws over anything else.
+        let icon = match clip.data {
+            ClipData::Midi { .. } => true,
+            ClipData::Audio { .. } => clip.comp.is_empty() && !ghost,
+        };
+        let head = head_layout(vr.w, cr.right() <= vx1 + 0.5, icon, takes > 1);
+        if head.name_w >= 14.0 {
             let nm = if clip.name.is_empty() {
                 w::track_name(t)
             } else {
                 clip.name.clone()
             };
-            let nm = w::fit(c, Face::Sans, 9.0, vr.w - 10.0 - badge_w, &nm);
+            let nm = w::fit(c, Face::Sans, 9.0, head.name_w, &nm);
             c.text(
                 Face::Sans,
                 9.0,
@@ -3399,7 +3574,7 @@ impl RecordView {
                 &nm,
             );
         }
-        if takes > 1 && cr.right() <= tl.right() && cr.w > 58.0 {
+        if head.badge {
             let br = self.badge_rect(cr);
             c.rrect(br, 2.0, Rgb::BLACK, 0.45);
             c.text(
@@ -4073,7 +4248,7 @@ impl RecordView {
 
     /// The take badge (left of the loop corner).
     fn badge_rect(&self, cr: R) -> R {
-        R::new(cr.right() - 52.0, cr.y + 1.0, 32.0, 11.0)
+        R::new(cr.right() - BADGE_RIGHT, cr.y + 1.0, 32.0, 11.0)
     }
 
     fn gain_y(&self, cr: R, db: f32) -> f32 {
@@ -4816,6 +4991,7 @@ impl RecordView {
             }),
             _ => None,
         };
+        let size_chip = self.size_chips(&g).map(|c| c.0);
         if let Some((what, ed, rr)) = &mut self.rename {
             match what {
                 Rename::Part(id) => {
@@ -4879,6 +5055,12 @@ impl RecordView {
                     *rr = LyricsLane::field_rect(g.lyrics, ctx.project, *kind, x);
                     rr.w = rr.w.max(320.0);
                     rr.x = rr.x.min(g.lyrics.right() - rr.w - 2.0);
+                }
+                Rename::View(_) => {
+                    // Under the SIZE chip, the tool column wide.
+                    if let Some(sr) = size_chip {
+                        *rr = R::new(g.tool.x + 6.0, sr.bottom() + 3.0, g.tool.w - 12.0, 18.0);
+                    }
                 }
                 Rename::Track(_) => {}
             }
@@ -5063,14 +5245,21 @@ impl RecordView {
         }
         match m.ev {
             MouseEv::Wheel { dx, dy } => {
+                // 1.6.3: a clip menu taller than the window scrolls.
+                if let Some((_, cm)) = self
+                    .clip_menu
+                    .as_mut()
+                    .filter(|(_, cm)| cm.contains(m.x, m.y))
+                {
+                    if cm.wheel(m.x, m.y, dy) {
+                        out.push(Action::Redraw);
+                    }
+                    return true;
+                }
                 if self
                     .track_menu
                     .as_ref()
                     .is_some_and(|tm| tm.at.contains(m.x, m.y))
-                    || self
-                        .clip_menu
-                        .as_ref()
-                        .is_some_and(|(_, cm)| cm.contains(m.x, m.y))
                 {
                     return true;
                 }
@@ -5204,6 +5393,7 @@ impl RecordView {
                 }
                 let tip = if self.drag.is_none() {
                     self.header_tip(&g, ctx, m.x, m.y)
+                        .or_else(|| self.tool_tip(&g, m.x, m.y))
                         .or_else(|| self.stack_tip(&g, ctx, m.x, m.y))
                         .or_else(|| self.handle_tip(&g, ctx, m.x, m.y))
                         .or_else(|| self.tune_tip(&g, ctx, m.x, m.y))
@@ -5366,7 +5556,22 @@ impl RecordView {
                 }
             }
             (_, Some('j')) if plain && sel.len() >= 2 => {
-                out.push(Action::Op(Op::JoinClips { ids: sel }))
+                // 1.6.3 rec: JOIN merges MIDI clips; audio needs GLUE.
+                let midi_pairs = ctx.project.tracks.iter().any(|t| {
+                    t.clips
+                        .iter()
+                        .filter(|c| c.is_midi() && sel.contains(&c.id))
+                        .count()
+                        >= 2
+                });
+                if midi_pairs {
+                    out.push(Action::Op(Op::JoinClips { ids: sel }))
+                } else {
+                    out.push(Action::Say(
+                        "JOIN (J) merges MIDI clips on a track; for audio use GLUE (Ctrl+J), which renders one new clip"
+                            .into(),
+                    ))
+                }
             }
             (_, Some('d')) if k.ctrl && !sel.is_empty() => {
                 out.push(Action::Op(Op::DuplicateClips { ids: sel }))
@@ -5943,6 +6148,18 @@ fn rename_key(
                 out.push(Action::Op(op));
                 return Some(true);
             }
+            // 1.6.3 rec: a saved view (empty: its own name again).
+            if let Rename::View(slot) = what {
+                if let Some(op) = sizes::rename(ctx.project, slot, &name) {
+                    out.push(Action::Op(op));
+                    out.push(Action::Say(if name.is_empty() {
+                        format!("VIEW {slot} has its own name again")
+                    } else {
+                        format!("VIEW {slot} is {name} (F{})", slot + 4)
+                    }));
+                }
+                return Some(true);
+            }
             if !name.is_empty() {
                 match what {
                     Rename::Track(id) => out.push(Action::Op(Op::SetTrack {
@@ -5975,7 +6192,7 @@ fn rename_key(
                     | Rename::Meter(_)
                     | Rename::NewTempo(..)
                     | Rename::NewMeter(_) => stack::time_typed(&what, &name, ctx, out),
-                    Rename::Lyric(_) | Rename::NewLyric(..) => {}
+                    Rename::Lyric(_) | Rename::NewLyric(..) | Rename::View(_) => {}
                 }
             }
             return Some(true);
@@ -7210,8 +7427,11 @@ impl RecordView {
                     self.sel = None;
                     out.push(Action::Redraw);
                 }
-                // Take badge.
-                if clip.takes() > 1 && self.badge_rect(cr).contains(x, y) {
+                // Take badge (1.6.3: only where it is drawn).
+                if clip.takes() > 1
+                    && head_layout(cr.w, true, false, true).badge
+                    && self.badge_rect(cr).contains(x, y)
+                {
                     let mut n = (**clip).clone();
                     n.take = if m.mods.shift {
                         (clip.take + clip.takes() - 1) % clip.takes()
@@ -11656,4 +11876,231 @@ mod sizes_tests {
         assert_eq!(heights_of(&out), vec![(t.id, 32)]);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    // 1.6.3 rec
+    #[test]
+    fn plugin_names_shorten_to_fit_and_the_preset_gets_the_rest() {
+        // 6 px a character, for the test.
+        let fits = |w: f32| move |s: &str| s.chars().count() as f32 * 6.0 <= w;
+        assert_eq!(
+            chip_plugin_name("NIRUSVARTSYNTH", &mut fits(90.0)),
+            "NIRUSVARTSYNTH"
+        );
+        assert_eq!(
+            chip_plugin_name("NIRUSVARTSYNTH", &mut fits(70.0)),
+            "SVARTSYNTH"
+        );
+        assert_eq!(
+            chip_plugin_name("NIRUSVARTSYNTH", &mut fits(36.0)),
+            "SVART\u{2026}"
+        );
+        assert_eq!(
+            chip_plugin_name("SURGE XT", &mut fits(30.0)),
+            "SURG\u{2026}"
+        );
+        assert_eq!(short_plugin_name("NIRUDRONE"), "DRONE");
+        assert_eq!(short_plugin_name("NIRUAM"), "NIRUAM", "too short to cut");
+        assert_eq!(short_plugin_name("+ INSTRUMENT"), "+ INSTRUMENT");
+        // Room for both: the whole name; else the short one, and the
+        // preset has the rest.
+        let room = 134.0;
+        let w = inst_chip_w("NIRUDRONE", "Init", room);
+        assert!(w >= est_w("NIRUDRONE"), "{w}");
+        let w = inst_chip_w("NIRUSVARTSYNTH", "Spirit Throat Chant", room);
+        assert!(
+            w >= est_w("SVARTSYNTH") && w < est_w("NIRUSVARTSYNTH"),
+            "{w}"
+        );
+        assert!(
+            room - w - 4.0 >= 60.0,
+            "the preset keeps room: {}",
+            room - w
+        );
+        // Narrow headers keep both chips usable.
+        let w = inst_chip_w("NIRUSVARTSYNTH", "Spirit Throat Chant", 88.0);
+        assert!((40.0..=54.0).contains(&w), "{w}");
+    }
+
+    #[test]
+    fn the_chip_tooltips_name_the_plugin_and_preset_in_full() {
+        let dir = crate::ui::edit_tests::tmpdir("rec163-tips");
+        let mut fx = crate::ui::edit_tests::demo(&dir);
+        fx.ui.view = ViewId::Record;
+        let t = Arc::make_mut(&mut fx.p.tracks[1]);
+        if let Some(i) = t.instrument.as_mut() {
+            i.state = "preset = \"Spirit Throat Chant\"\nmodified = 1\n".into();
+        }
+        let r = R::new(0.0, 0.0, 1366.0, 700.0);
+        let mut v = view();
+        let mut out = Vec::new();
+        v.mouse(&mv(1.0, 1.0), r, &fx.ctx(), &mut out);
+        let ctx = fx.ctx();
+        let g = v.geo(r, &ctx);
+        let row = *g
+            .rows
+            .iter()
+            .find(|row| row.kind == RowKind::Track(1))
+            .unwrap();
+        let ch = v.chip_rects(&g, &row, &ctx.project.tracks[1]).unwrap();
+        let (ir, pr) = (ch.inst.unwrap(), ch.preset.unwrap());
+        assert!(ir.right() < pr.x && pr.right() <= ch.vary.unwrap().x);
+        let tip = v.header_tip(&g, &ctx, ir.cx(), ir.cy()).unwrap().0;
+        assert!(tip.starts_with("NIRUSVARTSYNTH"), "{tip}");
+        let tip = v.header_tip(&g, &ctx, pr.cx(), pr.cy()).unwrap().0;
+        assert!(tip.contains("Spirit Throat Chant*"), "{tip}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_short_clips_header_drops_what_does_not_fit_in_order() {
+        // Wide: the loop icon, the badge and a name beside them.
+        let h = head_layout(200.0, true, true, true);
+        assert!(h.badge && h.name_w > 100.0 && h.name_w <= 200.0 - 5.0 - BADGE_RIGHT - 4.0);
+        // No takes: the name stops before the loop icon.
+        let h = head_layout(80.0, true, true, false);
+        assert!(!h.badge && h.name_w <= 80.0 - 5.0 - 18.0);
+        // Too short for the badge and a name: the badge, no name.
+        let h = head_layout(60.0, true, true, true);
+        assert!(h.badge && h.name_w < 14.0);
+        // Shorter: the icon only.
+        let h = head_layout(40.0, true, true, true);
+        assert!(!h.badge && h.name_w < 14.0 + 5.0);
+        // The end out of sight: no badge, the whole width for the name.
+        let h = head_layout(300.0, false, true, true);
+        assert!(!h.badge && h.name_w >= 290.0);
+        // The badge never reaches the name: its left edge is right of it.
+        for vis in [57.0f32, 61.0, 75.0, 120.0, 400.0] {
+            let h = head_layout(vis, true, true, true);
+            if h.badge && h.name_w >= 14.0 {
+                assert!(5.0 + h.name_w <= vis - BADGE_RIGHT, "{vis}");
+            }
+        }
+    }
+
+    #[test]
+    fn size_and_focus_sit_in_the_toolbar_with_add_track() {
+        let dir = crate::ui::edit_tests::tmpdir("rec163-tools");
+        let fx = crate::ui::edit_tests::demo(&dir);
+        for w in [800.0f32, 1280.0, 1366.0, 1920.0] {
+            let r = R::new(0.0, 0.0, w, 700.0);
+            let mut v = view();
+            let mut out = Vec::new();
+            v.mouse(&mv(1.0, 1.0), r, &fx.ctx(), &mut out);
+            let g = v.geo(r, &fx.ctx());
+            let b = v.tool_layout(&g);
+            for (i, x) in b.iter().enumerate() {
+                assert!(
+                    x.x >= g.tool.x && x.right() <= g.tool.right() - 4.0,
+                    "{w} {i}"
+                );
+                assert!(x.w >= 20.0, "{w} {i}: {}", x.w);
+                assert_eq!(x.y, b[0].y, "one row");
+                if i > 0 {
+                    assert!(x.x >= b[i - 1].right(), "{w} {i}");
+                }
+            }
+            let (sr, fr) = v.size_chips(&g).unwrap();
+            assert_eq!((sr, fr), (b[4], b[5]));
+            assert!(!g.parts.contains(sr.cx(), sr.cy()));
+            assert!(v
+                .tool_tip(&g, fr.cx(), fr.cy())
+                .unwrap()
+                .0
+                .starts_with("FOCUS"));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_saved_view_takes_a_typed_name_and_keeps_it() {
+        let dir = crate::ui::edit_tests::tmpdir("rec163-views");
+        let mut fx = crate::ui::edit_tests::demo(&dir);
+        fx.ui.view = ViewId::Record;
+        let r = R::new(0.0, 0.0, 1366.0, 700.0);
+        let mut v = view();
+        let mut out = Vec::new();
+        v.mouse(&mv(1.0, 1.0), r, &fx.ctx(), &mut out);
+        let mut out = Vec::new();
+        v.key(&fkey(6, true), &fx.ctx(), &mut out);
+        apply(&mut fx, &out);
+        assert!(fx.p.views[0].name.starts_with("VIEW 2"));
+        // The SIZE menu has RENAME VIEW 2...
+        let items = sizes::menu_items(&fx.p, false, false);
+        assert!(items
+            .iter()
+            .any(|(l, a)| l == "RENAME VIEW 2..." && *a == SizeAct::RenameView(2)));
+        // Typing a name.
+        let mut out = Vec::new();
+        v.size_act(&SizeAct::RenameView(2), &fx.ctx(), &mut out);
+        assert!(v.editing());
+        for k in [
+            KeyEvent::text("V"),
+            KeyEvent::text("O"),
+            KeyEvent::text("X"),
+            key(Some(Key::Enter), None, false, false, false),
+        ] {
+            let mut out = Vec::new();
+            v.key(&k, &fx.ctx(), &mut out);
+            apply(&mut fx, &out);
+        }
+        assert!(!v.editing());
+        assert_eq!(fx.p.views[0].name, "VOX");
+        assert!(fx.p.views[0].named);
+        // Saving the view again keeps the name; the project keeps it.
+        let mut out = Vec::new();
+        v.key(&fkey(6, true), &fx.ctx(), &mut out);
+        apply(&mut fx, &out);
+        assert_eq!(fx.p.views[0].name, "VOX");
+        let text = serde_json::to_string(&fx.p.views).unwrap();
+        let back: Vec<crate::views::SavedView> = serde_json::from_str(&text).unwrap();
+        assert_eq!(back[0].name, "VOX");
+        assert!(back[0].named);
+        // An old project without the flag still reads.
+        let old: Vec<crate::views::SavedView> =
+            serde_json::from_str(r#"[{"slot":1,"name":"VIEW 1: ALL MEDIUM"}]"#).unwrap();
+        assert!(!old[0].named);
+        // An empty name gives the view its own name again.
+        let op = sizes::rename(&fx.p, 2, "  ").unwrap();
+        crate::ops::apply(&mut fx.p, &op).unwrap();
+        assert!(fx.p.views[0].name.starts_with("VIEW 2") && !fx.p.views[0].named);
+        assert!(sizes::rename(&fx.p, 3, "X").is_none(), "no VIEW 3");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn adaptive_in_edit_goes_coarser_zoomed_out_and_never_finer() {
+        let dir = crate::ui::edit_tests::tmpdir("rec163-edit-adapt");
+        let mut fx = crate::ui::edit_tests::demo(&dir);
+        fx.ui.grid = 0.25;
+        let mut e = crate::ui::edit::EditView::new();
+        for adapt in [false, true] {
+            fx.ui.adaptive = adapt;
+            let ctx = fx.ctx();
+            // Zoomed in: the chosen 1/16 either way (not 1/32 or 1/64).
+            e.ppb = 400.0;
+            assert_eq!(e.snap_grid(&ctx), 0.25);
+            // Zoomed out: ADAPTIVE lines stay 14 px apart.
+            e.ppb = 6.0;
+            let g = e.snap_grid(&ctx);
+            if adapt {
+                assert!(g as f32 * e.ppb >= crate::ui::snap::ADAPT_PX, "{g}");
+            } else {
+                assert_eq!(g, 0.25);
+            }
+            // Quantize and steps keep the chosen grid.
+            assert_eq!(e.grid(&ctx), 0.25);
+        }
+        // A triplet grid stays a triplet.
+        fx.ui.grid = 1.0 / 6.0;
+        fx.ui.adaptive = true;
+        e.ppb = 8.0;
+        let g = e.snap_grid(&fx.ctx());
+        assert!(crate::ui::edit::is_triplet(g), "{g}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
+
+// 1.6.3 rec
+#[cfg(test)]
+#[path = "record_shots.rs"]
+mod record_shots;
