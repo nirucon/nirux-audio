@@ -322,8 +322,8 @@ ready to use:
   smaller (28 to 240 px); the track under the mouse stays under it.
   Dragging a track's bottom edge still sets that one track.
 - **FIT** (`Ctrl+Alt+F`): every track shown (not hidden, not inside a
-  closed folder) at the height that fills the window. With too many tracks for that they go COMPACT and the list
-  scrolls.
+  closed folder) at the height that fills the window. With too many
+  tracks for that they go COMPACT and the list scrolls.
 - **FOCUS** (`Alt+F`, or the FOCUS chip): the selected tracks LARGE (or
   as they are when larger), the rest COMPACT. The chip is lit while it
   is on; press it again and every track gets back the exact height it

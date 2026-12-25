@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.49.0 (2026-12-25)
+
+- New plugin: NIRURIG 1.0, a guitar and bass rig (CLAP, VST3 and a
+  standalone app that takes the audio input). Input with tuner and gate,
+  four pedal slots (fourteen pedals), seven modelled tube and solid state
+  amps or a NAM capture, two loop slots, cabinets with two placed mics or
+  your own IR, then modulation, delay, reverb and room. DUAL runs a second
+  amp and cab on the right. 28 presets, all at the same level, among them
+  Metal Mara, Metal Mess, Metal Z, Metal Black, Mercy and the Fields set.
+  Preset packs (presets, amps, cabs, IRs) install without a plugin update
+  and show up without a restart. NIRUNAM's NAM engine is now shared with it.
+- NIRUDAW 1.6.2 ARRANGE: tools for laying out bigger sessions.
+- Snap: SNAP GRID, SNAP BAR or FREE (`Alt+N`), grids from 1/1 to 1/64,
+  straight, triplet or dotted (`1` to `7` and `Shift+T` in Record), an
+  ADAPTIVE grid that follows the zoom (`0`, the default), and magnetic
+  snap: the edges of clips on other tracks, markers, the play position
+  and the loop catch a move or trim. `Shift` turns the snap the other way
+  for a moment.
+- Glue: GLUE (`Ctrl+J`) makes one clip of the selected clips on a track,
+  gaps as silence, sounding exactly as before. A time range (`Ctrl` +
+  drag on an empty lane) offers GLUE TO RANGE and EXTEND CLIP TO RANGE:
+  one clip per track over exactly that range, empty space included.
+- Folder tracks: NEW FOLDER FROM SELECTED (`Ctrl+Shift+G`) puts tracks in
+  a folder that is also their bus, with its own effects, fader and sends.
+  Folders open and close, nest, and arm their tracks together.
+- Hide and show: HIDE > in the track menu hides a track in Record, in Mix
+  or both (`Ctrl+H`: both); it still plays. A thin row marks where tracks
+  are hidden, `Ctrl+Shift+H` shows them all, and the TRACKS panel
+  (`Ctrl+Alt+H`) lists every track in its folders with eyes for Record
+  and Mix and a search.
+- Track sizes: COMPACT, MEDIUM, LARGE and XL per track, per selection or
+  for a folder with all its tracks; `Ctrl+Alt+wheel` steps the size, FIT
+  (`Ctrl+Alt+F`) fills the window with the tracks shown, FOCUS (`Alt+F`)
+  makes the selection large and the rest compact, and four views
+  (`F5` to `F8`, save with `Shift+F5` to `Shift+F8`) keep the track
+  heights, the scroll and the zoom.
+- Renders that use NIRUSPACE are now the same on every run: offline it
+  waits for its new space before it plays. Before, the first part of a
+  render could miss the reverb by a few blocks, so two renders of the
+  same project differed slightly (about -96 dB).
+
 ## 0.48.0 (2026-12-25)
 
 - NIRUDAW 1.6.1 STUDIO: what a recording room and a mixing desk need.
