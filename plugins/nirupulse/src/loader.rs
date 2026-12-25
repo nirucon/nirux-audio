@@ -35,6 +35,12 @@ pub struct Hand {
     inbox: Mutex<[Option<SampleRef>; PADS]>,
     trash: Mutex<[Option<Arc<PadSample>>; TRASH]>,
     pub stop: AtomicBool,
+    /// The strings generation whose pad samples are all in the inbox (an
+    /// offline render waits for it, 1.6.3).
+    pub settled: niruaudio::settle::Settled,
+    /// A loader thread serves this hand (`spawn`): only then does an
+    /// offline render wait for it.
+    pub served: AtomicBool,
 }
 
 impl Default for Hand {
@@ -49,6 +55,8 @@ impl Hand {
             inbox: Mutex::new(Default::default()),
             trash: Mutex::new(Default::default()),
             stop: AtomicBool::new(false),
+            settled: niruaudio::settle::Settled::new(),
+            served: AtomicBool::new(false),
         }
     }
 
@@ -363,11 +371,27 @@ fn shape(v: &[f32], p: usize) -> [u32; 5] {
 }
 
 /// The loader thread: runs until `hand.stop`.
+/// Start the loader thread for `hand` (None if no thread could be made).
+pub fn spawn(shared: Arc<Shared>, hand: Arc<Hand>) -> Option<std::thread::JoinHandle<()>> {
+    hand.served.store(true, Ordering::Release);
+    let h2 = hand.clone();
+    let t = std::thread::Builder::new()
+        .name("nirupulse-loader".into())
+        .spawn(move || run(shared, h2))
+        .ok();
+    if t.is_none() {
+        hand.served.store(false, Ordering::Release);
+    }
+    t
+}
+
 pub fn run(shared: Arc<Shared>, hand: Arc<Hand>) {
     let info = register(&shared);
     let mut seen: [Option<Seen>; PADS] = Default::default();
     let mut tick = 0u32;
     while !hand.stop.load(Ordering::Acquire) {
+        // Read first, so a change made meanwhile is never marked as done.
+        let gen = shared.strings_gen.load(Ordering::Acquire);
         let v = shared.snapshot();
         let mut changed = false;
         for (p, s) in seen.iter_mut().enumerate() {
@@ -414,6 +438,7 @@ pub fn run(shared: Arc<Shared>, hand: Arc<Hand>) {
                 }
             }
         }
+        hand.settled.mark(gen);
         if changed {
             let g = sget(&shared, crate::engine::scope::INFO_GEN);
             sset(&shared, crate::engine::scope::INFO_GEN, (g + 1.0) % 1e6);

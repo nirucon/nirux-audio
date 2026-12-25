@@ -839,3 +839,50 @@ fn the_pedal_holds_a_pad_on_the_grid() {
         .collect();
     assert_near(&at, &want, 64, "pedal");
 }
+
+/// 1.6.3: an offline render that starts right after the instrument is
+/// made (a project just opened, a sample pad in its state) is the same
+/// every time: it waits for the loader instead of hitting the pad before
+/// its sample is in.
+#[test]
+fn offline_renders_from_a_fresh_instance_are_identical() {
+    let dir = std::env::temp_dir().join(format!("nirupulse-offline-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let a = dir.join("hit.aiff");
+    write_wav(&a, 0.5);
+    let mut v = dry();
+    v[pp(0, P_SOURCE)] = SRC_SAMPLE as f32;
+    let take = |pause_ms: u64| {
+        let (mut e, s, h) = engine();
+        let lh = loader::spawn(s.clone(), h.clone()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(pause_ms));
+        s.set_string(str_slot(0, 0), &a.to_string_lossy());
+        let mut out = Vec::new();
+        for k in 0..60 {
+            let mut l = vec![0.0; 256];
+            let mut r = vec![0.0; 256];
+            let notes = [on(10, 36, 1.0)];
+            let ns: &[Note] = if k == 0 { &notes } else { &[] };
+            let t = Transport {
+                offline: true,
+                ..transport(60.0, Some(k as f64 * 256.0 / SR as f64))
+            };
+            e.process(&v, &t, ns, &mut l, &mut r, &mut []);
+            out.extend(l);
+            out.extend(r);
+        }
+        h.stop.store(true, std::sync::atomic::Ordering::Release);
+        lh.join().unwrap();
+        out
+    };
+    let x = take(0);
+    assert!(x.iter().any(|s| s.abs() > 0.05), "the sample plays");
+    for pause in [0, 3, 50] {
+        let y = take(pause);
+        assert!(
+            x.iter().zip(&y).all(|(a, b)| a.to_bits() == b.to_bits()),
+            "two offline renders differ"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
