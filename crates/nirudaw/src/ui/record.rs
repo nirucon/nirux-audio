@@ -1016,16 +1016,21 @@ fn est_w(s: &str) -> f32 {
 }
 
 /// The instrument chip's width in `room` (it and the preset field): the
-/// whole name when both fit, else the short name's (at most 55 % of the
-/// room), so the preset gets what is left.
+/// whole name when both fit, else the short name's when both fit, else
+/// a share (40 % of the room at least) that leaves the preset its name
+/// or 60 % of the room.
 fn inst_chip_w(full: &str, preset: &str, room: f32) -> f32 {
     let pad = 11.0;
     let preset_w = (est_w(preset) + 26.0).max(60.0);
     let full_w = est_w(full) + pad;
+    let short_w = est_w(short_plugin_name(full)) + pad;
     let w = if full_w + 4.0 + preset_w <= room {
         full_w
+    } else if short_w + 4.0 + preset_w <= room {
+        short_w
     } else {
-        (est_w(short_plugin_name(full)) + pad).min(room * 0.55)
+        // Both cut: the preset keeps at least 55 % of the room.
+        (room - 4.0 - preset_w).max(room * 0.4).min(short_w)
     };
     w.clamp(40.0, (room - 34.0).max(40.0)).floor()
 }
