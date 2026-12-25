@@ -1,0 +1,24 @@
+# A synth into a cranked British stack: grit, sag and air from a 4x12.
+name = "Synth Through Stack"
+category = "Voice and Synth"
+
+[params]
+amp = "Albion"
+channel = "II"
+gain = 4.5
+master = 6
+sag = 60
+cab = "British 4x12"
+mic_a_pos = 30
+mic_a_dist = 3
+mic_b = "Condenser C4"
+mic_b_pos = 40
+mic_b_dist = 40
+mic_blend = 40
+rev_on = "On"
+rev_space = "Room"
+rev_decay = 1500
+rev_mix = 14
+room = 20
+width = 120
+output = 3.0

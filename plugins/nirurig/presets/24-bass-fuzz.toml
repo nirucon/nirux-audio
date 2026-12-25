@@ -1,0 +1,25 @@
+# Fuzz bass with a clean octave below holding the low end.
+name = "Bass Fuzz"
+category = "Bass"
+
+[params]
+p1_type = "Twin Moon (octave)"
+p1_on = "On"
+p1_a = 50
+p1_b = 0
+p1_c = 70
+p1_d = 50
+p2_type = "Grave Fuzz (fuzz)"
+p2_on = "On"
+p2_a = 60
+p2_b = 50
+p2_c = 45
+p2_d = 60
+amp = "Leviathan"
+channel = "II"
+gain = 5
+cab = "Bass 1x15"
+mic_a_pos = 35
+mic_a_dist = 5
+room = 8
+output = -1.5

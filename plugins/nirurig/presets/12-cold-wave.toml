@@ -1,0 +1,32 @@
+# Post-punk chime: the top boost combo, a chorus in the loop, a short slap echo.
+name = "Cold Wave"
+category = "Dark"
+
+[params]
+amp = "Chime"
+channel = "II"
+gain = 4.5
+bass = 4
+mid = 5
+treble = 6.5
+presence = 5
+cab = "Open 2x12"
+mic_a_pos = 30
+mic_a_dist = 3
+l1_type = "Mirage (chorus)"
+l1_on = "On"
+l1_a = 30
+l1_b = 50
+l1_c = 45
+l1_d = 60
+dly_on = "On"
+dly_mode = "Digital"
+dly_time = 140
+dly_fb = 12
+dly_mix = 18
+rev_on = "On"
+rev_space = "Room"
+rev_decay = 1200
+rev_mix = 14
+room = 18
+output = 1.2

@@ -1,0 +1,28 @@
+# Post-punk bass: compressed, a chorus in the loop, the 8x10 for punch.
+name = "Bass Goth"
+category = "Bass"
+
+[params]
+p1_type = "Vise (compressor)"
+p1_on = "On"
+p1_a = 50
+p1_b = 30
+p1_c = 55
+p1_d = 30
+amp = "Leviathan"
+channel = "I"
+gain = 5
+bass = 5.5
+mid = 6
+treble = 6
+cab = "Bass 8x10"
+mic_a_pos = 30
+mic_a_dist = 4
+l1_type = "Mirage (chorus)"
+l1_on = "On"
+l1_a = 25
+l1_b = 45
+l1_c = 40
+l1_d = 50
+room = 10
+output = 0.4

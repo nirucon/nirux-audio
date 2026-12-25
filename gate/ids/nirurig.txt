@@ -1,0 +1,91 @@
+0	Input	-24	24	0
+1	Gate	-96	-20	0
+2	Tuner Mute	0	1	1
+3	Pedal 1 Type	0	10	1
+4	Pedal 1 On	0	1	1
+5	Pedal 1 A	0	100	0
+6	Pedal 1 B	0	100	0
+7	Pedal 1 C	0	100	0
+8	Pedal 1 D	0	100	0
+9	Pedal 2 Type	0	10	1
+10	Pedal 2 On	0	1	1
+11	Pedal 2 A	0	100	0
+12	Pedal 2 B	0	100	0
+13	Pedal 2 C	0	100	0
+14	Pedal 2 D	0	100	0
+15	Pedal 3 Type	0	10	1
+16	Pedal 3 On	0	1	1
+17	Pedal 3 A	0	100	0
+18	Pedal 3 B	0	100	0
+19	Pedal 3 C	0	100	0
+20	Pedal 3 D	0	100	0
+21	Pedal 4 Type	0	10	1
+22	Pedal 4 On	0	1	1
+23	Pedal 4 A	0	100	0
+24	Pedal 4 B	0	100	0
+25	Pedal 4 C	0	100	0
+26	Pedal 4 D	0	100	0
+27	Loop 1 Type	0	8	1
+28	Loop 1 On	0	1	1
+29	Loop 1 A	0	100	0
+30	Loop 1 B	0	100	0
+31	Loop 1 C	0	100	0
+32	Loop 1 D	0	100	0
+33	Loop 2 Type	0	8	1
+34	Loop 2 On	0	1	1
+35	Loop 2 A	0	100	0
+36	Loop 2 B	0	100	0
+37	Loop 2 C	0	100	0
+38	Loop 2 D	0	100	0
+39	Amp	0	8	1
+40	Channel	0	3	1
+41	Gain	0	10	0
+42	Bass	0	10	0
+43	Middle	0	10	0
+44	Treble	0	10	0
+45	Presence	0	10	0
+46	Depth	0	10	0
+47	Master	0	10	0
+48	Sag	0	100	0
+49	Bright	0	1	1
+50	Power Tubes	0	3	1
+51	Amp Level	-18	18	0
+52	Quality	0	1	1
+53	Cab	0	9	1
+54	Mic A	0	2	1
+55	Mic A Position	0	100	0
+56	Mic A Distance	0	60	0
+57	Mic A Off Axis	0	100	0
+58	Mic B	0	2	1
+59	Mic B Position	0	100	0
+60	Mic B Distance	0	60	0
+61	Mic B Off Axis	0	100	0
+62	Mic Blend	0	100	0
+63	Cab Low Cut	20	300	0
+64	Cab High Cut	2000	20000	0
+65	Dual	0	1	1
+66	Amp B	0	8	1
+67	Cab B	0	9	1
+68	Gain B	-5	5	0
+69	Mod On	0	1	1
+70	Mod Type	0	6	1
+71	Mod Rate	0.009999999776482582	10	0
+72	Mod Depth	0	100	0
+73	Mod Mix	0	100	0
+74	Delay On	0	1	1
+75	Delay Type	0	4	1
+76	Delay Time	20	2000	0
+77	Delay Sync	0	13	1
+78	Delay Feedback	0	100	0
+79	Delay Mix	0	100	0
+80	Reverb On	0	1	1
+81	Reverb Space	0	6	1
+82	Reverb Decay	200	30000	0
+83	Shimmer	0	3	1
+84	Reverb Freeze	0	1	1
+85	Reverb Mix	0	100	0
+86	Room	0	100	0
+87	Tone	-100	100	0
+88	FX Mix	0	200	0
+89	Output	-24	12	0
+90	Width	0	200	0

@@ -1,0 +1,21 @@
+# A tiny transistor radio speaker in a plastic box: no lows, a nasal
+# honk, a buzzy cone. For lo-fi, vocals through a radio, raw demos.
+id = "radio"
+name = "TINY RADIO"
+speakers = 1
+size = 3
+res_hz = 420
+res_q = 2.2
+hf_hz = 4200
+hf_order = 3
+cap_hz = 2600
+cap_db = 6
+peaks_hz = [700, 1500, 3200]
+peaks_db = [5, 3, 4]
+peaks_q = [2.0, 1.6, 2.2]
+box_ms = [0.25, 0.55]
+box_db = [-10, -16]
+spread_m = 0
+tolex = "#6a1e1a"
+grille = "#c8b890"
+piping = "#e8e0c8"

@@ -1,0 +1,40 @@
+# Glassy clean with a little compression, chorus and a long hall.
+name = "Fields Clean"
+category = "Fields"
+
+[params]
+p1_type = "Vise (compressor)"
+p1_on = "On"
+p1_a = 40
+p1_b = 40
+p1_c = 55
+p1_d = 40
+amp = "Silverline"
+channel = "I"
+gain = 4
+bass = 5
+mid = 4.5
+treble = 6
+presence = 5
+depth = 4
+master = 4
+bright = "On"
+cab = "Open 2x12"
+mic_a = "Condenser C4"
+mic_a_pos = 40
+mic_a_dist = 10
+mic_b = "Ribbon R2"
+mic_b_pos = 30
+mic_b_dist = 15
+mic_blend = 40
+mod_on = "On"
+mod_mode = "Chorus"
+mod_rate = 0.5
+mod_depth = 40
+mod_mix = 35
+rev_on = "On"
+rev_space = "Hall"
+rev_decay = 3500
+rev_mix = 24
+room = 25
+output = 0.6

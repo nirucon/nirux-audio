@@ -1,0 +1,9 @@
+# A clean starting point: the British amp, its crunch channel, a 4x12.
+name = "Init"
+category = "Basic"
+
+[params]
+amp = "Albion"
+channel = "II"
+gain = 5
+cab = "British 4x12"

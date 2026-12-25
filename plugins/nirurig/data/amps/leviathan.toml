@@ -1,0 +1,76 @@
+# LEVIATHAN: an all-tube bass head. Big headroom, an active three-band
+# stack with a sweepable feel, a transformer that goes deep.
+id = "leviathan"
+name = "LEVIATHAN"
+family = "bass"
+tagline = "BASS 300 W  ALL TUBE"
+tubes = "6l6"
+panel = "#101418"
+face = "#c0c4c8"
+knob = "#0c0c0c"
+lamp = "#2088ff"
+logo = "#101418"
+text = "#101418"
+stack = "active"
+bass_hz = 70
+mid_hz = 600
+treble_hz = 3200
+range_db = 14
+mid_q = 0.8
+power_lo = -20
+power_hi = 8
+sag = 0.6
+presence_hz = 4000
+presence_db = 5
+depth_hz = 50
+depth_db = 6
+xfmr_lo = 22
+xfmr_hi = 9000
+
+[channel1]
+trim_db = -13.9
+name = "CLEAN"
+tight = 18
+drive_lo = -24
+drive_hi = 2
+gain = [16, 12]
+bias = [0.0, 0.03]
+hp = [10, 15]
+lp = [18000, 11000]
+knee_pos = [0.8, 0.9]
+knee_neg = [1.6, 1.6]
+bright_hz = 3000
+bright_db = 5
+stack_db = 12
+
+[channel2]
+trim_db = -19.2
+name = "GROWL"
+tight = 22
+drive_lo = -14
+drive_hi = 14
+gain = [22, 20, 12]
+bias = [0.05, 0.15, 0.1]
+hp = [12, 25, 20]
+lp = [14000, 8000, 7000]
+shelf_hz = [0, 120, 0]
+shelf_db = [0, -3, 0]
+mid_hz = 800
+mid_db = 3
+stack_db = 11
+
+[channel3]
+trim_db = -18.9
+name = "GRIND"
+tight = 30
+drive_lo = -6
+drive_hi = 20
+gain = [26, 24, 18, 10]
+bias = [0.05, 0.25, 0.3, 0.1]
+hp = [15, 40, 30, 20]
+lp = [12000, 7000, 6000, 6500]
+shelf_hz = [0, 150, 0, 0]
+shelf_db = [0, -4, 0, 0]
+mid_hz = 1000
+mid_db = 4
+stack_db = 10

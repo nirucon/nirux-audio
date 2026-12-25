@@ -78,3 +78,6 @@ no-click nirupulse:Note Map
 no-click nirupulse:Drive Type
 no-click nirupulse:Delay Time
 no-click nirupulse:Repeat
+# NIRURIG is a whole rig: pedals and amps oversampled 4x, two mics, post effects;
+# DUAL presets run two amps and cabs.
+budget nirurig 10 30

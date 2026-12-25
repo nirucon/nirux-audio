@@ -1,0 +1,17 @@
+# Distorted bass that keeps its low end: the bass head's grind channel.
+name = "Bass Grind"
+category = "Bass"
+
+[params]
+amp = "Leviathan"
+channel = "III"
+gain = 6
+bass = 6
+mid = 6.5
+treble = 5.5
+presence = 5.5
+cab = "Bass 8x10"
+mic_a_pos = 30
+mic_a_dist = 3
+room = 8
+output = -0.2

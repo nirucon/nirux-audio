@@ -1,0 +1,196 @@
+//! NIRURIG: a guitar rig for the NIRUX desktop. Four pedals, a modelled
+//! amp (oversampled triode stages, a real tone stack per family, a power
+//! amp with sag), an effects loop, a cabinet with two mics on our own
+//! generated impulse responses, then modulation, delay, reverb and a room.
+//! Plays NAM captures and user impulse responses too; amps and cabs are
+//! data (TOML), and preset packs can add more. CLAP and VST3.
+pub mod amp;
+pub mod cabgen;
+pub mod engine;
+pub mod fx;
+pub mod packs;
+pub mod params;
+pub mod pedals;
+pub mod tuner;
+pub mod ui;
+pub mod voicing;
+
+use niruaudio::gui::canvas::{Canvas, R};
+use niruaudio::gui::theme::Palette;
+use niruaudio::gui::EditorSpec;
+use niruaudio::param::ParamInfo;
+use niruaudio::plugin::{Context, Plugin, PluginInfo};
+use niruaudio::shared::Shared;
+use params::*;
+use std::sync::Arc;
+
+pub static FACTORY: &[&str] = &[
+    include_str!("../presets/01-init.toml"),
+    include_str!("../presets/02-metal-mara.toml"),
+    include_str!("../presets/03-metal-mess.toml"),
+    include_str!("../presets/04-metal-z.toml"),
+    include_str!("../presets/05-metal-black.toml"),
+    include_str!("../presets/06-mercy.toml"),
+    include_str!("../presets/07-fields-dist.toml"),
+    include_str!("../presets/08-fields-clean.toml"),
+    include_str!("../presets/09-fields-ambient.toml"),
+    include_str!("../presets/10-saw-sweden.toml"),
+    include_str!("../presets/11-doom-ember.toml"),
+    include_str!("../presets/12-cold-wave.toml"),
+    include_str!("../presets/13-velvet-crypt.toml"),
+    include_str!("../presets/14-frozen-lake.toml"),
+    include_str!("../presets/15-fog-bank.toml"),
+    include_str!("../presets/16-runestone.toml"),
+    include_str!("../presets/17-glass-drone.toml"),
+    include_str!("../presets/18-drone-wall.toml"),
+    include_str!("../presets/19-void.toml"),
+    include_str!("../presets/20-distant-bells.toml"),
+    include_str!("../presets/21-bass-goth.toml"),
+    include_str!("../presets/22-bass-grind.toml"),
+    include_str!("../presets/23-bass-clean-di.toml"),
+    include_str!("../presets/24-bass-fuzz.toml"),
+    include_str!("../presets/25-radio-voice.toml"),
+    include_str!("../presets/26-industrial-vox.toml"),
+    include_str!("../presets/27-megaphone.toml"),
+    include_str!("../presets/28-synth-through-stack.toml"),
+];
+
+pub const INFO: PluginInfo = PluginInfo {
+    name: "NIRURIG",
+    slug: "nirurig",
+    vendor: "NIRUX",
+    url: "https://github.com/nirucon/nirux-audio",
+    version: env!("CARGO_PKG_VERSION"),
+    description: "Guitar rig: pedals, modelled amps, two-mic cabs and effects, with preset packs",
+    clap_id: "io.github.nirucon.nirurig",
+    clap_features: &["audio-effect", "distortion", "mono", "stereo"],
+    vst3_cid: [
+        0x4e, 0x52, 0x49, 0x47, 0x7d, 0x31, 0x4c, 0x0a, 0x9e, 0x23, 0x5b, 0xc4, 0x61, 0x8f, 0x2d,
+        0x77,
+    ],
+    vst3_category: "Fx|Distortion",
+    lv2_uri: "https://github.com/nirucon/nirux-audio/nirurig",
+    lv2_class: "lv2:AmplifierPlugin",
+};
+
+pub struct NiruRig {
+    shared: Arc<Shared>,
+    engine: engine::Engine,
+    tail: u32,
+    latency: u32,
+}
+
+impl NiruRig {
+    /// An instance without the loader thread: everything is built when a
+    /// block needs it (offline rendering and tests).
+    pub fn new_offline(sample_rate: f32, shared: Arc<Shared>) -> NiruRig {
+        let sr = sample_rate.max(8000.0);
+        NiruRig {
+            engine: engine::Engine::new(sr, shared.clone(), false),
+            shared,
+            tail: 0,
+            latency: 0,
+        }
+    }
+}
+
+impl Plugin for NiruRig {
+    fn info() -> &'static PluginInfo {
+        static I: PluginInfo = INFO;
+        &I
+    }
+
+    fn params() -> &'static [ParamInfo] {
+        &PARAMS
+    }
+
+    fn factory_presets() -> &'static [&'static str] {
+        FACTORY
+    }
+
+    fn editor() -> EditorSpec {
+        ui::editor_spec()
+    }
+
+    fn strings() -> &'static [&'static str] {
+        STRINGS
+    }
+
+    fn preset_strings() -> &'static [usize] {
+        // A preset names its pack amp and cab; files stay the user's.
+        &[STR_PACK_AMP, STR_PACK_CAB]
+    }
+
+    fn scope_len() -> usize {
+        engine::SCOPE_LEN
+    }
+
+    fn lv2() -> bool {
+        false
+    }
+
+    fn new(sample_rate: f32, _max_block: usize, shared: Arc<Shared>) -> Self {
+        let sr = sample_rate.max(8000.0);
+        NiruRig {
+            engine: engine::Engine::new(sr, shared.clone(), true),
+            shared,
+            tail: 0,
+            latency: 0,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.engine.reset();
+    }
+
+    fn process(&mut self, values: &[f32], ctx: &Context, l: &mut [f32], r: &mut [f32]) {
+        self.engine.process(values, ctx, l, r);
+        self.tail = self.engine.tail(values);
+        self.latency = self.engine.latency(values);
+        self.shared.scope[engine::SC_LATENCY].set(self.latency as f32);
+    }
+
+    fn draw_display(id: u32, c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
+        ui::draw(id, c, rect, shared, pal);
+    }
+
+    fn draw_display_background(id: u32, c: &mut Canvas, rect: R, pal: &Palette) {
+        ui::background(id, c, rect, pal);
+    }
+
+    fn display_look(id: u32, shared: &Shared) -> u64 {
+        ui::look(id, shared)
+    }
+
+    fn display_mouse(
+        id: u32,
+        ev: niruaudio::gui::editor::MouseEvent,
+        x: f32,
+        y: f32,
+        rect: R,
+        shared: &Shared,
+    ) -> bool {
+        ui::mouse(id, ev, x, y, rect, shared)
+    }
+
+    fn display_help(id: u32, x: f32, y: f32, rect: R, shared: &Shared) -> Option<String> {
+        ui::help(id, x, y, rect, shared)
+    }
+
+    fn frame_rate(_shared: &Shared) -> u32 {
+        30
+    }
+
+    fn tail_samples(&self) -> u32 {
+        self.tail
+    }
+
+    fn latency(&self) -> u32 {
+        self.latency
+    }
+}
+
+niruaudio::export_plugin!(NiruRig);
+
+#[cfg(test)]
+mod tests;

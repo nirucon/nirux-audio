@@ -1,0 +1,32 @@
+# Loose and filthy: fuzz into the British lead channel, more sag, a wide room.
+name = "Metal Mess"
+category = "Metal"
+
+[params]
+p1_type = "Grave Fuzz (fuzz)"
+p1_on = "On"
+p1_a = 55
+p1_b = 45
+p1_c = 50
+p1_d = 65
+gate = -58
+amp = "Albion"
+channel = "III"
+gain = 6.5
+bass = 6
+mid = 6
+treble = 5.5
+presence = 5
+depth = 5
+master = 6.5
+sag = 70
+cab = "British 4x12"
+mic_a_pos = 35
+mic_a_dist = 3
+mic_b = "Condenser C4"
+mic_b_pos = 50
+mic_b_dist = 20
+mic_blend = 30
+room = 25
+cab_high = 10000
+output = 4.4

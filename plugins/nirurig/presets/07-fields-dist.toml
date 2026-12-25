@@ -1,0 +1,37 @@
+# A warm crunch for wide open chords: the American head's vintage channel through an open 2x12.
+name = "Fields Dist"
+category = "Fields"
+
+[params]
+p1_type = "Ember (overdrive)"
+p1_on = "On"
+p1_a = 40
+p1_b = 55
+p1_c = 55
+p1_d = 40
+amp = "Canyon"
+channel = "II"
+gain = 5.5
+bass = 5
+mid = 5.5
+treble = 5.5
+presence = 5
+depth = 4.5
+master = 5.5
+cab = "Open 2x12"
+mic_a_pos = 35
+mic_a_dist = 3
+mic_b = "Ribbon R2"
+mic_b_pos = 45
+mic_b_dist = 12
+mic_blend = 40
+dly_on = "On"
+dly_mode = "Tape"
+dly_time = 420
+dly_fb = 28
+dly_mix = 16
+rev_on = "On"
+rev_space = "Hall"
+rev_decay = 3000
+rev_mix = 18
+room = 20

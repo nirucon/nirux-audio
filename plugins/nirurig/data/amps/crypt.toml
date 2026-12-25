@@ -1,0 +1,61 @@
+# CRYPT: the cheap solid-state practice amp of a thousand demo tapes.
+# Op-amp clipping, a buzzing scooped top, a thin low end. For raw black
+# metal: put it into the tiny radio or a 1x12 and keep the fizz.
+id = "crypt"
+name = "CRYPT"
+family = "raw"
+tagline = "15 W SOLID STATE  RAW"
+tubes = "ss"
+panel = "#0a0a0a"
+face = "#0e0e0e"
+knob = "#1a1a1a"
+lamp = "#8a0000"
+logo = "#bcbcbc"
+text = "#8c8c8c"
+stack = "active"
+bass_hz = 120
+mid_hz = 800
+treble_hz = 3000
+range_db = 12
+mid_q = 0.7
+power_lo = -18
+power_hi = 6
+sag = 0.0
+presence_hz = 5000
+presence_db = 6
+depth_hz = 120
+depth_db = 3
+xfmr_lo = 90
+xfmr_hi = 11000
+
+[channel1]
+trim_db = -11.5
+name = "CLEAN"
+tight = 60
+drive_lo = -18
+drive_hi = 6
+gain = [16, 10]
+knee_pos = [0.7, 0.7]
+knee_neg = [0.7, 0.7]
+blocking = [0, 0]
+hp = [40, 60]
+lp = [15000, 12000]
+stack_db = 12
+
+[channel2]
+trim_db = -14.9
+name = "DIST"
+tight = 110
+drive_lo = -6
+drive_hi = 24
+gain = [26, 30, 12]
+knee_pos = [0.6, 0.35, 0.6]
+knee_neg = [0.6, 0.35, 0.6]
+bias = [0, 0.02, 0]
+blocking = [0, 0, 0]
+hp = [60, 200, 80]
+lp = [13000, 11000, 9000]
+mid_hz = 650
+mid_db = -6
+mid_q = 0.6
+stack_db = 10

@@ -1,0 +1,27 @@
+# Gothic clean: dark ribbon, a slow phaser in the loop, a cathedral behind.
+name = "Velvet Crypt"
+category = "Dark"
+
+[params]
+amp = "Silverline"
+channel = "II"
+gain = 4
+bass = 5.5
+mid = 4
+treble = 4.5
+cab = "Combo 1x12"
+mic_a = "Ribbon R2"
+mic_a_pos = 35
+mic_a_dist = 6
+l1_type = "Eclipse (phaser)"
+l1_on = "On"
+l1_a = 15
+l1_b = 60
+l1_c = 50
+l1_d = 45
+rev_on = "On"
+rev_space = "Cathedral"
+rev_decay = 5000
+rev_mix = 26
+room = 20
+output = 7.6

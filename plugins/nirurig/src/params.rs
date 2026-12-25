@@ -1,0 +1,799 @@
+//! NIRURIG's parameters. The order is the id in every format: append only.
+//!
+//! The rig is a fixed chain of blocks: INPUT, four PEDAL slots before the
+//! amp, the AMP, two LOOP slots, the CAB with two mics, the POST effects
+//! (modulation, delay, reverb), the ROOM and the OUTPUT. A pedal slot has a
+//! type, an on switch and four knobs whose meaning follows the type (the
+//! editor names them; hosts see "Pedal 1 A" and so on).
+use niruaudio::param::{ParamInfo, Unit};
+
+// ---- Input ---------------------------------------------------------------
+pub const INPUT: usize = 0;
+pub const GATE: usize = 1;
+pub const TUNER: usize = 2;
+
+// ---- Pedals before the amp (4 slots of 6) ---------------------------------
+pub const PRE0: usize = 3;
+pub const SLOT_LEN: usize = 6;
+pub const PRE_SLOTS: usize = 4;
+/// Offsets inside a slot.
+pub const S_TYPE: usize = 0;
+pub const S_ON: usize = 1;
+pub const S_A: usize = 2;
+pub const S_B: usize = 3;
+pub const S_C: usize = 4;
+pub const S_D: usize = 5;
+
+// ---- FX loop (2 slots of 6) -------------------------------------------------
+pub const LOOP0: usize = PRE0 + PRE_SLOTS * SLOT_LEN; // 27
+pub const LOOP_SLOTS: usize = 2;
+
+// ---- Amp ----------------------------------------------------------------------
+pub const AMP: usize = LOOP0 + LOOP_SLOTS * SLOT_LEN; // 39
+pub const CHANNEL: usize = AMP + 1;
+pub const GAIN: usize = AMP + 2;
+pub const BASS: usize = AMP + 3;
+pub const MID: usize = AMP + 4;
+pub const TREBLE: usize = AMP + 5;
+pub const PRESENCE: usize = AMP + 6;
+pub const DEPTH: usize = AMP + 7;
+pub const MASTER: usize = AMP + 8;
+pub const SAG: usize = AMP + 9;
+pub const BRIGHT: usize = AMP + 10;
+pub const TUBES: usize = AMP + 11;
+pub const AMP_LEVEL: usize = AMP + 12;
+pub const QUALITY: usize = AMP + 13;
+
+// ---- Cab and mics ------------------------------------------------------------------
+pub const CAB: usize = AMP + 14; // 53
+pub const MIC_A: usize = CAB + 1;
+pub const MIC_A_POS: usize = CAB + 2;
+pub const MIC_A_DIST: usize = CAB + 3;
+pub const MIC_A_AXIS: usize = CAB + 4;
+pub const MIC_B: usize = CAB + 5;
+pub const MIC_B_POS: usize = CAB + 6;
+pub const MIC_B_DIST: usize = CAB + 7;
+pub const MIC_B_AXIS: usize = CAB + 8;
+pub const MIC_BLEND: usize = CAB + 9;
+pub const CAB_LOW: usize = CAB + 10;
+pub const CAB_HIGH: usize = CAB + 11;
+
+// ---- Dual ------------------------------------------------------------------------------
+pub const DUAL: usize = CAB + 12; // 65
+pub const AMP_B: usize = DUAL + 1;
+pub const CAB_B: usize = DUAL + 2;
+pub const GAIN_B: usize = DUAL + 3;
+
+// ---- Post ------------------------------------------------------------------------------
+pub const MOD_ON: usize = DUAL + 4; // 69
+pub const MOD_MODE: usize = MOD_ON + 1;
+pub const MOD_RATE: usize = MOD_ON + 2;
+pub const MOD_DEPTH: usize = MOD_ON + 3;
+pub const MOD_MIX: usize = MOD_ON + 4;
+pub const DLY_ON: usize = MOD_ON + 5; // 74
+pub const DLY_MODE: usize = DLY_ON + 1;
+pub const DLY_TIME: usize = DLY_ON + 2;
+pub const DLY_SYNC: usize = DLY_ON + 3;
+pub const DLY_FB: usize = DLY_ON + 4;
+pub const DLY_MIX: usize = DLY_ON + 5;
+pub const REV_ON: usize = DLY_ON + 6; // 80
+pub const REV_SPACE: usize = REV_ON + 1;
+pub const REV_DECAY: usize = REV_ON + 2;
+pub const REV_SHIMMER: usize = REV_ON + 3;
+pub const REV_FREEZE: usize = REV_ON + 4;
+pub const REV_MIX: usize = REV_ON + 5;
+
+// ---- Output --------------------------------------------------------------------------
+pub const ROOM: usize = REV_ON + 6; // 86
+pub const TONE: usize = ROOM + 1;
+pub const FX_MIX: usize = ROOM + 2;
+pub const OUTPUT: usize = ROOM + 3;
+pub const WIDTH: usize = ROOM + 4;
+
+pub const COUNT: usize = WIDTH + 1; // 91
+
+/// The first parameter of pedal slot `s` (0..3 before the amp, 4..5 the loop).
+pub const fn slot_base(s: usize) -> usize {
+    if s < PRE_SLOTS {
+        PRE0 + s * SLOT_LEN
+    } else {
+        LOOP0 + (s - PRE_SLOTS) * SLOT_LEN
+    }
+}
+pub const SLOTS: usize = PRE_SLOTS + LOOP_SLOTS;
+
+// ---- Pedal kinds ----------------------------------------------------------------------
+/// Every pedal the rig has. A slot's type list maps into these.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Empty,
+    Overdrive,
+    Distortion,
+    Fuzz,
+    Chainsaw,
+    DoomFuzz,
+    Octave,
+    Boost,
+    Compressor,
+    Swell,
+    Freeze,
+    Chorus,
+    Flanger,
+    Phaser,
+    Tremolo,
+}
+
+pub struct KindInfo {
+    pub kind: Kind,
+    /// The pedal's own name.
+    pub name: &'static str,
+    /// What it is.
+    pub what: &'static str,
+    /// The four knobs.
+    pub knobs: [&'static str; 4],
+    /// Hover help.
+    pub help: &'static str,
+    /// The enclosure colour (sRGB).
+    pub color: (u8, u8, u8),
+}
+
+pub const KINDS: &[KindInfo] = &[
+    KindInfo {
+        kind: Kind::Empty,
+        name: "EMPTY",
+        what: "",
+        knobs: ["", "", "", ""],
+        help: "An empty slot: click to choose a pedal",
+        color: (40, 40, 44),
+    },
+    KindInfo {
+        kind: Kind::Overdrive,
+        name: "EMBER",
+        what: "OVERDRIVE",
+        knobs: ["DRIVE", "TONE", "LEVEL", "TIGHT"],
+        help: "A warm mid-hump overdrive, lows stay clean",
+        color: (52, 120, 74),
+    },
+    KindInfo {
+        kind: Kind::Distortion,
+        name: "BLACK IRON",
+        what: "DISTORTION",
+        knobs: ["DIST", "FILTER", "LEVEL", "TIGHT"],
+        help: "Op-amp distortion with hard diodes",
+        color: (34, 34, 36),
+    },
+    KindInfo {
+        kind: Kind::Fuzz,
+        name: "GRAVE FUZZ",
+        what: "FUZZ",
+        knobs: ["FUZZ", "TONE", "LEVEL", "BIAS"],
+        help: "Germanium-style fuzz; low bias sputters",
+        color: (132, 40, 32),
+    },
+    KindInfo {
+        kind: Kind::Chainsaw,
+        name: "STOCKHOLM SAW",
+        what: "CHAINSAW",
+        knobs: ["DIST", "LOW", "HIGH", "LEVEL"],
+        help: "The Swedish chainsaw: both EQ knobs up",
+        color: (222, 104, 34),
+    },
+    KindInfo {
+        kind: Kind::DoomFuzz,
+        name: "MONOLITH",
+        what: "DOOM FUZZ",
+        knobs: ["SUSTAIN", "TONE", "LEVEL", "MIDS"],
+        help: "Two-stage wall of fuzz with a mid scoop",
+        color: (78, 70, 96),
+    },
+    KindInfo {
+        kind: Kind::Octave,
+        name: "TWIN MOON",
+        what: "OCTAVE",
+        knobs: ["SUB", "UP", "DRY", "TONE"],
+        help: "An octave below and a ringing octave above",
+        color: (40, 62, 110),
+    },
+    KindInfo {
+        kind: Kind::Boost,
+        name: "TORCH",
+        what: "BOOST / EQ",
+        knobs: ["BOOST", "BASS", "TREBLE", "MID"],
+        help: "Clean boost with a three-band EQ",
+        color: (176, 150, 70),
+    },
+    KindInfo {
+        kind: Kind::Compressor,
+        name: "VISE",
+        what: "COMPRESSOR",
+        knobs: ["SQUEEZE", "ATTACK", "LEVEL", "BLEND"],
+        help: "Even sustain; Blend keeps the pick attack",
+        color: (60, 110, 128),
+    },
+    KindInfo {
+        kind: Kind::Swell,
+        name: "TIDE",
+        what: "VOLUME SWELL",
+        knobs: ["RISE", "SENSE", "LEVEL", "RELEASE"],
+        help: "Fades each note in: violin-like swells",
+        color: (70, 96, 120),
+    },
+    KindInfo {
+        kind: Kind::Freeze,
+        name: "PERMAFROST",
+        what: "FREEZE",
+        knobs: ["LEVEL", "SENSE", "FADE", "DRY"],
+        help: "Holds a note forever; a new note takes over",
+        color: (150, 190, 214),
+    },
+    KindInfo {
+        kind: Kind::Chorus,
+        name: "MIRAGE",
+        what: "CHORUS",
+        knobs: ["RATE", "DEPTH", "MIX", "TONE"],
+        help: "Shimmering chorus, wide in stereo",
+        color: (90, 150, 170),
+    },
+    KindInfo {
+        kind: Kind::Flanger,
+        name: "COMET",
+        what: "FLANGER",
+        knobs: ["RATE", "DEPTH", "MIX", "FEEDBACK"],
+        help: "Jet flanger",
+        color: (120, 92, 150),
+    },
+    KindInfo {
+        kind: Kind::Phaser,
+        name: "ECLIPSE",
+        what: "PHASER",
+        knobs: ["RATE", "DEPTH", "MIX", "FEEDBACK"],
+        help: "A slow, deep phaser",
+        color: (150, 80, 40),
+    },
+    KindInfo {
+        kind: Kind::Tremolo,
+        name: "LANTERN",
+        what: "TREMOLO",
+        knobs: ["RATE", "DEPTH", "MIX", "SHAPE"],
+        help: "Pulsing tremolo",
+        color: (110, 40, 52),
+    },
+];
+
+pub fn kind_info(k: Kind) -> &'static KindInfo {
+    KINDS.iter().find(|i| i.kind == k).unwrap_or(&KINDS[0])
+}
+
+/// The types a slot before the amp offers (index = the slot's Type value).
+pub const PRE_KINDS: &[Kind] = &[
+    Kind::Empty,
+    Kind::Overdrive,
+    Kind::Distortion,
+    Kind::Fuzz,
+    Kind::Chainsaw,
+    Kind::DoomFuzz,
+    Kind::Octave,
+    Kind::Boost,
+    Kind::Compressor,
+    Kind::Swell,
+    Kind::Freeze,
+];
+pub const PRE_NAMES: &[&str] = &[
+    "Empty",
+    "Ember (overdrive)",
+    "Black Iron (distortion)",
+    "Grave Fuzz (fuzz)",
+    "Stockholm Saw (chainsaw)",
+    "Monolith (doom fuzz)",
+    "Twin Moon (octave)",
+    "Torch (boost)",
+    "Vise (compressor)",
+    "Tide (swell)",
+    "Permafrost (freeze)",
+];
+/// The types a loop slot offers.
+pub const LOOP_KINDS: &[Kind] = &[
+    Kind::Empty,
+    Kind::Chorus,
+    Kind::Flanger,
+    Kind::Phaser,
+    Kind::Tremolo,
+    Kind::Boost,
+    Kind::Compressor,
+    Kind::Swell,
+    Kind::Freeze,
+];
+pub const LOOP_NAMES: &[&str] = &[
+    "Empty",
+    "Mirage (chorus)",
+    "Comet (flanger)",
+    "Eclipse (phaser)",
+    "Lantern (tremolo)",
+    "Torch (boost)",
+    "Vise (compressor)",
+    "Tide (swell)",
+    "Permafrost (freeze)",
+];
+
+pub fn slot_kinds(s: usize) -> &'static [Kind] {
+    if s < PRE_SLOTS {
+        PRE_KINDS
+    } else {
+        LOOP_KINDS
+    }
+}
+
+pub fn slot_kind(values: &[f32], s: usize) -> Kind {
+    let list = slot_kinds(s);
+    list[(values[slot_base(s) + S_TYPE].max(0.0) as usize).min(list.len() - 1)]
+}
+
+// ---- Amps, cabs, mics -------------------------------------------------------------------
+/// The built-in amps, then the two special entries.
+pub const AMPS: &[&str] = &[
+    "Albion",
+    "Canyon",
+    "Fjord",
+    "Silverline",
+    "Chime",
+    "Crypt",
+    "Leviathan",
+    "NAM Capture",
+    "Pack Amp",
+];
+pub const BUILTIN_AMPS: usize = 7;
+pub const AMP_NAM: usize = 7;
+pub const AMP_PACK: usize = 8;
+pub const CHANNELS: &[&str] = &["I", "II", "III", "IV"];
+pub const TUBE_NAMES: &[&str] = &["Voicing", "6L6", "EL34", "Both"];
+pub const QUALITIES: &[&str] = &["2x", "4x"];
+
+pub const CABS: &[&str] = &[
+    "British 4x12",
+    "American 4x12",
+    "Open 2x12",
+    "Combo 1x12",
+    "Bass 1x15",
+    "Bass 8x10",
+    "Tiny Radio",
+    "User IR",
+    "Off",
+    "Pack Cab",
+];
+pub const BUILTIN_CABS: usize = 7;
+pub const CAB_USER: usize = 7;
+pub const CAB_OFF: usize = 8;
+pub const CAB_PACK: usize = 9;
+pub const MICS: &[&str] = &["Dynamic D7", "Ribbon R2", "Condenser C4"];
+
+pub const MOD_MODES: &[&str] = &[
+    "Chorus", "Ensemble", "Flanger", "Phaser", "Vibrato", "Tremolo", "Rotary",
+];
+pub const DLY_MODES: &[&str] = &["Tape", "Multi", "BBD", "Digital", "Reverse"];
+pub const DLY_SYNCS: &[&str] = &[
+    "Off", "1/1", "1/2", "1/2 D", "1/2 T", "1/4", "1/4 D", "1/4 T", "1/8", "1/8 D", "1/8 T",
+    "1/16", "1/16 D", "1/16 T",
+];
+pub const REV_SPACES: &[&str] = &[
+    "Room",
+    "Chamber",
+    "Plate",
+    "Hall",
+    "Cathedral",
+    "Cave",
+    "Abyss",
+];
+pub const SHIMMERS: &[&str] = &["Off", "-1 Oct", "+1 Oct", "+5th"];
+
+// ---- Strings saved with the project -------------------------------------------------
+/// The NAM capture file for the NAM Capture amp.
+pub const STR_NAM: usize = 0;
+/// The user impulse response for the User IR cab.
+pub const STR_IR: usize = 1;
+/// The pack amp ("pack/amp id") for Pack Amp.
+pub const STR_PACK_AMP: usize = 2;
+/// The pack cab ("pack/cab id") for Pack Cab.
+pub const STR_PACK_CAB: usize = 3;
+pub const STRINGS: &[&str] = &["nam", "ir", "pack_amp", "pack_cab"];
+
+macro_rules! slot {
+    ($t:literal, $on:literal, $a:literal, $b:literal, $c:literal, $d:literal,
+     $tn:literal, $on_n:literal, $an:literal, $bn:literal, $cn:literal, $dn:literal, $names:expr) => {
+        [
+            ParamInfo::choice($t, $tn, "Type", $names, 0).help("The pedal in this slot"),
+            ParamInfo::toggle($on, $on_n, "On", true).help("Bypass or play the pedal"),
+            ParamInfo::float($a, $an, "A", 0.0, 100.0, 50.0, Unit::Percent)
+                .help("The pedal's first knob"),
+            ParamInfo::float($b, $bn, "B", 0.0, 100.0, 50.0, Unit::Percent)
+                .help("The pedal's second knob"),
+            ParamInfo::float($c, $cn, "C", 0.0, 100.0, 50.0, Unit::Percent)
+                .help("The pedal's third knob"),
+            ParamInfo::float($d, $dn, "D", 0.0, 100.0, 50.0, Unit::Percent)
+                .help("The pedal's fourth knob"),
+        ]
+    };
+}
+
+const P1: [ParamInfo; 6] = slot!(
+    "p1_type",
+    "p1_on",
+    "p1_a",
+    "p1_b",
+    "p1_c",
+    "p1_d",
+    "Pedal 1 Type",
+    "Pedal 1 On",
+    "Pedal 1 A",
+    "Pedal 1 B",
+    "Pedal 1 C",
+    "Pedal 1 D",
+    PRE_NAMES
+);
+const P2: [ParamInfo; 6] = slot!(
+    "p2_type",
+    "p2_on",
+    "p2_a",
+    "p2_b",
+    "p2_c",
+    "p2_d",
+    "Pedal 2 Type",
+    "Pedal 2 On",
+    "Pedal 2 A",
+    "Pedal 2 B",
+    "Pedal 2 C",
+    "Pedal 2 D",
+    PRE_NAMES
+);
+const P3: [ParamInfo; 6] = slot!(
+    "p3_type",
+    "p3_on",
+    "p3_a",
+    "p3_b",
+    "p3_c",
+    "p3_d",
+    "Pedal 3 Type",
+    "Pedal 3 On",
+    "Pedal 3 A",
+    "Pedal 3 B",
+    "Pedal 3 C",
+    "Pedal 3 D",
+    PRE_NAMES
+);
+const P4: [ParamInfo; 6] = slot!(
+    "p4_type",
+    "p4_on",
+    "p4_a",
+    "p4_b",
+    "p4_c",
+    "p4_d",
+    "Pedal 4 Type",
+    "Pedal 4 On",
+    "Pedal 4 A",
+    "Pedal 4 B",
+    "Pedal 4 C",
+    "Pedal 4 D",
+    PRE_NAMES
+);
+const L1: [ParamInfo; 6] = slot!(
+    "l1_type",
+    "l1_on",
+    "l1_a",
+    "l1_b",
+    "l1_c",
+    "l1_d",
+    "Loop 1 Type",
+    "Loop 1 On",
+    "Loop 1 A",
+    "Loop 1 B",
+    "Loop 1 C",
+    "Loop 1 D",
+    LOOP_NAMES
+);
+const L2: [ParamInfo; 6] = slot!(
+    "l2_type",
+    "l2_on",
+    "l2_a",
+    "l2_b",
+    "l2_c",
+    "l2_d",
+    "Loop 2 Type",
+    "Loop 2 On",
+    "Loop 2 A",
+    "Loop 2 B",
+    "Loop 2 C",
+    "Loop 2 D",
+    LOOP_NAMES
+);
+
+const fn knob10(key: &'static str, name: &'static str, short: &'static str) -> ParamInfo {
+    ParamInfo::float(key, name, short, 0.0, 10.0, 5.0, Unit::None)
+}
+
+pub static PARAMS: [ParamInfo; COUNT] = [
+    ParamInfo::float("input", "Input", "Input", -24.0, 24.0, 0.0, Unit::Db)
+        .help("Level into the rig"),
+    ParamInfo::float("gate", "Gate", "Gate", -96.0, -20.0, -96.0, Unit::Db)
+        .off_at_min()
+        .help("Silences hum and noise between notes"),
+    ParamInfo::toggle("tuner", "Tuner Mute", "Tune", false).help("Mutes the output while tuning"),
+    P1[0],
+    P1[1],
+    P1[2],
+    P1[3],
+    P1[4],
+    P1[5],
+    P2[0],
+    P2[1],
+    P2[2],
+    P2[3],
+    P2[4],
+    P2[5],
+    P3[0],
+    P3[1],
+    P3[2],
+    P3[3],
+    P3[4],
+    P3[5],
+    P4[0],
+    P4[1],
+    P4[2],
+    P4[3],
+    P4[4],
+    P4[5],
+    L1[0],
+    L1[1],
+    L1[2],
+    L1[3],
+    L1[4],
+    L1[5],
+    L2[0],
+    L2[1],
+    L2[2],
+    L2[3],
+    L2[4],
+    L2[5],
+    ParamInfo::choice("amp", "Amp", "Amp", AMPS, 0).help("The amp: each has its own circuit"),
+    ParamInfo::choice("channel", "Channel", "Channel", CHANNELS, 1)
+        .help("The amp's channel, from clean to hottest"),
+    knob10("gain", "Gain", "Gain").help("Preamp gain"),
+    knob10("bass", "Bass", "Bass").help("The amp's tone stack"),
+    knob10("mid", "Middle", "Mid").help("The amp's tone stack"),
+    knob10("treble", "Treble", "Treble").help("The amp's tone stack"),
+    knob10("presence", "Presence", "Presence").help("Upper bite from the power amp"),
+    knob10("depth", "Depth", "Depth").help("Low resonance from the power amp"),
+    knob10("master", "Master", "Master").help("Power amp drive: higher breaks up more"),
+    ParamInfo::float("sag", "Sag", "Sag", 0.0, 100.0, 50.0, Unit::Percent)
+        .help("How much the power supply sags on hard hits"),
+    ParamInfo::toggle("bright", "Bright", "Bright", false).help("Adds sparkle at lower gain"),
+    ParamInfo::choice("tubes", "Power Tubes", "Tubes", TUBE_NAMES, 0)
+        .help("Power tubes: tighter 6L6, earlier EL34"),
+    ParamInfo::float(
+        "amp_level",
+        "Amp Level",
+        "AmpLvl",
+        -18.0,
+        18.0,
+        0.0,
+        Unit::Db,
+    )
+    .help("Level after the amp"),
+    ParamInfo::choice("quality", "Quality", "Quality", QUALITIES, 1)
+        .help("Oversampling of the amp and pedals"),
+    ParamInfo::choice("cab", "Cab", "Cab", CABS, 0).help("The speaker cabinet"),
+    ParamInfo::choice("mic_a", "Mic A", "Mic A", MICS, 0).help("The first mic"),
+    ParamInfo::float(
+        "mic_a_pos",
+        "Mic A Position",
+        "A Pos",
+        0.0,
+        100.0,
+        30.0,
+        Unit::Percent,
+    )
+    .help("From the centre of the cone to its edge"),
+    ParamInfo::float(
+        "mic_a_dist",
+        "Mic A Distance",
+        "A Dist",
+        0.0,
+        60.0,
+        2.0,
+        Unit::None,
+    )
+    .skewed(0.5)
+    .help("Centimetres from the grille"),
+    ParamInfo::float(
+        "mic_a_axis",
+        "Mic A Off Axis",
+        "A Axis",
+        0.0,
+        100.0,
+        0.0,
+        Unit::Percent,
+    )
+    .help("Angled away: darker and smoother"),
+    ParamInfo::choice("mic_b", "Mic B", "Mic B", MICS, 1).help("The second mic"),
+    ParamInfo::float(
+        "mic_b_pos",
+        "Mic B Position",
+        "B Pos",
+        0.0,
+        100.0,
+        50.0,
+        Unit::Percent,
+    )
+    .help("From the centre of the cone to its edge"),
+    ParamInfo::float(
+        "mic_b_dist",
+        "Mic B Distance",
+        "B Dist",
+        0.0,
+        60.0,
+        8.0,
+        Unit::None,
+    )
+    .skewed(0.5)
+    .help("Centimetres from the grille"),
+    ParamInfo::float(
+        "mic_b_axis",
+        "Mic B Off Axis",
+        "B Axis",
+        0.0,
+        100.0,
+        0.0,
+        Unit::Percent,
+    )
+    .help("Angled away: darker and smoother"),
+    ParamInfo::float(
+        "mic_blend",
+        "Mic Blend",
+        "Blend",
+        0.0,
+        100.0,
+        0.0,
+        Unit::Percent,
+    )
+    .help("Mic A only at 0, both at 50, mic B at 100"),
+    ParamInfo::float(
+        "cab_low",
+        "Cab Low Cut",
+        "LowCut",
+        20.0,
+        300.0,
+        20.0,
+        Unit::Hz,
+    )
+    .skewed(0.5)
+    .off_at_min()
+    .help("Removes boom below this"),
+    ParamInfo::float(
+        "cab_high",
+        "Cab High Cut",
+        "HighCut",
+        2000.0,
+        20000.0,
+        20000.0,
+        Unit::Hz,
+    )
+    .skewed(0.4)
+    .off_at_max()
+    .help("Removes fizz above this"),
+    ParamInfo::toggle("dual", "Dual", "Dual", false)
+        .help("Two amps and cabs, left and right, from one take"),
+    ParamInfo::choice("amp_b", "Amp B", "Amp B", AMPS, 1).help("The right side's amp"),
+    ParamInfo::choice("cab_b", "Cab B", "Cab B", CABS, 1).help("The right side's cab"),
+    ParamInfo::float("gain_b", "Gain B", "Gain B", -5.0, 5.0, 0.0, Unit::Signed)
+        .help("Amp B's gain against amp A's"),
+    ParamInfo::toggle("mod_on", "Mod On", "Mod", false).help("The modulation after the cab"),
+    ParamInfo::choice("mod_mode", "Mod Type", "ModType", MOD_MODES, 0).help("Chorus and friends"),
+    ParamInfo::float("mod_rate", "Mod Rate", "Rate", 0.01, 10.0, 0.6, Unit::Hz)
+        .skewed(0.3)
+        .help("Speed of the sweep"),
+    ParamInfo::float(
+        "mod_depth",
+        "Mod Depth",
+        "Depth",
+        0.0,
+        100.0,
+        50.0,
+        Unit::Percent,
+    )
+    .help("How far it sweeps"),
+    ParamInfo::float(
+        "mod_mix",
+        "Mod Mix",
+        "ModMix",
+        0.0,
+        100.0,
+        50.0,
+        Unit::Percent,
+    )
+    .help("Blend of dry and effect"),
+    ParamInfo::toggle("dly_on", "Delay On", "Delay", false).help("The delay after the cab"),
+    ParamInfo::choice("dly_mode", "Delay Type", "DlyType", DLY_MODES, 0).help("Tape to reverse"),
+    ParamInfo::float(
+        "dly_time",
+        "Delay Time",
+        "Time",
+        20.0,
+        2000.0,
+        380.0,
+        Unit::Ms,
+    )
+    .skewed(0.5)
+    .help("Time between echoes"),
+    ParamInfo::choice("dly_sync", "Delay Sync", "Sync", DLY_SYNCS, 0)
+        .help("Time in note values at the song's tempo"),
+    ParamInfo::float(
+        "dly_fb",
+        "Delay Feedback",
+        "Fdbk",
+        0.0,
+        100.0,
+        35.0,
+        Unit::Percent,
+    )
+    .help("How many repeats"),
+    ParamInfo::float(
+        "dly_mix",
+        "Delay Mix",
+        "DlyMix",
+        0.0,
+        100.0,
+        25.0,
+        Unit::Percent,
+    )
+    .help("Level of the echoes"),
+    ParamInfo::toggle("rev_on", "Reverb On", "Reverb", false).help("The reverb after the cab"),
+    ParamInfo::choice("rev_space", "Reverb Space", "Space", REV_SPACES, 3).help("Room to abyss"),
+    ParamInfo::float(
+        "rev_decay",
+        "Reverb Decay",
+        "Decay",
+        200.0,
+        30000.0,
+        2500.0,
+        Unit::Ms,
+    )
+    .skewed(0.3)
+    .help("How long it rings"),
+    ParamInfo::choice("rev_shimmer", "Shimmer", "Shimmer", SHIMMERS, 0)
+        .help("Pitch shifted tails: +1 Oct is shimmer"),
+    ParamInfo::toggle("rev_freeze", "Reverb Freeze", "Freeze", false)
+        .help("Holds the reverb forever"),
+    ParamInfo::float(
+        "rev_mix",
+        "Reverb Mix",
+        "RevMix",
+        0.0,
+        100.0,
+        25.0,
+        Unit::Percent,
+    )
+    .help("Level of the reverb"),
+    ParamInfo::float("room", "Room", "Room", 0.0, 100.0, 15.0, Unit::Percent)
+        .help("The room the cab stands in"),
+    ParamInfo::float("tone", "Tone", "Tone", -100.0, 100.0, 0.0, Unit::Signed)
+        .help("Darker or brighter, the whole rig"),
+    ParamInfo::float(
+        "fx_mix",
+        "FX Mix",
+        "FX Mix",
+        0.0,
+        200.0,
+        100.0,
+        Unit::Percent,
+    )
+    .help("Scales every effect after the cab"),
+    ParamInfo::float("output", "Output", "Output", -24.0, 12.0, 0.0, Unit::Db).help("Output level"),
+    ParamInfo::float("width", "Width", "Width", 0.0, 200.0, 100.0, Unit::Percent)
+        .help("Stereo width of the effects and dual"),
+];
+
+pub fn defaults() -> Vec<f32> {
+    PARAMS.iter().map(|p| p.default).collect()
+}
+
+const _: () = assert!(PRE_KINDS.len() == PRE_NAMES.len());
+const _: () = assert!(LOOP_KINDS.len() == LOOP_NAMES.len());
+const _: () = assert!(COUNT == 91);

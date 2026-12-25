@@ -1,0 +1,23 @@
+# An open-back 2x12 with alnico-style speakers: the back radiates, so the
+# lows thin out and the room is part of it; chime on top.
+id = "open212"
+name = "OPEN 2x12"
+speakers = 2
+size = 12
+res_hz = 85
+res_q = 1.1
+open = 1
+open_hz = 140
+hf_hz = 6200
+hf_order = 3
+cap_hz = 3200
+cap_db = 5
+peaks_hz = [300, 1200, 2500, 4800]
+peaks_db = [1, -1.5, 2.5, -3]
+peaks_q = [1.0, 1.2, 1.4, 2.0]
+box_ms = [1.4, 3.2]
+box_db = [-20, -24]
+spread_m = 0.32
+tolex = "#2a1c14"
+grille = "#b8a27a"
+piping = "#e8dcc0"

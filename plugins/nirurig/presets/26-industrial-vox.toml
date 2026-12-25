@@ -1,0 +1,36 @@
+# Shouted vocals through distortion and a flanger: industrial.
+name = "Industrial Vox"
+category = "Voice and Synth"
+
+[params]
+p1_type = "Vise (compressor)"
+p1_on = "On"
+p1_a = 60
+p1_b = 30
+p1_c = 55
+p1_d = 20
+p2_type = "Black Iron (distortion)"
+p2_on = "On"
+p2_a = 40
+p2_b = 45
+p2_c = 50
+p2_d = 70
+amp = "Crypt"
+channel = "II"
+gain = 5
+cab = "Combo 1x12"
+mic_a_pos = 30
+mic_a_dist = 5
+l1_type = "Comet (flanger)"
+l1_on = "On"
+l1_a = 20
+l1_b = 55
+l1_c = 45
+l1_d = 60
+dly_on = "On"
+dly_mode = "Digital"
+dly_time = 110
+dly_fb = 20
+dly_mix = 14
+room = 15
+output = 1.6

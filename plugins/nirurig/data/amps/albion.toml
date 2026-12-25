@@ -1,0 +1,98 @@
+# ALBION: a British plexi-to-modern head. EL34s, a Marshall-style passive
+# stack, a cold-biased third stage on the hot channels.
+id = "albion"
+name = "ALBION"
+family = "british"
+tagline = "BRITISH 100 W  EL34"
+tubes = "el34"
+panel = "#1c1a18"
+face = "#c8b27a"
+knob = "#141210"
+lamp = "#ff4a1c"
+logo = "#f2e6c8"
+text = "#1a1612"
+stack = "fmv"
+r1 = 220e3
+r2 = 1e6
+r3 = 22e3
+r4 = 33e3
+c1 = 470e-12
+c2 = 22e-9
+c3 = 22e-9
+power_lo = -16
+power_hi = 10
+sag = 0.6
+presence_hz = 3200
+presence_db = 7
+depth_hz = 100
+depth_db = 5
+xfmr_lo = 50
+xfmr_hi = 8500
+
+[channel1]
+trim_db = -14.8
+name = "PLEXI"
+tight = 30
+drive_lo = -18
+drive_hi = 8
+gain = [22, 18]
+bias = [0.05, 0.1]
+hp = [20, 40]
+lp = [16000, 9000]
+shelf_hz = [0, 300]
+shelf_db = [0, -4]
+bright_hz = 2500
+bright_db = 7
+stack_db = 14
+
+[channel2]
+trim_db = -15.2
+name = "CRUNCH"
+tight = 45
+drive_lo = -12
+drive_hi = 14
+gain = [24, 22, 16]
+bias = [0.05, 0.15, 0.2]
+hp = [20, 60, 30]
+lp = [14000, 8000, 7500]
+shelf_hz = [0, 400, 0]
+shelf_db = [0, -6, 0]
+mid_hz = 900
+mid_db = 2
+stack_db = 13
+
+[channel3]
+trim_db = -15.1
+name = "LEAD"
+tight = 70
+drive_lo = -6
+drive_hi = 20
+gain = [26, 24, 20, 12]
+bias = [0.05, 0.2, 0.3, 0.1]
+hp = [25, 90, 50, 30]
+lp = [12000, 7500, 6500, 7000]
+shelf_hz = [0, 500, 300, 0]
+shelf_db = [0, -8, -4, 0]
+blocking = [0.1, 0.3, 0.4, 0.2]
+mid_hz = 1000
+mid_db = 3
+mid_q = 0.8
+stack_db = 12
+
+[channel4]
+trim_db = -15.1
+name = "MODERN"
+tight = 95
+drive_lo = -4
+drive_hi = 22
+gain = [26, 26, 22, 14]
+bias = [0.05, 0.25, 0.3, 0.1]
+hp = [30, 120, 60, 30]
+lp = [11000, 7000, 6000, 6500]
+shelf_hz = [0, 600, 400, 0]
+shelf_db = [0, -9, -5, 0]
+blocking = [0.1, 0.3, 0.4, 0.2]
+mid_hz = 1200
+mid_db = 3
+mid_q = 0.9
+stack_db = 12

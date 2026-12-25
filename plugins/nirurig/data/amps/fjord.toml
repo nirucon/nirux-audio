@@ -1,0 +1,100 @@
+# FJORD: a modern Swedish boutique high gain in the spirit of the hot
+# channels of a ZUTA-style 120 W head. Voiced from the description (no
+# capture was available): tight low end, aggressive upper mids, saturated
+# but articulate. 6L6 and EL34 power tubes, alone or together.
+id = "fjord"
+name = "FJORD"
+family = "modern"
+tagline = "NORDIC 120 W  6L6 / EL34"
+tubes = "both"
+panel = "#0f1316"
+face = "#20262b"
+knob = "#0a0c0e"
+lamp = "#38b8ff"
+logo = "#e8f2f8"
+text = "#b8c8d2"
+stack = "fmv"
+r1 = 250e3
+r2 = 500e3
+r3 = 25e3
+r4 = 39e3
+c1 = 470e-12
+c2 = 22e-9
+c3 = 22e-9
+mid_lo = 0.15
+mid_hi = 1.0
+power_lo = -16
+power_hi = 9
+sag = 0.45
+presence_hz = 3400
+presence_db = 6
+depth_hz = 95
+depth_db = 6
+xfmr_lo = 55
+xfmr_hi = 8200
+
+[channel1]
+trim_db = -13.9
+name = "CLEAN"
+tight = 25
+drive_lo = -20
+drive_hi = 4
+gain = [18, 14]
+bias = [0.0, 0.05]
+hp = [15, 30]
+lp = [18000, 11000]
+bright_hz = 3200
+bright_db = 5
+stack_db = 15
+
+[channel2]
+trim_db = -16.6
+name = "CRUNCH"
+tight = 55
+drive_lo = -10
+drive_hi = 14
+gain = [24, 22, 16]
+bias = [0.05, 0.15, 0.2]
+hp = [20, 70, 30]
+lp = [13000, 8000, 7500]
+shelf_hz = [0, 450, 0]
+shelf_db = [0, -6, 0]
+mid_hz = 1200
+mid_db = 2
+stack_db = 13
+
+[channel3]
+trim_db = -16.5
+name = "HOT"
+tight = 105
+drive_lo = -4
+drive_hi = 21
+gain = [26, 26, 22, 14]
+bias = [0.05, 0.25, 0.3, 0.1]
+hp = [30, 140, 70, 35]
+lp = [11000, 7200, 6400, 6800]
+shelf_hz = [0, 650, 420, 0]
+shelf_db = [0, -10, -6, 0]
+blocking = [0.08, 0.2, 0.3, 0.15]
+mid_hz = 1500
+mid_db = 4
+mid_q = 0.9
+stack_db = 12
+
+[channel4]
+trim_db = -16.3
+name = "HOTTER"
+tight = 120
+drive_lo = 0
+drive_hi = 24
+gain = [27, 27, 24, 16, 8]
+bias = [0.05, 0.25, 0.3, 0.2, 0.05]
+hp = [30, 160, 80, 40, 30]
+lp = [10500, 7000, 6200, 6500, 8000]
+shelf_hz = [0, 700, 450, 0, 0]
+shelf_db = [0, -11, -6, 0, 0]
+blocking = [0.08, 0.2, 0.3, 0.2, 0.1]
+mid_hz = 1700
+mid_db = 5
+mid_q = 1.0
+stack_db = 11

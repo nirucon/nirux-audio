@@ -1,0 +1,21 @@
+# A closed American oversized 4x12 with 70 W speakers: a deeper box, a
+# lower resonance, a scooped lower mid and a smoother top.
+id = "american412"
+name = "AMERICAN 4x12"
+speakers = 4
+size = 12
+res_hz = 80
+res_q = 1.9
+hf_hz = 5600
+hf_order = 4
+cap_hz = 3000
+cap_db = 4
+peaks_hz = [120, 450, 1400, 2600, 4200]
+peaks_db = [2.5, -3, 1.5, 2.5, -4]
+peaks_q = [1.4, 1.0, 1.4, 1.6, 2.5]
+box_ms = [1.1, 2.0, 3.1]
+box_db = [-16, -20, -25]
+spread_m = 0.36
+tolex = "#0e0e10"
+grille = "#1e1e20"
+piping = "#2a2a2e"
