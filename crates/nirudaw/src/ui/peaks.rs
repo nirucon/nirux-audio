@@ -74,6 +74,17 @@ impl PeakCache {
         None
     }
 
+    // 1.6.3 edmix
+    /// The overview of `file` if it is loaded (asks for nothing).
+    pub fn cached(&self, file: &str) -> Option<Arc<Peaks>> {
+        self.map.get(file).cloned()
+    }
+
+    /// True while the worker loads `file`.
+    pub fn loading(&self, file: &str) -> bool {
+        self.pending.contains(file)
+    }
+
     /// Forget a file (it changed): it is loaded again when drawn.
     pub fn invalidate(&mut self, file: &str) {
         self.map.remove(file);

@@ -12,7 +12,6 @@ use super::edit::{track_color, AudioGrab, Drag, EditView, Hw};
 use super::edit_draw::{cut, fast_rect, grid_lines};
 use super::menu::{Menu, Out, Row};
 use super::view::{Action, Ctx, Mouse, MouseEv, UiChange};
-use super::widgets as w;
 use crate::engine::media::Peaks;
 use crate::ipc::{ToEngine, TransportCmd};
 use crate::model::{clip_end, db_to_gain, Clip, ClipData};
@@ -29,8 +28,14 @@ pub struct AudioEdit {
     pub menu: Option<Menu<ClipAct>>,
     /// The selected range of the clip.
     pub sel: Option<Sel>,
-    /// The wave's vertical zoom (1, 2, 4, 8; 0 = 1).
+    /// The wave's vertical zoom (1, 2, 4, 8; 0 = 1) when `manual`.
     pub vzoom: f32,
+    // 1.6.3 edmix
+    /// WAVE X1..X8 chosen; off (the default): WAVE AUTO, the clip's peak
+    /// fits about 80 % of the lane. Display only, the sound never changes.
+    pub manual: bool,
+    /// WAVE AUTO's last fit: (peaks, take source start, length, zoom).
+    auto_fit: std::cell::Cell<Option<(usize, u64, u64, f32)>>,
     drag: Option<ADrag>,
     /// A trim edge under the mouse (true: the start).
     hot: Option<bool>,
@@ -43,6 +48,81 @@ impl AudioEdit {
     fn vz(&self) -> f32 {
         self.vzoom.clamp(1.0, 8.0)
     }
+
+    /// The zoom the wave is drawn with: WAVE AUTO's fit of the source the
+    /// clip plays (`src`, `len` frames of `p`; cached per clip and file),
+    /// or the chosen step.
+    pub(super) fn zoom(&self, p: &Peaks, src: u64, len: u64) -> f32 {
+        if self.manual {
+            return self.vz();
+        }
+        let key = p as *const Peaks as usize ^ p.data.first().map_or(0, |d| d.len());
+        if let Some((k, s, l, z)) = self.auto_fit.get() {
+            if (k, s, l) == (key, src, len) {
+                return z;
+            }
+        }
+        let z = auto_zoom(clip_peak(p, src, len));
+        self.auto_fit.set(Some((key, src, len, z)));
+        z
+    }
+
+    /// WAVE AUTO's zoom as last drawn (1 before the first draw).
+    fn auto_now(&self) -> f32 {
+        self.auto_fit.get().map(|f| f.3).unwrap_or(1.0)
+    }
+}
+
+/// WAVE AUTO (1.6.3 edmix): the clip's peak at about 80 % of the lane's
+/// half height. Never smaller than X1 (a full-scale clip already fills
+/// the lane), at most X16 (a peak near -24 dB); silence stays at X1.
+pub(super) const AUTO_FIT: f32 = 0.8;
+pub(super) const AUTO_MAX: f32 = 16.0;
+
+pub(super) fn auto_zoom(peak: f32) -> f32 {
+    if peak.is_nan() || peak <= 1e-4 {
+        return 1.0;
+    }
+    // The wave's full scale is 0.48 of a channel's height, its room 0.5.
+    (AUTO_FIT * 0.5 / 0.48 / peak).clamp(1.0, AUTO_MAX)
+}
+
+/// The peak (0..1) of frames `src..src+len` of a file's overview, all
+/// channels, from the coarse levels (a long clip costs a few hundred
+/// reads).
+pub(super) fn clip_peak(p: &Peaks, src: u64, len: u64) -> f32 {
+    let step = p.step.max(1);
+    let i0 = (src / step) as usize;
+    let i1 = ((src + len.max(1)).div_ceil(step) as usize).max(i0 + 1);
+    let (lo, hi) = p.range(i0, i1);
+    (-(lo as f32)).max(hi as f32) / 127.0
+}
+
+/// The dB lines of a channel and which carry a label (1.6.3 edmix): the
+/// wave's full scale is `amp` px from the centre line and the channel has
+/// `half` px of room on each side; labels are `th` px high, centred on
+/// their line. A line needs 6 px from the centre, the edge and the line
+/// before it; a label needs 1.2 label heights from the label above it and
+/// room inside the channel, so labels never collide at any lane height or
+/// zoom. Returns (dB, distance from the centre, labelled), loudest first.
+pub(super) fn db_marks(amp: f32, half: f32, th: f32) -> Vec<(f32, f32, bool)> {
+    let mut v: Vec<(f32, f32, bool)> = Vec::new();
+    let mut last_line = f32::INFINITY;
+    let mut last_label = f32::INFINITY;
+    for db in DB_LINES {
+        let a = db_to_gain(db) * amp;
+        if a > half - 6.0 || a < 6.0 || last_line - a < 6.0 {
+            continue;
+        }
+        last_line = a;
+        let fits = a + th * 0.5 <= half - 1.0 && a >= th * 0.6;
+        let label = fits && last_label - a >= th * 1.2;
+        if label {
+            last_label = a;
+        }
+        v.push((db, a, label));
+    }
+    v
 }
 
 #[derive(Clone, Debug)]
@@ -66,8 +146,11 @@ enum ADrag {
 
 /// The vertical zoom steps of the wave.
 const VZOOM: [f32; 4] = [1.0, 2.0, 4.0, 8.0];
-/// dB lines drawn over the wave.
-const DB_LINES: [f32; 4] = [-6.0, -12.0, -18.0, -24.0];
+/// dB lines drawn over the wave (the quieter ones show when it is zoomed).
+const DB_LINES: [f32; 7] = [-3.0, -6.0, -12.0, -18.0, -24.0, -36.0, -48.0];
+/// The dB labels' size and height.
+const DB_TEXT: f32 = 8.5;
+pub(super) const DB_TEXT_H: f32 = 11.0;
 
 /// The gain line's range in dB.
 const GAIN_MIN: f32 = -36.0;
@@ -92,6 +175,10 @@ fn fields(c: &Clip) -> Option<(u64, u64, u64, f32)> {
 impl EditView {
     /// The waveform overview of a media file (cached per file).
     pub(super) fn peaks(&mut self, ctx: &Ctx, file: &str) -> Option<Arc<Peaks>> {
+        // 1.6.3 edmix: the frame's worker loads it (a redraw follows).
+        if let Some(sh) = &self.shared_peaks {
+            return sh.borrow_mut().get(ctx.dir, file);
+        }
         if let Some(p) = self.peaks.get(file) {
             return p.clone();
         }
@@ -102,6 +189,9 @@ impl EditView {
 
     /// Peaks already loaded (drawing without `&mut`).
     fn peaks_cached(&self, file: &str) -> Option<Arc<Peaks>> {
+        if let Some(sh) = &self.shared_peaks {
+            return sh.borrow().cached(file);
+        }
         self.peaks.get(file).cloned().flatten()
     }
 
@@ -454,27 +544,70 @@ impl EditView {
     pub(super) fn audio_toggle(&mut self, hw: Hw, up: bool, ctx: &Ctx, out: &mut Vec<Action>) {
         match hw {
             Hw::Zero => out.push(Action::Ui(UiChange::Zero(!ctx.ui.zero))),
-            Hw::VZoom => self.step_vzoom(up, out),
+            Hw::VZoom => self.cycle_wave(up, out),
             _ => {}
         }
     }
 
-    /// The wave's vertical zoom one step up or down.
+    /// The wave's vertical zoom one step up or down (Alt+wheel). From
+    /// WAVE AUTO: the next step past the zoom it had.
     fn step_vzoom(&mut self, up: bool, out: &mut Vec<Action>) {
-        let k = VZOOM
-            .iter()
-            .position(|v| (*v - self.au.vz()).abs() < 0.01)
-            .unwrap_or(0);
-        let k = if up {
-            (k + 1).min(VZOOM.len() - 1)
+        let k = if self.au.manual {
+            let k = VZOOM
+                .iter()
+                .position(|v| (*v - self.au.vz()).abs() < 0.01)
+                .unwrap_or(0);
+            if up {
+                (k + 1).min(VZOOM.len() - 1)
+            } else {
+                k.saturating_sub(1)
+            }
         } else {
-            k.saturating_sub(1)
+            let now = self.au.auto_now();
+            if up {
+                VZOOM
+                    .iter()
+                    .position(|v| *v > now + 0.01)
+                    .unwrap_or(VZOOM.len() - 1)
+            } else {
+                VZOOM.iter().rposition(|v| *v < now - 0.01).unwrap_or(0)
+            }
         };
+        self.au.manual = true;
         self.au.vzoom = VZOOM[k];
         out.push(Action::Say(format!(
             "wave x{:.0} (the sound does not change)",
             self.au.vzoom
         )));
+    }
+
+    /// The WAVE button (and its key): AUTO, X1, X2, X4, X8 and round
+    /// (back: the other way).
+    fn cycle_wave(&mut self, up: bool, out: &mut Vec<Action>) {
+        // 0 is AUTO, then the steps.
+        let n = VZOOM.len() + 1;
+        let k = if self.au.manual {
+            1 + VZOOM
+                .iter()
+                .position(|v| (*v - self.au.vz()).abs() < 0.01)
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        let k = if up { (k + 1) % n } else { (k + n - 1) % n };
+        if k == 0 {
+            self.au.manual = false;
+            out.push(Action::Say(
+                "wave AUTO: fits the clip's peak (the sound does not change)".into(),
+            ));
+        } else {
+            self.au.manual = true;
+            self.au.vzoom = VZOOM[k - 1];
+            out.push(Action::Say(format!(
+                "wave x{:.0} (the sound does not change)",
+                self.au.vzoom
+            )));
+        }
     }
 
     /// The clip frame under x (on the grid unless `free`), inside it.
@@ -736,7 +869,8 @@ impl EditView {
         match hw {
             Hw::Snap => out.push(Action::Ui(UiChange::Snap(!ctx.ui.snap))),
             Hw::Zero => out.push(Action::Ui(UiChange::Zero(!ctx.ui.zero))),
-            Hw::VZoom => self.step_vzoom(up, out),
+            Hw::VZoom if matches!(m.ev, MouseEv::Wheel { .. }) => self.step_vzoom(up, out),
+            Hw::VZoom => self.cycle_wave(up, out),
             Hw::Follow => self.follow = !self.follow,
             Hw::TakePrev | Hw::TakeNext => {
                 let mut c = match self.clip(ctx).cloned() {
@@ -951,11 +1085,29 @@ impl EditView {
         }
         let file = clip.audio().map(|a| a.file.clone()).unwrap_or_default();
         let src = clip.audio().map(|a| a.src).unwrap_or(0) as f64;
-        if self.peaks_cached(&file).is_none() && !self.peaks.contains_key(&file) {
+        if self.peaks_cached(&file).is_none()
+            && (self.shared_peaks.is_some() || !self.peaks.contains_key(&file))
+        {
             self.peaks(ctx, &file);
         }
+        let loading = self
+            .shared_peaks
+            .as_ref()
+            .is_some_and(|sh| sh.borrow().loading(&file));
         match self.peaks_cached(&file) {
             Some(p) => self.draw_wave(c, ctx, clip, &p, src, (frames, fi, fo, gain), tcol),
+            None if loading => {
+                c.text(
+                    Face::Sans,
+                    12.0,
+                    roll.cx(),
+                    roll.cy() - 8.0,
+                    Align::Center,
+                    pal.label,
+                    1.0,
+                    "Loading the waveform...",
+                );
+            }
             None => {
                 c.text(
                     Face::Sans,
@@ -1102,10 +1254,12 @@ impl EditView {
         let chans = p.channels.min(2);
         let ch_h = (roll.h - 16.0) / chans as f32;
         let g = db_to_gain(gain);
-        let vz = self.au.vz();
         // A looped clip plays its source again: inside the clip, frame f
         // shows source frame (f + phase) % len.
         let lp = crate::audioedit::audio_loop(clip);
+        let take_src = clip.audio().map(|a| a.src).unwrap_or(0);
+        let played = lp.map(|(l, _)| l).unwrap_or(frames);
+        let vz = self.au.zoom(p, take_src, played);
         let pos = |f: f64| -> f64 {
             match lp {
                 Some((l, ph)) if f >= 0.0 && f < frames as f64 => (f + ph as f64) % l as f64,
@@ -1133,6 +1287,12 @@ impl EditView {
             ),
             None => (x_file0, x_file1),
         };
+        // The clip gain's value plate (drawn later, at the clip's left).
+        let plate = {
+            let ty = (self.gain_y(gain) - 15.0).max(roll.y + 2.0);
+            (ty - 2.0, ty + 14.0)
+        };
+        let plate_left = self.x_of_frame(ctx, clip, 0.0).max(roll.x) < roll.x + 26.0;
         for (ch, data) in p.data.iter().enumerate().take(chans) {
             let cy = roll.y + 8.0 + ch_h * (ch as f32 + 0.5);
             let amp = ch_h * 0.48 * vz;
@@ -1145,21 +1305,32 @@ impl EditView {
             );
             // dB lines (of the file, before the clip gain), labelled at
             // the left when there is room.
-            for db in DB_LINES {
-                let a = db_to_gain(db) * amp;
-                if a > half - 2.0 || a < 6.0 {
-                    continue;
-                }
-                for yy in [cy - a, cy + a] {
-                    fast_rect(c, R::new(roll.x, yy.round(), roll.w, 1.0), pal.edge, 0.3);
-                }
-                if ch_h > 90.0 {
+            // 1.6.3 edmix: labels centred on their lines, the set chosen
+            // by the room (`db_marks`), the line starting after its label.
+            for (db, a, label) in db_marks(amp, half, DB_TEXT_H) {
+                // Not under the clip gain's value plate (it would peek out).
+                let ly = cy - a - DB_TEXT_H * 0.5;
+                let label = label && !(plate_left && ly < plate.1 && ly + DB_TEXT_H > plate.0);
+                let lx = if label { roll.x + 26.0 } else { roll.x };
+                fast_rect(
+                    c,
+                    R::new(lx, (cy - a).round(), roll.right() - lx, 1.0),
+                    pal.edge,
+                    0.3,
+                );
+                fast_rect(
+                    c,
+                    R::new(roll.x, (cy + a).round(), roll.w, 1.0),
+                    pal.edge,
+                    0.3,
+                );
+                if label {
                     c.text(
                         Face::Sans,
-                        8.5,
-                        roll.x + 4.0,
-                        (cy - a - 11.0).round(),
-                        Align::Left,
+                        DB_TEXT,
+                        roll.x + 22.0,
+                        (cy - a - DB_TEXT_H * 0.5).round(),
+                        Align::Right,
                         pal.label,
                         0.8,
                         &format!("{db:.0}"),
@@ -1250,7 +1421,7 @@ impl EditView {
                 } else {
                     (dim, 0.3, 0.0)
                 };
-                w::envelope(c, s, col, a, e);
+                wave_fill(c, s, dx, col, a, e);
             }
             // Full scale in the file: red marks at the channel's edges.
             for mx in marks {
@@ -1263,6 +1434,54 @@ impl EditView {
                 );
             }
         }
+    }
+}
+
+/// The wave's body as one device column per point (1.6.3 edmix): the
+/// same look as `widgets::envelope` (a fill and a lighter outline), but
+/// the fill is plain pixel spans, so a tall wave (WAVE AUTO, X8) costs
+/// what a low one does instead of a path fill over its whole area.
+fn wave_fill(c: &mut Canvas, cols: &[(f32, f32, f32)], dx: f32, col: Rgb, a: f32, edge: f32) {
+    if cols.len() < 2 {
+        return;
+    }
+    let h = dx * 0.5;
+    for &(x, t, b) in cols {
+        if b > t {
+            fast_rect(c, R::new(x - h, t, dx, b - t), col, a);
+        }
+    }
+    if edge <= 0.0 {
+        return;
+    }
+    let ec = col.mix(Rgb::WHITE, 0.25);
+    // A dense wave's outline zigzags over its whole height: there a
+    // stroked line costs its length, so it is drawn as one span per
+    // column (what a one pixel line is at that density anyway). A calm
+    // outline (zoomed in, quiet) stays a smooth stroked line.
+    let travel: f32 = cols
+        .windows(2)
+        .map(|w| (w[1].1 - w[0].1).abs() + (w[1].2 - w[0].2).abs())
+        .sum();
+    if travel > 6.0 * cols.len() as f32 {
+        let px = 1.0 / c.scale.max(1.0);
+        for w in cols.windows(2) {
+            let (x0, x1) = (w[0].0, w[1].0);
+            for (a0, a1) in [(w[0].1, w[1].1), (w[0].2, w[1].2)] {
+                let (lo, hi) = (a0.min(a1), a0.max(a1));
+                fast_rect(
+                    c,
+                    R::new(x0, lo - px * 0.5, x1 - x0, hi - lo + px),
+                    ec,
+                    edge,
+                );
+            }
+        }
+    } else {
+        let top: Vec<(f32, f32)> = cols.iter().map(|&(x, t, _)| (x, t)).collect();
+        let bot: Vec<(f32, f32)> = cols.iter().map(|&(x, _, b)| (x, b)).collect();
+        c.polyline(&top, ec, edge, 1.0);
+        c.polyline(&bot, ec, edge, 1.0);
     }
 }
 

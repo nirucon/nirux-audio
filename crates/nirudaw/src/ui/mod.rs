@@ -24,6 +24,8 @@ mod edit_draw;
 mod edit_env;
 #[cfg(test)]
 mod edit_tests;
+#[cfg(test)]
+mod edmix_tests; // 1.6.3 edmix
 #[doc(hidden)]
 pub mod fake;
 pub mod folders_ui; // 1.6.2 folders

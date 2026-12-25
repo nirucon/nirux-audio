@@ -46,7 +46,7 @@ pub fn panel_color(model: usize) -> Rgb {
 /// A blanking plate `r` (the whole height; the meter bridge `bh` high)
 /// in the desk's colour: a cover over the meter hole, a plate with four
 /// screws, a vent and a groove, so an empty bay looks fitted.
-fn blanking_plate(c: &mut Canvas, r: R, bh: f32, desk: usize) {
+fn blanking_plate(c: &mut Canvas, r: R, bh: f32, desk: usize, vents: bool) {
     let panel = panel_color(desk).mix(Rgb::BLACK, 0.18);
     // The meter hole's cover.
     let cov = R::new(r.x + 3.0, r.y + 4.0, r.w - 6.0, bh - 8.0);
@@ -75,7 +75,7 @@ fn blanking_plate(c: &mut Canvas, r: R, bh: f32, desk: usize) {
         screw(c, p.right() - 7.0, y, 2.2);
     }
     // A vent near the top, a groove lower down.
-    if p.w >= 30.0 && p.h >= 140.0 {
+    if vents && p.w >= 30.0 && p.h >= 140.0 {
         for k in 0..6 {
             let y = p.y + 30.0 + k as f32 * 7.0;
             let s = R::new(p.x + 14.0, y, p.w - 28.0, 3.0);
@@ -517,6 +517,8 @@ pub struct MasterL {
     pub all_strips: R,
     pub limiter: R,
     pub fader: R,
+    /// 1.6.3 edmix: the master fader's level in dB, under it.
+    pub db: R,
     pub export: R,
 }
 
@@ -547,7 +549,8 @@ pub fn master_layout(x: f32, body: R) -> MasterL {
     y += 28.0;
     let export = R::new(x + 10.0, all.bottom() - 30.0, MASTER_W - 20.0, 24.0);
     let limiter = R::new(x + 10.0, export.y - 26.0, MASTER_W - 20.0, 18.0);
-    let fader = R::new(all.cx() - 30.0, y, 60.0, (limiter.y - 8.0 - y).max(40.0));
+    let fader = R::new(all.cx() - 30.0, y, 60.0, (limiter.y - 22.0 - y).max(40.0));
+    let db = R::new(fader.x - 10.0, fader.bottom() + 2.0, fader.w + 20.0, 11.0);
     MasterL {
         all,
         vu,
@@ -561,6 +564,7 @@ pub fn master_layout(x: f32, body: R) -> MasterL {
         all_strips,
         limiter,
         fader,
+        db,
         export,
     }
 }
@@ -905,6 +909,14 @@ impl Console {
             .and_then(|(i, _)| ctx.project.tracks.get(i).map(|t| t.id))
     }
 
+    /// The room right of the last channel (None: the channels fill it).
+    pub(super) fn free_bay(&self, r: R, ctx: &Ctx) -> Option<R> {
+        let a = self.area(r, ctx.ui.wood.is_some());
+        let end = a.x + self.content(ctx, a) - self.scroll;
+        let x0 = end.max(a.x).round();
+        (x0 + 1.0 < a.right()).then(|| R::new(x0, r.y, a.right() - x0, r.h))
+    }
+
     fn master(&self, r: R, ctx: &Ctx) -> MasterL {
         let c = if ctx.ui.wood.is_some() { CHEEK } else { 0.0 };
         master_layout(r.right() - c - MASTER_W, r)
@@ -937,25 +949,24 @@ impl Console {
                 console_fold_mark(c, g.all, &t, ctx);
             }
         }
-        // Blanking plates where the desk has no channels: the desk's
-        // own panel, screwed down, with a cover over the meter hole.
-        let end = a.x + content - self.scroll;
-        if end < a.right() {
-            let base = self
-                .widths(ctx, a)
-                .into_iter()
-                .find(|w| *w > 0.0)
-                .unwrap_or(84.0)
-                .min(84.0);
-            // Even plates, never a sliver at the end.
-            let x0 = end.max(a.x);
-            let room = a.right() - x0;
-            let n = (room / base).round().max(1.0);
-            let wd = room / n;
-            for k in 0..n as usize {
-                let x = (x0 + k as f32 * wd).round();
-                let x1 = (x0 + (k + 1) as f32 * wd).round();
-                blanking_plate(c, R::new(x, r.y, x1 - x, r.h), bh, desk);
+        // 1.6.3 edmix: where the desk has no channels, one blanking
+        // plate (the desk's own panel, screwed down) with + TRACK and
+        // + BUS; a row of channel-wide plates read as broken channels.
+        if let Some(bay) = self.free_bay(r, ctx) {
+            blanking_plate(c, bay, bh, desk, false);
+            if let Some((t, b)) = super::mix::free_bay_buttons(bay, bay.y + bh + 30.0) {
+                self.cap_button(c, t, false, pal.accent, "+ TRACK");
+                self.cap_button(c, b, false, pal.accent, "+ BUS");
+                c.text(
+                    Face::Sans,
+                    8.0,
+                    b.cx(),
+                    b.bottom() + 8.0,
+                    Align::Center,
+                    ink(panel_color(desk)).1,
+                    0.9,
+                    "N  ·  Ctrl+B",
+                );
             }
         }
         if ctx.project.tracks.is_empty() {
@@ -1090,7 +1101,7 @@ impl Console {
         let pal = ctx.pal;
         let desk = ctx.project.master.desk as usize;
         let bh = g.vu.bottom() + 4.0 - g.all.y;
-        blanking_plate(c, g.all, bh, desk);
+        blanking_plate(c, g.all, bh, desk, true);
         let panel = panel_color(desk).mix(Rgb::BLACK, 0.18);
         let (ink_hi, ink_lo) = ink(panel);
         let tape = g.tape;
@@ -1755,6 +1766,17 @@ impl Console {
         // The master fader and the limiter.
         let hot = matches!(&self.drag, Some(Drag::MasterFader { .. }));
         desk_fader(c, m.fader, ms.volume_db, (ink_hi, ink_lo), hot);
+        // 1.6.3 edmix: its level, like every channel's.
+        c.text(
+            Face::Sans,
+            7.5,
+            m.db.cx(),
+            m.db.y,
+            Align::Center,
+            ink_hi,
+            0.9,
+            &format!("{} dB", w::db_text(ms.volume_db)),
+        );
         self.cap_button(c, m.limiter, ms.limiter, pal.accent, "LIMITER");
         w::button(c, m.export, pal, "EXPORT", false, false);
     }
@@ -2045,6 +2067,16 @@ impl Console {
         let ms = self.master(r, ctx);
         if ms.all.contains(x, y) {
             return self.master_down(m, double, &ms, ctx, out);
+        }
+        // 1.6.3 edmix: + TRACK and + BUS on the free plate.
+        if let Some(bay) = self.free_bay(r, ctx).filter(|b| b.contains(x, y)) {
+            let bh = bridge_h(r.h);
+            if let Some((t, b)) = super::mix::free_bay_buttons(bay, bay.y + bh + 30.0) {
+                if button == 1 && (t.contains(x, y) || b.contains(x, y)) {
+                    super::mix::free_bay_act(b.contains(x, y), ctx, &self.reqs, out);
+                }
+            }
+            return true;
         }
         // 1.6.2 folders: a folder channel's arrow shows or hides its
         // tracks' channels.
@@ -2884,7 +2916,7 @@ mod tests {
         let mut fonts = niruaudio::gui::canvas::Fonts::new();
         let mut c = Canvas::new(&mut pm, 1.0, &mut fonts);
         for desk in 0..sp::MODELS.len() {
-            blanking_plate(&mut c, R::new(50.0, 0.0, 84.0, 400.0), 74.0, desk);
+            blanking_plate(&mut c, R::new(50.0, 0.0, 84.0, 400.0), 74.0, desk, true);
         }
         drop(c);
         // Nothing outside the bay was touched.

@@ -6,7 +6,7 @@ use super::edit::{
     LANE_VEL, ROOTS,
 };
 use super::view::Ctx;
-use crate::model::{clip_end, Clip, Note, CC_PITCHBEND};
+use crate::model::{clip_end, Clip, ClipData, Note, CC_PITCHBEND};
 use crate::scales;
 use crate::tempo::TempoMap;
 use niruaudio::gui::canvas::{Align, Canvas, Face, R};
@@ -201,6 +201,27 @@ pub(super) fn note_color(base: Rgb, vel: u8, pal: &Palette) -> Rgb {
     base.mix(dim, (1.0 - v) * 0.62)
 }
 
+/// The Edit header's second line (1.6.3 edmix): the track's name, unless
+/// the clip already has it; then the file the playing take reads (audio),
+/// or nothing (MIDI).
+pub(super) fn header_sub(clip: &Clip, name: &str, track: &str) -> Option<String> {
+    let same = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
+    if !track.trim().is_empty() && !same(name, track) {
+        return Some(track.to_uppercase());
+    }
+    match &clip.data {
+        ClipData::Audio { takes, .. } => {
+            let t = takes.get(clip.take).or(takes.first())?;
+            let file = std::path::Path::new(&t.file)
+                .file_name()
+                .map(|f| f.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            (!file.is_empty() && !same(&file, name)).then_some(file)
+        }
+        ClipData::Midi { .. } => None,
+    }
+}
+
 impl EditView {
     pub(super) fn draw_all(&mut self, c: &mut Canvas, ctx: &Ctx) {
         let g = self.geo.clone();
@@ -226,6 +247,8 @@ impl EditView {
             self.draw_audio(c, ctx, &clip);
         } else if g.hits {
             self.draw_drum(c, ctx, &clip);
+            // 1.6.3 edmix: the velocity lane under the hits.
+            self.draw_lanes(c, ctx, &clip);
         } else {
             self.draw_keys(c, ctx);
             self.draw_roll(c, ctx, &clip);
@@ -268,6 +291,8 @@ impl EditView {
             Hw::Triplet => ("TRIPLET".into(), is_triplet(self.grid(ctx))),
             Hw::Snap => ("SNAP".into(), ui.snap),
             Hw::Zero => ("ZERO X".into(), ui.zero),
+            // 1.6.3 edmix: AUTO (the default) is lit like a zoom.
+            Hw::VZoom if !self.au.manual => ("WAVE AUTO".into(), true),
             Hw::VZoom => (
                 format!("WAVE X{:.0}", self.au.vzoom.clamp(1.0, 8.0)),
                 self.au.vzoom > 1.0,
@@ -301,6 +326,7 @@ impl EditView {
             Hw::Hits => ("HITS".into(), self.geo.hits),
             Hw::Used => ("USED ROWS".into(), self.drum_used_rows(ctx)),
             Hw::Kit => ("ALL DRUMS".into(), self.kit),
+            Hw::VelLane => ("VELOCITY".into(), self.drum_vel && !self.kit),
             Hw::Gen => ("GENERATE".into(), self.gstrip),
             Hw::GStyle => (self.gen.style.name().into(), false),
             Hw::GRoot => {
@@ -352,30 +378,39 @@ impl EditView {
             .map(|i| i.1.x - h.x - 26.0)
             .unwrap_or(170.0)
             .clamp(60.0, 170.0);
+        // 1.6.3 edmix: the second line only when it says something the
+        // first does not (a clip named after its track shows its file).
+        let sub = header_sub(clip, &name, &tn);
         let (s, t) = fit_text(c, Face::Sans, 13.0, 10.0, room, &name);
-        let w = c.text(
+        let ty = if sub.is_some() {
+            h.y + 4.0
+        } else {
+            h.y + (h.h - s * 1.3) * 0.5
+        };
+        c.text(
             Face::Sans,
             s,
             h.x + 18.0,
-            h.y + 4.0,
+            ty,
             Align::Left,
             pal.text,
             1.0,
             &t,
         );
-        let _ = w;
-        let (s2, t2) = fit_text(c, Face::Sans, 9.0, 8.0, room, &tn.to_uppercase());
-        c.text_spaced(
-            Face::Sans,
-            s2,
-            h.x + 18.0,
-            h.y + 18.0,
-            Align::Left,
-            pal.label,
-            1.0,
-            &t2,
-            0.6,
-        );
+        if let Some(sub) = sub {
+            let (s2, t2) = fit_text(c, Face::Sans, 9.0, 8.0, room, &sub);
+            c.text_spaced(
+                Face::Sans,
+                s2,
+                h.x + 18.0,
+                h.y + 18.0,
+                Align::Left,
+                pal.label,
+                1.0,
+                &t2,
+                0.6,
+            );
+        }
         for q in [g.qstrip, g.gstrip, g.istrip].into_iter().flatten() {
             fast_rect(c, q, pal.chassis, 1.0);
             fast_rect(c, R::new(q.x, q.bottom() - 1.0, q.w, 1.0), pal.edge, 1.0);

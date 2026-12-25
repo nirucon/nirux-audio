@@ -203,9 +203,47 @@ fn compact_geo(x: f32, wd: f32, r: R) -> StripG {
     }
 }
 
-/// An empty bay of the mixer: a plain plate with two screws and a few
-/// vent slots, quieter than a channel.
-fn blank_bay(c: &mut Canvas, r: R, pal: &niruaudio::gui::theme::Palette) {
+// 1.6.3 edmix
+/// The free room right of the last channel: one bay with the TRACK and
+/// BUS buttons at its top. (Up to 1.6.2 it was a row of blanking plates
+/// the width of a channel, which read as broken, empty channels.) The
+/// buttons show when the bay is wide enough for them.
+pub(super) fn free_bay_buttons(bay: R, top: f32) -> Option<(R, R)> {
+    if bay.w < 60.0 || bay.h < 120.0 {
+        return None;
+    }
+    let w = (bay.w - 16.0).min(132.0);
+    let x = bay.cx() - w * 0.5;
+    let t = R::new(x.round(), top.round(), w.round(), 24.0);
+    let b = R::new(t.x, t.bottom() + 6.0, t.w, 24.0);
+    Some((t, b))
+}
+
+/// What + TRACK (`bus`: false) or + BUS in the free bay does: the new
+/// track panel (N), or a new bus at the end (Ctrl+B).
+pub(super) fn free_bay_act(bus: bool, ctx: &Ctx, reqs: &Reqs, out: &mut Vec<Action>) {
+    if bus {
+        let n = ctx
+            .project
+            .tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Bus)
+            .count()
+            + 1;
+        out.push(Action::Op(Op::AddTrack {
+            kind: TrackKind::Bus,
+            name: format!("BUS {n}"),
+            plugin: None,
+            index: None,
+        }));
+    } else {
+        reqs.borrow_mut().push(Req::Open(PanelKind::NewTrack));
+    }
+    out.push(Action::Redraw);
+}
+
+/// The free bay's quiet plate (no vents: they read as menu marks).
+fn free_plate(c: &mut Canvas, r: R, pal: &niruaudio::gui::theme::Palette) {
     if r.w < 8.0 || r.h < 40.0 {
         return;
     }
@@ -216,15 +254,33 @@ fn blank_bay(c: &mut Canvas, r: R, pal: &niruaudio::gui::theme::Palette) {
         Rgb::WHITE,
         0.04,
     );
-    for y in [r.y + 8.0, r.bottom() - 8.0] {
-        c.circle(r.cx(), y, 2.2, Rgb::BLACK, 0.55);
-        c.circle(r.cx() - 0.6, y - 0.6, 1.2, pal.label, 0.25);
-    }
-    let vw = (r.w * 0.5).min(40.0);
-    let top = r.y + r.h * 0.12;
-    for k in 0..6 {
-        let y = top + k as f32 * 7.0;
-        c.rrect(R::new(r.cx() - vw * 0.5, y, vw, 3.0), 1.5, Rgb::BLACK, 0.45);
+}
+
+/// The Mix header's info items joined.
+fn join_info<'a>(items: impl Iterator<Item = &'a str>) -> String {
+    items.collect::<Vec<_>>().join("   ·   ")
+}
+
+/// The info that fits `room` (1.6.3 edmix): items leave lowest priority
+/// first; the last one left is cut with an ellipsis. True: something was
+/// left out or cut.
+pub(super) fn fit_info(c: &mut Canvas, items: &[(u8, String)], room: f32) -> (String, bool) {
+    let mut keep: Vec<&(u8, String)> = items.iter().collect();
+    loop {
+        let t = join_info(keep.iter().map(|i| i.1.as_str()));
+        if c.text_width(Face::Sans, 9.0, &t, 0.0) <= room {
+            return (t, keep.len() < items.len());
+        }
+        if keep.len() <= 1 {
+            return (w::fit(c, Face::Sans, 9.0, room, &t), true);
+        }
+        let low = keep
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, i)| i.0)
+            .map(|(k, _)| k)
+            .unwrap_or(0);
+        keep.remove(low);
     }
 }
 
@@ -380,6 +436,14 @@ pub struct MixView {
     hover_slot: Option<u32>,
     meters: RefCell<HashMap<u32, Hold>>,
     last_r: std::cell::Cell<R>,
+    // 1.6.3 edmix
+    /// The mouse over the free bay (its buttons light).
+    bay_hover: Option<(f32, f32)>,
+    /// The mouse over the header's info text (cut short: the whole text
+    /// as a tooltip).
+    info_tip: bool,
+    /// The info text was cut short when last drawn.
+    info_cut: std::cell::Cell<bool>,
     /// The look (kept per screen setup by the frame).
     pub mode: MixMode,
     pub console: super::console::Console,
@@ -446,6 +510,9 @@ impl MixView {
             hover_slot: None,
             meters: RefCell::new(HashMap::new()),
             last_r: std::cell::Cell::new(R::default()),
+            bay_hover: None,
+            info_tip: false,
+            info_cut: std::cell::Cell::new(false),
             mode: MixMode::Default,
             console: super::console::Console::new(reqs.clone()),
             ref_drawn: std::cell::Cell::new(0),
@@ -465,7 +532,7 @@ impl MixView {
 
     /// The header (with the cue toolbar under it while a cue is shown)
     /// and the rest.
-    fn split(&self, r: R) -> (R, R) {
+    pub(super) fn split(&self, r: R) -> (R, R) {
         let h = HEADER_H
             + if self.cue.is_some() {
                 super::outs_ui::CUE_ROW_H
@@ -570,20 +637,13 @@ impl MixView {
             let row = R::new(full.x, full.y + HEADER_H, full.w, super::outs_ui::CUE_ROW_H);
             super::outs_ui::draw_row(c, row, ctx, k);
         }
-        let h = ctx.project.master.heat;
-        let mut info = format!("V: next look   ·   {} tracks", ctx.project.tracks.len());
-        // 1.6.2 folders
-        let hidden = ctx.project.tracks.len() - ctx.project.mix_shown().len();
-        if hidden > 0 {
-            info.push_str(&format!("   ·   {hidden} NOT SHOWN"));
-        }
-        if h.on() {
-            info.push_str(&format!("   ·   HEAT {:.0}%", h.amount * 100.0));
-        }
-        if self.console.compare {
-            info.push_str("   ·   A/B: HEAT HEARD CLEAN");
-        }
-        let info = w::fit(c, Face::Sans, 9.0, (og.info.1 - og.info.0).max(0.0), &info);
+        // 1.6.3 edmix: what fits of the info, the least needed left out
+        // first (V: next look, then the track count); cut short, the
+        // whole text shows as a tooltip.
+        let items = self.info_items(ctx);
+        let room = (og.info.1 - og.info.0).max(0.0);
+        let (info, cut) = fit_info(c, &items, room);
+        self.info_cut.set(cut);
         c.text(
             Face::Sans,
             9.0,
@@ -594,6 +654,34 @@ impl MixView {
             1.0,
             &info,
         );
+    }
+
+    // 1.6.3 edmix
+    /// The header's info: (priority, text) in reading order; the lowest
+    /// priority goes first when the room is short.
+    fn info_items(&self, ctx: &Ctx) -> Vec<(u8, String)> {
+        let h = ctx.project.master.heat;
+        let mut v = vec![
+            (0, "V: next look".to_string()),
+            (1, format!("{} tracks", ctx.project.tracks.len())),
+        ];
+        // 1.6.2 folders
+        let hidden = ctx.project.tracks.len() - ctx.project.mix_shown().len();
+        if hidden > 0 {
+            v.push((2, format!("{hidden} NOT SHOWN")));
+        }
+        if h.on() {
+            v.push((3, format!("HEAT {:.0}%", h.amount * 100.0)));
+        }
+        if self.console.compare {
+            v.push((4, "A/B: HEAT HEARD CLEAN".into()));
+        }
+        v
+    }
+
+    /// The whole info text (the tooltip).
+    fn info_full(&self, ctx: &Ctx) -> String {
+        join_info(self.info_items(ctx).iter().map(|i| i.1.as_str()))
     }
 
     /// The macro knob's value (0..1) of a slot, and the parameter.
@@ -832,6 +920,22 @@ impl MixView {
             .map(|(k, i)| (i, geo(a.x + 6.0 + k as f32 * sw - self.scroll, sw, sr)))
             .filter(|(_, g)| g.all.right() > a.x && g.all.x < a.right())
             .collect()
+    }
+
+    /// The free bay right of the last strip (None: the strips fill the
+    /// width).
+    pub(super) fn free_bay(&self, r: R, n: usize) -> Option<R> {
+        let (a, _) = Self::area(r, n, self.compact());
+        let sw = Self::strip_w(r, n, self.compact());
+        let end = (a.x + 6.0 + n as f32 * sw - self.scroll).max(a.x + 6.0);
+        (end + 24.0 < a.right()).then(|| {
+            R::new(
+                end.round(),
+                r.y + 4.0,
+                (a.right() - 4.0 - end).round() - 3.0,
+                r.h - 8.0,
+            )
+        })
     }
 
     fn master(&self, r: R) -> MasterG {
@@ -1599,18 +1703,24 @@ impl MixView {
                 fold_mark(c, &g, &t, ctx);
             }
         }
-        // Empty bays where the mixer has no channels: blanking plates
-        // the width of a channel, never a sliver at the end.
-        let sw = Self::strip_w(r, n, self.compact());
-        let end = (a.x + 6.0 + n as f32 * sw - self.scroll).max(a.x + 6.0);
-        if end + 24.0 < a.right() {
-            let room = a.right() - 4.0 - end;
-            let k = (room / sw).round().max(1.0);
-            let wd = room / k;
-            for i in 0..k as usize {
-                let x = (end + i as f32 * wd).round();
-                let x1 = (end + (i + 1) as f32 * wd).round();
-                blank_bay(c, R::new(x, r.y + 4.0, x1 - x - 3.0, r.h - 8.0), pal);
+        // 1.6.3 edmix: the room after the last channel is one free bay
+        // with + TRACK and + BUS.
+        if let Some(bay) = self.free_bay(r, n) {
+            free_plate(c, bay, pal);
+            if let Some((t, b)) = free_bay_buttons(bay, bay.y + 30.0) {
+                let hot = |q: R| self.bay_hover.is_some_and(|(x, y)| q.contains(x, y));
+                w::button(c, t, pal, "+ TRACK", hot(t), false);
+                w::button(c, b, pal, "+ BUS", hot(b), false);
+                c.text(
+                    Face::Sans,
+                    8.5,
+                    b.cx(),
+                    b.bottom() + 8.0,
+                    Align::Center,
+                    pal.label,
+                    0.8,
+                    "N  ·  Ctrl+B",
+                );
             }
         }
         if n == 0 {
@@ -1786,6 +1896,18 @@ impl MixView {
         self.last_r.set(r);
         match m.ev {
             MouseEv::Down { button, double } => {
+                // 1.6.3 edmix: + TRACK and + BUS in the free bay.
+                let n = ctx.project.mix_shown().len();
+                if let Some(bay) = self.free_bay(r, n).filter(|_| self.menu.is_none()) {
+                    if bay.contains(m.x, m.y) {
+                        if let Some((t, b)) = free_bay_buttons(bay, bay.y + 30.0) {
+                            if button == 1 && (t.contains(m.x, m.y) || b.contains(m.x, m.y)) {
+                                free_bay_act(b.contains(m.x, m.y), ctx, &self.reqs, out);
+                            }
+                        }
+                        return true;
+                    }
+                }
                 let taken = self.down(m, button, double, r, ctx, out);
                 // A hand holds a control: the engine writes automation.
                 if let Some(param) = self.drag.as_ref().and_then(touch_param) {
@@ -1871,10 +1993,25 @@ impl MixView {
                     self.hover_slot = hs;
                     out.push(Action::Redraw);
                 }
+                // 1.6.3 edmix: the free bay's buttons light under the mouse.
+                let n = ctx.project.mix_shown().len();
+                let bh = self
+                    .free_bay(r, n)
+                    .and_then(|bay| free_bay_buttons(bay, bay.y + 30.0))
+                    .and_then(|(t, b)| {
+                        [t, b]
+                            .into_iter()
+                            .find(|q| q.contains(m.x, m.y))
+                            .map(|q| (q.cx(), q.cy()))
+                    });
+                if bh != self.bay_hover {
+                    self.bay_hover = bh;
+                    out.push(Action::Redraw);
+                }
                 false
             }
             MouseEv::Leave => {
-                if self.hover_slot.take().is_some() {
+                if self.hover_slot.take().is_some() | self.bay_hover.take().is_some() {
                     out.push(Action::Redraw);
                 }
                 false
@@ -2015,6 +2152,17 @@ impl View for MixView {
             self.menu = None;
         }
         self.media.draw(c, ctx.pal);
+        // 1.6.3 edmix: the whole info when it was cut short.
+        if self.info_tip && self.info_cut.get() && self.track_menu.is_none() {
+            let og = Self::outs_geo(Self::hdr_line(hdr));
+            let at = R::new(
+                og.info.0,
+                hdr.y + 4.0,
+                (og.info.1 - og.info.0).max(1.0),
+                18.0,
+            );
+            w::tooltip(c, at, r, ctx.pal, &self.info_full(ctx));
+        }
     }
 
     fn overlay(&mut self, c: &mut Canvas, r: R, ctx: &Ctx) -> Vec<R> {
@@ -2063,6 +2211,20 @@ impl View for MixView {
 
     fn mouse(&mut self, m: &Mouse, r: R, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
         let (hdr, _) = self.split(r);
+        // 1.6.3 edmix: the header info's tooltip.
+        if matches!(m.ev, MouseEv::Move | MouseEv::Leave) {
+            let hl = Self::hdr_line(hdr);
+            let og = Self::outs_geo(hl);
+            let over = matches!(m.ev, MouseEv::Move)
+                && hl.contains(m.x, m.y)
+                && m.x >= og.info.0
+                && m.x < og.info.1
+                && self.info_cut.get();
+            if over != self.info_tip {
+                self.info_tip = over;
+                out.push(Action::Redraw);
+            }
+        }
         // 1.6.1 outs: the header's cue chooser, monitor and cue toolbar.
         if let MouseEv::Down { button: 1, .. } = m.ev {
             if hdr.contains(m.x, m.y) {
