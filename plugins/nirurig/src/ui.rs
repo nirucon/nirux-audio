@@ -1900,8 +1900,7 @@ pub fn help(id: u32, x: f32, y: f32, rect: R, shared: &Shared) -> Option<String>
 #[cfg(test)]
 mod click_tests {
     use super::*;
-    use niruaudio::gui::Editor;
-    use niruaudio::plugin::{editor_spec as full_spec, new_shared, Plugin};
+    use niruaudio::gui::probe::Probe;
     use std::sync::Arc;
 
     /// The displays keep drags and the preset scroll in statics.
@@ -1909,96 +1908,49 @@ mod click_tests {
 
     const SCALES: [f32; 2] = [1.0, 1.5];
 
+    /// The editor driven as a host window drives it, plus NIRURIG's state.
     struct Ui {
-        e: Editor,
+        p: Probe,
         shared: Arc<Shared>,
     }
 
     impl Ui {
         fn new(scale: f32) -> Ui {
-            let shared = new_shared::<crate::NiruRig>();
-            let mut e = Editor::new(
-                full_spec::<crate::NiruRig>(),
-                <crate::NiruRig as Plugin>::info(),
-                &PARAMS,
-                crate::FACTORY,
-                shared.clone(),
-                scale,
-            );
-            e.preview_theme("auto", scale);
-            assert_eq!(e.scale(), scale);
+            let p = Probe::new::<crate::NiruRig>(scale);
+            assert_eq!(p.scale(), scale);
             *SCROLL.lock().unwrap_or_else(|e| e.into_inner()) = 0.0;
             set_drag(None);
-            Ui { e, shared }
-        }
-
-        /// A logical point in device pixels.
-        fn dev(&self, x: f32, y: f32) -> (f32, f32) {
-            let s = self.e.scale();
-            let (ox, oy) = self.e.logical_point(0.0, 0.0);
-            ((x - ox) * s, (y - oy) * s)
+            let shared = p.shared.clone();
+            Ui { p, shared }
         }
 
         fn down(&mut self, button: u8, x: f32, y: f32) {
-            let (dx, dy) = self.dev(x, y);
-            self.e.mouse_move(dx, dy);
-            self.e.mouse_down(button, dx, dy, false);
+            self.p.down(button, x, y);
         }
 
         fn up(&mut self, button: u8) {
-            self.e.mouse_up(button);
+            self.p.up(button);
         }
 
         fn click(&mut self, button: u8, x: f32, y: f32) {
-            self.down(button, x, y);
-            self.up(button);
-            self.forget_click();
-        }
-
-        /// Click the tab of the page shown (nothing changes) so the next
-        /// click is not taken for a double click.
-        fn forget_click(&mut self) {
-            let p = self.shared.scope[SC_PAGE].get().max(0.0) as usize;
-            self.tab(p);
-        }
-
-        fn tab(&mut self, k: usize) {
-            let w = TABS.w / PAGES.len() as f32;
-            let (dx, dy) = self.dev(TABS.x + (k as f32 + 0.5) * w, TABS.cy());
-            self.e.mouse_down(1, dx, dy, false);
-            self.e.mouse_up(1);
+            self.p.click(button, x, y);
         }
 
         fn page(&mut self, k: u8) {
-            self.tab(k as usize);
+            self.p.page(k as usize);
             assert_eq!(self.shared.scope[SC_PAGE].get(), k as f32);
         }
 
         fn drag(&mut self, from: (f32, f32), to: (f32, f32)) {
-            self.down(1, from.0, from.1);
-            let (dx, dy) = self.dev(to.0, to.1);
-            self.e.mouse_move(dx, dy);
-            self.up(1);
-            self.forget_click();
+            self.p.drag(from, to);
         }
 
         fn wheel_at(&mut self, x: f32, y: f32, dy: f32) {
-            let (px, py) = self.dev(x, y);
-            self.e.mouse_move(px, py);
-            self.e.wheel(dy, false);
+            self.p.wheel_at(x, y, dy);
         }
 
-        /// The rect the editor lays display `id` out in.
         fn rect(&self, id: u32) -> R {
-            self.e
-                .spec()
-                .widgets
-                .iter()
-                .find_map(|w| match w {
-                    Widget::Display { rect, id: i } if *i == id => Some(*rect),
-                    _ => None,
-                })
-                .expect("display")
+            self.p.display_rect(id).expect("display")
         }
 
         fn get(&self, p: usize) -> f32 {
@@ -2083,7 +2035,7 @@ mod click_tests {
                 u.down(1, r.cx(), r.cy());
                 u.up(1);
                 assert_eq!(u.shared.scope[SC_PAGE].get(), p as f32, "{name} at {s}");
-                u.e.tick();
+                u.p.editor.tick();
             }
         }
     }
@@ -2241,16 +2193,10 @@ mod click_tests {
         for s in SCALES {
             let mut u = Ui::new(s);
             let sels: Vec<(usize, R, u8)> =
-                u.e.spec()
-                    .widgets
-                    .iter()
-                    .zip(&u.e.spec().widget_page)
-                    .filter_map(|(w, &pg)| match w {
-                        Widget::Display { rect, id } if *id >= SEL0 => {
-                            Some(((*id - SEL0) as usize, *rect, pg))
-                        }
-                        _ => None,
-                    })
+                u.p.displays()
+                    .into_iter()
+                    .filter(|d| d.0 >= SEL0)
+                    .map(|(id, r, pg)| ((id - SEL0) as usize, r, pg))
                     .collect();
             assert!(sels.len() >= 9);
             for (p, r, pg) in sels {

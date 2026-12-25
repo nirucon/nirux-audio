@@ -4,6 +4,7 @@ pub mod cheeks;
 pub mod editor;
 pub mod filebrowser;
 pub mod keys;
+pub mod probe;
 pub mod retro;
 pub mod settings;
 pub mod textfield;

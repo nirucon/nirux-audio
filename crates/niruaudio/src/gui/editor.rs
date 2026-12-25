@@ -1356,6 +1356,21 @@ impl Editor {
         }
     }
 
+    /// Show page `k` now and keep it (the plugin's page slot follows), as
+    /// a click on its tab does. For tools and tests (`gui::probe`).
+    pub fn show_page(&mut self, k: usize) {
+        if let Some(s) = self.shared.scope.get(self.spec.page_slot) {
+            s.set(k as f32);
+        }
+        self.set_page(k);
+    }
+
+    /// Take the next press as a single click, whatever came just before
+    /// (for tools and tests that click faster than a person).
+    pub fn forget_click(&mut self) {
+        self.last_click = None;
+    }
+
     /// Show page `k` (the faceplate is drawn again for its controls).
     fn set_page(&mut self, k: usize) {
         if k == self.page {
