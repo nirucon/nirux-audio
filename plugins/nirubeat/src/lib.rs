@@ -302,6 +302,7 @@ impl NiruBeat {
         use std::time::{Duration, Instant};
         let t = Instant::now();
         while t.elapsed() < Duration::from_secs(30)
+            && !self._loader.quit.load(std::sync::atomic::Ordering::Acquire)
             && self._loader.done.load(std::sync::atomic::Ordering::Acquire)
                 != self
                     .shared
@@ -917,6 +918,8 @@ impl Plugin for NiruBeat {
                     for inst in &mut self.insts[base..base + POLY] {
                         inst.choke(5.0);
                     }
+                } else if ctx.transport.offline {
+                    self.boxes[v].take_wait(&mut self.samples[v]);
                 } else {
                     self.boxes[v].take(&mut self.samples[v]);
                 }
