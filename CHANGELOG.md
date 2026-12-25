@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.51.0 (2026-12-25)
+
+- NIRUDAW 1.6.4: the click and audio inputs. Old projects open and
+  render exactly as before.
+- Right click the click button for the CLICK menu: LEVEL and ACCENT
+  sliders, six sounds (BEEP, the old click and still the default, WOOD,
+  STICK, CLAVE, HAT and SOFT), SUB for eighths or sixteenths, and
+  PREVIEW. The same controls are in Settings, TIME, and are saved with
+  the project. The expression pedal still trims the level on top.
+- The click is never in a render: export, `nirudaw render`, bounce and
+  freeze leave it out. Before, `nirudaw render` of a project with the
+  click on included it.
+- Settings, DEVICE has an INPUT row: SAME AS OUTPUT, or the inputs of
+  another device with inputs. The device list marks devices with NO
+  INPUTS, and NIRUDAW says so (and what to do) when the device in use
+  has no inputs or a track is armed on one.
+
 ## 0.50.0 (2026-12-25)
 
 - NIRUDAW 1.6.3 POLISH: fixes and finish from a first real session with
