@@ -1,15 +1,13 @@
 //! NIRUNAM: an amp modeler for the NIRUX desktop that plays Neural Amp
 //! Modeler (`.nam`) captures, as shared on tone3000.com, through cabinet
 //! impulse responses. CLAP and VST3 (it loads files, so no LV2).
-pub mod cab;
 pub mod display;
-pub mod engine;
-pub mod json;
-pub mod nam;
 pub mod params;
-pub mod resample;
 pub mod tone;
-pub mod wav;
+// The engine lives in niruaudio's shared engines since 0.49 (NIRURIG
+// plays NAM captures too); the old module names stay.
+pub use niruaudio::engines::nam::model as nam;
+pub use niruaudio::engines::nam::{cab, engine, json, resample, wav};
 
 use engine::{AmpEngine, CabEngine, Loader, Mailbox, MAXB};
 use niruaudio::dsp::{db_to_gain, Ramp};

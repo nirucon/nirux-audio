@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! The optimised engine against a deliberately simple reference written
 //! straight from the math (per sample, in f64, with the whole past kept
 //! in plain vectors and its own reading of the weight list), on random
@@ -105,7 +106,7 @@ fn convnet_count(c: &ConvNetCfg) -> usize {
 
 /// Parse a config alone and count its weights.
 pub fn count_for(arch: &str, config: &str) -> usize {
-    let j = crate::json::parse(config).unwrap();
+    let j = crate::engines::nam::json::parse(config).unwrap();
     match arch {
         "WaveNet" => wavenet_count(&WaveNetCfg::from_json(&j).unwrap()),
         "LSTM" => lstm_count(&LstmCfg::from_json(&j).unwrap()),
@@ -717,9 +718,9 @@ fn weight_counts_must_match_exactly() {
         }
     }
     // The known sizes of the published standard WaveNet.
-    let j = crate::json::parse(&standard_config()).unwrap();
+    let j = crate::engines::nam::json::parse(&standard_config()).unwrap();
     assert_eq!(wavenet_count(&WaveNetCfg::from_json(&j).unwrap()), 13802);
-    let j = crate::json::parse(&a2_config(8)).unwrap();
+    let j = crate::engines::nam::json::parse(&a2_config(8)).unwrap();
     assert_eq!(wavenet_count(&WaveNetCfg::from_json(&j).unwrap()), 12146);
 }
 

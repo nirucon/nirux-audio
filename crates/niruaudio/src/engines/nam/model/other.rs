@@ -2,7 +2,7 @@
 //! `linear`), mono in and out.
 use super::act::{sigmoid, tanh, Act};
 use super::kern::{self, conv_gemm, fma, Gemm, Hist, Weights, CH, RB};
-use crate::json::Json;
+use crate::engines::nam::json::Json;
 
 fn int(j: &Json, k: &str) -> Result<usize, String> {
     j.field(k)
