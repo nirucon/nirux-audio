@@ -172,6 +172,10 @@ fn strip_geo(x: f32, wd: f32, r: R) -> StripG {
     }
 }
 
+/// 1.6.3 rec: the middle of a COMPACT strip's tag row (BUS, G, V1), clear
+/// of the name above and of the fader scale's top label below.
+const COMPACT_TAG_Y: f32 = 26.0;
+
 /// A narrow strip: name, fader, meter, mute and solo.
 fn compact_geo(x: f32, wd: f32, r: R) -> StripG {
     let all = R::new(x, r.y + 4.0, wd - 3.0, r.h - 8.0);
@@ -963,12 +967,12 @@ impl MixView {
             let n = format!("x{}", members.len());
             let nw = c.text_width(Face::Sans, 7.5, &n, 0.0) + 3.0;
             let x0 = a.cx() - (tw + nw) * 0.5;
-            w::vca_tag(c, x0, a.y + 28.0, "VCA", pal);
+            w::vca_tag(c, x0, a.y + COMPACT_TAG_Y, "VCA", pal);
             c.text(
                 Face::Sans,
                 7.5,
                 x0 + tw + 3.0,
-                a.y + 23.5,
+                a.y + COMPACT_TAG_Y - 4.5,
                 Align::Left,
                 pal.label,
                 1.0,
@@ -1073,15 +1077,15 @@ impl MixView {
         );
         let mut tx = a.x + 4.0;
         if bus {
-            tx += w::bus_tag(c, tx, a.y + 28.0, pal, false) + 3.0;
+            tx += w::bus_tag(c, tx, a.y + COMPACT_TAG_Y, pal, false) + 3.0;
         }
         // 1.5.0 left: the edit group's tag, beside BUS when both.
         if let Some(gid) = t.x.group {
-            tx += w::group_tag(c, tx, a.y + 28.0, gid, ctx.status.groups_off, pal) + 3.0;
+            tx += w::group_tag(c, tx, a.y + COMPACT_TAG_Y, gid, ctx.status.groups_off, pal) + 3.0;
         }
         // 1.6.1 route: the VCA it follows.
         if let Some(v) = w::vca_label(t, ctx.project) {
-            w::vca_tag(c, tx, a.y + 28.0, &v, pal);
+            w::vca_tag(c, tx, a.y + COMPACT_TAG_Y, &v, pal);
         }
         let fh = matches!(&self.drag, Some(MixDrag::Fader { track, .. }) if *track == t.id);
         w::fader(c, g.fader, t.volume_db, pal, fh);
