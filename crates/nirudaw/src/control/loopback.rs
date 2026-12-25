@@ -360,6 +360,7 @@ fn test(o: &Opts, root: &Path, r: &mut Report) -> Result<(), String> {
                 id: id.clone(),
                 rate: None,
                 buffer: None,
+                input: None,
             }));
         }
     }
@@ -1024,6 +1025,7 @@ impl Engine {
             id: dev.id.clone(),
             rate: Some(self.audio.rate()),
             buffer: self.audio.profile.as_ref().map(|p| p.buffer),
+            input: None,
         });
         let json =
             std::env::temp_dir().join(format!("nirudaw-loopback-{}.json", std::process::id()));

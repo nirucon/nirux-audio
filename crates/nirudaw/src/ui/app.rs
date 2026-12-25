@@ -2185,7 +2185,40 @@ impl App {
     }
 
     fn op(&mut self, op: Op) {
+        self.no_inputs_hint(&op);
         self.conn.send(&ToEngine::Op { op });
+    }
+
+    /// 1.6.4 devices: arming an audio track or picking its IN on a device
+    /// without inputs says what to do.
+    fn no_inputs_hint(&mut self, op: &Op) {
+        fn wants_input(op: &Op) -> Option<u32> {
+            match op {
+                Op::SetTrack {
+                    id,
+                    field: TrackField::Arm(true),
+                } => Some(*id),
+                Op::SetTrack {
+                    id,
+                    field: TrackField::Input(i),
+                } if !i.audio.is_empty() => Some(*id),
+                Op::Batch { ops } => ops.iter().find_map(wants_input),
+                _ => None,
+            }
+        }
+        let Some(id) = wants_input(op) else {
+            return;
+        };
+        let audio = self
+            .conn
+            .st
+            .project
+            .track(id)
+            .is_some_and(|t| t.kind == TrackKind::Audio);
+        let none = matches!(&self.conn.st.devices, Some((_, Some(c), _)) if c.inputs == 0);
+        if audio && none {
+            self.say(crate::devices::NO_INPUTS_HINT, true);
+        }
     }
 
     /// F: open or close the selected track's instrument (its first effect

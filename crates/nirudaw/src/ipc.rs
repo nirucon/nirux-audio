@@ -262,6 +262,11 @@ pub struct DeviceInfo {
     pub outputs: u32,
     #[serde(default)]
     pub bluetooth: bool,
+    // 1.6.4 devices
+    /// The device in use only: where its inputs come from (another
+    /// device's id; None: its own). `inputs` then counts those.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_device: Option<String>,
 }
 
 /// How to open a device (the profile fills in what is not given).
@@ -272,6 +277,11 @@ pub struct DeviceChoice {
     pub rate: Option<u32>,
     #[serde(default)]
     pub buffer: Option<u32>,
+    // 1.6.4 devices
+    /// The INPUT DEVICE: None keeps the profile's, Some("") takes the
+    /// inputs of the device itself, Some(id) another device's (JACK).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -276,6 +276,11 @@ struct Audio {
     profile: Option<Profile>,
     /// A measurement runs: (device output, the cue pair to restore).
     measuring: Option<(u32, Option<(u32, u32)>)>,
+    // 1.6.4 devices
+    /// The device the inputs come from when it is not `device` (the
+    /// INPUT DEVICE), and how many inputs are open.
+    input_from: Option<String>,
+    input_count: u32,
 }
 
 impl Audio {
@@ -291,6 +296,8 @@ impl Audio {
                 device: None,
                 profile: None,
                 measuring: None,
+                input_from: None,
+                input_count: 0,
             },
             back_tx,
             meas_rx,
@@ -936,6 +943,7 @@ impl Engine {
             id,
             rate: None,
             buffer: None,
+            input: None,
         }));
         e.start_clock();
         e.refresh_songs();
@@ -997,10 +1005,35 @@ impl Engine {
             if let Some(b) = c.buffer {
                 p.buffer = b;
             }
+            // 1.6.4 devices: "" is the device's own inputs.
+            if let Some(i) = c.input.as_ref() {
+                p.input_device = Some(i.clone()).filter(|i| !i.is_empty());
+            }
         }
         let mut why = String::new();
         if want.is_some() && dev.as_ref().map(|d| &d.id) != want.as_ref() {
             why = format!("{} is not there; ", want.unwrap_or_default());
+        }
+        // 1.6.4 devices: the INPUT DEVICE (JACK only), when it is there
+        // with inputs; else the device's own.
+        let is_jack = dev
+            .as_ref()
+            .is_some_and(|d| d.backend == niruio::audio::Backend::Jack);
+        let input_device = profile
+            .as_ref()
+            .and_then(|p| p.input_device.clone())
+            .filter(|_| is_jack);
+        let input_dev = input_device.as_ref().and_then(|id| {
+            list.iter()
+                .find(|d| {
+                    &d.id == id
+                        && !d.capture.is_empty()
+                        && d.backend == niruio::audio::Backend::Jack
+                })
+                .cloned()
+        });
+        if let (Some(id), None) = (input_device.as_ref(), input_dev.as_ref()) {
+            why.push_str(&format!("input device {id} is not there; "));
         }
         let mut opts = MultiOptions {
             backend: dev
@@ -1009,6 +1042,7 @@ impl Engine {
                 .unwrap_or(niruio::audio::Backend::Null),
             client_name: "NIRUDAW".into(),
             device: dev.as_ref().map(|d| d.id.clone()),
+            input_device: input_dev.as_ref().map(|d| d.id.clone()),
             rate: profile.as_ref().map(|p| p.rate).unwrap_or(48_000),
             buffer_frames: profile.as_ref().map(|p| p.buffer),
             cue: profile.as_ref().and_then(|p| p.cue),
@@ -1037,6 +1071,7 @@ impl Engine {
                     }
                     opts.backend = niruio::audio::Backend::Null;
                     opts.device = None;
+                    opts.input_device = None;
                     rate = 48_000;
                     why.push_str("; ");
                 }
@@ -1064,6 +1099,25 @@ impl Engine {
                     }
                 );
                 self.audio.line = line;
+                // 1.6.4 devices: the inputs in use, from the INPUT DEVICE
+                // when it gave them.
+                let from = out
+                    .inputs()
+                    .first()
+                    .and_then(|p| p.split_once(':'))
+                    .map(|(c, _)| c.to_string());
+                self.audio.input_from = from.filter(|c| dev.as_ref().is_some_and(|d| &d.id != c));
+                self.audio.input_count = out.inputs().len() as u32;
+                if let Some(c) = self.audio.input_from.as_ref() {
+                    self.audio.line.push_str(&format!(", inputs from {c}"));
+                }
+                if let (Some(p), Some(_)) = (profile.as_mut(), self.audio.input_from.as_ref()) {
+                    p.inputs = out
+                        .inputs()
+                        .iter()
+                        .map(|x| x.split_once(':').map(|(_, b)| b).unwrap_or(x).to_string())
+                        .collect();
+                }
                 self.audio.out = Some(out);
             }
             None => {
@@ -1074,6 +1128,8 @@ impl Engine {
                 meas_back = a.meas_back;
                 self.audio.line = format!("no sound: {why}");
                 self.audio.out = None;
+                self.audio.input_from = None;
+                self.audio.input_count = 0;
             }
         }
         self.audio.meas_tx = meas_tx;
@@ -1161,9 +1217,25 @@ impl Engine {
     fn device_list_msg(&self, list: Vec<MultiDevice>) -> FromEngine {
         FromEngine::Devices {
             list: list.iter().map(devices::info).collect(),
-            current: self.audio.device.as_ref().map(devices::info),
+            current: self.current_device(),
             first_start: self.first_start(),
         }
+    }
+
+    /// 1.6.4 devices: the device in use as the UI sees it: its inputs are
+    /// the ones opened (the INPUT DEVICE's when chosen).
+    fn current_device(&self) -> Option<crate::ipc::DeviceInfo> {
+        let d = self.audio.device.as_ref()?;
+        let mut i = devices::info(d);
+        if self.audio.out.is_some() {
+            i.inputs = self.audio.input_count;
+        }
+        i.input_device = self
+            .audio
+            .profile
+            .as_ref()
+            .and_then(|p| p.input_device.clone());
+        Some(i)
     }
 
     /// No device was ever chosen and none is forced by the environment
@@ -5437,7 +5509,7 @@ impl Engine {
             ToEngine::ExportRpp => self.export(None, None),
             ToEngine::Devices => {
                 let (tx, rx) = mpsc::channel();
-                let current = self.audio.device.as_ref().map(devices::info);
+                let current = self.current_device();
                 let first = self.first_start();
                 std::thread::spawn(move || {
                     let list = devices::list();

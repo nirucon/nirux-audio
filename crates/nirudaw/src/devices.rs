@@ -84,6 +84,11 @@ pub struct Profile {
     /// CUE 2 to 4 and the speaker sets.
     #[serde(default, skip_serializing_if = "crate::outs::DeviceOuts::is_default")]
     pub outs: crate::outs::DeviceOuts,
+    // 1.6.4 devices
+    /// The INPUT DEVICE: the inputs come from this device (JACK; None:
+    /// this device's own).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_device: Option<String>,
 }
 
 impl Profile {
@@ -155,6 +160,7 @@ impl Profile {
             latency: None,
             bluetooth: d.bluetooth,
             outs: Default::default(),
+            input_device: None,
         }
     }
 }
@@ -366,8 +372,25 @@ pub fn info(d: &MultiDevice) -> DeviceInfo {
         inputs: d.capture.len() as u32,
         outputs: d.playback.len() as u32,
         bluetooth: d.bluetooth,
+        input_device: None,
     }
 }
+
+/// 1.6.4 devices: the devices whose inputs a device may take: those with
+/// capture ports, on JACK (any client), other than the device itself.
+/// ALSA and null devices only use their own.
+pub fn input_choices<'a>(list: &'a [DeviceInfo], current: &DeviceInfo) -> Vec<&'a DeviceInfo> {
+    if current.backend != "jack" {
+        return Vec::new();
+    }
+    list.iter()
+        .filter(|d| d.backend == "jack" && d.id != current.id && d.inputs > 0)
+        .collect()
+}
+
+/// 1.6.4 devices: the hint for a device without inputs.
+pub const NO_INPUTS_HINT: &str =
+    "This device has no inputs. Choose an INPUT DEVICE, or set the card to Pro Audio in NIRUIO (Cards).";
 
 // ---------------------------------------------------------------- latency
 
@@ -503,6 +526,45 @@ impl Measurer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // 1.6.4 devices
+    #[test]
+    fn input_device_choices_and_old_profiles() {
+        let d = |id: &str, backend: &str, inputs| DeviceInfo {
+            id: id.into(),
+            name: id.into(),
+            backend: backend.into(),
+            inputs,
+            outputs: 2,
+            bluetooth: false,
+            input_device: None,
+        };
+        let list = vec![
+            d("Card Analog Surround 4.0", "jack", 0),
+            d("Card Pro", "jack", 4),
+            d("Mic", "jack", 1),
+            d("Speakers", "jack", 0),
+            d("default", "alsa", 2),
+        ];
+        let ids = |v: Vec<&DeviceInfo>| v.iter().map(|d| d.id.clone()).collect::<Vec<_>>();
+        // JACK: the other devices with inputs (never itself, never ALSA).
+        assert_eq!(ids(input_choices(&list, &list[0])), ["Card Pro", "Mic"]);
+        assert_eq!(ids(input_choices(&list, &list[1])), ["Mic"]);
+        // ALSA: its own inputs only.
+        assert!(input_choices(&list, &list[4]).is_empty());
+        // A profile from before 1.6.4 has none, and none is not written.
+        let old = r#"{"name":"UMC","backend":"jack","rate":48000,"buffer":256}"#;
+        let p: Profile = serde_json::from_str(old).unwrap();
+        assert_eq!(p.input_device, None);
+        assert!(!serde_json::to_string(&p).unwrap().contains("input_device"));
+        let mut q = p.clone();
+        q.input_device = Some("Card Pro".into());
+        let back: Profile = serde_json::from_str(&serde_json::to_string(&q).unwrap()).unwrap();
+        assert_eq!(back.input_device.as_deref(), Some("Card Pro"));
+        // The protocol: an old UI's choice keeps the profile's.
+        let c: crate::ipc::DeviceChoice = serde_json::from_str(r#"{"id":"UMC"}"#).unwrap();
+        assert_eq!(c.input, None);
+    }
 
     /// A test device: what goes out comes back `delay` frames later,
     /// quieter and with noise, in blocks, on its own thread.

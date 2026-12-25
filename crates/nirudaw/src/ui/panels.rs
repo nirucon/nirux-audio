@@ -70,6 +70,9 @@ const SONG_RANGE: usize = 1000;
 enum Hit {
     /// 1.6.4 click: the click's level, accent, sound and subdivision.
     Click(super::clickset::ClickHit),
+    /// 1.6.4 devices: the INPUT DEVICE (None: same as output, else the
+    /// device id).
+    InputDevice(Option<String>),
     Close,
     /// The greyed MP3 option (no libmp3lame).
     NoMp3,
@@ -1803,6 +1806,102 @@ impl Panels {
         }
     }
 
+    /// 1.6.4 devices: the INPUT DEVICE row (SAME AS OUTPUT or another
+    /// device with inputs, JACK only) and, when the device in use has no
+    /// inputs, the hint. Returns the y below.
+    fn input_device_row(
+        &mut self,
+        c: &mut Canvas,
+        b: R,
+        y: f32,
+        st: &EngineState,
+        pal: &Palette,
+    ) -> f32 {
+        let Some((list, Some(cur), _)) = &st.devices else {
+            return y;
+        };
+        let mut y = y;
+        c.text(
+            Face::Sans,
+            10.0,
+            b.x,
+            y + 5.0,
+            Align::Left,
+            pal.label,
+            1.0,
+            "INPUT",
+        );
+        let choices = crate::devices::input_choices(list, cur);
+        let y0 = y;
+        let mut x = b.x + 70.0;
+        self.btn(
+            c,
+            R::new(x, y, 140.0, 22.0),
+            pal,
+            "SAME AS OUTPUT",
+            cur.input_device.is_none(),
+            Hit::InputDevice(None),
+        );
+        x += 146.0;
+        if choices.is_empty() {
+            let why = if cur.backend == "jack" {
+                "No other device has inputs."
+            } else {
+                "ALSA: the device's own inputs only."
+            };
+            c.text(
+                Face::Sans,
+                9.0,
+                x + 4.0,
+                y + 6.0,
+                Align::Left,
+                pal.label,
+                1.0,
+                why,
+            );
+        }
+        for d in choices {
+            let label = format!("{} ({} IN)", d.name, d.inputs);
+            let bw = (c.text_width(Face::Sans, 9.0, &label.to_uppercase(), 0.6) + 24.0)
+                .clamp(90.0, 240.0);
+            // Wraps to more rows (at most three in all).
+            if x + bw > b.right() {
+                if y - y0 >= 56.0 {
+                    break;
+                }
+                x = b.x + 70.0;
+                y += 28.0;
+            }
+            self.btn(
+                c,
+                R::new(x, y, bw, 22.0),
+                pal,
+                &label,
+                cur.input_device.as_deref() == Some(d.id.as_str()),
+                Hit::InputDevice(Some(d.id.clone())),
+            );
+            x += bw + 6.0;
+        }
+        y += 28.0;
+        if cur.inputs == 0 {
+            let wr = R::new(b.x, y, b.w, 26.0);
+            c.rrect(wr, 4.0, Rgb(236, 176, 64), 0.15);
+            c.rrect_stroke(wr, 4.0, Rgb(236, 176, 64), 0.7, 1.0);
+            w::text_in(
+                c,
+                wr.shrink(6.0),
+                Face::Sans,
+                9.5,
+                Align::Left,
+                pal.text,
+                1.0,
+                crate::devices::NO_INPUTS_HINT,
+            );
+            y += 32.0;
+        }
+        y
+    }
+
     /// The device list; returns the y below it.
     fn device_list(&mut self, c: &mut Canvas, b: R, st: &EngineState, pal: &Palette) -> f32 {
         let (list, current) = match &st.devices {
@@ -1849,6 +1948,9 @@ impl Panels {
                 d.outputs,
                 if d.bluetooth {
                     "  ·  BLUETOOTH"
+                } else if d.inputs == 0 {
+                    // 1.6.4 devices
+                    "  ·  NO INPUTS"
                 } else if built_in(d) {
                     "  ·  THE COMPUTER ALONE (LAPTOP)"
                 } else {
@@ -1928,9 +2030,16 @@ impl Panels {
             0 => {
                 Self::section(c, b.x, y, pal, "Device");
                 y += 16.0;
-                let ny = self.device_list(c, R::new(b.x, y, b.w, (b.h * 0.42).max(100.0)), st, pal);
+                let ny = self.device_list(
+                    c,
+                    R::new(b.x, y, b.w, (b.h * 0.42 - 34.0).max(100.0)),
+                    st,
+                    pal,
+                );
                 y = ny + 6.0;
                 let cur = st.devices.as_ref().and_then(|d| d.1.clone());
+                // 1.6.4 devices: where the inputs come from.
+                y = self.input_device_row(c, b, y, st, pal);
                 c.text(
                     Face::Sans,
                     10.0,
@@ -4795,6 +4904,7 @@ impl Panels {
                                     id: d.id.clone(),
                                     rate: None,
                                     buffer: if d.bluetooth { Some(1024) } else { None },
+                                    input: None,
                                 },
                             },
                         );
@@ -4806,6 +4916,21 @@ impl Panels {
                     }
                 }
             }
+            Hit::InputDevice(input) => {
+                if let Some(d) = cur_dev {
+                    send(
+                        out,
+                        ToEngine::OpenDevice {
+                            choice: DeviceChoice {
+                                id: d.id,
+                                rate: None,
+                                buffer: None,
+                                input: Some(input.unwrap_or_default()),
+                            },
+                        },
+                    );
+                }
+            }
             Hit::Rate(rate) => {
                 if let Some(d) = cur_dev {
                     send(
@@ -4815,6 +4940,7 @@ impl Panels {
                                 id: d.id,
                                 rate: Some(rate),
                                 buffer: None,
+                                input: None,
                             },
                         },
                     );
@@ -4829,6 +4955,7 @@ impl Panels {
                                 id: d.id,
                                 rate: None,
                                 buffer: Some(buffer),
+                                input: None,
                             },
                         },
                     );

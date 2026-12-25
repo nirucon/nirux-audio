@@ -29,6 +29,29 @@ pub struct Fake {
     started_beat: f64,
     export: Option<f32>,
     pub quit: bool,
+    /// 1.6.4 devices: `NIRUDAW_FAKE_DEVICES=split` shows a card whose
+    /// input and output are two devices (a Scarlett on split PipeWire
+    /// profiles); the device in use and its INPUT DEVICE.
+    split: Option<(String, Option<String>)>,
+}
+
+/// 1.6.4 devices: the split card's devices (JACK).
+fn split_devices() -> Vec<DeviceInfo> {
+    let d = |id: &str, inputs, outputs| DeviceInfo {
+        id: id.into(),
+        name: id.into(),
+        backend: "jack".into(),
+        inputs,
+        outputs,
+        bluetooth: false,
+        input_device: None,
+    };
+    vec![
+        d("Scarlett 4i4 USB Analog Surround 4.0", 0, 4),
+        d("Scarlett 4i4 USB Pro", 4, 0),
+        d("Scarlett 4i4 USB Analog Stereo", 2, 0),
+        d("Built-in Audio Analog Stereo", 2, 2),
+    ]
 }
 
 /// A 32-bit float WAV with a decaying chord, for waveforms.
@@ -305,7 +328,29 @@ impl Fake {
             started_beat: 0.0,
             export: None,
             quit: false,
+            split: (std::env::var("NIRUDAW_FAKE_DEVICES").as_deref() == Ok("split"))
+                .then(|| ("Scarlett 4i4 USB Analog Surround 4.0".to_string(), None)),
         }
+    }
+
+    /// 1.6.4 devices: the split card's list and the device in use, as
+    /// the engine tells them (the inputs counted from the INPUT DEVICE).
+    fn split_msg(&self) -> Option<FromEngine> {
+        let (id, input) = self.split.as_ref()?;
+        let list = split_devices();
+        let mut cur = list.iter().find(|d| &d.id == id)?.clone();
+        if let Some(i) = input
+            .as_ref()
+            .and_then(|i| list.iter().find(|d| &d.id == i))
+        {
+            cur.inputs = i.inputs;
+            cur.input_device = Some(i.id.clone());
+        }
+        Some(FromEngine::Devices {
+            list,
+            current: Some(cur),
+            first_start: false,
+        })
     }
 
     fn broadcast(&mut self, m: &FromEngine) {
@@ -351,35 +396,41 @@ impl Fake {
         match m {
             ToEngine::Hello { .. } => {
                 let p = self.project_msg();
-                let d = FromEngine::Devices {
-                    list: vec![
-                        DeviceInfo {
-                            id: "system".into(),
-                            name: "Built-in audio".into(),
-                            backend: "alsa".into(),
-                            inputs: 2,
-                            outputs: 2,
-                            bluetooth: false,
-                        },
-                        DeviceInfo {
-                            id: "UMC1820".into(),
-                            name: "UMC1820".into(),
-                            backend: "jack".into(),
-                            inputs: 8,
-                            outputs: 10,
-                            bluetooth: false,
-                        },
-                        DeviceInfo {
-                            id: "bluez".into(),
-                            name: "WH-1000XM4".into(),
-                            backend: "alsa".into(),
-                            inputs: 0,
-                            outputs: 2,
-                            bluetooth: true,
-                        },
-                    ],
-                    current: None,
-                    first_start: self.first_start,
+                let d = match self.split_msg() {
+                    Some(m) => m,
+                    None => FromEngine::Devices {
+                        list: vec![
+                            DeviceInfo {
+                                id: "system".into(),
+                                name: "Built-in audio".into(),
+                                backend: "alsa".into(),
+                                inputs: 2,
+                                outputs: 2,
+                                bluetooth: false,
+                                input_device: None,
+                            },
+                            DeviceInfo {
+                                id: "UMC1820".into(),
+                                name: "UMC1820".into(),
+                                backend: "jack".into(),
+                                inputs: 8,
+                                outputs: 10,
+                                bluetooth: false,
+                                input_device: None,
+                            },
+                            DeviceInfo {
+                                id: "bluez".into(),
+                                name: "WH-1000XM4".into(),
+                                backend: "alsa".into(),
+                                inputs: 0,
+                                outputs: 2,
+                                bluetooth: true,
+                                input_device: None,
+                            },
+                        ],
+                        current: None,
+                        first_start: self.first_start,
+                    },
                 };
                 let st = FromEngine::Status {
                     status: self.status.clone(),
@@ -524,6 +575,12 @@ impl Fake {
             }
             ToEngine::OpenDevice { choice } => {
                 self.first_start = false;
+                if let Some((id, input)) = self.split.as_mut() {
+                    *id = choice.id.clone();
+                    if let Some(i) = choice.input.as_ref() {
+                        *input = Some(i.clone()).filter(|i| !i.is_empty());
+                    }
+                }
                 self.status.device =
                     format!("{} 48 kHz {}", choice.id, choice.buffer.unwrap_or(256));
                 self.handle_devices();
@@ -569,6 +626,10 @@ impl Fake {
     }
 
     fn handle_devices(&mut self) {
+        if let Some(m) = self.split_msg() {
+            self.broadcast(&m);
+            return;
+        }
         let m = FromEngine::Devices {
             list: vec![DeviceInfo {
                 id: "system".into(),
@@ -577,6 +638,7 @@ impl Fake {
                 inputs: 2,
                 outputs: 2,
                 bluetooth: false,
+                input_device: None,
             }],
             current: Some(DeviceInfo {
                 id: "system".into(),
@@ -585,6 +647,7 @@ impl Fake {
                 inputs: 2,
                 outputs: 2,
                 bluetooth: false,
+                input_device: None,
             }),
             first_start: self.first_start,
         };
