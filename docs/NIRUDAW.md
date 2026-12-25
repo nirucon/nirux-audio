@@ -28,6 +28,26 @@ start (`Enter`). The test page is also in Settings, DEVICE, TEST:
   microphone and the right meter moves.
 - **LOOPBACK TEST**: a cable from an output to an input checks the round
   trip and where recordings land (see [Loopback test](#loopback-test-check-the-interface-with-a-cable)).
+
+### Inputs from another device (INPUT DEVICE)
+
+The device list shows each device's inputs and outputs ("JACK · 0 in,
+4 out · NO INPUTS"). PipeWire may show one card as two devices when its
+input and its output use different profiles (a Focusrite Scarlett 4i4 on
+"Analog Surround 4.0" out and "Analog Surround 2.1" in): one with the
+outputs and no inputs, one with the inputs. NIRUDAW joins such a pair
+when it can tell they are one card. When it cannot, or when you want the
+inputs of another card:
+
+- Settings, DEVICE, **INPUT**: SAME AS OUTPUT (the default) or any other
+  device with inputs, shown with its count ("SCARLETT 4I4 USB PRO (4 IN)").
+  The choice is kept per device in `devices.json`. JACK (PipeWire) only;
+  an ALSA device always uses its own inputs.
+- When the device in use has no inputs, the Device page says so: "This
+  device has no inputs. Choose an INPUT DEVICE, or set the card to Pro
+  Audio in NIRUIO (Cards)." The same line shows when you arm an audio
+  track or give it an IN. The Pro Audio profile gives one device with
+  every input and output of the card, which is usually the best choice.
 - **HARDWARE CHECKLIST**: what to try on the interface and controllers
   that are connected, to tick off by hand (see
   [Hardware checklist](#hardware-checklist)).
@@ -734,6 +754,31 @@ to a headphone pair (Settings, the device). With pre-roll (`Ctrl+Alt+C`) the
 count-in plays the song as well, so you hear where you come in. With the loop on (`L`) and loop takes on, every
 pass becomes a take; a clip with more than one take shows `T2/3`, and you
 pick the take you want.
+
+### The click: level, sound and subdivision
+
+Right click the click button in the top bar for the **CLICK** menu
+(`Escape` or a click outside closes it). The same controls are in
+Settings, TIME, Click. They are saved with the project and change the
+click at once, also while it plays.
+
+- **LEVEL**: the click's level, -40 to +6 dB (-12 dB by default).
+- **ACCENT**: how much louder the first count of a bar is, 0 to 12 dB
+  (about 4.4 dB by default, as the click always had).
+- **SOUND**: BEEP (the click as it always was, the default), WOOD
+  (woodblock), STICK (stick on a rim), CLAVE, HAT (a short closed hi-hat)
+  and SOFT (a low, gentle tick for quiet takes). The first count of a bar
+  plays a higher or brighter variant. Choosing a sound plays it once.
+- **SUB**: OFF, 1/8 or 1/16: quieter clicks between the counts (6 dB
+  under them). Off by default; in 6/8 the eighths are the counts already.
+- **PREVIEW**: plays one count while the song stands still (the accent and
+  a plain count in turn).
+
+Double-click a slider to reset it; the wheel steps it by 1 dB (`Shift`:
+0.5 dB). A slider drag is one undo step. The expression pedal for the
+click volume (CC 28) still works on top of the level. The click is never
+in an export, a render or a bounce, whatever these settings are; old
+projects keep the click they had.
 
 ### Record modes: from the cursor, a punch range or the selected clips
 
