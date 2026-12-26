@@ -3344,10 +3344,10 @@ mod click_tests {
             .collect();
         assert!(names.contains(&"Distant Bells"), "{names:?}");
         // The description line is searched too.
-        let words = ["drone".to_string()];
+        let words = ["chainsaw".to_string()];
         assert!(lib
             .iter()
-            .any(|i| !i.p.name.to_lowercase().contains("drone") && matches(&i.p, &words)));
+            .any(|i| !i.p.name.to_lowercase().contains("chainsaw") && matches(&i.p, &words)));
         // Down and Enter load the first hit.
         assert!(key(&u, KeyEvent::key(Key::Down)));
         assert!(key(&u, KeyEvent::key(Key::Enter)));
