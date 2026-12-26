@@ -170,3 +170,271 @@ pub fn step_shown(p: &Project, from: Option<u32>, down: bool) -> Option<u32> {
         (Some(k), false) => shown.get(k.saturating_sub(1)).copied(),
     }
 }
+
+/// 1.6.5 tracks: the track Tab (Shift+Tab: back) renames after `id`
+/// among `order` (the tracks as shown); None at either end (Tab stops
+/// there, it does not wrap).
+pub fn rename_next(order: &[u32], id: u32, back: bool) -> Option<u32> {
+    let k = order.iter().position(|x| *x == id)?;
+    if back {
+        k.checked_sub(1).and_then(|j| order.get(j)).copied()
+    } else {
+        order.get(k + 1).copied()
+    }
+}
+
+/// 1.6.5 tracks: the tracks Record shows, in order (Tab renames along
+/// them, Shift+click picks a range of them).
+pub fn record_order(p: &Project) -> Vec<u32> {
+    p.tracks
+        .iter()
+        .filter(|t| !p.hidden_in_record(t.id))
+        .map(|t| t.id)
+        .collect()
+}
+
+/// 1.6.5 tracks: the channels Mix shows, in order.
+pub fn mix_order(p: &Project) -> Vec<u32> {
+    p.mix_shown().into_iter().map(|i| p.tracks[i].id).collect()
+}
+
+// 1.6.5 tracks: what the picked tracks (Ctrl+click, Shift+click) do
+// together. One Op each (a Batch is one undo step).
+
+/// The tracks of `ids` that are not inside another of them, in the
+/// project's order (a picked folder takes its tracks along).
+pub fn roots(p: &Project, ids: &[u32]) -> Vec<u32> {
+    p.tracks
+        .iter()
+        .map(|t| t.id)
+        .filter(|id| ids.contains(id))
+        .filter(|id| !p.ancestors(*id).iter().any(|a| ids.contains(a)))
+        .collect()
+}
+
+fn batch(mut ops: Vec<Op>) -> Option<Op> {
+    match ops.len() {
+        0 => None,
+        1 => ops.pop(),
+        _ => Some(Op::Batch { ops }),
+    }
+}
+
+/// The picked tracks into folder `f` (at its end, in their order). A
+/// folder never goes into itself or a folder inside it.
+pub fn into_many(p: &Project, ids: &[u32], f: u32) -> Option<Op> {
+    if !p.is_folder(f) {
+        return None;
+    }
+    let ops = roots(p, ids)
+        .into_iter()
+        .filter(|id| *id != f && !p.ancestors(f).contains(id))
+        .map(|id| Op::SetParent {
+            id,
+            parent: Some(f),
+            index: None,
+        })
+        .collect();
+    batch(ops)
+}
+
+/// The picked tracks out of the folders they are in (each one level up,
+/// in their order: each lands right below its folder, so the last goes
+/// first).
+pub fn out_many(p: &Project, ids: &[u32]) -> Option<Op> {
+    let ops = roots(p, ids)
+        .into_iter()
+        .rev()
+        .filter_map(|id| {
+            let t = p.track(id)?;
+            let f = t.x.parent?;
+            Some(Op::SetParent {
+                id,
+                parent: p.folder_of(f),
+                index: None,
+            })
+        })
+        .collect();
+    batch(ops)
+}
+
+/// The picked tracks dropped on the line above track list index `to`
+/// (the end with `to` past it): they land there in their order, at the
+/// depth of the track below the line.
+pub fn drop_many(p: &Project, ids: &[u32], to: usize) -> Option<Op> {
+    let roots = roots(p, ids);
+    let moved = super::sizes::with_subtrees(p, &roots);
+    // The first track at or below the line that does not move.
+    let anchor = p
+        .tracks
+        .iter()
+        .skip(to)
+        .map(|t| t.id)
+        .find(|id| !moved.contains(id));
+    let parent = anchor.and_then(|a| p.track(a)).and_then(|t| t.x.parent);
+    let mut q = p.clone();
+    let mut ops = Vec::new();
+    for id in roots {
+        let index = anchor
+            .and_then(|a| q.track_index(a))
+            .unwrap_or(q.tracks.len());
+        let op = Op::SetParent {
+            id,
+            parent,
+            index: Some(index),
+        };
+        crate::ops::apply(&mut q, &op).ok()?;
+        ops.push(op);
+    }
+    // Nothing moved: no undo step.
+    let same = q
+        .tracks
+        .iter()
+        .zip(p.tracks.iter())
+        .all(|(a, b)| a.id == b.id && a.x.parent == b.x.parent);
+    if same {
+        return None;
+    }
+    batch(ops)
+}
+
+/// Colour `ci` for the picked tracks.
+pub fn color_many(p: &Project, ids: &[u32], ci: u8) -> Option<Op> {
+    let ops = p
+        .tracks
+        .iter()
+        .filter(|t| ids.contains(&t.id) && t.color != ci)
+        .map(|t| Op::SetTrack {
+            id: t.id,
+            field: TrackField::Color(ci),
+        })
+        .collect();
+    batch(ops)
+}
+
+/// Delete the picked tracks (a folder with everything in it).
+pub fn delete_many(p: &Project, ids: &[u32]) -> Option<Op> {
+    let ops = roots(p, ids)
+        .into_iter()
+        .map(|id| Op::RemoveTrack { id })
+        .collect();
+    batch(ops)
+}
+
+#[cfg(test)]
+mod many_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn proj() -> Project {
+        // A B [F: C D] E
+        let mut p = Project::new("t");
+        for (id, name) in [(1, "A"), (2, "B"), (3, "C"), (4, "D"), (5, "E")] {
+            p.tracks
+                .push(Arc::new(Track::new(id, name, TrackKind::Audio)));
+        }
+        p.next_id = 100;
+        crate::ops::apply(
+            &mut p,
+            &Op::NewFolder {
+                ids: vec![3, 4],
+                name: "F".into(),
+                index: None,
+            },
+        )
+        .unwrap();
+        p
+    }
+
+    fn names(p: &Project) -> Vec<String> {
+        p.tracks
+            .iter()
+            .map(|t| match t.x.parent.and_then(|f| p.track(f)) {
+                Some(f) => format!("{}/{}", f.name, t.name),
+                None => t.name.clone(),
+            })
+            .collect()
+    }
+
+    fn folder(p: &Project) -> u32 {
+        p.tracks.iter().find(|t| t.x.folder).unwrap().id
+    }
+
+    #[test]
+    fn tab_renames_down_the_shown_tracks_and_stops_at_the_ends() {
+        let p = proj();
+        let f = folder(&p);
+        let order = record_order(&p);
+        assert_eq!(order, vec![1, 2, f, 3, 4, 5]);
+        assert_eq!(rename_next(&order, 2, false), Some(f));
+        assert_eq!(rename_next(&order, f, false), Some(3));
+        assert_eq!(rename_next(&order, 5, false), None);
+        assert_eq!(rename_next(&order, 3, true), Some(f));
+        assert_eq!(rename_next(&order, 1, true), None);
+        // A closed folder's tracks are stepped over.
+        let mut q = p.clone();
+        crate::ops::apply(
+            &mut q,
+            &Op::SetTrack {
+                id: f,
+                field: TrackField::Collapsed(true),
+            },
+        )
+        .unwrap();
+        let order = record_order(&q);
+        assert_eq!(rename_next(&order, f, false), Some(5));
+    }
+
+    #[test]
+    fn picked_tracks_go_into_a_folder_in_their_order_as_one_step() {
+        let mut p = proj();
+        let f = folder(&p);
+        let op = into_many(&p, &[5, 1], f).unwrap();
+        assert!(matches!(&op, Op::Batch { ops } if ops.len() == 2));
+        crate::ops::apply(&mut p, &op).unwrap();
+        assert_eq!(names(&p), ["B", "F", "F/C", "F/D", "F/A", "F/E"]);
+        // Out again, one level up.
+        let op = out_many(&p, &[1, 5]).unwrap();
+        crate::ops::apply(&mut p, &op).unwrap();
+        assert_eq!(names(&p), ["B", "F", "F/C", "F/D", "A", "E"]);
+    }
+
+    #[test]
+    fn a_folder_never_goes_into_itself() {
+        let p = proj();
+        let f = folder(&p);
+        // The folder and one of its tracks picked: nothing to do.
+        assert!(into_many(&p, &[f, 3], f).is_none());
+        assert_eq!(roots(&p, &[f, 3, 1]), vec![1, f]);
+    }
+
+    #[test]
+    fn picked_tracks_drop_on_a_line_together() {
+        let mut p = proj();
+        // A and E above B (index 1).
+        let op = drop_many(&p, &[1, 5], 1).unwrap();
+        crate::ops::apply(&mut p, &op).unwrap();
+        assert_eq!(names(&p), ["A", "E", "B", "F", "F/C", "F/D"]);
+        // B and A between C and D: inside the folder.
+        let i = p.track_index(4).unwrap();
+        let op = drop_many(&p, &[2, 1], i).unwrap();
+        crate::ops::apply(&mut p, &op).unwrap();
+        assert_eq!(names(&p), ["E", "F", "F/C", "F/A", "F/B", "F/D"]);
+        // Dropped where they are: no step.
+        let i = p.track_index(1).unwrap();
+        assert!(drop_many(&p, &[1, 2], i).is_none());
+    }
+
+    #[test]
+    fn colour_and_delete_take_every_picked_track() {
+        let mut p = proj();
+        let f = folder(&p);
+        let op = color_many(&p, &[1, 2], 5).unwrap();
+        crate::ops::apply(&mut p, &op).unwrap();
+        assert_eq!(p.track(1).unwrap().color, 5);
+        assert_eq!(p.track(2).unwrap().color, 5);
+        let op = delete_many(&p, &[f, 3, 2]).unwrap();
+        crate::ops::apply(&mut p, &op).unwrap();
+        assert_eq!(names(&p), ["A", "E"]);
+    }
+}

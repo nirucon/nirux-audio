@@ -74,6 +74,10 @@ impl TopRow {
     }
 }
 
+/// 1.6.5 tracks: the height of an empty SONGS, PARTS or LYRICS row (it
+/// grows once it holds something; its hint is the row's tooltip).
+pub const THIN: f32 = 9.0;
+
 /// The rows as laid out: each row's rectangle over the timeline.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Stack {
@@ -105,13 +109,34 @@ impl Stack {
         form: bool,
         time: bool,
     ) -> Stack {
+        Stack::with_thin(x, y, w, free, lyrics, form, time, false, false)
+    }
+
+    /// The rows, with SONGS (`thin_songs`) and PARTS (`thin_parts`) thin
+    /// while empty (1.6.5 tracks; LYRICS is as high as `lyrics`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_thin(
+        x: f32,
+        y: f32,
+        w: f32,
+        free: bool,
+        lyrics: f32,
+        form: bool,
+        time: bool,
+        thin_songs: bool,
+        thin_parts: bool,
+    ) -> Stack {
         let mut rows = Vec::with_capacity(ORDER.len());
         let mut h = 0.0;
         for row in ORDER {
             if (row == TopRow::Form && !form) || (row == TopRow::Time && !time) {
                 continue;
             }
-            let rh = row.height(free, lyrics);
+            let rh = match row {
+                TopRow::Songs if thin_songs => THIN,
+                TopRow::Parts if thin_parts => THIN,
+                _ => row.height(free, lyrics),
+            };
             if rh <= 0.0 {
                 continue;
             }
@@ -243,6 +268,16 @@ mod tests {
         assert_eq!(s.get(TopRow::Lyrics).h, 18.0);
         assert_eq!(s.row_at_y(40.0), Some(TopRow::Ruler));
         let f = Stack::new(100.0, 10.0, 500.0, true, 18.0);
+        // 1.6.5 tracks: empty SONGS and PARTS rows are thin.
+        let thin = Stack::with_thin(100.0, 10.0, 500.0, false, THIN, false, true, true, true);
+        let full = Stack::with_rows(100.0, 10.0, 500.0, false, 18.0, false, true);
+        assert_eq!(thin.get(TopRow::Songs).h, THIN);
+        assert_eq!(thin.get(TopRow::Parts).h, THIN);
+        assert_eq!(thin.get(TopRow::Lyrics).h, THIN);
+        assert_eq!(
+            full.h - thin.h,
+            (16.0 - THIN) + (24.0 - THIN) + (18.0 - THIN)
+        );
         assert_eq!(f.get(TopRow::Tempo).h, 0.0);
         assert_eq!(f.h, s.h - TopRow::Tempo.height(false, 18.0));
         let tl = Tl {

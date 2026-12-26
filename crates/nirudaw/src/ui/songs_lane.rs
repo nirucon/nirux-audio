@@ -96,6 +96,10 @@ pub fn draw(c: &mut Canvas, r: R, ctx: &Ctx, songs: &[Song], x_of: &dyn Fn(f64) 
     c.rect(r, pal.inset, 1.0);
     c.rect(R::new(r.x, r.bottom() - 1.0, r.w, 1.0), Rgb::BLACK, 0.4);
     if songs.is_empty() {
+        // 1.6.5 tracks: a thin row says it in its tooltip.
+        if r.h < H {
+            return;
+        }
         let hint = "double-click: a song here  ·  right-click: a song from the loop or the parts";
         c.text(
             Face::Sans,
@@ -166,13 +170,22 @@ pub fn draw(c: &mut Canvas, r: R, ctx: &Ctx, songs: &[Song], x_of: &dyn Fn(f64) 
     }
 }
 
-/// The row's name in the tool column at the left.
-pub fn label(c: &mut Canvas, tool: R, y: f32, ctx: &Ctx) {
+/// The hint of the empty row (1.6.5 tracks: its tooltip while thin).
+pub const HINT: &str =
+    "SONGS: double-click: a song here  ·  right-click: a song from the loop or the parts";
+
+/// The row's name in the tool column at the left (`row`: the row).
+pub fn label(c: &mut Canvas, tool: R, row: R, ctx: &Ctx) {
+    let y = if row.h < H {
+        row.y + (row.h - 8.0) * 0.5
+    } else {
+        row.y + 3.5
+    };
     c.text_spaced(
         Face::Sans,
-        7.5,
+        if row.h < H { 6.5 } else { 7.5 },
         tool.x + 8.0,
-        y + 3.5,
+        y,
         Align::Left,
         ctx.pal.label,
         1.0,

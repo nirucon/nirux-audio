@@ -464,9 +464,108 @@ pub struct MixView {
     /// The confirm for the files of deleted takes (DISK panel's DELETE
     /// UNUSED TAKES, or an answer that came after leaving Record).
     media: super::taketools::MediaConfirm,
+    // 1.6.5 tracks
+    /// A channel's name being typed (RENAME in its menu, or a
+    /// double-click on the name): the track and the field.
+    rename: Option<(u32, niruaudio::gui::textfield::TextEdit)>,
+    /// The strips' area as last drawn.
+    body_r: std::cell::Cell<R>,
 }
 
 impl MixView {
+    /// 1.6.5 tracks: type a new name for track `id` on its channel.
+    pub fn start_rename(&mut self, id: u32, ctx: &Ctx) {
+        if let Some(t) = ctx.project.track(id) {
+            self.track_menu = None;
+            self.menu = None;
+            let mut ed = niruaudio::gui::textfield::TextEdit::new(&t.name).with_max_len(32);
+            ed.select_all();
+            self.rename = Some((id, ed));
+            self.reveal(id, ctx);
+        }
+    }
+
+    /// 1.6.5 tracks: a channel's name rectangle as drawn (None: not on
+    /// screen).
+    fn name_rect(&self, body: R, ctx: &Ctx, id: u32) -> Option<R> {
+        if self.mode == MixMode::Console {
+            return self.console.tape_of(body, ctx, id);
+        }
+        self.strips(body, ctx)
+            .into_iter()
+            .find(|(i, _)| ctx.project.tracks.get(*i).map(|t| t.id) == Some(id))
+            .map(|(_, g)| R::new(g.name.x + 2.0, g.name.y + 3.0, g.name.w - 4.0, 18.0))
+    }
+
+    /// 1.6.5 tracks: scroll so track `id`'s channel shows.
+    fn reveal(&mut self, id: u32, ctx: &Ctx) {
+        let body = self.body_r.get();
+        if self.mode == MixMode::Console {
+            self.console.reveal(ctx, body, id);
+            return;
+        }
+        let shown = ctx.project.mix_shown();
+        let Some(k) = shown
+            .iter()
+            .position(|i| ctx.project.tracks.get(*i).map(|t| t.id) == Some(id))
+        else {
+            return;
+        };
+        let n = shown.len();
+        let cp = self.compact();
+        let (a, _) = Self::area(body, n, cp);
+        let sw = Self::strip_w(body, n, cp);
+        let x = 6.0 + k as f32 * sw;
+        if x - 6.0 < self.scroll {
+            self.scroll = (x - 6.0).max(0.0);
+        } else if x + sw > self.scroll + a.w {
+            self.scroll = x + sw - a.w;
+        }
+    }
+
+    /// 1.6.5 tracks: keys while a name is typed: Enter keeps it, Escape
+    /// leaves it, Tab keeps it and goes on to the next channel shown
+    /// (Shift+Tab: the one before; at the last one it stops).
+    fn rename_key(&mut self, k: &KeyEvent, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
+        let Some((id, ed)) = &mut self.rename else {
+            return false;
+        };
+        let id = *id;
+        let commit = |ed: &niruaudio::gui::textfield::TextEdit, out: &mut Vec<Action>| {
+            let name = ed.text().trim().to_string();
+            if ctx
+                .project
+                .track(id)
+                .is_some_and(|t| !name.is_empty() && name != t.name)
+            {
+                out.push(Action::Op(Op::SetTrack {
+                    id,
+                    field: TrackField::Name(name),
+                }));
+            }
+        };
+        match k.key {
+            Some(Key::Escape) => self.rename = None,
+            Some(Key::Enter) => {
+                commit(ed, out);
+                self.rename = None;
+            }
+            Some(Key::Tab) if !k.ctrl && !k.alt => {
+                commit(ed, out);
+                self.rename = None;
+                let order = super::folders_ui::mix_order(ctx.project);
+                if let Some(next) = super::folders_ui::rename_next(&order, id, k.shift) {
+                    out.push(Action::SelectTrack(Some(next)));
+                    self.start_rename(next, ctx);
+                }
+            }
+            _ => {
+                super::record::edit_key(ed, k);
+            }
+        }
+        out.push(Action::Redraw);
+        true
+    }
     /// What a click or key on the track menu did.
     fn track_menu_out(
         &mut self,
@@ -485,8 +584,9 @@ impl MixView {
                         out.push(Action::Redraw);
                         return;
                     }
-                    if super::trackmenu::act(t, ctx.project, p, out) {
-                        out.push(Action::RenameTrack(t.id));
+                    if super::trackmenu::act(t, ctx.project, &ctx.ui.picked(), p, out) {
+                        // 1.6.5 tracks: renamed here, on its channel.
+                        self.start_rename(t.id, ctx);
                     }
                 }
             }
@@ -513,6 +613,8 @@ impl MixView {
             bay_hover: None,
             info_tip: false,
             info_cut: std::cell::Cell::new(false),
+            rename: None,
+            body_r: std::cell::Cell::new(R::default()),
             mode: MixMode::Default,
             console: super::console::Console::new(reqs.clone()),
             ref_drawn: std::cell::Cell::new(0),
@@ -790,7 +892,8 @@ impl MixView {
                         .with_strip(self.console.clipboard.is_some())
                         .with_groups(ctx.project, ctx.status.groups_off)
                         .with_vcas(ctx.project)
-                        .with_folders(ctx.project, true),
+                        .with_folders(ctx.project, true)
+                        .with_picked(ctx.project, &ctx.ui.picked()),
                 );
                 out.push(Action::SelectTrack(Some(t.id)));
                 out.push(Action::Redraw);
@@ -831,6 +934,9 @@ impl MixView {
 
     fn key_main(&mut self, k: &KeyEvent, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
         if self.media.key(k, out) {
+            return true;
+        }
+        if self.rename_key(k, ctx, out) {
             return true;
         }
         if let Some(mut tm) = self.track_menu.take() {
@@ -1037,7 +1143,7 @@ impl MixView {
     /// effects or sends (it has no sound of its own).
     fn draw_vca(&mut self, c: &mut Canvas, g: &StripG, t: &Track, ctx: &Ctx, compact: bool) {
         let pal = ctx.pal;
-        let sel = ctx.ui.track == Some(t.id);
+        let sel = ctx.ui.is_picked(t.id);
         let a = g.all;
         c.gradient(
             a,
@@ -1156,7 +1262,7 @@ impl MixView {
             return self.draw_vca(c, g, t, ctx, true);
         }
         let pal = ctx.pal;
-        let sel = ctx.ui.track == Some(t.id);
+        let sel = ctx.ui.is_picked(t.id);
         let a = g.all;
         c.gradient(
             a,
@@ -1220,7 +1326,7 @@ impl MixView {
             return self.draw_vca(c, g, t, ctx, false);
         }
         let pal = ctx.pal;
-        let sel = ctx.ui.track == Some(t.id);
+        let sel = ctx.ui.is_picked(t.id);
         let a = g.all;
         let bus = t.kind == TrackKind::Bus;
         c.gradient(
@@ -2137,11 +2243,28 @@ impl View for MixView {
         let shown = self.cue_shown(ctx);
         let cctx = shown.as_deref().map(|p| Ctx { project: p, ..*ctx });
         let ctx = cctx.as_ref().unwrap_or(ctx);
+        self.body_r.set(body);
         if self.mode == MixMode::Console {
             self.last_r.set(body);
             self.console.draw(c, body, ctx);
         } else {
             self.body_draw(c, body, ctx);
+        }
+        // 1.6.5 tracks: the name being typed, over its channel.
+        if let Some((id, ed)) = &self.rename {
+            if let Some(nr) = self.name_rect(body, ctx, *id) {
+                w::on_top(nr.grow(2.0));
+                niruaudio::gui::textfield::draw_text_field(
+                    c,
+                    nr,
+                    Some(ed),
+                    "",
+                    true,
+                    true,
+                    Default::default(),
+                    ctx.pal,
+                );
+            }
         }
         if let Some(tm) = &self.track_menu {
             tm.draw(c, ctx.pal);
@@ -2250,6 +2373,28 @@ impl View for MixView {
                     }
                 }
             }
+        }
+        // 1.6.5 tracks: a press outside the name being typed keeps it.
+        if let (MouseEv::Down { .. }, Some((id, ed))) = (m.ev, &self.rename) {
+            let inside = self
+                .name_rect(self.body_r.get(), ctx, *id)
+                .is_some_and(|nr| nr.contains(m.x, m.y));
+            if inside {
+                return true;
+            }
+            let (id, name) = (*id, ed.text().trim().to_string());
+            if ctx
+                .project
+                .track(id)
+                .is_some_and(|t| !name.is_empty() && name != t.name)
+            {
+                out.push(Action::Op(Op::SetTrack {
+                    id,
+                    field: TrackField::Name(name),
+                }));
+            }
+            self.rename = None;
+            out.push(Action::Redraw);
         }
         let from = out.len();
         let taken = self.mouse_main(m, r, ctx, out);
@@ -2394,6 +2539,22 @@ impl MixView {
                 }));
                 out.push(Action::Redraw);
                 return true;
+            }
+            // 1.6.5 tracks: Ctrl+click and Shift+click on a channel's
+            // name pick channels; a double-click types a new name.
+            if button == 1 && g.name.contains(x, y) && !m.mods.alt {
+                if m.mods.ctrl || m.mods.shift {
+                    let order = super::folders_ui::mix_order(ctx.project);
+                    out.push(ctx.ui.pick_click(&order, id, m.mods.ctrl, m.mods.shift));
+                    out.push(Action::Redraw);
+                    return true;
+                }
+                if double {
+                    out.push(Action::SelectTrack(Some(id)));
+                    self.start_rename(id, ctx);
+                    out.push(Action::Redraw);
+                    return true;
+                }
             }
             if ctx.ui.track != Some(id) {
                 out.push(Action::SelectTrack(Some(id)));

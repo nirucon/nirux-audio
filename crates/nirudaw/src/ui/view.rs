@@ -83,6 +83,10 @@ pub struct Mouse {
 pub struct UiState {
     /// The selected track (it gets the MIDI input when nothing is armed).
     pub track: Option<u32>,
+    /// 1.6.5 tracks: the tracks picked with Ctrl+click and Shift+click
+    /// on their headers (the selected track among them); empty while only
+    /// `track` is selected.
+    pub tracks: Vec<u32>,
     /// Selected clips.
     pub clips: Vec<u32>,
     /// The clip the Edit view shows.
@@ -127,6 +131,67 @@ pub struct UiState {
 }
 
 impl UiState {
+    /// 1.6.5 tracks: the picked tracks (Ctrl+click, Shift+click), or the
+    /// selected track alone.
+    pub fn picked(&self) -> Vec<u32> {
+        if self.tracks.is_empty() {
+            self.track.into_iter().collect()
+        } else {
+            self.tracks.clone()
+        }
+    }
+
+    /// 1.6.5 tracks: a Ctrl+click (`toggle`) or Shift+click (`range`)
+    /// on track `id`, with `order` the tracks as shown: Ctrl adds or
+    /// drops it, Shift takes every track from the selected one to it
+    /// (the selected one stays the anchor; Ctrl+Shift adds the range).
+    pub fn pick_click(&self, order: &[u32], id: u32, toggle: bool, range: bool) -> Action {
+        let mut set = self.picked();
+        if range {
+            let anchor = self.track.filter(|a| order.contains(a)).unwrap_or(id);
+            let (Some(a), Some(b)) = (
+                order.iter().position(|x| *x == anchor),
+                order.iter().position(|x| *x == id),
+            ) else {
+                return Action::SelectTrack(Some(id));
+            };
+            let (lo, hi) = (a.min(b), a.max(b));
+            if !toggle {
+                set.clear();
+            }
+            for x in &order[lo..=hi] {
+                if !set.contains(x) {
+                    set.push(*x);
+                }
+            }
+            return Action::SelectTracks {
+                tracks: set,
+                primary: Some(anchor),
+            };
+        }
+        let primary = if let Some(i) = set.iter().position(|x| *x == id) {
+            set.remove(i);
+            if self.track == Some(id) {
+                set.last().copied()
+            } else {
+                self.track
+            }
+        } else {
+            set.push(id);
+            Some(id)
+        };
+        Action::SelectTracks {
+            tracks: set,
+            primary,
+        }
+    }
+
+    /// 1.6.5 tracks: track `id` is selected (the selected track or one of
+    /// the picked ones).
+    pub fn is_picked(&self, id: u32) -> bool {
+        self.track == Some(id) || self.tracks.contains(&id)
+    }
+
     /// 1.6.2 snap: the Record view's snap mode.
     pub fn snap_mode(&self) -> super::snap::SnapMode {
         use super::snap::SnapMode;
@@ -164,6 +229,7 @@ impl Default for UiState {
     fn default() -> Self {
         UiState {
             track: None,
+            tracks: Vec::new(),
             clips: Vec::new(),
             edit_clip: None,
             snap: true,
@@ -193,8 +259,15 @@ pub enum Action {
     Op(Op),
     /// Anything else for the engine (transport, Live, panic, editors).
     Send(ToEngine),
-    /// Select a track (also tells the engine).
+    /// Select a track (also tells the engine). A track outside the
+    /// picked tracks drops them.
     SelectTrack(Option<u32>),
+    /// 1.6.5 tracks: pick these tracks (Ctrl+click, Shift+click), with
+    /// `primary` the selected one; empty `tracks`: `primary` alone.
+    SelectTracks {
+        tracks: Vec<u32>,
+        primary: Option<u32>,
+    },
     SelectClips(Vec<u32>),
     /// Show clip `id` in the Edit view (in Record's bottom half, or the
     /// Edit view when that is showing).
@@ -312,4 +385,63 @@ pub trait View {
     /// Notes played on a MIDI input while step input is on (key,
     /// velocity; 0 is a release).
     fn notes_in(&mut self, _notes: &[(u8, u8)], _ctx: &Ctx, _out: &mut Vec<Action>) {}
+}
+
+#[cfg(test)]
+mod pick_tests {
+    use super::*;
+
+    fn picks(a: &Action) -> (Vec<u32>, Option<u32>) {
+        match a {
+            Action::SelectTracks { tracks, primary } => (tracks.clone(), *primary),
+            Action::SelectTrack(t) => (Vec::new(), *t),
+            _ => panic!("{a:?}"),
+        }
+    }
+
+    /// 1.6.5 tracks: Ctrl+click adds and drops tracks, Shift+click takes
+    /// the range from the selected track (which stays the anchor).
+    #[test]
+    fn ctrl_click_toggles_and_shift_click_takes_a_range() {
+        let order = [1, 2, 3, 4, 5, 6];
+        let mut ui = UiState {
+            track: Some(2),
+            ..UiState::default()
+        };
+        // Ctrl+click 4: 2 and 4, 4 selected.
+        let (t, p) = picks(&ui.pick_click(&order, 4, true, false));
+        assert_eq!((t.clone(), p), (vec![2, 4], Some(4)));
+        ui.tracks = t;
+        ui.track = p;
+        // Ctrl+click 2 again: dropped.
+        let (t, p) = picks(&ui.pick_click(&order, 2, true, false));
+        assert_eq!((t, p), (vec![4], Some(4)));
+        // Ctrl+click the selected one: the last other picked takes over.
+        let (t, p) = picks(&ui.pick_click(&order, 4, true, false));
+        assert_eq!((t, p), (vec![2], Some(2)));
+        // Shift+click 5 from 2: 2..5, 2 stays the anchor.
+        let ui = UiState {
+            track: Some(2),
+            ..UiState::default()
+        };
+        let (t, p) = picks(&ui.pick_click(&order, 5, false, true));
+        assert_eq!((t, p), (vec![2, 3, 4, 5], Some(2)));
+        // Upwards, and Ctrl+Shift adds to what is picked.
+        let ui = UiState {
+            track: Some(5),
+            tracks: vec![5, 1],
+            ..UiState::default()
+        };
+        let (t, p) = picks(&ui.pick_click(&order, 3, false, true));
+        assert_eq!((t, p), (vec![3, 4, 5], Some(5)));
+        let (t, _) = picks(&ui.pick_click(&order, 3, true, true));
+        assert_eq!(t, vec![5, 1, 3, 4]);
+        // picked(): the selected track alone, or the picked ones.
+        let ui = UiState {
+            track: Some(3),
+            ..UiState::default()
+        };
+        assert_eq!(ui.picked(), vec![3]);
+        assert!(ui.is_picked(3) && !ui.is_picked(4));
+    }
 }
