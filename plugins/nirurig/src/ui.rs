@@ -354,6 +354,18 @@ static USER: Mutex<UserCache> = Mutex::new(UserCache {
     packs: Vec::new(),
 });
 
+/// How many pack captures each user preset names that are missing
+/// (worked out when the user list is read, every few seconds).
+static MISSING: Mutex<Option<std::collections::HashMap<String, usize>>> = Mutex::new(None);
+
+fn user_missing() -> std::collections::HashMap<String, usize> {
+    MISSING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .unwrap_or_default()
+}
+
 /// The user's presets (the pack links included) and the usable packs.
 fn user_presets() -> (Vec<Preset>, Vec<(String, String)>) {
     let mut u = USER.lock().unwrap_or_else(|e| e.into_inner());
@@ -374,6 +386,13 @@ fn user_presets() -> (Vec<Preset>, Vec<(String, String)>) {
         u.list = niruaudio::preset::user_dir("nirurig")
             .map(|d| niruaudio::preset::list_user(&PARAMS, &d))
             .unwrap_or_default();
+        let missing: std::collections::HashMap<String, usize> = u
+            .list
+            .iter()
+            .map(|p| (p.name.clone(), crate::packs::preset_missing(p)))
+            .filter(|(_, n)| *n > 0)
+            .collect();
+        *MISSING.lock().unwrap_or_else(|e| e.into_inner()) = Some(missing);
         u.packs = crate::packs::list()
             .into_iter()
             .filter(|p| p.problem.is_none())
@@ -504,6 +523,8 @@ fn push_recent(name: &str) {
 struct Item {
     p: Preset,
     src: Src,
+    /// Pack captures it names that are not on this machine.
+    missing: usize,
 }
 
 /// Every preset: the factory ones, then the user folder (a pack's presets
@@ -514,9 +535,11 @@ fn library() -> Vec<Item> {
         .map(|p| Item {
             p: p.clone(),
             src: Src::Factory,
+            missing: 0,
         })
         .collect();
     let (list, packs) = user_presets();
+    let missing = user_missing();
     let dir = niruaudio::preset::user_dir("nirurig");
     for p in list {
         let top = p
@@ -531,7 +554,8 @@ fn library() -> Vec<Item> {
             Some((_, name)) => Src::Pack(name.clone()),
             None => Src::User,
         };
-        out.push(Item { p, src });
+        let missing = missing.get(&p.name).copied().unwrap_or(0);
+        out.push(Item { p, src, missing });
     }
     out
 }
@@ -1072,6 +1096,21 @@ fn draw_presets(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
                     1.0,
                     &t,
                 );
+                if lib[*k].missing > 0 {
+                    // Captures not fetched: a warning mark before the star.
+                    let (mx, my) = (r.right() - 32.0, r.cy());
+                    c.circle(mx, my, 5.5, pal.warn, 0.9);
+                    c.text(
+                        Face::Sans,
+                        9.0,
+                        mx,
+                        my - 5.5,
+                        Align::Center,
+                        Rgb::BLACK,
+                        1.0,
+                        "!",
+                    );
+                }
                 let (sx, sy) = (r.right() - 16.0, r.cy());
                 if fav {
                     star(c, sx, sy, 5.0, pal.accent, 0.95, true);
@@ -1124,11 +1163,18 @@ fn draw_presets(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
             &wher,
             0.5,
         );
-        let text = if it.p.comment.is_empty() {
+        let mut text = if it.p.comment.is_empty() {
             "No description.".to_string()
         } else {
             it.p.comment.clone()
         };
+        if it.missing > 0 {
+            text = format!(
+                "{} capture{} missing here (run tools/t3k fetch): it plays without. {text}",
+                it.missing,
+                if it.missing == 1 { "" } else { "s" }
+            );
+        }
         for (k, line) in wrap(c, 11.0, &text, f.w - 12.0, 2).iter().enumerate() {
             c.text(
                 Face::Sans,
@@ -1147,8 +1193,8 @@ fn draw_presets(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
 /// Load a preset from the browser.
 fn load_preset(shared: &Shared, p: &Preset) {
     shared.apply(&p.values, &p.name, true);
-    for (slot, key) in [(STR_PACK_AMP, "pack_amp"), (STR_PACK_CAB, "pack_cab")] {
-        shared.set_string(slot, p.string(key).unwrap_or(""));
+    for &slot in PRESET_STRINGS {
+        shared.set_string(slot, p.string(STRINGS[slot]).unwrap_or(""));
     }
     push_recent(&p.name);
 }
@@ -1425,7 +1471,7 @@ fn amp_name(shared: &Shared, a: usize) -> String {
     if a < BUILTIN_AMPS {
         builtin_amps()[a].name.clone()
     } else if a == AMP_NAM {
-        let p = shared.string(STR_NAM);
+        let p = engine::amp_capture_ref(&|i| shared.string(i));
         let f = std::path::Path::new(&p)
             .file_stem()
             .map(|s| s.to_string_lossy().to_string())
@@ -1446,7 +1492,7 @@ fn cab_name(shared: &Shared, c: usize) -> String {
     if c < BUILTIN_CABS {
         builtin_cabs()[c].name.clone()
     } else if c == CAB_USER {
-        let p = shared.string(STR_IR);
+        let p = engine::cab_ir_ref(&|i| shared.string(i));
         std::path::Path::new(&p)
             .file_stem()
             .map(|s| s.to_string_lossy().to_string())
@@ -1639,6 +1685,47 @@ fn pedal_name_rect(r: R) -> R {
     R::new(r.x, r.y, r.w, 30.0)
 }
 
+/// RELIC's capture line, under its name (where other pedals say what
+/// they are).
+fn capture_rect(r: R) -> R {
+    R::new(r.x + 8.0, r.y + 19.0, r.w - 16.0, 15.0)
+}
+
+/// The capture of slot `s`'s NAM pedal as shown: its name and status
+/// (0 none, 1 playing, 2 failed, 3 missing).
+fn slot_capture(shared: &Shared, s: usize) -> (String, u32) {
+    let r = shared.string(slot_nam(s));
+    let st = shared.scope[engine::SC_SLOT_NAM0 + s].get() as u32;
+    (capture_label(&r), if r.is_empty() { 0 } else { st })
+}
+
+/// A capture reference's short name: the file's stem.
+fn capture_label(r: &str) -> String {
+    std::path::Path::new(r)
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default()
+}
+
+/// Step text slot `slot` through the pack captures of `kind` (`d` = +-1);
+/// `keep_file`: the user's own file is the first entry (an empty slot).
+fn step_capture(shared: &Shared, slot: usize, kind: crate::packs::CaptureKind, d: i32) -> bool {
+    let list = crate::packs::capture_catalog(kind);
+    if list.is_empty() {
+        shared.set_status("No pack captures yet: they go in a pack's nam/ and irs/ folders");
+        return false;
+    }
+    let cur = shared.string(slot);
+    let i = list
+        .iter()
+        .position(|(r, _)| *r == cur)
+        .map(|i| i as i32)
+        .unwrap_or(if d > 0 { -1 } else { 0 });
+    let n = list.len() as i32;
+    shared.set_string(slot, &list[((i + d).rem_euclid(n)) as usize].0);
+    true
+}
+
 fn pedal_switch(r: R) -> (f32, f32) {
     (r.cx(), r.bottom() - 16.0)
 }
@@ -1769,16 +1856,39 @@ fn draw_pedal(c: &mut Canvas, r: R, shared: &Shared, s: usize, pal: &Palette) {
         1.0,
         info.name,
     );
-    c.text(
-        Face::Sans,
-        8.0,
-        r.cx(),
-        r.y + 21.0,
-        Align::Center,
-        ink,
-        0.7,
-        info.what,
-    );
+    if kind != Kind::NamPedal {
+        c.text(
+            Face::Sans,
+            8.0,
+            r.cx(),
+            r.y + 21.0,
+            Align::Center,
+            ink,
+            0.7,
+            info.what,
+        );
+    } else {
+        let cr = capture_rect(r);
+        let (name, st) = slot_capture(shared, s);
+        c.rrect(cr, 4.0, Rgb::BLACK, 0.45);
+        let (text, col) = match st {
+            _ if name.is_empty() => ("CHOOSE A CAPTURE".to_string(), ink),
+            3 => (format!("{} MISSING", name.to_uppercase()), pal.warn),
+            2 => (format!("{} FAILED", name.to_uppercase()), pal.warn),
+            _ => (name.to_uppercase(), ink),
+        };
+        let t = fit(c, Face::Sans, 8.5, &text, cr.w - 8.0);
+        c.text(
+            Face::Sans,
+            8.5,
+            cr.cx(),
+            cr.y + 2.5,
+            Align::Center,
+            col,
+            0.9,
+            &t,
+        );
+    }
     for k in 0..4 {
         let (x, y) = pedal_knob_pos(r, k);
         let p = b + S_A + k;
@@ -1838,7 +1948,7 @@ fn set_picker(p: Option<Picker>) {
 }
 
 /// The picker's groups, in order. Every kind but Empty is in exactly one.
-const PICK_GROUPS: [(&str, &[Kind]); 5] = [
+const PICK_GROUPS: [(&str, &[Kind]); 7] = [
     (
         "DRIVE",
         &[
@@ -1876,6 +1986,16 @@ const PICK_GROUPS: [(&str, &[Kind]); 5] = [
             Kind::ReverseVerb,
         ],
     ),
+    (
+        "SYNTH",
+        &[
+            Kind::EnvFilter,
+            Kind::StepFilter,
+            Kind::RingMod,
+            Kind::SquareSynth,
+        ],
+    ),
+    ("CAPTURE", &[Kind::NamPedal]),
 ];
 
 const PICK_ROW: f32 = 22.0;
@@ -2098,9 +2218,38 @@ fn pick(shared: &Shared, slot: usize, i: usize) {
     let was_empty = kind_of(shared, slot) == Kind::Empty;
     if shared.get(b + S_TYPE) != i as f32 {
         set(shared, b + S_TYPE, i as f32);
+        // The 1.2 pedals start from their own settings.
+        if let Some(d) = slot_kinds(slot).get(i).and_then(|k| kind_defaults(*k)) {
+            for (k, v) in d.iter().enumerate() {
+                set(shared, b + S_A + k, *v);
+            }
+        }
     }
     if was_empty && i > 0 && shared.get(b + S_ON) < 0.5 {
         set(shared, b + S_ON, 1.0);
+    }
+}
+
+/// For pictures of the editor: text slots and display states to show
+/// (set at the next draw).
+#[doc(hidden)]
+pub fn preview_state(strings: Vec<(usize, String)>, scope: Vec<(usize, f32)>) {
+    *PREVIEW.lock().unwrap_or_else(|e| e.into_inner()) = Some((strings, scope));
+}
+
+type Preview = (Vec<(usize, String)>, Vec<(usize, f32)>);
+static PREVIEW: Mutex<Option<Preview>> = Mutex::new(None);
+
+fn apply_preview(shared: &Shared) {
+    if let Some((strings, scope)) = PREVIEW.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        for (i, v) in strings {
+            shared.set_string(i, &v);
+        }
+        for (i, v) in scope {
+            if let Some(s) = shared.scope.get(i) {
+                s.set(v);
+            }
+        }
     }
 }
 
@@ -2138,6 +2287,12 @@ pub fn swap_slots(shared: &Shared, a: usize, b: usize) {
             set(shared, ba + k, vb);
             set(shared, bb + k, va);
         }
+    }
+    // A NAM pedal takes its capture along.
+    let (sa, sb) = (shared.string(slot_nam(a)), shared.string(slot_nam(b)));
+    if sa != sb {
+        shared.set_string(slot_nam(a), &sb);
+        shared.set_string(slot_nam(b), &sa);
     }
 }
 
@@ -2182,6 +2337,15 @@ fn pedals_mouse(ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) -> boo
                 return knob_mouse(ev, y, shared, hit_knob);
             }
             for s in 0..SLOTS {
+                if kind_of(shared, s) == Kind::NamPedal
+                    && capture_rect(pedal_rect(rect, s)).contains(x, y)
+                {
+                    let d = if dy > 0.0 { -1 } else { 1 };
+                    step_capture(shared, slot_nam(s), crate::packs::CaptureKind::Nam, d);
+                    return true;
+                }
+            }
+            for s in 0..SLOTS {
                 if pedal_name_rect(pedal_rect(rect, s)).contains(x, y) {
                     step_choice(
                         shared,
@@ -2206,6 +2370,11 @@ fn pedals_mouse(ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) -> boo
                 let b = slot_base(s);
                 let n = slot_kinds(s).len();
                 let empty = kind_of(shared, s) == Kind::Empty;
+                if kind_of(shared, s) == Kind::NamPedal && capture_rect(r).contains(x, y) {
+                    let d = if button == 3 { -1 } else { 1 };
+                    step_capture(shared, slot_nam(s), crate::packs::CaptureKind::Nam, d);
+                    return true;
+                }
                 if empty || pedal_name_rect(r).contains(x, y) {
                     if button == 1 {
                         set_picker(Some(Picker {
@@ -2293,10 +2462,13 @@ fn bright_rect(rect: R) -> R {
 
 fn draw_amp(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     let a = (v(shared, AMP) as usize).min(AMPS.len() - 1);
+    let stand_in = a == AMP_NAM && shared.scope[engine::SC_NAM_FALLBACK].get() > 0.5;
     let vo: Option<AmpVoicing> = if a < BUILTIN_AMPS {
         Some(builtin_amps()[a].clone())
     } else if a == AMP_PACK {
         pack_amp(shared)
+    } else if stand_in {
+        Some(builtin_amps()[engine::NAM_STAND_IN].clone())
     } else {
         None
     };
@@ -2370,12 +2542,22 @@ fn draw_amp(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
         &title,
         2.0,
     );
+    let from_pack = !shared.string(STR_PACK_NAM).is_empty();
     let tag = match (&vo, a) {
+        (Some(_), AMP_NAM) => {
+            let who = builtin_amps()[engine::NAM_STAND_IN].name.to_uppercase();
+            if shared.scope[engine::SC_NAM].get() as u32 == 3 {
+                format!("CAPTURE MISSING (RUN TOOLS/T3K FETCH): {who} STANDS IN")
+            } else {
+                format!("CAPTURE DID NOT LOAD: {who} STANDS IN")
+            }
+        }
         (Some(v), _) => v.tagline.clone(),
         (None, AMP_NAM) => match shared.scope[engine::SC_NAM].get() as u32 {
+            1 if from_pack => "NAM CAPTURE FROM A PACK: CLICK THE NAME FOR THE NEXT".into(),
             1 => "NAM CAPTURE".into(),
             2 => "NAM CAPTURE: COULD NOT LOAD".into(),
-            _ => "NAM CAPTURE: LOAD A .NAM FILE BELOW".into(),
+            _ => "NAM CAPTURE: LOAD A .NAM FILE BELOW, OR CLICK FOR A PACK CAPTURE".into(),
         },
         _ => "PACK AMP".into(),
     };
@@ -2496,7 +2678,8 @@ fn draw_amp(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
 
 fn amp_mouse(ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) -> bool {
     let a = (v(shared, AMP) as usize).min(AMPS.len() - 1);
-    let modelled = a < BUILTIN_AMPS || a == AMP_PACK;
+    let stand_in = a == AMP_NAM && shared.scope[engine::SC_NAM_FALLBACK].get() > 0.5;
+    let modelled = a < BUILTIN_AMPS || a == AMP_PACK || stand_in;
     let hit = AMP_KNOBS.iter().enumerate().find_map(|(k, (p, _))| {
         if !modelled && *p != GAIN {
             return None;
@@ -2532,12 +2715,18 @@ fn amp_mouse(ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) -> bool {
                     return true;
                 }
             }
+            if a == AMP_NAM
+                && name_r.contains(x, y)
+                && step_capture(shared, STR_PACK_NAM, crate::packs::CaptureKind::Nam, d)
+            {
+                return true;
+            }
             step_choice(shared, AMP, d, AMPS.len());
             return true;
         }
         if modelled && button == 1 {
             let n = builtin_amps()
-                .get(a)
+                .get(if stand_in { engine::NAM_STAND_IN } else { a })
                 .map(|v| v.channels.len())
                 .or_else(|| pack_amp(shared).map(|v| v.channels.len()))
                 .unwrap_or(1);
@@ -2897,11 +3086,20 @@ fn draw_packs(c: &mut Canvas, rect: R, _shared: &Shared, pal: &Palette) {
     for (i, p) in packs.iter().take(7).enumerate() {
         let y = rect.y + 32.0 + i as f32 * 22.0;
         let ok = p.problem.is_none();
+        let missing = if ok {
+            crate::packs::missing_note(p)
+        } else {
+            None
+        };
         c.circle(
             rect.x + 20.0,
             y + 8.0,
             4.0,
-            if ok { pal.led } else { pal.warn },
+            if ok && missing.is_none() {
+                pal.led
+            } else {
+                pal.warn
+            },
             1.0,
         );
         c.text(
@@ -2914,14 +3112,19 @@ fn draw_packs(c: &mut Canvas, rect: R, _shared: &Shared, pal: &Palette) {
             1.0,
             &format!("{}  {}", p.name, p.version),
         );
-        let note = p.problem.clone().unwrap_or_else(|| "ready".into());
+        let note = p
+            .problem
+            .clone()
+            .or_else(|| missing.clone())
+            .unwrap_or_else(|| "ready".into());
+        let warn = !ok || missing.is_some();
         c.text(
             Face::Sans,
             9.5,
             rect.right() - 14.0,
             y + 2.0,
             Align::Right,
-            if ok { pal.label } else { pal.warn },
+            if warn { pal.warn } else { pal.label },
             1.0,
             &note,
         );
@@ -3003,6 +3206,7 @@ fn sel_mouse(p: usize, ev: MouseEvent, x: f32, rect: R, shared: &Shared) -> bool
 pub fn background(_id: u32, _c: &mut Canvas, _rect: R, _pal: &Palette) {}
 
 pub fn draw(id: u32, c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
+    apply_preview(shared);
     match id {
         D_PRESETS => draw_presets(c, rect, shared, pal),
         D_CHAIN => draw_chain(c, rect, shared, pal),
@@ -3019,7 +3223,29 @@ pub fn draw(id: u32, c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     }
 }
 
+/// A file picked for the NAM amp or the User IR wins over a pack capture:
+/// a change of `nam` (or `ir`) clears `pack_nam` (or `pack_ir`). Per
+/// instance (NIRUDAW runs many in one process).
+fn watch_files(shared: &Shared) {
+    type Seen = std::collections::HashMap<usize, [String; 2]>;
+    static SEEN: Mutex<Option<Seen>> = Mutex::new(None);
+    let id = shared as *const Shared as usize;
+    let now = [shared.string(STR_NAM), shared.string(STR_IR)];
+    let mut g = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let map = g.get_or_insert_with(Default::default);
+    if let Some(before) = map.get(&id) {
+        for (k, pack) in [STR_PACK_NAM, STR_PACK_IR].into_iter().enumerate() {
+            if before[k] != now[k] && !now[k].is_empty() && !shared.string(pack).is_empty() {
+                shared.set_string(pack, "");
+            }
+        }
+    }
+    map.insert(id, now);
+}
+
 pub fn look(id: u32, shared: &Shared) -> u64 {
+    apply_preview(shared);
+    watch_files(shared);
     let mut h = std::collections::hash_map::DefaultHasher::new();
     id.hash(&mut h);
     hash_f(&mut h, shared.scope[SC_GEN].get());
@@ -3095,6 +3321,12 @@ pub fn help(id: u32, x: f32, y: f32, rect: R, shared: &Shared) -> Option<String>
                 let r = pedal_rect(rect, s);
                 if r.contains(x, y) {
                     let k = kind_info(kind_of(shared, s));
+                    if k.kind == Kind::NamPedal && capture_rect(r).contains(x, y) {
+                        return Some(
+                            "The pedal's capture: click for the next pack capture, right click or the wheel to go back"
+                                .into(),
+                        );
+                    }
                     return Some(if k.kind == Kind::Empty {
                         "Click to choose a pedal; right click goes back".into()
                     } else {
@@ -3107,9 +3339,10 @@ pub fn help(id: u32, x: f32, y: f32, rect: R, shared: &Shared) -> Option<String>
             }
             None
         }
-        D_AMP => {
-            Some("Click the name to change amp; channels, tubes and bright on the right".into())
-        }
+        D_AMP => Some(
+            "Click the name to change amp (NAM Capture: the next pack capture); channels, tubes and bright on the right"
+                .into(),
+        ),
         D_CAB => Some("Drag a mic over the cone; the wheel over a mic sets its distance".into()),
         D_PRESETS => Some(
             "Click to load, right click or the star for a favorite; type to search, arrows and Enter"

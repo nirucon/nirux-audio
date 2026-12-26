@@ -7,7 +7,7 @@
 //! needed is printed (as an `output` change in dB).
 use niruaudio::plugin::{new_shared, Context, Plugin, Transport};
 use niruaudio::preset::parse_preset;
-use nirurig::params::{PARAMS, STR_PACK_AMP, STR_PACK_CAB};
+use nirurig::params::{PARAMS, PRESET_STRINGS, STRINGS};
 use std::path::Path;
 
 fn stats(sr: f32, x: &[f32]) -> (f32, f32, f32, f32) {
@@ -58,8 +58,8 @@ fn main() {
     let mut p = nirurig::NiruRig::new_offline(sr, shared.clone());
     let pr = parse_preset(&PARAMS, &text, true);
     shared.apply(&pr.values, &pr.name, false);
-    for (slot, key) in [(STR_PACK_AMP, "pack_amp"), (STR_PACK_CAB, "pack_cab")] {
-        shared.set_string(slot, pr.string(key).unwrap_or(""));
+    for &slot in PRESET_STRINGS {
+        shared.set_string(slot, pr.string(STRINGS[slot]).unwrap_or(""));
     }
     let mut l = l_in.clone();
     let mut r = l_in.clone();

@@ -90,6 +90,8 @@ pub struct Pedal {
     hold_rise: f32,
     dry: f32,
     quiet: u32,
+    /// The synth pedals (1.2).
+    syn: crate::synth::Synth,
 }
 
 impl Pedal {
@@ -138,6 +140,7 @@ impl Pedal {
             hold_rise: 0.0,
             dry: 1.0,
             quiet: 0,
+            syn: crate::synth::Synth::new(sr),
         }
     }
 
@@ -153,6 +156,7 @@ impl Pedal {
         self.wet.k = 1.0 - (-1.0 / (0.008 * sr)).exp();
         self.knobs = [-1.0; 4];
         self.started = false;
+        self.syn.set_rate(sr);
         self.reset();
     }
 
@@ -293,8 +297,12 @@ impl Pedal {
                 self.env.set(sr, 1.0, 40.0);
                 self.env2.set(sr, 20.0, 150.0);
             }
+            Kind::EnvFilter | Kind::StepFilter | Kind::RingMod | Kind::SquareSynth => {
+                self.syn.prepare(kind, [a, b, c, d], snap);
+            }
             // Chorus, flanger, phaser and tremolo run in the loop on the
-            // shared modulation engine (`engine.rs`), not here.
+            // shared modulation engine (`engine.rs`), the time pedals and
+            // the NAM pedal in their own slots, not here.
             _ => {}
         }
     }
@@ -323,6 +331,7 @@ impl Pedal {
         self.quiet = 0;
         self.wpos = 0;
         self.buf.fill(0.0);
+        self.syn.reset();
     }
 
     /// One sample.
@@ -446,6 +455,9 @@ impl Pedal {
                 x * s * s * self.level.next()
             }
             Kind::Freeze => self.freeze(x),
+            k @ (Kind::EnvFilter | Kind::StepFilter | Kind::RingMod | Kind::SquareSynth) => {
+                self.syn.run(k, x)
+            }
             _ => x,
         }
     }

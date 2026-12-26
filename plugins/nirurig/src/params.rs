@@ -142,6 +142,12 @@ pub enum Kind {
     DarkPlate,
     Cloud,
     ReverseVerb,
+    // Appended in 1.2: a NAM capture in a slot and the synth pedals.
+    NamPedal,
+    EnvFilter,
+    StepFilter,
+    RingMod,
+    SquareSynth,
 }
 
 pub struct KindInfo {
@@ -343,6 +349,46 @@ pub const KINDS: &[KindInfo] = &[
         help: "Reverb played backwards: rising ghosts",
         color: (120, 128, 138),
     },
+    KindInfo {
+        kind: Kind::NamPedal,
+        name: "RELIC",
+        what: "NAM PEDAL",
+        knobs: ["INPUT", "TONE", "LEVEL", "MIX"],
+        help: "A NAM capture of a real pedal from a pack; click the capture to change it",
+        color: (96, 84, 62),
+    },
+    KindInfo {
+        kind: Kind::EnvFilter,
+        name: "SPECTER",
+        what: "ENVELOPE FILTER",
+        knobs: ["FREQ", "RESO", "SENSE", "DECAY"],
+        help: "A resonant synth filter your picking opens (right of noon) or closes (left)",
+        color: (54, 128, 112),
+    },
+    KindInfo {
+        kind: Kind::StepFilter,
+        name: "LATTICE",
+        what: "STEP FILTER",
+        knobs: ["RATE", "DEPTH", "RESO", "SHAPE"],
+        help: "A resonant filter moved by an LFO, gliding random steps or sample and hold",
+        color: (164, 70, 120),
+    },
+    KindInfo {
+        kind: Kind::RingMod,
+        name: "HALO",
+        what: "RING MOD",
+        knobs: ["FREQ", "DRIFT", "MIX", "TONE"],
+        help: "A ring modulator: bells, metal and broken radio; Drift wanders the carrier",
+        color: (190, 160, 60),
+    },
+    KindInfo {
+        kind: Kind::SquareSynth,
+        name: "PULSAR",
+        what: "SQUARE SYNTH",
+        knobs: ["SUB", "FILTER", "ENV", "LEVEL"],
+        help: "Your notes as a square wave synth with a sub octave and an envelope filter",
+        color: (44, 76, 150),
+    },
 ];
 
 pub fn kind_info(k: Kind) -> &'static KindInfo {
@@ -370,6 +416,11 @@ pub const PRE_KINDS: &[Kind] = &[
     Kind::DarkPlate,
     Kind::Cloud,
     Kind::ReverseVerb,
+    Kind::NamPedal,
+    Kind::EnvFilter,
+    Kind::StepFilter,
+    Kind::RingMod,
+    Kind::SquareSynth,
 ];
 pub const PRE_NAMES: &[&str] = &[
     "Empty",
@@ -391,6 +442,11 @@ pub const PRE_NAMES: &[&str] = &[
     "Obsidian (dark plate)",
     "Nebula (cloud reverb)",
     "Wraith (reverse reverb)",
+    "Relic (NAM pedal)",
+    "Specter (envelope filter)",
+    "Lattice (step filter)",
+    "Halo (ring mod)",
+    "Pulsar (square synth)",
 ];
 /// The types a loop slot offers.
 pub const LOOP_KINDS: &[Kind] = &[
@@ -411,6 +467,11 @@ pub const LOOP_KINDS: &[Kind] = &[
     Kind::DarkPlate,
     Kind::Cloud,
     Kind::ReverseVerb,
+    Kind::NamPedal,
+    Kind::EnvFilter,
+    Kind::StepFilter,
+    Kind::RingMod,
+    Kind::SquareSynth,
 ];
 pub const LOOP_NAMES: &[&str] = &[
     "Empty",
@@ -430,6 +491,11 @@ pub const LOOP_NAMES: &[&str] = &[
     "Obsidian (dark plate)",
     "Nebula (cloud reverb)",
     "Wraith (reverse reverb)",
+    "Relic (NAM pedal)",
+    "Specter (envelope filter)",
+    "Lattice (step filter)",
+    "Halo (ring mod)",
+    "Pulsar (square synth)",
 ];
 
 pub fn slot_kinds(s: usize) -> &'static [Kind] {
@@ -524,7 +590,38 @@ pub const STR_IR: usize = 1;
 pub const STR_PACK_AMP: usize = 2;
 /// The pack cab ("pack/cab id") for Pack Cab.
 pub const STR_PACK_CAB: usize = 3;
-pub const STRINGS: &[&str] = &["nam", "ir", "pack_amp", "pack_cab"];
+/// Appended in 1.2: the capture of a NAM pedal (RELIC) in slot `s` is
+/// `STR_SLOT_NAM0 + s` (`p1_nam` .. `p4_nam`, `l1_nam`, `l2_nam`): a pack
+/// capture "pack/stem" (`<pack>/nam/<stem>.nam`) or a `.nam` file.
+pub const STR_SLOT_NAM0: usize = 4;
+/// A pack capture ("pack/stem", `<pack>/nam/<stem>.nam`) for the NAM
+/// Capture amp. When set it plays instead of the `nam` file.
+pub const STR_PACK_NAM: usize = 10;
+/// A pack impulse response ("pack/stem", `<pack>/irs/<stem>.wav`) for the
+/// User IR cab. When set it plays instead of the `ir` file.
+pub const STR_PACK_IR: usize = 11;
+pub const STRINGS: &[&str] = &[
+    "nam", "ir", "pack_amp", "pack_cab", "p1_nam", "p2_nam", "p3_nam", "p4_nam", "l1_nam",
+    "l2_nam", "pack_nam", "pack_ir",
+];
+/// The text slots a preset carries (and clears when it has none).
+pub const PRESET_STRINGS: &[usize] = &[
+    STR_PACK_AMP,
+    STR_PACK_CAB,
+    STR_SLOT_NAM0,
+    STR_SLOT_NAM0 + 1,
+    STR_SLOT_NAM0 + 2,
+    STR_SLOT_NAM0 + 3,
+    STR_SLOT_NAM0 + 4,
+    STR_SLOT_NAM0 + 5,
+    STR_PACK_NAM,
+    STR_PACK_IR,
+];
+
+/// The text slot of slot `s`'s NAM pedal capture.
+pub const fn slot_nam(s: usize) -> usize {
+    STR_SLOT_NAM0 + s
+}
 
 macro_rules! slot {
     ($t:literal, $on:literal, $a:literal, $b:literal, $c:literal, $d:literal,
@@ -945,6 +1042,8 @@ pub fn defaults() -> Vec<f32> {
 const _: () = assert!(PRE_KINDS.len() == PRE_NAMES.len());
 const _: () = assert!(LOOP_KINDS.len() == LOOP_NAMES.len());
 const _: () = assert!(COUNT == 94);
+const _: () = assert!(STRINGS.len() == STR_PACK_IR + 1);
+const _: () = assert!(STR_SLOT_NAM0 + SLOTS == STR_PACK_NAM);
 
 /// The post delay's free time in ms (Delay Time, x5 with Long).
 pub fn post_delay_ms(values: &[f32]) -> f32 {
@@ -1019,6 +1118,129 @@ pub fn knob_text(kind: Kind, k: usize, v: f32) -> Option<String> {
         (Kind::DarkPlate, 3) => Some(fmt_ms(plate_pre_ms(v))),
         (Kind::Cloud, 0) => Some(fmt_ms(cloud_ms(v))),
         (Kind::ReverseVerb, 0) => Some(fmt_ms(reverse_ms(v))),
+        (Kind::NamPedal, 0) | (Kind::NamPedal, 2) => Some(fmt_db(nam_pedal_db(v))),
+        (Kind::EnvFilter, 0) => Some(fmt_hz(env_filter_hz(v))),
+        (Kind::EnvFilter, 2) => Some(sense_text(v)),
+        (Kind::EnvFilter, 3) => Some(fmt_ms(env_filter_decay_ms(v))),
+        (Kind::StepFilter, 0) => Some(fmt_hz(step_rate_hz(v))),
+        (Kind::StepFilter, 3) => Some(step_shape(v).name().into()),
+        (Kind::RingMod, 0) => Some(fmt_hz(ring_hz(v))),
+        (Kind::SquareSynth, 1) => Some(fmt_hz(square_filter_hz(v))),
+        _ => None,
+    }
+}
+
+// ---- The 1.2 pedals' knobs ----------------------------------------------------------
+/// RELIC's INPUT and LEVEL: -12 dB to +12 dB, 0 dB at noon.
+pub fn nam_pedal_db(knob: f32) -> f32 {
+    ((knob / 100.0).clamp(0.0, 1.0) - 0.5) * 24.0
+}
+
+/// SPECTER's FREQ: where the filter rests, 120 Hz to 4 kHz.
+pub fn env_filter_hz(knob: f32) -> f32 {
+    120.0 * (4000.0f32 / 120.0).powf((knob / 100.0).clamp(0.0, 1.0))
+}
+
+/// SPECTER's SENSE: how far (octaves, signed) a hard pick moves the
+/// filter: down left of noon, up right of it, nothing at noon.
+pub fn env_filter_octaves(knob: f32) -> f32 {
+    let s = ((knob / 100.0).clamp(0.0, 1.0) - 0.5) * 2.0;
+    // A small dead zone at noon, then up to five octaves either way.
+    let m = ((s.abs() - 0.04) / 0.96).max(0.0);
+    5.0 * m * m.sqrt() * s.signum()
+}
+
+fn sense_text(knob: f32) -> String {
+    let o = env_filter_octaves(knob);
+    if o.abs() < 0.05 {
+        "OFF".into()
+    } else if o > 0.0 {
+        format!("UP {o:.1}")
+    } else {
+        format!("DOWN {:.1}", -o)
+    }
+}
+
+/// SPECTER's DECAY: how fast the filter falls back, 40 ms to 1.2 s.
+pub fn env_filter_decay_ms(knob: f32) -> f32 {
+    40.0 * 30f32.powf((knob / 100.0).clamp(0.0, 1.0))
+}
+
+/// LATTICE's RATE: 0.05 Hz to 16 Hz.
+pub fn step_rate_hz(knob: f32) -> f32 {
+    0.05 * 320f32.powf((knob / 100.0).clamp(0.0, 1.0))
+}
+
+/// LATTICE's SHAPE has three zones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepShape {
+    /// A smooth sine LFO.
+    Lfo,
+    /// Random steps the filter glides between.
+    Glide,
+    /// Sample and hold: random steps, jumped.
+    Steps,
+}
+
+impl StepShape {
+    pub fn name(self) -> &'static str {
+        match self {
+            StepShape::Lfo => "LFO",
+            StepShape::Glide => "GLIDE",
+            StepShape::Steps => "STEPS",
+        }
+    }
+}
+
+pub fn step_shape(knob: f32) -> StepShape {
+    if knob < 100.0 / 3.0 {
+        StepShape::Lfo
+    } else if knob < 200.0 / 3.0 {
+        StepShape::Glide
+    } else {
+        StepShape::Steps
+    }
+}
+
+/// HALO's FREQ: the carrier, 20 Hz to 2.4 kHz.
+pub fn ring_hz(knob: f32) -> f32 {
+    20.0 * 120f32.powf((knob / 100.0).clamp(0.0, 1.0))
+}
+
+/// PULSAR's FILTER: where its low pass rests, 150 Hz to 6 kHz.
+pub fn square_filter_hz(knob: f32) -> f32 {
+    150.0 * 40f32.powf((knob / 100.0).clamp(0.0, 1.0))
+}
+
+pub fn fmt_hz(hz: f32) -> String {
+    if hz < 1.0 {
+        format!("{hz:.2} Hz")
+    } else if hz < 10.0 {
+        format!("{hz:.1} Hz")
+    } else if hz < 1000.0 {
+        format!("{} Hz", hz.round())
+    } else {
+        format!("{:.1} kHz", hz / 1000.0)
+    }
+}
+
+pub fn fmt_db(db: f32) -> String {
+    if db.abs() < 0.05 {
+        "0 dB".into()
+    } else {
+        format!("{db:+.1} dB")
+    }
+}
+
+/// The knobs a pedal of `kind` starts with when it is picked (the 1.2
+/// pedals; the older ones keep the knobs the slot has).
+pub fn kind_defaults(kind: Kind) -> Option<[f32; 4]> {
+    match kind {
+        Kind::NamPedal => Some([50.0, 50.0, 50.0, 100.0]),
+        Kind::EnvFilter => Some([30.0, 55.0, 80.0, 35.0]),
+        Kind::StepFilter => Some([45.0, 60.0, 55.0, 85.0]),
+        Kind::RingMod => Some([45.0, 20.0, 60.0, 60.0]),
+        Kind::SquareSynth => Some([40.0, 35.0, 60.0, 50.0]),
         _ => None,
     }
 }

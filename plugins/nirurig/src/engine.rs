@@ -15,6 +15,8 @@
 use crate::amp::{AmpDsp, Knobs};
 use crate::cabgen::{self, MicPlace};
 use crate::delays::{Delay, Settings, Voice};
+use crate::nampedal::NamSlot;
+use crate::packs::{capture_path, CaptureError, CaptureKind};
 use crate::params::*;
 use crate::pedals::Pedal;
 use crate::timefx::{is_time, TimeSlot};
@@ -48,7 +50,76 @@ pub const SC_LATENCY: usize = 10;
 pub const SC_PACKS_BAD: usize = 11; // packs that need a newer NIRURIG
 pub const TUNE0: usize = 16;
 pub const TUNE_LEN: usize = 2048;
-pub const SCOPE_LEN: usize = TUNE0 + TUNE_LEN;
+/// Appended in 1.2, after the tuner ring: each slot's NAM pedal (0 none,
+/// 1 loaded, 2 failed, 3 the pack capture is missing)
+pub const SC_SLOT_NAM0: usize = TUNE0 + TUNE_LEN;
+/// 1 while the NAM Capture amp plays the stand-in amp (its capture is
+/// missing or failed).
+pub const SC_NAM_FALLBACK: usize = SC_SLOT_NAM0 + SLOTS;
+pub const SCOPE_LEN: usize = SC_NAM_FALLBACK + 1;
+/// The built-in amp the NAM Capture amp plays while its capture is
+/// missing or does not load (THAMES, on the preset's channel and knobs).
+pub const NAM_STAND_IN: usize = 0;
+
+/// The status a capture's error shows (2 failed, 3 missing).
+fn status_of(e: &CaptureError) -> f32 {
+    match e {
+        CaptureError::Empty => 0.0,
+        CaptureError::Missing(_) => 3.0,
+        CaptureError::Bad(_) => 2.0,
+    }
+}
+
+/// The NAM Capture amp's capture: the pack capture when one is set, else
+/// the user's file.
+pub fn amp_capture_ref(strings: &dyn Fn(usize) -> String) -> String {
+    let p = strings(STR_PACK_NAM);
+    if p.trim().is_empty() {
+        strings(STR_NAM)
+    } else {
+        p
+    }
+}
+
+/// The User IR cab's impulse response: the pack IR when one is set, else
+/// the user's file.
+pub fn cab_ir_ref(strings: &dyn Fn(usize) -> String) -> String {
+    let p = strings(STR_PACK_IR);
+    if p.trim().is_empty() {
+        strings(STR_IR)
+    } else {
+        p
+    }
+}
+
+/// The file a NAM reference plays (a pack capture, or a file).
+pub fn nam_file(r: &str) -> Result<String, CaptureError> {
+    capture_path(r, CaptureKind::Nam).map(|p| p.to_string_lossy().into_owned())
+}
+
+/// Load the model a reference names, at `sr`.
+pub fn load_nam(r: &str, sr: f32) -> Result<Box<NamBox>, CaptureError> {
+    let f = nam_file(r)?;
+    niruaudio::engines::nam::engine::load_model(&f, sr)
+        .map(|(_, eng)| {
+            Box::new(NamBox {
+                eng,
+                path: r.to_string(),
+            })
+        })
+        .map_err(|e| CaptureError::Bad(format!("NAM: {e}")))
+}
+
+/// What the cab's text slots hold, as a number the cab key compares (a
+/// change of any other text slot leaves the cab alone).
+pub fn cab_strings(strings: &dyn Fn(usize) -> String) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for i in [STR_IR, STR_PACK_CAB, STR_PACK_IR] {
+        strings(i).hash(&mut h);
+    }
+    h.finish()
+}
 
 /// Everything that decides the cab impulse response.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -57,7 +128,8 @@ pub struct CabKey {
     pub dual: bool,
     pub mics: [[i32; 4]; 2],
     pub blend: i32,
-    /// `Shared::strings_gen` (the user IR, a pack cab).
+    /// The cab's text slots (the user IR, a pack cab, a pack IR), hashed
+    /// (`cab_strings`).
     pub sgen: u64,
 }
 
@@ -152,13 +224,25 @@ fn side_ir(
     }
     match c {
         CAB_USER => {
-            let p = strings(STR_IR);
-            if p.is_empty() {
+            let r = cab_ir_ref(strings);
+            if r.is_empty() {
                 return (None, 0);
             }
-            match read_ir(&p, sr) {
-                Ok(h) => (Some(h), 1),
-                Err(_) => (None, 2),
+            if crate::packs::is_file_ref(&r, CaptureKind::Ir) || strings(STR_PACK_IR).is_empty() {
+                return match read_ir(&r, sr) {
+                    Ok(h) => (Some(h), 1),
+                    Err(_) => (None, 2),
+                };
+            }
+            // A pack IR: when it is missing (not fetched yet) or does not
+            // read, the generated British 4x12 plays in its place.
+            let stand_in = || Some(cabgen::generate(&builtin_cabs()[0], &a, &b, blend, sr));
+            match capture_path(&r, CaptureKind::Ir) {
+                Ok(f) => match read_ir(&f.to_string_lossy(), sr) {
+                    Ok(h) => (Some(h), 1),
+                    Err(_) => (stand_in(), 2),
+                },
+                Err(e) => (stand_in(), status_of(&e).max(2.0) as u8),
             }
         }
         CAB_PACK => match crate::packs::find_cab(&strings(STR_PACK_CAB)) {
@@ -224,6 +308,8 @@ pub struct Mail {
     pub cab: Mailbox<CabIr>,
     pub nam: Mailbox<NamBox>,
     pub pack_amp: Mailbox<PackAmp>,
+    /// Each slot's NAM pedal (1.2).
+    pub slot_nam: [Mailbox<NamBox>; SLOTS],
 }
 
 pub struct Loader {
@@ -250,15 +336,23 @@ pub fn spawn(shared: Arc<Shared>, sr: f32, mail: Arc<Mail>, first: CabKey) -> Lo
         let mut seen_gen = u64::MAX;
         let mut nam_path = String::new();
         let mut pack_amp = String::new();
+        let mut slot_refs: [String; SLOTS] = Default::default();
+        // A missing capture is looked for again now and then (it may be
+        // fetched while the rig plays).
+        let mut recheck = 0u32;
         while !q.load(Ordering::Acquire) {
             let g = shared.strings_gen.load(Ordering::Acquire);
             let get = |i: usize| shared.get(i);
-            let key = CabKey::from(&get, g);
-            if !key.same(&cab_key) {
+            let strings = |i: usize| shared.string(i);
+            recheck += 1;
+            let again = recheck % 130 == 0; // about every two seconds
+            let key = CabKey::from(&get, cab_strings(&strings));
+            let cab_missing = shared.scope[SC_IR].get() >= 3.0;
+            if !key.same(&cab_key) || (again && cab_missing) {
                 cab_key = key;
-                let strings = |i: usize| shared.string(i);
                 let built = build_cab(&key, sr, &strings);
                 shared.scope[SC_IR].set(match built.as_ref().map(|c| c.status) {
+                    Some(s) if s.contains(&3) => 3.0,
                     Some(s) if s.contains(&2) => 2.0,
                     Some(s) if s.contains(&1) => 1.0,
                     _ => 0.0,
@@ -266,23 +360,61 @@ pub fn spawn(shared: Arc<Shared>, sr: f32, mail: Arc<Mail>, first: CabKey) -> Lo
                 mail.cab.post(built.map(Box::new));
                 bump(&shared);
             }
-            if g != seen_gen {
+            // The NAM pedals: a slot's capture is loaded while the slot
+            // holds a NAM pedal.
+            let vals = shared.snapshot();
+            for s in 0..SLOTS {
+                let is_nam = vals.len() == COUNT && slot_kind(&vals, s) == Kind::NamPedal;
+                let r = if is_nam {
+                    shared.string(slot_nam(s))
+                } else {
+                    String::new()
+                };
+                let st = &shared.scope[SC_SLOT_NAM0 + s];
+                if r == slot_refs[s] && !(again && st.get() >= 3.0) {
+                    continue;
+                }
+                slot_refs[s] = r.clone();
+                if r.trim().is_empty() {
+                    st.set(0.0);
+                    mail.slot_nam[s].post(None);
+                } else {
+                    match load_nam(&r, sr) {
+                        Ok(m) => {
+                            st.set(1.0);
+                            mail.slot_nam[s].post(Some(m));
+                        }
+                        Err(e) => {
+                            if st.get() != status_of(&e) {
+                                shared.set_status(&e.text());
+                            }
+                            st.set(status_of(&e));
+                            mail.slot_nam[s].post(None);
+                        }
+                    }
+                }
+                bump(&shared);
+            }
+            let nam_missing = shared.scope[SC_NAM].get() >= 3.0;
+            if g != seen_gen || (again && nam_missing) {
                 seen_gen = g;
-                let path = shared.string(STR_NAM);
-                if path != nam_path {
+                let path = amp_capture_ref(&strings);
+                if path != nam_path || (again && nam_missing) {
                     nam_path = path.clone();
                     if path.is_empty() {
                         shared.scope[SC_NAM].set(0.0);
                         mail.nam.post(None);
                     } else {
-                        match niruaudio::engines::nam::engine::load_model(&path, sr) {
-                            Ok((_, eng)) => {
+                        match load_nam(&path, sr) {
+                            Ok(m) => {
                                 shared.scope[SC_NAM].set(1.0);
-                                mail.nam.post(Some(Box::new(NamBox { eng, path })));
+                                mail.nam.post(Some(m));
                             }
                             Err(e) => {
-                                shared.scope[SC_NAM].set(2.0);
-                                shared.set_status(&format!("NAM: {e}"));
+                                if shared.scope[SC_NAM].get() != status_of(&e) {
+                                    shared.set_status(&e.text());
+                                }
+                                shared.scope[SC_NAM].set(status_of(&e));
                                 mail.nam.post(None);
                             }
                         }
@@ -311,6 +443,9 @@ pub fn spawn(shared: Arc<Shared>, sr: f32, mail: Arc<Mail>, first: CabKey) -> Lo
             mail.cab.collect();
             mail.nam.collect();
             mail.pack_amp.collect();
+            for m in &mail.slot_nam {
+                m.collect();
+            }
             std::thread::sleep(Duration::from_millis(15));
         }
     };
@@ -389,6 +524,11 @@ pub struct Engine {
     /// (mono) and in the loop (two channels for DUAL).
     tpre: [TimeSlot; PRE_SLOTS],
     tloop: [TimeSlot; LOOP_SLOTS],
+    /// The NAM pedals (1.2) of the slots before the amp and in the loop.
+    npre: [NamSlot; PRE_SLOTS],
+    nloop: [NamSlot; LOOP_SLOTS],
+    /// Offline: the reference each slot last loaded (or tried).
+    slot_tried: [String; SLOTS],
     loops: [[Pedal; 2]; LOOP_SLOTS],
     loop_fx: [modfx::fx::Fx; LOOP_SLOTS],
     loop_vals: [Vec<f32>; LOOP_SLOTS],
@@ -400,6 +540,12 @@ pub struct Engine {
     nam_old: Option<Box<NamBox>>,
     /// The GAIN knob's input drive into a NAM capture, per side.
     nam_drive: [f32; 2],
+    /// The NAM Capture amp plays the stand-in amp (its capture is missing
+    /// or failed), and whether it should (applied under the switch fade).
+    nam_fallback: bool,
+    fallback_want: bool,
+    /// Offline: the amp capture last loaded or tried.
+    nam_tried: String,
     cab: Option<Box<CabIr>>,
     cab_old: Option<Box<CabIr>>,
     fade: usize,
@@ -469,11 +615,19 @@ const SWITCHES: [usize; 5] = [AMP, AMP_B, CHANNEL, QUALITY, DUAL];
 const SW_OUT_MS: f32 = 8.0;
 const SW_IN_MS: f32 = 18.0;
 
-/// The voicing of amp `a` (a built-in one or the pack amp), with the
-/// generation `AmpDsp::configure` keys on.
-fn voicing_of(pack: &Option<Box<PackAmp>>, pack_gen: u64, a: usize) -> Option<(&AmpVoicing, u64)> {
+/// The voicing of amp `a` (a built-in one or the pack amp, or the stand-in
+/// for a NAM capture that is missing), with the generation
+/// `AmpDsp::configure` keys on.
+fn voicing_of(
+    pack: &Option<Box<PackAmp>>,
+    pack_gen: u64,
+    a: usize,
+    fallback: bool,
+) -> Option<(&AmpVoicing, u64)> {
     if a < BUILTIN_AMPS {
         Some((&builtin_amps()[a], a as u64))
+    } else if a == AMP_NAM && fallback {
+        Some((&builtin_amps()[NAM_STAND_IN], NAM_STAND_IN as u64))
     } else if a == AMP_PACK {
         pack.as_ref().map(|p| (&p.v, pack_gen))
     } else {
@@ -489,8 +643,8 @@ impl Engine {
         let _ = builtin_cabs();
         let values = shared.snapshot();
         let get = |i: usize| values.get(i).copied().unwrap_or(PARAMS[i].default);
-        let key = CabKey::from(&get, shared.strings_gen.load(Ordering::Acquire));
         let strings = |i: usize| shared.string(i);
+        let key = CabKey::from(&get, cab_strings(&strings));
         let cab = build_cab(&key, sr, &strings).map(Box::new);
         let mail = Arc::new(Mail::default());
         let _loader = loader.then(|| spawn(shared.clone(), sr, mail.clone(), key));
@@ -514,6 +668,9 @@ impl Engine {
             pre: std::array::from_fn(|_| Pedal::new(os_sr, max)),
             tpre: std::array::from_fn(|_| TimeSlot::new(sr, 1)),
             tloop: std::array::from_fn(|_| TimeSlot::new(sr, 2)),
+            npre: std::array::from_fn(|_| NamSlot::new(sr, 1)),
+            nloop: std::array::from_fn(|_| NamSlot::new(sr, 2)),
+            slot_tried: Default::default(),
             loops: std::array::from_fn(|_| [Pedal::new(sr, sr), Pedal::new(sr, sr)]),
             loop_fx: std::array::from_fn(|_| modfx::fx::Fx::new(sr)),
             loop_vals: std::array::from_fn(|_| values_of(&modfx::params::PARAMS)),
@@ -524,6 +681,9 @@ impl Engine {
             nam: None,
             nam_old: None,
             nam_drive: [1.0; 2],
+            nam_fallback: false,
+            fallback_want: false,
+            nam_tried: String::new(),
             cab,
             cab_old: None,
             fade: 0,
@@ -600,6 +760,9 @@ impl Engine {
         for t in self.tpre.iter_mut().chain(self.tloop.iter_mut()) {
             t.reset();
         }
+        for n in self.npre.iter_mut().chain(self.nloop.iter_mut()) {
+            n.reset();
+        }
         self.post_dly.reset();
         for l in &mut self.loops {
             for p in l {
@@ -634,14 +797,43 @@ impl Engine {
         let uses_nam = values.get(AMP).is_some_and(|a| *a as usize == AMP_NAM)
             || (values.get(DUAL).is_some_and(|d| *d > 0.5)
                 && values.get(AMP_B).is_some_and(|a| *a as usize == AMP_NAM));
-        match (&self.nam, uses_nam) {
+        let amp = match (&self.nam, uses_nam) {
             (Some(n), true) => n.eng.latency as u32,
             _ => 0,
-        }
+        };
+        // A NAM pedal's model in the chain adds its own.
+        let pedals: u32 = self
+            .npre
+            .iter()
+            .chain(self.nloop.iter())
+            .map(|n| n.latency())
+            .sum();
+        amp + pedals
     }
 
     fn voicing(&self, a: usize) -> Option<(&AmpVoicing, u64)> {
-        voicing_of(&self.pack_amp, self.pack_gen, a)
+        voicing_of(&self.pack_amp, self.pack_gen, a, self.nam_fallback)
+    }
+
+    /// Tests: put a model in slot `s`'s NAM pedal now.
+    #[cfg(test)]
+    pub fn put_slot_model(&mut self, s: usize, m: Option<Box<NamBox>>) {
+        self.nam_slot(s).set_now(m);
+    }
+
+    /// Tests: the loader's mailboxes.
+    #[cfg(test)]
+    pub fn mailboxes(&self) -> Arc<Mail> {
+        self.mail.clone()
+    }
+
+    /// The NAM pedals by slot.
+    fn nam_slot(&mut self, s: usize) -> &mut NamSlot {
+        if s < PRE_SLOTS {
+            &mut self.npre[s]
+        } else {
+            &mut self.nloop[s - PRE_SLOTS]
+        }
     }
 
     /// Deliveries from the loader (and, offline, what is still missing,
@@ -654,6 +846,13 @@ impl Engine {
         if self.nam_old.is_some() {
             self.mail.nam.give_back(&mut self.nam_old);
         }
+        for s in 0..SLOTS {
+            let mail = self.mail.clone();
+            let n = self.nam_slot(s);
+            if n.old.is_some() {
+                mail.slot_nam[s].give_back(&mut n.old);
+            }
+        }
         if offline {
             // Offline `sync` builds everything at the block that needs
             // it; a delivery would land wherever the loader's timing put
@@ -665,8 +864,10 @@ impl Engine {
         if self.fade == 0 && self.cab_old.is_none() {
             let mut tmp: Option<Box<CabIr>> = None;
             if self.mail.cab.take(&mut tmp) {
+                // The same key and status: nothing new (a missing pack IR
+                // that turned up has the same key and a new status).
                 let same = match (&tmp, &self.cab) {
-                    (Some(a), Some(b)) => a.key.same(&b.key),
+                    (Some(a), Some(b)) => a.key.same(&b.key) && a.status == b.status,
                     _ => false,
                 };
                 if same {
@@ -689,6 +890,16 @@ impl Engine {
                 self.pack_next = tmp;
             }
         }
+        for s in 0..SLOTS {
+            let mail = self.mail.clone();
+            let n = self.nam_slot(s);
+            if !n.pending && n.old.is_none() {
+                let mut tmp: Option<Box<NamBox>> = None;
+                if mail.slot_nam[s].take(&mut tmp) {
+                    n.offer(tmp);
+                }
+            }
+        }
         // A new capture or pack amp the path does not play goes in at
         // once; one it plays waits for the switch fade to close.
         let plays = |a: usize| {
@@ -698,6 +909,14 @@ impl Engine {
         if self.nam_next.is_some() && (!plays(AMP_NAM) || self.sw_pos <= 0.0) {
             self.nam_old = std::mem::replace(&mut self.nam, self.nam_next.take());
         }
+        // The stand-in amp while the capture is missing or failed; in and
+        // out under the switch fade like an amp change.
+        self.fallback_want =
+            self.nam.is_none() && self.nam_next.is_none() && self.shared.scope[SC_NAM].get() >= 2.0;
+        if self.fallback_want != self.nam_fallback && (!plays(AMP_NAM) || self.sw_pos <= 0.0) {
+            self.nam_fallback = self.fallback_want;
+        }
+        self.shared.scope[SC_NAM_FALLBACK].set(if self.nam_fallback { 1.0 } else { 0.0 });
         if self.pack_next.is_some() && (!plays(AMP_PACK) || self.sw_pos <= 0.0) {
             let mut old = std::mem::replace(&mut self.pack_amp, self.pack_next.take());
             self.pack_gen += 1;
@@ -723,6 +942,12 @@ impl Engine {
         if self.mail.pack_amp.take_wait(&mut pack) {
             self.mail.pack_amp.give_back_wait(&mut pack);
         }
+        for m in &self.mail.slot_nam {
+            let mut n: Option<Box<NamBox>> = None;
+            if m.take_wait(&mut n) {
+                m.give_back_wait(&mut n);
+            }
+        }
         // Offline the audio thread may free (there is no deadline).
         self.nam_next = None;
         self.pack_next = None;
@@ -731,9 +956,11 @@ impl Engine {
     /// Offline only: build anything the values need right now.
     fn sync(&mut self, values: &[f32]) {
         let shared = self.shared.clone();
-        let g = shared.strings_gen.load(Ordering::Acquire);
         let get = |i: usize| values[i];
-        let key = CabKey::from(&get, g);
+        let key = {
+            let strings = |i: usize| shared.string(i);
+            CabKey::from(&get, cab_strings(&strings))
+        };
         let have = self.cab.as_ref().map(|c| c.key);
         let off = key.cab[0] == CAB_OFF && (!key.dual || key.cab[1] == CAB_OFF);
         let stale = match have {
@@ -751,13 +978,42 @@ impl Engine {
         let wants_nam =
             uses(values[AMP]) == AMP_NAM || (values[DUAL] > 0.5 && uses(values[AMP_B]) == AMP_NAM);
         if wants_nam {
-            let path = shared.string(STR_NAM);
-            let have = self.nam.as_ref().map(|n| n.path.as_str()).unwrap_or("");
-            if path != have && !path.is_empty() {
-                if let Ok((_, eng)) = niruaudio::engines::nam::engine::load_model(&path, self.sr) {
-                    self.nam = Some(Box::new(NamBox { eng, path }));
+            let strings = |i: usize| shared.string(i);
+            let path = amp_capture_ref(&strings);
+            if path.is_empty() {
+                self.nam_fallback = false;
+            } else if path != self.nam_tried {
+                self.nam_tried = path.clone();
+                match load_nam(&path, self.sr) {
+                    Ok(m) => {
+                        self.nam = Some(m);
+                        self.nam_fallback = false;
+                    }
+                    Err(_) => {
+                        // Missing or broken: the stand-in amp plays.
+                        self.nam = None;
+                        self.nam_fallback = true;
+                    }
                 }
             }
+            self.fallback_want = self.nam_fallback;
+            self.shared.scope[SC_NAM_FALLBACK].set(if self.nam_fallback { 1.0 } else { 0.0 });
+        }
+        for s in 0..SLOTS {
+            if slot_kind(values, s) != Kind::NamPedal {
+                continue;
+            }
+            let r = shared.string(slot_nam(s));
+            if r == self.slot_tried[s] {
+                continue;
+            }
+            self.slot_tried[s] = r.clone();
+            let m = if r.trim().is_empty() {
+                None
+            } else {
+                load_nam(&r, self.sr).ok()
+            };
+            self.nam_slot(s).set_now(m);
         }
         let wants_pack = uses(values[AMP]) == AMP_PACK
             || (values[DUAL] > 0.5 && uses(values[AMP_B]) == AMP_PACK);
@@ -831,7 +1087,9 @@ impl Engine {
     /// pack amp waits).
     fn overlay(&mut self, values: &[f32], run: &mut [f32]) {
         run[..COUNT].copy_from_slice(&values[..COUNT]);
-        let mut differ = self.nam_next.is_some() || self.pack_next.is_some();
+        let mut differ = self.nam_next.is_some()
+            || self.pack_next.is_some()
+            || self.fallback_want != self.nam_fallback;
         for (a, k) in self.applied.iter().zip(SWITCHES) {
             // DUAL off: amp B is not played, so its value does not matter.
             let live = values[k];
@@ -878,8 +1136,10 @@ impl Engine {
             let kind = slot_kind(values, s);
             let on = values[b + S_ON] > 0.5;
             let timed = is_time(kind);
-            self.pre[s].prepare(if timed { Kind::Empty } else { kind }, on, k);
+            let own = timed || kind == Kind::NamPedal;
+            self.pre[s].prepare(if own { Kind::Empty } else { kind }, on, k);
             self.tpre[s].prepare(kind, on, k);
+            self.npre[s].prepare(kind, on, k);
         }
         for s in 0..LOOP_SLOTS {
             let b = slot_base(PRE_SLOTS + s);
@@ -895,11 +1155,12 @@ impl Engine {
                 kind,
                 Kind::Chorus | Kind::Flanger | Kind::Phaser | Kind::Tremolo
             );
-            let timed = is_time(kind);
+            let timed = is_time(kind) || kind == Kind::NamPedal;
             for p in &mut self.loops[s] {
                 p.prepare(if is_mod || timed { Kind::Empty } else { kind }, on, k);
             }
             self.tloop[s].prepare(kind, on, k);
+            self.nloop[s].prepare(kind, on, k);
             if is_mod {
                 loop_mod_values(&mut self.loop_vals[s], kind, k);
             }
@@ -927,7 +1188,8 @@ impl Engine {
             let off = if side == 1 { values[GAIN_B] } else { 0.0 };
             let mut k = Engine::knobs(values, off);
             let level = values[AMP_LEVEL];
-            let Some((v, gen)) = voicing_of(&self.pack_amp, self.pack_gen, a) else {
+            let Some((v, gen)) = voicing_of(&self.pack_amp, self.pack_gen, a, self.nam_fallback)
+            else {
                 continue;
             };
             k.tubes = tubes.unwrap_or(v.tubes);
@@ -1028,7 +1290,9 @@ impl Engine {
             self.voicing(amp_ids[0]).is_some(),
             dual && self.voicing(amp_ids[1]).is_some(),
         ];
-        let any_pedal = self.pre.iter().any(|p| p.active()) || self.tpre.iter().any(|t| t.active());
+        let any_pedal = self.pre.iter().any(|p| p.active())
+            || self.tpre.iter().any(|t| t.active())
+            || self.npre.iter().any(|n| n.active());
         // A block at a time at the oversampled rate (the same samples as
         // one sample at a time through the whole chain; see
         // `AmpDsp::process_block`).
@@ -1041,12 +1305,22 @@ impl Engine {
             self.os2
                 .up_block(&xa[..n], &xb[..n], &mut ua[..m], &mut ub[..m]);
             if any_pedal {
-                for (s, t) in self.pre.iter_mut().zip(self.tpre.iter_mut()) {
+                for ((s, t), nm) in self
+                    .pre
+                    .iter_mut()
+                    .zip(self.tpre.iter_mut())
+                    .zip(self.npre.iter_mut())
+                {
+                    let mut own = false;
                     if t.active() {
                         t.process_os(&mut ua[..m], f);
-                        continue;
+                        own = true;
                     }
-                    if s.idle() {
+                    if nm.active() {
+                        nm.process_os(&mut ua[..m], f);
+                        own = true;
+                    }
+                    if own || s.idle() {
                         continue;
                     }
                     for v in ua[..m].iter_mut() {
@@ -1067,12 +1341,22 @@ impl Engine {
         } else if any_pedal || modelled[0] {
             self.os1.up_block(&a[..n], &mut ua[..m]);
             if any_pedal {
-                for (s, t) in self.pre.iter_mut().zip(self.tpre.iter_mut()) {
+                for ((s, t), nm) in self
+                    .pre
+                    .iter_mut()
+                    .zip(self.tpre.iter_mut())
+                    .zip(self.npre.iter_mut())
+                {
+                    let mut own = false;
                     if t.active() {
                         t.process_os(&mut ua[..m], f);
-                        continue;
+                        own = true;
                     }
-                    if s.idle() {
+                    if nm.active() {
+                        nm.process_os(&mut ua[..m], f);
+                        own = true;
+                    }
+                    if own || s.idle() {
                         continue;
                     }
                     for v in ua[..m].iter_mut() {
@@ -1178,6 +1462,13 @@ impl Engine {
                     for v in b.iter_mut().take(n) {
                         *v = self.loops[s][1].tick(*v);
                     }
+                }
+            }
+            if self.nloop[s].active() {
+                if dual {
+                    self.nloop[s].process(&mut a[..n], Some(&mut b[..n]));
+                } else {
+                    self.nloop[s].process(&mut a[..n], None);
                 }
             }
         }

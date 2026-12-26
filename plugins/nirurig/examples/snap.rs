@@ -5,7 +5,31 @@
 //! on a source with a search typed and a preset under the keyboard.
 //! NIRURIG_SNAP_PICKER="SLOT|HOVER" opens the pedal type picker on a slot
 //! (0 to 5) with a kind index under the mouse.
+//! NIRURIG_SNAP_STRINGS="p1_nam=pack/stem;pack_nam=..." sets text slots,
+//! NIRURIG_SNAP_SCOPE="2112=3;2118=1" display states (engine::SC_*).
 fn main() {
+    let strings: Vec<(usize, String)> = std::env::var("NIRURIG_SNAP_STRINGS")
+        .unwrap_or_default()
+        .split(';')
+        .filter_map(|kv| {
+            let (k, v) = kv.split_once('=')?;
+            let i = nirurig::params::STRINGS
+                .iter()
+                .position(|s| *s == k.trim())?;
+            Some((i, v.trim().to_string()))
+        })
+        .collect();
+    let scope: Vec<(usize, f32)> = std::env::var("NIRURIG_SNAP_SCOPE")
+        .unwrap_or_default()
+        .split(';')
+        .filter_map(|kv| {
+            let (k, v) = kv.split_once('=')?;
+            Some((k.trim().parse().ok()?, v.trim().parse().ok()?))
+        })
+        .collect();
+    if !strings.is_empty() || !scope.is_empty() {
+        nirurig::ui::preview_state(strings, scope);
+    }
     if let Ok(b) = std::env::var("NIRURIG_SNAP_BROWSER") {
         let mut f = b.split('|');
         let src = f.next().unwrap_or("factory");

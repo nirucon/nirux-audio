@@ -9,9 +9,11 @@ pub mod cabgen;
 pub mod delays;
 pub mod engine;
 pub mod fx;
+pub mod nampedal;
 pub mod packs;
 pub mod params;
 pub mod pedals;
+pub mod synth;
 pub mod timefx;
 pub mod tuner;
 pub mod ui;
@@ -121,8 +123,9 @@ impl Plugin for NiruRig {
     }
 
     fn preset_strings() -> &'static [usize] {
-        // A preset names its pack amp and cab; files stay the user's.
-        &[STR_PACK_AMP, STR_PACK_CAB]
+        // A preset names its pack amp, cab and captures; the user's own
+        // NAM and IR files (`nam`, `ir`) stay the project's.
+        PRESET_STRINGS
     }
 
     fn scope_len() -> usize {
@@ -201,6 +204,8 @@ impl Plugin for NiruRig {
 
 niruaudio::export_plugin!(NiruRig);
 
+#[cfg(test)]
+mod nam_tests;
 #[cfg(test)]
 mod perf_tests;
 #[cfg(test)]

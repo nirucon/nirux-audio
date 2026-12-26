@@ -8,6 +8,21 @@
 //! author = "..."
 //! ```
 //!
+//! Captures (1.2): `nam/*.nam` (NAM captures of amps and pedals) and
+//! `irs/*.wav` (impulse responses), listed in `captures.toml`:
+//!
+//! ```toml
+//! [[capture]]
+//! file = "hm2.nam"
+//! kind = "nam"        # or "ir"
+//! title = "..."
+//! ```
+//!
+//! The files are fetched to each machine and are not part of the pack's
+//! release; a preset names one as "pack/stem" (`pack_nam`, `pack_ir`,
+//! `p1_nam` and so on). A capture that is not there is counted on POST
+//! and the rig plays without it (`engine.rs`).
+//!
 //! A pack whose `requires` this NIRURIG does not meet is listed with the
 //! reason and left out: its presets are not offered, its amps and cabs do
 //! not load. A compatible pack's presets appear in the preset browser as a
@@ -94,7 +109,18 @@ pub fn data_root() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share/nirux-audio"))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Tests: the packs folder for this thread (other tests run beside).
+    pub static TEST_ROOT: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 pub fn packs_root() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(r) = TEST_ROOT.with(|t| t.borrow().clone()) {
+        return Some(r);
+    }
     data_root().map(|d| d.join("packs"))
 }
 
@@ -150,8 +176,21 @@ pub fn list() -> Vec<Pack> {
 }
 
 fn split_ref(r: &str) -> Option<(&str, &str)> {
+    // A preset menu that joins text slots to the preset's folder makes
+    // "pack/id" an absolute path ending in it: the last two parts count.
+    if r.starts_with('/') {
+        let mut it = r.rsplitn(3, '/');
+        let id = it.next()?;
+        let p = it.next()?;
+        return (!p.is_empty() && !id.is_empty() && p != ".." && id != "..").then_some((p, id));
+    }
     let (p, id) = r.split_once('/')?;
-    (!p.is_empty() && !id.is_empty() && !p.contains("..") && !id.contains("..")).then_some((p, id))
+    (!p.is_empty()
+        && !id.is_empty()
+        && !p.contains("..")
+        && !id.contains("..")
+        && !id.contains('/'))
+    .then_some((p, id))
 }
 
 fn find_file(pack: &Pack, sub: &str, id: &str) -> Result<String, String> {
@@ -314,4 +353,215 @@ pub fn link_presets() -> Vec<String> {
     data_root()
         .map(|d| link_presets_in(&d, RIG_VERSION))
         .unwrap_or_default()
+}
+
+// ---- Captures (1.2) ----------------------------------------------------------------
+
+/// What a capture is: a NAM model in `nam/` or an impulse response in `irs/`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaptureKind {
+    Nam,
+    Ir,
+}
+
+impl CaptureKind {
+    pub fn folder(self) -> &'static str {
+        match self {
+            CaptureKind::Nam => "nam",
+            CaptureKind::Ir => "irs",
+        }
+    }
+    pub fn ext(self) -> &'static str {
+        match self {
+            CaptureKind::Nam => "nam",
+            CaptureKind::Ir => "wav",
+        }
+    }
+}
+
+/// Why a capture reference does not play.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CaptureError {
+    /// Nothing chosen.
+    Empty,
+    /// A pack capture whose file is not on this machine (yet).
+    Missing(String),
+    /// Anything else (no such pack, an unusable pack, a bad reference).
+    Bad(String),
+}
+
+impl CaptureError {
+    pub fn text(&self) -> String {
+        match self {
+            CaptureError::Empty => String::new(),
+            CaptureError::Missing(m) | CaptureError::Bad(m) => m.clone(),
+        }
+    }
+}
+
+/// Whether text slot value `r` names a file rather than a pack capture
+/// (it ends in the kind's extension).
+pub fn is_file_ref(r: &str, kind: CaptureKind) -> bool {
+    std::path::Path::new(r)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case(kind.ext()))
+}
+
+/// The file a capture reference plays, under the packs in `root`: a
+/// `.nam` (or `.wav`) path as it is, or "pack/stem" in the pack's `nam/`
+/// (or `irs/`), the extension added.
+pub fn capture_path_in(
+    root: &Path,
+    r: &str,
+    kind: CaptureKind,
+    version: &str,
+) -> Result<PathBuf, CaptureError> {
+    if r.trim().is_empty() {
+        return Err(CaptureError::Empty);
+    }
+    if is_file_ref(r, kind) {
+        return Ok(PathBuf::from(r));
+    }
+    let (p, stem) =
+        split_ref(r).ok_or_else(|| CaptureError::Bad(format!("not a pack capture: {r}")))?;
+    let pack = usable(root, p, version).map_err(CaptureError::Bad)?;
+    let f = pack
+        .dir
+        .join(kind.folder())
+        .join(format!("{stem}.{}", kind.ext()));
+    if f.is_file() {
+        Ok(f)
+    } else {
+        Err(CaptureError::Missing(format!(
+            "{}: capture {stem} missing, run tools/t3k fetch",
+            pack.name
+        )))
+    }
+}
+
+pub fn capture_path(r: &str, kind: CaptureKind) -> Result<PathBuf, CaptureError> {
+    let root = packs_root().ok_or(CaptureError::Bad("no data folder".into()))?;
+    capture_path_in(&root, r, kind, RIG_VERSION)
+}
+
+/// A pack's `captures.toml` entries: (file, kind).
+pub fn listed_captures(pack: &Pack) -> Vec<(String, CaptureKind)> {
+    let Ok(text) = std::fs::read_to_string(pack.dir.join("captures.toml")) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut cur: Option<(String, CaptureKind)> = None;
+    let unq = |v: &str| v.trim().trim_matches('"').to_string();
+    for line in text.lines() {
+        let l = line.trim();
+        if l.starts_with("[[") {
+            if let Some(c) = cur.take().filter(|c| !c.0.is_empty()) {
+                out.push(c);
+            }
+            if l.trim_start_matches('[').trim_end_matches(']').trim() == "capture" {
+                cur = Some((String::new(), CaptureKind::Nam));
+            }
+            continue;
+        }
+        let Some(c) = cur.as_mut() else {
+            continue;
+        };
+        let Some((k, v)) = l.split_once('=') else {
+            continue;
+        };
+        // Values are plain strings or numbers; a `#` after one is a comment.
+        let v = match v.trim().strip_prefix('"') {
+            Some(rest) => rest.split('"').next().unwrap_or("").to_string(),
+            None => unq(v.split('#').next().unwrap_or("")),
+        };
+        match k.trim() {
+            "file" => c.0 = v,
+            "kind" if v.eq_ignore_ascii_case("ir") => c.1 = CaptureKind::Ir,
+            "kind" => c.1 = CaptureKind::Nam,
+            _ => {}
+        }
+    }
+    if let Some(c) = cur.filter(|c| !c.0.is_empty()) {
+        out.push(c);
+    }
+    out
+}
+
+/// The files a pack's `captures.toml` lists that are not in its `nam/`
+/// or `irs/`.
+pub fn missing_captures(pack: &Pack) -> Vec<String> {
+    listed_captures(pack)
+        .into_iter()
+        .filter(|(f, k)| f.contains("..") || !pack.dir.join(k.folder()).join(f).is_file())
+        .map(|(f, _)| f)
+        .collect()
+}
+
+/// The POST page's note for a pack with captures missing.
+pub fn missing_note(pack: &Pack) -> Option<String> {
+    let n = missing_captures(pack).len();
+    (n > 0).then(|| {
+        format!(
+            "{n} capture{} missing, run tools/t3k fetch",
+            if n == 1 { "" } else { "s" }
+        )
+    })
+}
+
+/// Every capture of kind `kind` in the usable packs: ("pack/stem", stem),
+/// sorted by pack and file (the pedal's and the amp's capture menus).
+pub fn capture_catalog_in(root: &Path, kind: CaptureKind, version: &str) -> Refs {
+    let mut out = Vec::new();
+    for pack in list_in(root, version) {
+        if pack.problem.is_some() {
+            continue;
+        }
+        let Ok(rd) = std::fs::read_dir(pack.dir.join(kind.folder())) else {
+            continue;
+        };
+        let mut files: Vec<PathBuf> = rd
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_file() && is_file_ref(&p.to_string_lossy(), kind))
+            .collect();
+        files.sort();
+        for f in files {
+            if let Some(stem) = f.file_stem().map(|s| s.to_string_lossy().to_string()) {
+                out.push((format!("{}/{stem}", pack.id), stem));
+            }
+        }
+    }
+    out
+}
+
+pub fn capture_catalog(kind: CaptureKind) -> Refs {
+    packs_root()
+        .map(|r| capture_catalog_in(&r, kind, RIG_VERSION))
+        .unwrap_or_default()
+}
+
+/// The capture references in a preset's text slots that do not play
+/// here (missing or unusable), for the browser's mark.
+pub fn preset_missing(p: &niruaudio::preset::Preset) -> usize {
+    use crate::params::{STRINGS, STR_PACK_IR, STR_SLOT_NAM0};
+    let Some(root) = packs_root() else {
+        return 0;
+    };
+    let mut n = 0;
+    for (slot, key) in STRINGS.iter().enumerate().skip(STR_SLOT_NAM0) {
+        let kind = if slot == STR_PACK_IR {
+            CaptureKind::Ir
+        } else {
+            CaptureKind::Nam
+        };
+        if let Some(r) = p.string(key) {
+            if is_file_ref(r, kind) {
+                continue; // the user's own file: not a pack capture
+            }
+            if capture_path_in(&root, r, kind, RIG_VERSION).is_err() {
+                n += 1;
+            }
+        }
+    }
+    n
 }

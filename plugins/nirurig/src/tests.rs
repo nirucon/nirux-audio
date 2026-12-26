@@ -35,8 +35,9 @@ impl Rig {
     pub fn load(&self, text: &str) {
         let p = parse_preset(&PARAMS, text, true);
         self.shared.apply(&p.values, &p.name, false);
-        for (slot, key) in [(STR_PACK_AMP, "pack_amp"), (STR_PACK_CAB, "pack_cab")] {
-            self.shared.set_string(slot, p.string(key).unwrap_or(""));
+        for &slot in PRESET_STRINGS {
+            self.shared
+                .set_string(slot, p.string(STRINGS[slot]).unwrap_or(""));
         }
     }
 
