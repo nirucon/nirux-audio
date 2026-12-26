@@ -122,6 +122,10 @@ struct Slot {
     /// What the last full draw put on top (menus, tooltips, fields, a
     /// sliding panel): the moving parts never paint over it.
     covers: Vec<R>,
+    /// 1.6.5 ui: what each view put on top in the last full draw (a
+    /// menu of the Edit panel may reach over Record above it): the mouse
+    /// there goes to that view.
+    view_tops: Vec<(ViewId, R, Vec<R>)>,
 }
 
 pub struct Views {
@@ -214,13 +218,43 @@ struct TopL {
     gear: R,
 }
 
+/// How much the top bar gives up to fit a width (1.6.5 ui): 0 is the
+/// full bar, 1 the compact one (under 1500 pixels), and each step after
+/// that drops or narrows the least needed parts so nothing ever overlaps:
+/// 2 the count-in and pre-roll cells, 3 the REC MODE chip to its mode's
+/// letter, 4 the meter cell and narrower tabs, 5 undo and redo (the keys
+/// stay) and the CPU number (the lamp stays), 6 the low-latency button
+/// and the tempo cell with narrower buttons. The project and device
+/// label takes what is left and is cut to fit.
+pub(crate) const TOP_LEVELS: u8 = 7;
+
 fn top_layout(wd: f32) -> TopL {
-    let compact = wd < 1500.0;
+    let first = if wd < 1500.0 { 1 } else { 0 };
+    let mut l = top_layout_at(wd, first);
+    for level in first + 1..TOP_LEVELS {
+        // Each step is taken while the project label would be squeezed
+        // below a useful width (or something would overlap).
+        let want = if level <= 2 { 120.0 } else { 60.0 };
+        if l.project.w >= want {
+            break;
+        }
+        l = top_layout_at(wd, level);
+    }
+    l
+}
+
+fn top_layout_at(wd: f32, level: u8) -> TopL {
+    let compact = level >= 1;
     let y = 9.0;
     let h = 32.0;
     let logo = R::new(12.0, y, if compact { 0.0 } else { 104.0 }, h);
     let mut x = logo.right() + if compact { 0.0 } else { 10.0 };
-    let tw = if compact { 66.0 } else { 80.0 };
+    let tw = match level {
+        0 => 80.0,
+        1..=3 => 66.0,
+        4 => 56.0,
+        _ => 48.0,
+    };
     let mut tabs = [R::default(); 4];
     let mut arrows = [R::default(); 4];
     for i in 0..4 {
@@ -228,8 +262,12 @@ fn top_layout(wd: f32) -> TopL {
         arrows[i] = R::new(x + tw - 15.0, y + 2.0, 13.0, 12.0);
         x += tw + 3.0;
     }
-    x += if compact { 12.0 } else { 26.0 };
-    let bw = 32.0;
+    x += match level {
+        0 => 26.0,
+        1..=4 => 12.0,
+        _ => 6.0,
+    };
+    let bw = if level >= 6 { 28.0 } else { 32.0 };
     let b = |x: &mut f32| {
         let r = R::new(*x, y, bw, h);
         *x += bw + 3.0;
@@ -240,19 +278,41 @@ fn top_layout(wd: f32) -> TopL {
     let stop = b(&mut x);
     let rec = b(&mut x);
     // The REC MODE chip sits against REC: together they read "REC
-    // PUNCH" (1.5.0).
-    let recmode = R::new(x - 3.0, y, if compact { 46.0 } else { 52.0 }, h);
+    // PUNCH" (1.5.0). Narrow, it shows the mode's letter (1.6.5 ui).
+    let rw = match level {
+        0 => 52.0,
+        1 | 2 => 46.0,
+        _ => 26.0,
+    };
+    let recmode = R::new(x - 3.0, y, rw, h);
     x = recmode.right() + 3.0;
     let loop_ = b(&mut x);
     let click = b(&mut x);
-    let lowlat = b(&mut x);
-    x += 8.0;
-    let lcd = R::new(x, y - 1.0, if compact { 330.0 } else { 356.0 }, h + 2.0);
+    let lowlat = if level >= 6 {
+        R::new(x, y, 0.0, h)
+    } else {
+        b(&mut x)
+    };
+    x += if level >= 5 { 4.0 } else { 8.0 };
+    // The LCD: the position, then the cells that are kept.
+    let pos_w = match level {
+        0 => 170.0,
+        6.. => 122.0,
+        _ => 144.0,
+    };
+    let (tw_, mw, cw, pw) = match level {
+        0 => (54.0, 44.0, 44.0, 44.0),
+        1 => (54.0, 44.0, 44.0, 44.0),
+        2 | 3 => (54.0, 44.0, 0.0, 0.0),
+        4 | 5 => (54.0, 0.0, 0.0, 0.0),
+        _ => (0.0, 0.0, 0.0, 0.0),
+    };
+    let lcd = R::new(x, y - 1.0, pos_w + tw_ + mw + cw + pw, h + 2.0);
     // Inside the LCD: position, then tempo, meter, count-in and pre-roll.
-    let tempo = R::new(lcd.right() - 186.0, lcd.y, 54.0, lcd.h);
-    let meter = R::new(tempo.right(), lcd.y, 44.0, lcd.h);
-    let count = R::new(meter.right(), lcd.y, 44.0, lcd.h);
-    let pre = R::new(count.right(), lcd.y, lcd.right() - count.right(), lcd.h);
+    let tempo = R::new(lcd.x + pos_w, lcd.y, tw_, lcd.h);
+    let meter = R::new(tempo.right(), lcd.y, mw, lcd.h);
+    let count = R::new(meter.right(), lcd.y, cw, lcd.h);
+    let pre = R::new(count.right(), lcd.y, pw, lcd.h);
     // 1.5.1 clock: the position's second line (the other unit) along the
     // bottom of the position cell.
     let lcd_alt = R::new(
@@ -261,12 +321,21 @@ fn top_layout(wd: f32) -> TopL {
         tempo.x - lcd.x - 8.0,
         12.0,
     );
-    x = lcd.right() + 10.0;
-    let undo = R::new(x, y + 4.0, 26.0, h - 8.0);
-    let redo = R::new(x + 29.0, y + 4.0, 26.0, h - 8.0);
-    x += 64.0;
+    x = lcd.right() + if level >= 5 { 6.0 } else { 10.0 };
+    let (undo, redo) = if level >= 5 {
+        (
+            R::new(x, y + 4.0, 0.0, h - 8.0),
+            R::new(x, y + 4.0, 0.0, h - 8.0),
+        )
+    } else {
+        let u = R::new(x, y + 4.0, 26.0, h - 8.0);
+        let r = R::new(x + 29.0, y + 4.0, 26.0, h - 8.0);
+        x += 64.0;
+        (u, r)
+    };
     let gear = R::new(wd - 42.0, y, 32.0, h);
-    let cpu = R::new(gear.x - 92.0, y, 86.0, h);
+    let cw = if level >= 5 { 18.0 } else { 86.0 };
+    let cpu = R::new(gear.x - cw - 6.0, y, cw, h);
     let project = R::new(x, y, (cpu.x - 8.0 - x).max(0.0), h);
     TopL {
         logo,
@@ -607,6 +676,7 @@ impl App {
             ov_status_rects: Vec::new(),
             ov_status_look: 0,
             covers: Vec::new(),
+            view_tops: Vec::new(),
         });
         Ok(())
     }
@@ -1284,9 +1354,16 @@ impl App {
                 _ => None,
             })
             .collect();
+        // The divider first: a menu of the Edit panel may reach over it.
+        if let Some(dr) = divider {
+            draw_divider(&mut c, dr, &self.conn, &pal, &self.ui);
+        }
+        super::menu::set_room(Some(menu_room(kind, size)));
+        let mut view_tops: Vec<(ViewId, R, Vec<R>)> = Vec::new();
         for (v, r) in &regions {
             let ctx = ctx!(self);
             self.views.get(*v).draw(&mut c, *r, &ctx);
+            view_tops.push((*v, *r, w::take_on_top()));
             if let Some(wood) = self.ui.wood {
                 if matches!(v, ViewId::Record | ViewId::Edit) && r.x >= SIDE_CHEEK {
                     let slug = if *v == ViewId::Record {
@@ -1301,6 +1378,27 @@ impl App {
                 }
             }
         }
+        // 1.6.5 ui: a view's menu that reaches over a view drawn after it
+        // (the Edit panel's menu over Record is drawn last anyway; a
+        // Record menu reaching down over the Edit panel) is drawn again on
+        // top, with its view.
+        for k in 0..view_tops.len() {
+            let (v, r, ref tops) = view_tops[k];
+            let over = tops
+                .iter()
+                .any(|t| view_tops[k + 1..].iter().any(|(_, r2, _)| t.intersects(r2)));
+            if over {
+                let ctx = ctx!(self);
+                self.views.get(v).draw(&mut c, r, &ctx);
+                view_tops[k].2 = w::take_on_top();
+            }
+        }
+        for (_, _, tops) in &view_tops {
+            for t in tops {
+                w::on_top(*t);
+            }
+        }
+        self.slots[i].view_tops = view_tops;
         match kind {
             Kind::Main => {
                 let l = top_layout(size.0);
@@ -1328,9 +1426,6 @@ impl App {
                         1.0,
                         "Every view is in its own window. Close one to bring it back.",
                     );
-                }
-                if let Some(dr) = divider {
-                    draw_divider(&mut c, dr, &self.conn, &pal, &self.ui);
                 }
                 draw_status(
                     &mut c,
@@ -1706,6 +1801,11 @@ impl App {
 
     fn key(&mut self, win: u32, k: KeyEvent) {
         let is_main = win == self.main_id();
+        if let Some(slot) = self.slots.iter().position(|s| s.id == win) {
+            if let Some(size) = self.d.win(win).map(|w| w.size()) {
+                super::menu::set_room(Some(menu_room(self.slots[slot].kind, size)));
+            }
+        }
         // A top bar field.
         if is_main && self.top_edit.is_some() {
             self.top_key(&k);
@@ -2329,6 +2429,7 @@ impl App {
             return;
         };
         let kind = self.slots[slot].kind;
+        super::menu::set_room(Some(menu_room(kind, size)));
         if kind == Kind::Main && self.tools.is_some() {
             let area = R::new(0.0, TOP, size.0, (size.1 - TOP - STATUS).max(0.0));
             let done = {
@@ -2471,6 +2572,19 @@ impl App {
                 if y < DOCK {
                     return Target::Dock;
                 }
+            }
+        }
+        // 1.6.5 ui: a view's menu reaching over another view takes the
+        // mouse there (the last drawn first).
+        for (v, r, tops) in s.view_tops.iter().rev() {
+            if tops.iter().any(|t| t.contains(x, y))
+                && !r.contains(x, y)
+                && self
+                    .regions(s, size)
+                    .iter()
+                    .any(|(v2, r2)| v2 == v && r2 == r)
+            {
+                return Target::View(*v, *r);
             }
         }
         for (v, r) in self.regions(s, size) {
@@ -3154,6 +3268,7 @@ impl App {
             ov_status_rects: Vec::new(),
             ov_status_look: 0,
             covers: Vec::new(),
+            view_tops: Vec::new(),
         });
         let was_main = self.main_view == Some(v);
         if was_main {
@@ -3638,16 +3753,18 @@ fn draw_top(
         } else {
             pal.text
         };
+        // Narrow tabs (1.6.5 ui) set the name a little smaller.
+        let (size, gap) = if r.w < 60.0 { (8.0, 0.3) } else { (9.5, 0.8) };
         c.text_spaced(
             Face::Sans,
-            9.5,
+            size,
             r.x + 6.0,
             r.y + 15.0,
             Align::Left,
             col,
             1.0,
             v.name(),
-            0.8,
+            gap,
         );
         w::glyph(
             c,
@@ -3716,12 +3833,25 @@ fn draw_top(
         let r = l.recmode;
         let lit = m.punches() || st.rehearsing;
         w::button(c, r, pal, "", hover == Some(TopHit::RecMode), lit);
-        let top = if st.rehearsing {
+        // Narrow (1.6.5 ui): "REC" over a short tag of the mode.
+        let narrow = r.w < 40.0;
+        let top = if narrow {
+            "REC"
+        } else if st.rehearsing {
             "REHEARSE"
         } else if st.reviewing {
             "REVIEW"
         } else {
             "REC MODE"
+        };
+        let word = if narrow {
+            match m {
+                crate::recmode::RecMode::Cursor => "CUR",
+                crate::recmode::RecMode::Range => "PCH",
+                crate::recmode::RecMode::Clip => "CLP",
+            }
+        } else {
+            m.short()
         };
         c.text_spaced(
             Face::Sans,
@@ -3746,8 +3876,8 @@ fn draw_top(
             Align::Center,
             if lit { pal.warn } else { pal.text },
             1.0,
-            m.short(),
-            0.6,
+            word,
+            if narrow { 0.2 } else { 0.6 },
         );
     }
     w::glyph_button(
@@ -3768,18 +3898,24 @@ fn draw_top(
         p.click.on,
         pal.accent,
     );
-    w::glyph_button(
-        c,
-        l.lowlat,
-        pal,
-        Glyph::Bolt,
-        hover == Some(TopHit::LowLat),
-        st.low_latency,
-        pal.warn,
-    );
+    if l.lowlat.w > 0.0 {
+        w::glyph_button(
+            c,
+            l.lowlat,
+            pal,
+            Glyph::Bolt,
+            hover == Some(TopHit::LowLat),
+            st.low_latency,
+            pal.warn,
+        );
+    }
     // The LCD's glass; the numbers are drawn each frame (draw_lcd).
     w::lcd(c, l.lcd, pal);
-    for x in [l.tempo.x, l.meter.x, l.count.x, l.pre.x] {
+    for r in [l.tempo, l.meter, l.count, l.pre] {
+        if r.w <= 0.0 {
+            continue;
+        }
+        let x = r.x;
         c.rect(
             R::new(x, l.lcd.y + 5.0, 1.0, l.lcd.h - 10.0),
             pal.lcd_on,
@@ -3788,6 +3924,9 @@ fn draw_top(
     }
     let free = p.free_time();
     let small = |c: &mut Canvas, r: R, top: &str, val: &str| {
+        if r.w <= 0.0 {
+            return;
+        }
         c.text_spaced(
             Face::Sans,
             8.0,
@@ -3875,49 +4014,51 @@ fn draw_top(
         small(c, l.count, "COUNT", &format!("{}", p.click.count_in));
         small(c, l.pre, "PRE", if p.click.pre_roll { "ON" } else { "OFF" });
     }
-    // Undo and redo.
-    w::button(c, l.undo, pal, "", hover == Some(TopHit::Undo), false);
-    w::button(c, l.redo, pal, "", hover == Some(TopHit::Redo), false);
-    let ua = if conn.st.can_undo { 1.0 } else { 0.35 };
-    let ra = if conn.st.can_redo { 1.0 } else { 0.35 };
-    c.arc(
-        l.undo.cx() + 1.0,
-        l.undo.cy() + 1.0,
-        5.0,
-        -1.6,
-        1.6,
-        pal.text,
-        ua,
-        1.6,
-    );
-    c.polygon(
-        &[
-            (l.undo.cx() - 5.0, l.undo.cy() - 4.0),
-            (l.undo.cx() + 1.0, l.undo.cy() - 8.0),
-            (l.undo.cx() + 1.0, l.undo.cy()),
-        ],
-        pal.text,
-        ua,
-    );
-    c.arc(
-        l.redo.cx() - 1.0,
-        l.redo.cy() + 1.0,
-        5.0,
-        -1.6,
-        1.6,
-        pal.text,
-        ra,
-        1.6,
-    );
-    c.polygon(
-        &[
-            (l.redo.cx() + 5.0, l.redo.cy() - 4.0),
-            (l.redo.cx() - 1.0, l.redo.cy() - 8.0),
-            (l.redo.cx() - 1.0, l.redo.cy()),
-        ],
-        pal.text,
-        ra,
-    );
+    // Undo and redo (not drawn when the bar is very narrow).
+    if l.undo.w > 0.0 {
+        w::button(c, l.undo, pal, "", hover == Some(TopHit::Undo), false);
+        w::button(c, l.redo, pal, "", hover == Some(TopHit::Redo), false);
+        let ua = if conn.st.can_undo { 1.0 } else { 0.35 };
+        let ra = if conn.st.can_redo { 1.0 } else { 0.35 };
+        c.arc(
+            l.undo.cx() + 1.0,
+            l.undo.cy() + 1.0,
+            5.0,
+            -1.6,
+            1.6,
+            pal.text,
+            ua,
+            1.6,
+        );
+        c.polygon(
+            &[
+                (l.undo.cx() - 5.0, l.undo.cy() - 4.0),
+                (l.undo.cx() + 1.0, l.undo.cy() - 8.0),
+                (l.undo.cx() + 1.0, l.undo.cy()),
+            ],
+            pal.text,
+            ua,
+        );
+        c.arc(
+            l.redo.cx() - 1.0,
+            l.redo.cy() + 1.0,
+            5.0,
+            -1.6,
+            1.6,
+            pal.text,
+            ra,
+            1.6,
+        );
+        c.polygon(
+            &[
+                (l.redo.cx() + 5.0, l.redo.cy() - 4.0),
+                (l.redo.cx() - 1.0, l.redo.cy() - 8.0),
+                (l.redo.cx() - 1.0, l.redo.cy()),
+            ],
+            pal.text,
+            ra,
+        );
+    }
     // Project and device.
     let pr = l.project;
     if pr.w > 40.0 {
@@ -3963,6 +4104,15 @@ fn draw_top(
         false,
         pal.accent,
     );
+}
+
+/// 1.6.5 ui: where menus may go in a window: between the top bar (or a
+/// detached view's dock strip) and the status line.
+fn menu_room(kind: Kind, size: (f32, f32)) -> R {
+    match kind {
+        Kind::Main => R::new(0.0, TOP, size.0, (size.1 - TOP - STATUS).max(0.0)),
+        Kind::View(_) => R::new(0.0, DOCK, size.0, (size.1 - DOCK).max(0.0)),
+    }
 }
 
 // 1.6.3 rec
@@ -4014,6 +4164,9 @@ fn draw_lcd(
             (l.tempo, label, super::tempo_lane::bpm_text(bpm)),
             (l.meter, "METER", format!("{n}/{d}")),
         ] {
+            if r.w <= 0.0 {
+                continue;
+            }
             let fr = R::new(r.x + 2.0, l.lcd.y + 3.0, r.w - 3.0, l.lcd.h - 6.0);
             c.rect(fr, pal.lcd_bg, 1.0);
             c.text_spaced(
@@ -4143,6 +4296,12 @@ fn draw_lcd(
         w::red_lamp(c, cr.x + 8.0, cr.cy(), 4.0, true);
     } else {
         w::lamp(c, cr.x + 8.0, cr.cy(), 4.0, pal, lit);
+    }
+    // A very narrow bar (1.6.5 ui) keeps the lamp; the popover has the
+    // numbers.
+    if cr.w < 40.0 {
+        moving.extend([pos_r, cr]);
+        return moving;
     }
     let top_text = format!("CPU {:>3.0}%", st.cpu * 100.0);
     let bottom = format!("XRUN {}", st.xruns);
@@ -4847,6 +5006,85 @@ mod tests {
         assert!(l.gear.right() <= 1366.0);
         let big = top_layout(1920.0);
         assert!(big.logo.w > 0.0 && big.project.w > l.project.w);
+    }
+
+    /// 1.6.5 ui: from a wide screen down to 640 pixels (a Record window
+    /// beside a detached Mix), no two parts of the top bar overlap and
+    /// all stay inside the window; play, stop, rec, loop, click, the
+    /// position, the CPU lamp and the gear are always there.
+    #[test]
+    fn the_top_bar_never_overlaps_at_any_width() {
+        let mut wd = 640.0;
+        while wd <= 2600.0 {
+            let l = top_layout(wd);
+            let mut parts: Vec<(&str, R)> = vec![
+                ("logo", l.logo),
+                ("back", l.back),
+                ("play", l.play),
+                ("stop", l.stop),
+                ("rec", l.rec),
+                ("recmode", l.recmode),
+                ("loop", l.loop_),
+                ("click", l.click),
+                ("lowlat", l.lowlat),
+                ("lcd", l.lcd),
+                ("undo", l.undo),
+                ("redo", l.redo),
+                ("cpu", l.cpu),
+                ("gear", l.gear),
+            ];
+            for (i, t) in l.tabs.iter().enumerate() {
+                parts.push((["tab1", "tab2", "tab3", "tab4"][i], *t));
+            }
+            if l.project.w > 40.0 {
+                parts.push(("project", l.project));
+            }
+            for (n, r) in &parts {
+                if r.w <= 0.0 {
+                    continue;
+                }
+                assert!(r.x >= 0.0 && r.right() <= wd, "{n} outside at {wd}");
+            }
+            for (i, (a, ra)) in parts.iter().enumerate() {
+                for (b, rb) in &parts[i + 1..] {
+                    if ra.w <= 0.0 || rb.w <= 0.0 {
+                        continue;
+                    }
+                    // REC MODE sits against REC on purpose (3 px).
+                    let pad = if (*a, *b) == ("rec", "recmode") {
+                        3.5
+                    } else {
+                        0.0
+                    };
+                    let apart = ra.right() - pad <= rb.x
+                        || rb.right() <= ra.x
+                        || ra.bottom() <= rb.y
+                        || rb.bottom() <= ra.y;
+                    assert!(apart, "{a} and {b} overlap at {wd}: {ra:?} {rb:?}");
+                }
+            }
+            for (n, r) in [
+                ("play", l.play),
+                ("stop", l.stop),
+                ("rec", l.rec),
+                ("loop", l.loop_),
+                ("click", l.click),
+                ("lcd", l.lcd),
+                ("cpu", l.cpu),
+                ("gear", l.gear),
+            ] {
+                assert!(r.w > 0.0, "{n} missing at {wd}");
+            }
+            // The cells inside the LCD stay inside it.
+            for r in [l.tempo, l.meter, l.count, l.pre] {
+                assert!(r.w <= 0.0 || (r.x >= l.lcd.x && r.right() <= l.lcd.right() + 0.5));
+            }
+            wd += 1.0;
+        }
+        // At 860 pixels (the owner's Record window beside Mix) the tempo
+        // and the project label still show.
+        let l = top_layout(860.0);
+        assert!(l.tempo.w > 0.0 && l.project.w >= 60.0, "{:?}", l.project);
     }
 
     #[test]
