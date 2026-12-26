@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.53.0 (2026-12-26)
 
 - NIRURIG 1.1.0: a new preset browser, four delay pedals and four reverb
   pedals. Every older preset and saved session loads and sounds exactly
@@ -19,6 +19,27 @@
 - The post DELAY has the types Ambient and Modern, a CHARACTER knob (Age,
   Diffuse or Duck), a STEREO choice (Mono, Stereo, Ping-pong, Wide) and
   LONG x5 for echoes up to 10 s, free or synced.
+
+- NIRUDAW 1.6.6: new tracks from the empty room, quicker track menus,
+  inserts and sends in every Mix look. Old projects open unchanged.
+- Record: a double-click below the last track adds a track like the
+  selected one (its instrument or rig and effects, the next free input);
+  a right-click there offers NEW AUDIO TRACK, NEW MIDI TRACK, NEW TRACK
+  WITH NIRURIG, NEW BUS, NEW FOLDER, FROM TEMPLATE... and PASTE STRIP AS A
+  NEW TRACK.
+- Track menu: INSERT TRACK BELOW, ADD EFFECT... (Shift+F), SHOW IN MIXER
+  and ARM / DISARM; the render rows moved to RENDER / EXPORT >.
+- Mix, every look: insert chips with a bypass light and a colour by kind;
+  a click opens the plugin, a right-click gives OPEN, BYPASS, REPLACE...,
+  REMOVE and COPY TO SELECTED CHANNELS. COMPACT shows up to four chips,
+  CONSOLE up to four insert rows (three on a laptop).
+- Sends show the bus's short name; an empty send offers NEW REVERB RETURN
+  and NEW DELAY RETURN (a fully wet NIRUVERB or NIRUDELAY bus), then the
+  existing busses.
+- NIRURIG: picking a pedal opens a grouped picker (DRIVE, PITCH AND
+  DYNAMICS, MODULATION, DELAY, REVERB).
+- Fix: a take recorded right after arming could land one buffer early
+  (the arm reached the audio thread after the record command).
 
 ## 0.52.0 (2026-12-26)
 
