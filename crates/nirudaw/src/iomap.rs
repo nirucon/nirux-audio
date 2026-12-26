@@ -590,6 +590,23 @@ mod tests {
     }
 
     #[test]
+    fn a_track_input_without_a_name_is_written_as_before() {
+        use crate::model::Input;
+        // An old project's input: no name field.
+        let old: Input = serde_json::from_str(r#"{"audio":[2,3]}"#).unwrap();
+        assert_eq!(old, Input::of(vec![2, 3]));
+        // Written back exactly as before.
+        assert_eq!(serde_json::to_string(&old).unwrap(), r#"{"audio":[2,3]}"#);
+        let named = Input {
+            audio: vec![0],
+            name: Some("GUITAR DI".into()),
+        };
+        let text = serde_json::to_string(&named).unwrap();
+        assert_eq!(text, r#"{"audio":[0],"name":"GUITAR DI"}"#);
+        assert_eq!(serde_json::from_str::<Input>(&text).unwrap(), named);
+    }
+
+    #[test]
     fn old_devices_files_load_and_unchanged_ones_write_nothing_new() {
         let io: DeviceIo = serde_json::from_str("{}").unwrap();
         assert!(io.is_default());
