@@ -176,6 +176,9 @@ enum TopHit {
     Count,
     Pre,
     Project,
+    // 1.6.5 io
+    /// The device line under the project's name: Settings, I/O.
+    Device,
     Gear,
     Undo,
     Redo,
@@ -302,6 +305,10 @@ fn top_hit(l: &TopL, x: f32, y: f32) -> Option<TopHit> {
         if l.tabs[i].contains(x, y) {
             return Some(TopHit::Tab(i));
         }
+    }
+    // 1.6.5 io: the device line under the project's name.
+    if l.project.contains(x, y) && y >= l.project.y + 17.0 {
+        return Some(TopHit::Device);
     }
     let list = [
         (l.back, TopHit::Back),
@@ -913,6 +920,8 @@ impl App {
                 self.raw_key = false;
             }
         }
+        // 1.6.5 io
+        super::record::set_io(&self.conn.st.io);
         if let Some((_, current, first)) = &self.conn.st.devices {
             if let Some(c) = current {
                 super::record::INPUTS.with(|i| i.set(c.inputs.min(64) as u16));
@@ -1383,7 +1392,24 @@ impl App {
                         .draw(&mut c, r, &pal, click, self.click_hover);
                 }
                 // 1.6.3 rec: the whole device name when it was cut.
-                if self.hover == Some(TopHit::Project) {
+                // 1.6.5 io: on the device line, the whole engine line
+                // (rate, buffer, what went wrong) and where a click goes.
+                if self.hover == Some(TopHit::Device) {
+                    let l = top_layout(size.0);
+                    let st = &self.conn.st.status;
+                    let line = if st.device.is_empty() {
+                        "Click: Settings, I/O".to_string()
+                    } else {
+                        format!("{}  ·  click: Settings, I/O", st.device)
+                    };
+                    w::tooltip(
+                        &mut c,
+                        l.project,
+                        R::new(0.0, 0.0, size.0, size.1),
+                        &pal,
+                        &line,
+                    );
+                } else if self.hover == Some(TopHit::Project) {
                     let l = top_layout(size.0);
                     let line = device_line(&self.conn);
                     if c.text_width(Face::Sans, 9.0, &line, 0.0) > l.project.w {
@@ -2679,6 +2705,11 @@ impl App {
                 false,
             ),
             TopHit::Project => self.open_panel(PanelKind::Project),
+            // 1.6.5 io
+            TopHit::Device => {
+                super::panels::settings_tab(super::panels::IO_TAB);
+                self.open_panel(PanelKind::Settings);
+            }
             TopHit::Gear => self.open_panel(PanelKind::Settings),
             TopHit::Cpu => {
                 self.perf.pin = !self.perf.pin;
@@ -3945,10 +3976,12 @@ fn draw_top(
             Face::Sans,
             9.0,
             Align::Right,
-            if conn.connected() {
-                pal.label
-            } else {
+            if !conn.connected() {
                 pal.warn
+            } else if hover == Some(TopHit::Device) {
+                pal.accent
+            } else {
+                pal.label
             },
             1.0,
             &line,
@@ -3974,6 +4007,10 @@ fn device_line(conn: &Conn) -> String {
         "NO ENGINE".to_string()
     } else if st.device.is_empty() {
         "no audio device".to_string()
+    } else if let Some(v) = conn.st.io.as_ref() {
+        // 1.6.5 io: where sound comes in and goes out.
+        let input = (!v.in_device.is_empty()).then_some(v.in_device.as_str());
+        crate::devices::io_line(input, &v.out_device)
     } else {
         st.device.clone()
     };

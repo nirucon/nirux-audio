@@ -3455,11 +3455,8 @@ impl RecordView {
             );
         }
         if !matches!(t.kind, TrackKind::Bus | TrackKind::Vca) && b[5].w > 0.0 {
-            let inp = match t.input.audio.as_slice() {
-                [] => "IN -".to_string(),
-                [a] => format!("IN {}", a + 1),
-                [a, b, ..] => format!("IN {}/{}", a + 1, b + 1),
-            };
+            // 1.6.5 io: with the channel's name ("IN 1  GUITAR DI").
+            let inp = input_label(&t.input.audio);
             let label = if t.kind == TrackKind::Instrument {
                 "MIDI".to_string()
             } else {
@@ -6630,6 +6627,54 @@ impl RecordView {
         self.open_menu(items, (x, y, 200.0), out);
     }
 
+    // 1.6.5 io
+    /// Track `t`'s IN menu at (x, y): each shown input (a named one with
+    /// its name, a stereo pair as one row), the one in use first marked;
+    /// none on a device without inputs (the hint says why).
+    fn open_input_menu(&mut self, t: &Track, x: f32, y: f32, _ctx: &Ctx, out: &mut Vec<Action>) {
+        let entries = input_entries(ctx_inputs(_ctx));
+        if entries.is_empty() {
+            out.push(Action::Say(crate::devices::NO_INPUTS_HINT.into()));
+            return;
+        }
+        let id = t.id;
+        let set = |chans: &[u16], name: &str| {
+            MenuAct::Do(Op::SetTrack {
+                id,
+                field: TrackField::Input(crate::model::Input {
+                    audio: chans.to_vec(),
+                    name: (!name.is_empty()).then(|| name.to_string()),
+                }),
+            })
+        };
+        let mut items: Vec<(String, MenuAct)> = Vec::new();
+        // A track on a hidden channel still shows where it is.
+        if !entries.iter().any(|e| e.chans == t.input.audio) && !t.input.audio.is_empty() {
+            let name = t.input.name.clone().unwrap_or_default();
+            items.push((
+                format!("> {}  (HIDDEN)", input_label(&t.input.audio)),
+                set(&t.input.audio, &name),
+            ));
+        }
+        for e in &entries {
+            let mark = if e.chans == t.input.audio { "> " } else { "" };
+            items.push((format!("{mark}{}", e.label), set(&e.chans, &e.name)));
+        }
+        let r = self.last_r.get();
+        let h = (items.len() as f32 * 20.0 + 8.0).min(r.h - 20.0);
+        self.menu = Some(Menu {
+            track: id,
+            items,
+            at: R::new(x.min(r.right() - 230.0), y.min(r.bottom() - h), 220.0, h),
+            scroll: 0,
+            hover: None,
+        });
+        out.push(Action::Say(
+            "IN: the channels this track records. Name them in Settings, I/O".into(),
+        ));
+        out.push(Action::Redraw);
+    }
+
     /// The palette as a menu at (x, y).
     /// The clip effects menu for `ids` (each effect makes a new take).
     fn open_fx_menu(&mut self, ids: Vec<u32>, x: f32, y: f32, out: &mut Vec<Action>) {
@@ -7786,27 +7831,8 @@ impl RecordView {
                     }
                     out.push(Action::Redraw);
                 } else if t.kind == TrackKind::Audio && b[5].contains(x, y) {
-                    let inputs = ctx_inputs(ctx);
-                    let choices: Vec<Vec<u16>> = (0..inputs)
-                        .map(|i| vec![i])
-                        .chain(
-                            (0..inputs.saturating_sub(1))
-                                .step_by(2)
-                                .map(|i| vec![i, i + 1]),
-                        )
-                        .collect();
-                    let cur = choices
-                        .iter()
-                        .position(|c| *c == t.input.audio)
-                        .unwrap_or(0);
-                    let next = if button == 3 {
-                        (cur + choices.len() - 1) % choices.len()
-                    } else {
-                        (cur + 1) % choices.len()
-                    };
-                    if let Some(c) = choices.get(next) {
-                        out.push(set(TrackField::Input(crate::model::Input::of(c.clone()))));
-                    }
+                    // 1.6.5 io: the inputs by name, in a menu.
+                    self.open_input_menu(t, b[5].x, b[5].bottom(), ctx, out);
                 } else if double && y < row.y + 22.0 {
                     self.rename = Some((
                         Rename::Track(id),
@@ -9223,6 +9249,56 @@ fn ctx_inputs(_ctx: &Ctx) -> u16 {
 thread_local! {
     /// The current device's input count, set by the frame.
     pub static INPUTS: Cell<u16> = const { Cell::new(2) };
+    // 1.6.5 io
+    /// The device in use's channels (names, pairs, hidden), set by the
+    /// frame when they change.
+    static IO: std::cell::RefCell<Option<crate::iomap::IoView>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+// 1.6.5 io
+/// Keep the device's channels for the IN buttons and menus (from the
+/// frame; copied only when they changed).
+pub fn set_io(view: &Option<crate::iomap::IoView>) {
+    IO.with(|c| {
+        if *c.borrow() != *view {
+            *c.borrow_mut() = view.clone();
+        }
+    });
+}
+
+/// "IN 1  GUITAR DI", "IN 3/4  SYNTH", "IN 2" (no name, or no device
+/// known).
+pub fn input_label(chans: &[u16]) -> String {
+    IO.with(|c| match c.borrow().as_ref() {
+        Some(v) => v.label(true, chans),
+        None => match chans {
+            [] => "IN -".to_string(),
+            [a] => format!("IN {}", a + 1),
+            [a, b, ..] => format!("IN {}/{}", a + 1, b + 1),
+        },
+    })
+}
+
+/// The choices for a track's IN: the device's shown inputs by name, or
+/// (no device known) each of `count` channels and each pair.
+fn input_entries(count: u16) -> Vec<crate::iomap::Entry> {
+    IO.with(|c| match c.borrow().as_ref() {
+        Some(v) => v.entries(true),
+        None => (0..count)
+            .map(|i| vec![i])
+            .chain(
+                (0..count.saturating_sub(1))
+                    .step_by(2)
+                    .map(|i| vec![i, i + 1]),
+            )
+            .map(|chans| crate::iomap::Entry {
+                label: input_label(&chans),
+                name: String::new(),
+                chans,
+            })
+            .collect(),
+    })
 }
 
 /// A song's menu: its fields, tempo and meter (in the tempo map at its

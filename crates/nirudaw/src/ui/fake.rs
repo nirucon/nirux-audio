@@ -744,6 +744,25 @@ impl Fake {
                 );
             }
             ToEngine::Save => self.say("Saved", false),
+            // 1.6.5 io: the studio's outputs (for Settings, OUTPUTS).
+            ToEngine::Outputs if self.studio.is_some() => {
+                let n = self
+                    .studio_msg()
+                    .and_then(|m| match m {
+                        FromEngine::Devices {
+                            current: Some(c), ..
+                        } => Some(c.outputs),
+                        _ => None,
+                    })
+                    .unwrap_or(2);
+                let info = crate::outs::OutputsInfo {
+                    outputs: n,
+                    aux: true,
+                    cue: (n >= 4).then_some((2, 3)),
+                    outs: Default::default(),
+                };
+                self.broadcast(&FromEngine::Outputs { info });
+            }
             // 1.6.5 io
             ToEngine::SetIo { change } => {
                 let count = self.studio_io_msg().and_then(|m| match m {

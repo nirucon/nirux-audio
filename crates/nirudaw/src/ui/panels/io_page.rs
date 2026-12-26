@@ -38,6 +38,21 @@ pub(super) fn io_rows(v: &IoView, input: bool) -> Vec<(u16, u16)> {
     rows
 }
 
+/// The output pair starting at `ch` for a button: "3-4", with the
+/// pair's name when it has one ("3-4 PHONES").
+pub(super) fn out_pair_text(v: Option<&IoView>, ch: u32) -> String {
+    let num = format!("{}-{}", ch + 1, ch + 2);
+    let name = v
+        .filter(|v| v.stereo(false, ch as usize))
+        .map(|v| v.name(false, ch as usize))
+        .unwrap_or_default();
+    if name.is_empty() {
+        num
+    } else {
+        format!("{num} {name}")
+    }
+}
+
 /// The short name of a device for a button ("Scarlett 18i20").
 fn short(name: &str) -> String {
     crate::devices::short_name(name)

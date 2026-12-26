@@ -15,6 +15,7 @@ impl Panels {
         pal: &Palette,
         outs: u32,
         cur: Option<(u32, u32)>,
+        io: Option<&crate::iomap::IoView>,
         hit: impl Fn(Option<(u32, u32)>) -> Hit,
     ) {
         let mut x = b.x + 96.0;
@@ -28,17 +29,23 @@ impl Panels {
         );
         x += 54.0;
         let mut ch = 0;
-        while ch + 1 < outs.max(2) && x + 50.0 < b.right() {
+        while ch + 1 < outs.max(2) {
             let pair = (ch, ch + 1);
+            // 1.6.5 io: with the pair's name ("3-4 PHONES").
+            let text = io_page::out_pair_text(io, ch);
+            let bw = (c.text_width(Face::Sans, 9.0, &text, 0.6) + 16.0).max(50.0);
+            if x + bw > b.right() {
+                break;
+            }
             self.btn(
                 c,
-                R::new(x, y, 50.0, 22.0),
+                R::new(x, y, bw, 22.0),
                 pal,
-                &format!("{}-{}", ch + 1, ch + 2),
+                &text,
                 cur == Some(pair),
                 hit(Some(pair)),
             );
-            x += 54.0;
+            x += bw + 4.0;
             ch += 2;
         }
     }
@@ -77,12 +84,13 @@ impl Panels {
         Self::section(c, b.x, y, pal, "Cue (headphone) mixes: where each plays");
         y += 18.0;
         label(c, y, "CUE 1");
-        self.pair_row(c, b, y, pal, outs, info.cue, Hit::Cue);
+        let io = st.io.as_ref();
+        self.pair_row(c, b, y, pal, outs, info.cue, io, Hit::Cue);
         y += 28.0;
         for k in 0..3u8 {
             label(c, y, &format!("CUE {}", k + 2));
             let cur = info.outs.cues[k as usize];
-            self.pair_row(c, b, y, pal, outs, cur, |p| {
+            self.pair_row(c, b, y, pal, outs, cur, io, |p| {
                 Hit::Outs(OutputsChange::Cue {
                     cue: k + 1,
                     pair: p,
@@ -141,7 +149,7 @@ impl Panels {
                     Align::Left,
                     pal.label,
                     1.0,
-                    "OUTPUTS 1-2",
+                    &format!("OUTPUTS {}", io_page::out_pair_text(io, 0)),
                 );
             } else {
                 self.pair_row(
@@ -151,6 +159,7 @@ impl Panels {
                     pal,
                     outs,
                     s.pair,
+                    io,
                     |p| Hit::Outs(OutputsChange::SpeakerPair { index: i, pair: p }),
                 );
             }

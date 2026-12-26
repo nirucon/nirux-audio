@@ -437,6 +437,10 @@ pub fn built_in(d: &DeviceInfo) -> bool {
 
 const SLIDE_MS: f32 = 140.0;
 
+// 1.6.5 io
+/// SETTINGS > I/O (the device's channels by name).
+pub const IO_TAB: u8 = io_page::IO_TAB;
+
 /// The settings tab with the keys.
 const KEYS_TAB: u8 = 4;
 // 1.6.3 rec
@@ -2166,16 +2170,22 @@ impl Panels {
                 );
                 x += 66.0;
                 let mut ch = 2;
-                while ch + 1 < outs && x + 62.0 < b.right() {
+                while ch + 1 < outs {
+                    // 1.6.5 io: with the pair's name ("3-4 PHONES").
+                    let text = io_page::out_pair_text(st.io.as_ref(), ch);
+                    let bw = (c.text_width(Face::Sans, 9.0, &text, 0.6) + 16.0).max(62.0);
+                    if x + bw > b.right() {
+                        break;
+                    }
                     self.btn(
                         c,
-                        R::new(x, y, 62.0, 22.0),
+                        R::new(x, y, bw, 22.0),
                         pal,
-                        &format!("{}-{}", ch + 1, ch + 2),
+                        &text,
                         cue_now == Some(Some((ch, ch + 1))),
                         Hit::Cue(Some((ch, ch + 1))),
                     );
-                    x += 66.0;
+                    x += bw + 4.0;
                     ch += 2;
                 }
                 y += 36.0;
