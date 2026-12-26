@@ -188,10 +188,10 @@ kinds starts from its own knob settings when it is picked.
 
 | Pedal | Type | Knobs | |
 | --- | --- | --- | --- |
-| **Specter** | envelope filter | FREQ, RESO, SENSE, DECAY | a resonant low-pass your picking moves. FREQ is where it rests (120 Hz to 4 kHz); SENSE is bipolar: right of noon a hard pick opens it (up to five octaves), left of noon it closes, noon does nothing; DECAY is how fast it falls back (40 ms to 1.2 s). |
+| **Specter** | envelope filter | FREQ, RESO, SENSE, DECAY | a resonant low-pass your picking moves. FREQ is where it rests (120 Hz to 4 kHz); SENSE is bipolar: right of noon your picking opens it (up to five octaves at full), left of noon it closes, noon does nothing. It is scaled for a DI: playing around -25 dBFS RMS gets most of the sweep, so soft playing still moves it; DECAY is how fast it falls back (40 ms to 1.2 s). |
 | **Lattice** | step filter | RATE, DEPTH, RESO, SHAPE | the same filter moved around 900 Hz by up to three octaves either way. RATE 0.05 Hz to 16 Hz. SHAPE has three zones (the knob shows which): LFO (a sine), GLIDE (random steps it glides between) and STEPS (sample and hold, each step in 1.5 ms). |
 | **Halo** | ring mod | FREQ, DRIFT, MIX, TONE | the input times a sine carrier (20 Hz to 2.4 kHz): bells, metal, broken radio. DRIFT wanders the carrier by up to an octave, slowly and at random; TONE is a low-pass on the wet (1.2 kHz to 19 kHz). No tracking. |
-| **Pulsar** | square synth | SUB, FILTER, ENV, LEVEL | the note's zero crossings (the fundamental, with hysteresis) flip a square and, every other rising one, a sub octave; SUB blends square to sub. The steps are band limited (polyBLEP) so it does not alias, the playing's level shapes it (a compressed synth sustain, gated below about -66 dBFS), and a low-pass from FILTER (150 Hz to 6 kHz) opens with ENV (up to four octaves). LEVEL -18 dB to +6 dB. Play single notes. |
+| **Pulsar** | square synth | SUB, FILTER, ENV, LEVEL | the note's zero crossings flip a square and, every other rising one, a sub octave; SUB blends square to sub. The tracker low-passes the input just above the note it follows (1.6 times it, fourth order, reopening when it loses the note), uses hysteresis at 10 % of that signal's own peak and holds off for part of the last period after each flip, so overtones and noise do not add narrow pulses. The steps are band limited (polyBLEP) so it does not alias. The level is nearly independent of the picking (ten times harder is about 4 dB louder), a gate opens above -50 dBFS on the input and fades out in about 40 ms below -56 dBFS, and a low-pass from FILTER (150 Hz to 6 kHz) opens with ENV (up to four octaves). LEVEL -18 dB to +6 dB. Play single notes. |
 | **Relic** | NAM pedal | INPUT, TONE, LEVEL, MIX | a NAM capture of a real pedal (see below). INPUT -12 to +12 dB into the model, TONE a tilt after it (darker left, brighter right, flat at noon), LEVEL -12 to +12 dB, MIX dry to wet (dry and wet blend in phase). |
 
 The filters are state variable filters in the topology preserving form,
@@ -199,7 +199,9 @@ stable however fast the cutoff moves; the cutoff is worked out every
 sample from smoothed controls (no zipper noise), the input is lowered as
 the resonance rises and the filter's states are softly bounded, so full
 resonance rings but never runs away (tests drive them with noise up to
-+32 dBFS). Their random sources are seeded: a render repeats.
++32 dBFS). The output is turned down as the resonance rises (6 dB at
+RESO 100), so the resonant peak does not jump the level into
+the amp. Their random sources are seeded: a render repeats.
 
 Preset keys: `p1_type = "Specter (envelope filter)"`, `"Lattice (step
 filter)"`, `"Halo (ring mod)"`, `"Pulsar (square synth)"`, `"Relic (NAM

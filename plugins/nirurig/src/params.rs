@@ -1147,7 +1147,7 @@ pub fn env_filter_octaves(knob: f32) -> f32 {
     let s = ((knob / 100.0).clamp(0.0, 1.0) - 0.5) * 2.0;
     // A small dead zone at noon, then up to five octaves either way.
     let m = ((s.abs() - 0.04) / 0.96).max(0.0);
-    5.0 * m * m.sqrt() * s.signum()
+    5.0 * m * s.signum()
 }
 
 fn sense_text(knob: f32) -> String {
