@@ -124,6 +124,8 @@ struct StripG {
     mute: R,
     solo: R,
     phase: R,
+    /// 1.6.5 ui: COMPACT's FX chip (how many inserts; click: the list).
+    fx: R,
 }
 
 fn strip_geo(x: f32, wd: f32, r: R) -> StripG {
@@ -169,6 +171,7 @@ fn strip_geo(x: f32, wd: f32, r: R) -> StripG {
         mute,
         solo,
         phase,
+        fx: R::default(),
     }
 }
 
@@ -183,10 +186,12 @@ fn compact_geo(x: f32, wd: f32, r: R) -> StripG {
     let bottom = all.bottom() - 4.0;
     let buttons_y = bottom - 18.0;
     let db = R::new(all.x + 2.0, buttons_y - 16.0, all.w - 4.0, 12.0);
+    // 1.6.5 ui: the FX chip over the level.
+    let fx = R::new(all.x + 3.0, db.y - 17.0, all.w - 6.0, 14.0);
     // 1.6.1 int: a row for the BUS, group and VCA tags (y + 22 to 34)
     // above the fader, so they no longer sit on its scale.
     let y = all.y + 40.0;
-    let fh = (db.y - 4.0 - y).max(60.0);
+    let fh = (fx.y - 4.0 - y).max(60.0);
     let mw = 8.0;
     let fader = R::new(all.x + 2.0, y, all.w - mw - 8.0, fh);
     let meter = R::new(fader.right() + 2.0, y + 8.0, mw, fh - 16.0);
@@ -199,6 +204,7 @@ fn compact_geo(x: f32, wd: f32, r: R) -> StripG {
         db,
         mute: R::new(all.x + 2.0, buttons_y, bw, 16.0),
         solo: R::new(all.x + 4.0 + bw, buttons_y, bw, 16.0),
+        fx,
         ..StripG::default()
     }
 }
@@ -1316,6 +1322,34 @@ impl MixView {
         mod_mark(c, g.fader, t, ctx);
         w::toggle(c, g.mute, pal, "M", t.mute, Rgb(226, 170, 60));
         w::toggle(c, g.solo, pal, "S", t.solo, Rgb(120, 190, 120));
+        // 1.6.5 ui: the FX chip: how many inserts (lit when one is
+        // bypassed), or + FX to add the first.
+        if g.fx.w > 0.0 {
+            let ins = super::console::inserts(t);
+            let off = ins.iter().any(|s| s.bypass);
+            let label = if ins.is_empty() {
+                "+ FX".to_string()
+            } else {
+                format!("FX {}", ins.len())
+            };
+            w::button(c, g.fx, pal, "", false, !ins.is_empty() && !off);
+            w::text_in(
+                c,
+                g.fx.shrink(2.0),
+                Face::Sans,
+                7.5,
+                Align::Center,
+                if off {
+                    Rgb(236, 168, 52)
+                } else if ins.is_empty() {
+                    pal.label
+                } else {
+                    pal.text
+                },
+                1.0,
+                &label,
+            );
+        }
     }
 
     fn draw_strip(&mut self, c: &mut Canvas, g: &StripG, t: &Track, ctx: &Ctx) {
@@ -2575,6 +2609,19 @@ impl MixView {
                 out.push(set(TrackField::Solo(!t.solo)));
             } else if g.phase.contains(x, y) {
                 out.push(set(TrackField::Phase(!t.phase)));
+            } else if g.fx.contains(x, y) {
+                // 1.6.5 ui: COMPACT's FX chip: the track's plugins (the FX
+                // panel), or the picker when it has none.
+                let kind = if super::console::inserts(t).is_empty() {
+                    PanelKind::Picker {
+                        track: id,
+                        instrument: false,
+                        index: None,
+                    }
+                } else {
+                    PanelKind::Chain { track: id }
+                };
+                self.reqs.borrow_mut().push(Req::Open(kind));
             } else if g.fader.grow(6.0).contains(x, y) {
                 if double {
                     out.push(set(TrackField::Volume(0.0)));

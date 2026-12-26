@@ -148,6 +148,10 @@ pub enum Ctl {
     /// name opens it, the square beside it bypasses it.
     Fx(usize),
     FxBypass(usize),
+    /// 1.6.5 ui: add an insert (the plugin picker).
+    FxAdd,
+    /// 1.6.5 ui: more inserts than the channel shows ("+2": the FX panel).
+    FxMore,
 }
 
 /// Cap colours.
@@ -357,6 +361,27 @@ pub fn strip_layout(x: f32, wd: f32, body: R) -> StripL {
 /// knobs a row and a side column beside the fader with its arm,
 /// monitoring, output and `fx` inserts.
 pub fn strip_layout_for(x: f32, wd: f32, body: R, wide: bool, fx: usize) -> StripL {
+    strip_layout_ins(x, wd, body, wide, fx, false)
+}
+
+/// The INSERTS rows a normal channel shows for a desk this high (1.6.5
+/// ui): the same on every channel, so the knobs line up across the desk.
+pub fn insert_rows(body_h: f32) -> usize {
+    if body_h >= 860.0 {
+        3
+    } else if body_h >= 660.0 {
+        2
+    } else {
+        1
+    }
+}
+
+/// A channel's layout; `ins`: a normal channel gets the INSERTS section
+/// between DYN and SENDS (1.6.5 ui): its effects as short names with a
+/// bypass light, "+" on the title line to add one, "+N" when there are
+/// more than it shows.
+pub fn strip_layout_ins(x: f32, wd: f32, body: R, wide: bool, fx: usize, ins: bool) -> StripL {
+    let ins = ins && !wide;
     let all = R::new(x, body.y, wd, body.h);
     let bh = bridge_h(body.h);
     let vu = R::new(x + 3.0, body.y + 4.0, wd - 6.0, bh - 8.0);
@@ -392,12 +417,49 @@ pub fn strip_layout_for(x: f32, wd: f32, body: R, wide: bool, fx: usize) -> Stri
             (true, false) => 128.0,
         };
     let titled = rows.iter().filter(|r| !r.0.is_empty()).count() as f32;
-    let row_h = ((room - titled * 11.0) / knob_rows as f32).clamp(24.0, (wd / cols).min(40.0));
+    let ins_rows = if ins { insert_rows(body.h) } else { 0 };
+    let ins_h = if ins {
+        14.0 + ins_rows as f32 * SIDE_ROW + 2.0
+    } else {
+        0.0
+    };
+    let row_h =
+        ((room - titled * 11.0 - ins_h) / knob_rows as f32).clamp(24.0, (wd / cols).min(40.0));
     // Room under each knob for its name (KNOB_LABEL high).
     let k = (row_h - 11.0).min(wd / cols - 8.0);
     let mut titles = Vec::new();
     let mut gr = R::default();
     for (title, button, row) in rows.iter().copied() {
+        // 1.6.5 ui: the INSERTS section before SENDS.
+        if ins && *title == "SENDS" {
+            // A little air under the gate's name.
+            y += 3.0;
+            titles.push((y, "INSERTS", None));
+            ctls.push((
+                Ctl::FxAdd,
+                R::new(all.right() - 22.0, y - 1.0, 16.0, 10.0),
+                WHITE,
+            ));
+            y += 11.0;
+            let iw = wd - 12.0;
+            let shown = if fx > ins_rows { ins_rows - 1 } else { fx };
+            for i in 0..shown {
+                let ry = y + i as f32 * SIDE_ROW;
+                ctls.push((
+                    Ctl::FxBypass(i),
+                    R::new(x + 6.0, ry + 2.0, 10.0, 10.0),
+                    WHITE,
+                ));
+                ctls.push((Ctl::Fx(i), R::new(x + 19.0, ry, iw - 13.0, 14.0), WHITE));
+            }
+            if fx > ins_rows {
+                let ry = y + shown as f32 * SIDE_ROW;
+                ctls.push((Ctl::FxMore, R::new(x + 6.0, ry, iw, 14.0), WHITE));
+            } else if fx == 0 {
+                ctls.push((Ctl::FxAdd, R::new(x + 6.0, y, iw, 14.0), WHITE));
+            }
+            y += ins_rows as f32 * SIDE_ROW + 2.0;
+        }
         if !title.is_empty() {
             titles.push((y, *title, *button));
             if let Some(b) = button {
@@ -637,6 +699,15 @@ enum Drag {
         x0: f32,
         s0: f32,
     },
+    /// 1.6.5 ui: an insert pressed (`k`): a click opens it, a drag moves
+    /// it to insert place `to` (0 to the number of inserts).
+    Fx {
+        track: u32,
+        k: usize,
+        y0: f32,
+        to: usize,
+        moved: bool,
+    },
 }
 
 pub struct Console {
@@ -665,8 +736,36 @@ pub struct Console {
 
 /// A channel's inserts as the wide channel lists them: its effects but
 /// the desk's own strip.
-fn inserts(t: &Track) -> Vec<&Slot> {
+pub(super) fn inserts(t: &Track) -> Vec<&Slot> {
     t.fx.iter().filter(|s| s.plugin != "nirustrip").collect()
+}
+
+/// 1.6.5 ui: where `Op::MoveSlot` puts insert `k` (of `inserts`) to
+/// land at insert place `to` (0 to the number of inserts: before that
+/// insert, or after the last): an index in the whole effects list, which
+/// holds the desk's own strip too. None when it stays where it is.
+pub fn insert_move_index(fx: &[Slot], k: usize, to: usize) -> Option<usize> {
+    let ins: Vec<usize> = fx
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.plugin != "nirustrip")
+        .map(|(i, _)| i)
+        .collect();
+    if k >= ins.len() || to == k || to == k + 1 {
+        return None;
+    }
+    let id = fx[ins[k]].id;
+    let rest: Vec<&Slot> = fx.iter().filter(|s| s.id != id).collect();
+    let others: Vec<u32> = ins.iter().map(|&i| fx[i].id).filter(|i| *i != id).collect();
+    let to = if to > k { to - 1 } else { to };
+    Some(match others.get(to) {
+        Some(before) => rest.iter().position(|s| s.id == *before)?,
+        None => {
+            rest.iter()
+                .position(|s| Some(s.id) == others.last().copied())?
+                + 1
+        }
+    })
 }
 
 /// The channel's strip is out (bypassed): the desk A/B.
@@ -819,7 +918,17 @@ impl Console {
             if *wd > 0.0 && x + wd > a.x && x < a.right() {
                 let t = &ctx.project.tracks[i];
                 let wide = self.big == Some(t.id);
-                out.push((i, strip_layout_for(x, *wd, body, wide, inserts(t).len())));
+                out.push((
+                    i,
+                    strip_layout_ins(
+                        x,
+                        *wd,
+                        body,
+                        wide,
+                        inserts(t).len(),
+                        t.kind != TrackKind::Vca,
+                    ),
+                ));
             }
             x += wd;
         }
@@ -1475,7 +1584,7 @@ impl Console {
                 }
                 Ctl::Fx(k) => {
                     if let Some(sl) = inserts(t).get(k) {
-                        if k == 0 {
+                        if k == 0 && g.wide {
                             c.text_spaced(
                                 Face::Sans,
                                 6.5,
@@ -1488,10 +1597,24 @@ impl Console {
                                 0.8,
                             );
                         }
-                        c.rrect(*r, 2.0, Rgb::BLACK, if hot { 0.5 } else { 0.32 });
-                        let name = crate::plugins::find(&sl.plugin)
+                        // 1.6.5 ui: the insert being dragged to a new place.
+                        let moving = matches!(&self.drag,
+                            Some(Drag::Fx { track, k: dk, .. }) if *track == t.id && *dk == k);
+                        c.rrect(*r, 2.0, Rgb::BLACK, if hot || moving { 0.5 } else { 0.32 });
+                        if moving {
+                            c.rrect_stroke(*r, 2.0, ink_hi, 0.8, 1.0);
+                        }
+                        let full = crate::plugins::find(&sl.plugin)
                             .map(|e| e.name.to_string())
-                            .unwrap_or_else(|| sl.plugin.clone());
+                            .unwrap_or_else(|| sl.plugin.clone())
+                            .to_uppercase();
+                        // A normal channel shows the short name (RIG,
+                        // COMP); the wide one the whole of it.
+                        let name = if g.wide {
+                            full.clone()
+                        } else {
+                            super::record::short_plugin_name(&full).to_string()
+                        };
                         w::text_in(
                             c,
                             r.shrink(2.0),
@@ -1503,6 +1626,53 @@ impl Console {
                             &name.to_uppercase(),
                         );
                     }
+                }
+                Ctl::FxAdd if r.h < 12.0 => {
+                    // The "+" on the INSERTS title line.
+                    c.rrect(*r, 2.0, Rgb::BLACK, if hot { 0.55 } else { 0.35 });
+                    c.text(
+                        Face::Sans,
+                        9.0,
+                        r.cx(),
+                        r.y - 1.5,
+                        Align::Center,
+                        ink_hi,
+                        0.95,
+                        "+",
+                    );
+                }
+                Ctl::FxAdd => {
+                    // An empty INSERTS section: a faint place to add one.
+                    c.rrect_stroke(*r, 2.0, ink_lo, if hot { 0.8 } else { 0.4 }, 1.0);
+                    w::text_in(
+                        c,
+                        r.shrink(2.0),
+                        Face::Sans,
+                        7.0,
+                        Align::Center,
+                        ink_hi,
+                        if hot { 0.9 } else { 0.5 },
+                        "+ INSERT",
+                    );
+                }
+                Ctl::FxMore => {
+                    let n = inserts(t).len();
+                    let shown = g
+                        .ctls
+                        .iter()
+                        .filter(|(c2, _, _)| matches!(c2, Ctl::Fx(_)))
+                        .count();
+                    c.rrect(*r, 2.0, Rgb::BLACK, if hot { 0.5 } else { 0.32 });
+                    w::text_in(
+                        c,
+                        r.shrink(2.0),
+                        Face::Sans,
+                        7.5,
+                        Align::Center,
+                        Rgb(226, 222, 210),
+                        0.9,
+                        &format!("+{} MORE", n.saturating_sub(shown)),
+                    );
                 }
                 Ctl::FxBypass(k) => {
                     if let Some(sl) = inserts(t).get(k) {
@@ -1516,6 +1686,34 @@ impl Console {
                     }
                 }
                 Ctl::Tape | Ctl::Meter => {}
+            }
+        }
+        // 1.6.5 ui: where a dragged insert lands.
+        if let Some(Drag::Fx {
+            track,
+            to,
+            moved: true,
+            ..
+        }) = &self.drag
+        {
+            if *track == t.id {
+                let rows: Vec<R> = g
+                    .ctls
+                    .iter()
+                    .filter(|(c2, _, _)| matches!(c2, Ctl::Fx(_)))
+                    .map(|(_, rr, _)| *rr)
+                    .collect();
+                if let (Some(first), Some(last)) = (rows.first(), rows.last()) {
+                    let ly = rows
+                        .get(*to)
+                        .map(|rr| rr.y - 1.5)
+                        .unwrap_or(last.bottom() + 0.5);
+                    c.rect(
+                        R::new(first.x - 13.0, ly, last.right() - first.x + 13.0, 2.0),
+                        Rgb(236, 168, 52),
+                        0.95,
+                    );
+                }
             }
         }
         // The fader's level in dB under it.
@@ -1609,7 +1807,7 @@ impl Console {
                             .get(k)
                             .map(|sl| {
                                 format!(
-                                    "{}: click to open{}",
+                                    "{}: click to open, drag to move{}",
                                     crate::plugins::find(&sl.plugin)
                                         .map(|e| e.name)
                                         .unwrap_or("Insert"),
@@ -1618,6 +1816,8 @@ impl Console {
                             })
                             .unwrap_or_default(),
                         Ctl::FxBypass(_) => "Bypass the insert".into(),
+                        Ctl::FxAdd => "Add an insert".into(),
+                        Ctl::FxMore => "Every insert of this channel (the FX panel)".into(),
                         Ctl::Mute => "Mute".into(),
                         Ctl::Solo => "Solo".into(),
                     };
@@ -1977,6 +2177,30 @@ impl Console {
                             }));
                         }
                     }
+                    Some(Drag::Fx {
+                        track,
+                        k,
+                        to,
+                        moved,
+                        ..
+                    }) => {
+                        if let Some(t) = ctx.project.track(track) {
+                            let ins = inserts(t);
+                            if !moved {
+                                if let Some(sl) = ins.get(k) {
+                                    out.push(Action::Send(ToEngine::OpenEditor {
+                                        slot: sl.id,
+                                        toggle: true,
+                                    }));
+                                }
+                            } else if let Some(index) = insert_move_index(&t.fx, k, to) {
+                                out.push(Action::Op(Op::MoveSlot {
+                                    id: ins[k].id,
+                                    index,
+                                }));
+                            }
+                        }
+                    }
                     Some(Drag::MasterFader { .. }) => out.push(Action::Send(ToEngine::Touch {
                         slot: 0,
                         param: "volume:0".into(),
@@ -2183,13 +2407,27 @@ impl Console {
                 }
             }
             Ctl::Fx(k) => {
-                if let Some(sl) = inserts(t).get(k) {
-                    out.push(Action::Send(ToEngine::OpenEditor {
-                        slot: sl.id,
-                        toggle: true,
-                    }));
+                // Opened when let go without a drag (1.6.5 ui: a drag
+                // moves it).
+                if k < inserts(t).len() {
+                    self.drag = Some(Drag::Fx {
+                        track,
+                        k,
+                        y0: y,
+                        to: k,
+                        moved: false,
+                    });
                 }
             }
+            Ctl::FxAdd => self.reqs.borrow_mut().push(Req::Open(PanelKind::Picker {
+                track,
+                instrument: false,
+                index: None,
+            })),
+            Ctl::FxMore => self
+                .reqs
+                .borrow_mut()
+                .push(Req::Open(PanelKind::Chain { track })),
             Ctl::FxBypass(k) => {
                 if let Some(sl) = inserts(t).get(k) {
                     out.push(Action::Op(Op::BypassSlot {
@@ -2530,6 +2768,47 @@ impl Console {
                 out.push(Action::Op(Op::SetMaster {
                     field: MasterField::Volume(db),
                 }));
+            }
+            Drag::Fx {
+                track,
+                k,
+                y0,
+                to,
+                moved,
+            } => {
+                let moved = moved || (m.y - y0).abs() > 4.0;
+                // The place between the rows nearest the pointer.
+                let rows: Vec<R> = self
+                    .strips(r, ctx)
+                    .into_iter()
+                    .find(|(i, _)| ctx.project.tracks[*i].id == track)
+                    .map(|(_, g)| {
+                        g.ctls
+                            .iter()
+                            .filter(|(c2, _, _)| matches!(c2, Ctl::Fx(_)))
+                            .map(|(_, rr, _)| *rr)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let mut nto = rows.iter().filter(|rr| rr.cy() < m.y).count();
+                // Past the last row shown: after every insert.
+                if nto == rows.len() {
+                    nto = ctx
+                        .project
+                        .track(track)
+                        .map(|t| inserts(t).len())
+                        .unwrap_or(nto);
+                }
+                if moved && nto != to {
+                    out.push(Action::Redraw);
+                }
+                self.drag = Some(Drag::Fx {
+                    track,
+                    k,
+                    y0,
+                    to: nto,
+                    moved,
+                });
             }
             Drag::Bar { x0, s0 } => {
                 let a = self.area(r, ctx.ui.wood.is_some());
@@ -2880,6 +3159,96 @@ mod tests {
         // Most of a desk at 1366: twelve channels or more in sight.
         let room = 1366.0 - MASTER_W;
         assert!(room / 76.0 >= 12.0);
+    }
+
+    /// 1.6.5 ui: a normal channel's INSERTS section between DYN and
+    /// SENDS: short rows with a bypass light, "+" on its title line, "+N
+    /// MORE" when there are more than fit, a place to add the first; the
+    /// channel still fits a small laptop with a usable fader.
+    #[test]
+    fn a_channel_shows_its_inserts_and_still_fits_a_laptop() {
+        let body = R::new(0.0, 74.0, 1366.0, 768.0 - 98.0);
+        assert_eq!(insert_rows(body.h), 2);
+        let has = |g: &StripL, c: Ctl| g.ctls.iter().any(|(k, _, _)| *k == c);
+        let at = |g: &StripL, c: Ctl| g.ctls.iter().find(|(k, _, _)| *k == c).unwrap().1;
+        for n in 0..6 {
+            let g = strip_layout_ins(0.0, 76.0, body, false, n, true);
+            assert!(g.fader.h >= 100.0, "fader {} with {n}", g.fader.h);
+            for (ctl, r, _) in &g.ctls {
+                assert!(r.bottom() <= body.bottom(), "{ctl:?} {r:?}");
+                assert!(r.x >= 0.0 && r.right() <= 76.0, "{ctl:?} {r:?}");
+            }
+            assert!(g.titles.iter().any(|t| t.1 == "INSERTS"));
+            // Between the gate and the sends; no row over a knob.
+            let rows: Vec<R> = g
+                .ctls
+                .iter()
+                .filter(|(k, _, _)| matches!(k, Ctl::Fx(_) | Ctl::FxMore | Ctl::FxAdd))
+                .map(|x| x.1)
+                .collect();
+            let send = at(&g, Ctl::Send(0));
+            let gate = at(&g, Ctl::Strip(sp::GATE));
+            for r in &rows {
+                assert!(r.y >= gate.bottom() - 1.0 && r.bottom() <= send.y, "{r:?}");
+            }
+            match n {
+                0 => assert!(!has(&g, Ctl::Fx(0)) && rows.len() == 2, "+ and + INSERT"),
+                1 | 2 => {
+                    assert!(has(&g, Ctl::Fx(n - 1)) && !has(&g, Ctl::FxMore));
+                }
+                _ => {
+                    assert!(has(&g, Ctl::Fx(0)) && !has(&g, Ctl::Fx(1)));
+                    assert!(has(&g, Ctl::FxMore));
+                }
+            }
+        }
+        // A tall desk shows three; the wide channel keeps its side column.
+        let tall = R::new(0.0, 74.0, 1920.0, 1000.0);
+        let g = strip_layout_ins(0.0, 90.0, tall, false, 3, true);
+        assert!(has(&g, Ctl::Fx(2)) && !has(&g, Ctl::FxMore));
+        let wide = strip_layout_ins(0.0, 134.0, tall, true, 3, true);
+        assert!(!wide.titles.iter().any(|t| t.1 == "INSERTS"));
+        // Without inserts (a VCA) the layout is as before.
+        let old = strip_layout(0.0, 76.0, body);
+        let none = strip_layout_ins(0.0, 76.0, body, false, 4, false);
+        assert_eq!(old.fader, none.fader);
+    }
+
+    /// 1.6.5 ui: dragging an insert gives `Op::MoveSlot` the index in the
+    /// whole effects list, which holds the desk's strip too.
+    #[test]
+    fn a_dragged_insert_lands_where_it_was_dropped() {
+        let sl = |id: u32, plugin: &str| Slot {
+            id,
+            plugin: plugin.into(),
+            state: String::new(),
+            bypass: false,
+        };
+        // Desk strip first, then A B C.
+        let fx = vec![sl(1, "nirustrip"), sl(2, "a"), sl(3, "b"), sl(4, "c")];
+        let apply = |k: usize, to: usize| -> Vec<u32> {
+            let mut v: Vec<u32> = fx.iter().map(|s| s.id).collect();
+            if let Some(i) = insert_move_index(&fx, k, to) {
+                let id = [2, 3, 4][k];
+                let at = v.iter().position(|x| *x == id).unwrap();
+                v.remove(at);
+                v.insert(i.min(v.len()), id);
+            }
+            v
+        };
+        assert_eq!(apply(0, 3), vec![1, 3, 4, 2], "A to the end");
+        assert_eq!(apply(2, 0), vec![1, 4, 2, 3], "C to the top");
+        assert_eq!(apply(0, 2), vec![1, 3, 2, 4], "A after B");
+        assert_eq!(apply(1, 1), vec![1, 2, 3, 4], "stays");
+        assert_eq!(apply(1, 2), vec![1, 2, 3, 4], "stays");
+        // The strip in the middle of the chain stays where it is.
+        let fx2 = vec![sl(2, "a"), sl(1, "nirustrip"), sl(3, "b")];
+        let i = insert_move_index(&fx2, 1, 0).unwrap();
+        assert_eq!(i, 0, "B before A");
+        let i = insert_move_index(&fx2, 0, 2).unwrap();
+        let mut v = vec![1u32, 3];
+        v.insert(i, 2);
+        assert_eq!(v, vec![1, 3, 2], "A after B, past the strip");
     }
 
     #[test]

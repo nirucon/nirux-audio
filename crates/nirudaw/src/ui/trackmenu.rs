@@ -314,12 +314,13 @@ fn swatch_rows() -> usize {
 impl TrackMenu {
     /// The menu for `t` at (x, y), kept inside `bounds`.
     pub fn open(t: &Track, x: f32, y: f32, bounds: R) -> TrackMenu {
+        // 1.6.5 ui: the window's room around the view, as other menus.
+        let bounds = super::menu::room(bounds);
         // 1.6.1 route: a VCA fader has no sound to copy, render or record.
         if t.kind == TrackKind::Vca {
             let items = vec![Item::Rename, Item::Delete];
             let h = Self::height(items.len(), true);
-            let x = x.min(bounds.right() - WIDTH - 2.0).max(bounds.x + 2.0);
-            let y = y.min(bounds.bottom() - h - 2.0).max(bounds.y + 2.0);
+            let (x, y) = super::menu::place(x, y, WIDTH, h, bounds, true);
             return TrackMenu {
                 track: t.id,
                 at: R::new(x, y, WIDTH, h),
@@ -375,8 +376,7 @@ impl TrackMenu {
         items.push(Item::SaveTemplate);
         items.push(Item::Delete);
         let h = Self::height(items.len(), true);
-        let x = x.min(bounds.right() - WIDTH - 2.0).max(bounds.x + 2.0);
-        let y = y.min(bounds.bottom() - h - 2.0).max(bounds.y + 2.0);
+        let (x, y) = super::menu::place(x, y, WIDTH, h, bounds, true);
         TrackMenu {
             track: t.id,
             at: R::new(x, y, WIDTH, h),

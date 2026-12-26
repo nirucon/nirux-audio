@@ -1974,6 +1974,15 @@ fn a_light_project_never_wakes_the_workers() {
         .max()
         .unwrap_or(0);
     assert!(busiest > 0);
+    // 1.6.5 ui: each plugin's own time is counted too (the CPU popover's
+    // heaviest plugins), at the instruments' slots.
+    let mut timed = 0;
+    for info in host.slots.values() {
+        if rt.status.slot_ns[info.idx].load(std::sync::atomic::Ordering::Relaxed) > 0 {
+            timed += 1;
+        }
+    }
+    assert!(timed >= 3, "{timed} plugins timed");
     let _ = std::fs::remove_dir_all(d);
 }
 

@@ -1033,6 +1033,14 @@ pub struct Status {
     /// The heaviest tracks: (track id, % of one core), heaviest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub heavy: Vec<(u32, f32)>,
+    /// 1.6.5 ui: the heaviest plugins: (slot id, % of one core),
+    /// heaviest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub heavy_fx: Vec<(u32, f32)>,
+    /// 1.6.5 ui: the worker threads ready for the tracks (0: one thread
+    /// only, by setting or a machine with one core to spare).
+    #[serde(default)]
+    pub dsp_ready: u32,
     /// When the last xrun was seen (Unix seconds; 0: none since reset).
     #[serde(default)]
     pub xrun_at: f64,

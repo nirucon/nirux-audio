@@ -184,6 +184,13 @@ the bottom shows hints for what you are doing, messages, and errors in red,
 and at the right what is going on: the recording time, MIDI learn,
 automation being written, the loop, which track MIDI from a keyboard goes
 to, and whether the project is saved.
+In a narrow window (the Record window beside a detached Mix, down to
+about 640 pixels) the top bar gives up its least needed parts first, so
+nothing ever draws over anything: the count-in and pre-roll cells, then
+REC MODE shrinks to a short tag (CUR, PCH, CLP), then the meter cell,
+undo and redo (`Ctrl+Z` still works) and the CPU number (the lamp stays,
+its popover has the figures), last the low-latency button and the tempo.
+The project and device line takes what is left and is cut to fit.
 Press `?` in any view for a card with every key of that view and the keys
 that work everywhere; any key or click closes it.
 
@@ -618,8 +625,12 @@ nearest place (within 5 ms) where the wave crosses zero, so a cut never
 clicks. AUTO CROSSFADES and INSIDE PLAYS ON TOP are the project's (see
 below and Audio tools).
 
-A menu taller than the window scrolls: the wheel over it, the arrows at
-its top and bottom, or the keys past the last row shown. Submenus open to
+A menu opens where it fits (1.6.5): down and to the right of the
+pointer, or up and to the left near the bottom or right edge. A menu
+of the Edit panel under Record may reach up over Record rather than
+scroll. Only a menu taller than the whole window scrolls: the wheel over
+it, the arrows at its top and bottom, or the keys past the last row
+shown. Submenus open to
 the right, or to the left when there is no room, and stay in the window.
 
 The menu works from the keys too: `Up` and `Down` through the rows, `Right`
@@ -2346,7 +2357,10 @@ the studio's big screen CONSOLE.
   the plugin's window, writes automation like any knob, and is one undo
   step per drag.
 - **COMPACT**: narrow strips (56 to 76 pixels) for many tracks on a small
-  screen: name, meter, fader, pan, mute and solo.
+  screen: name, meter, fader, pan, mute and solo, and an **FX** chip over
+  the level: how many effects the track has (FX 2, amber when one is
+  bypassed); a click opens the track's FX panel, or the plugin list on
+  **+ FX** when it has none.
 
 In every look a folder's strip has an arrow at its top right that hides or
 shows the strips of its tracks (SHOW and HIDE THE FOLDER'S STRIPS in the
@@ -2367,7 +2381,14 @@ are not shown.
   fader with its level in dB, the limiter and Export. With few tracks the
   channels grow wider, and the rest of the desk is one blanking plate
   with **+ TRACK** (the new track panel, like `N`) and **+ BUS** (a new
-  bus, like `Ctrl+B`). Knob names are
+  bus, like `Ctrl+B`). Between DYN and SENDS every channel (busses and
+  folders too) has **INSERTS**: its effects by short name (RIG, COMP,
+  VERB), each with a light that bypasses it (green on, amber bypassed).
+  Click a name to open the plugin, drag it up or down to change the
+  order, `+` on the INSERTS line adds one (the plugin list), and when a
+  channel has more than it shows (one on a laptop, two or three on a
+  taller screen) the last row says **+2 MORE** and opens the FX panel.
+  The enlarged channel lists all of them beside its fader. Knob names are
   printed large enough to read, and a knob shows its value while you
   point at it or turn it. Double-click a knob to reset it, `Shift` while
   dragging for fine steps, the wheel steps it.
@@ -2580,12 +2601,20 @@ the stage (and CPU in the status line in every view), from 85 % red
 
 **CPU and xruns.** Hover the CPU lamp at the top right: a popover shows
 the DSP load and the heaviest block, whether the tracks run on one
-thread or on worker threads (and what one thread would need), the
-engine's and the UI's own CPU (% of one core), the three heaviest tracks, and the xruns with the time
+core or on worker threads (and what one thread would need), the
+engine's and the UI's own CPU (% of one core), the three heaviest tracks
+and the three heaviest plugins (with their tracks), and the xruns with the time
 of the last one and its likely cause (DSP overload with the heaviest
 track, blocks too short, Bluetooth, or the system or device being late
 while the DSP had room). A click pins it with RESET XRUNS (count from
 zero again) and AUDIO SETTINGS; Escape or a click elsewhere closes it.
+
+**One core or more.** A project that one core handles easily runs on one
+core on purpose: handing work to other cores costs wake-ups and waiting,
+so below about 65 % of the block one core is quicker and safer from
+dropouts. The popover says how many worker threads wait (on a 12 core
+machine, 7) and that they join above 65 %; they leave again under 40 %.
+At 30 % the DSP load means 70 % of the block is still free.
 
 **The big stage view** (`V` in Live) leaves out the tiles and buttons and
 shows only what you read from a distance: the part in huge letters, bar

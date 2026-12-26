@@ -213,18 +213,76 @@ fn want_width<A>(rows: &[Row<A>], title: &str) -> f32 {
     wd.ceil()
 }
 
+thread_local! {
+    /// 1.6.5 ui: the room a menu may use in the window being handled (the
+    /// window under the top bar and over the status line). A view passes
+    /// its own rectangle as the bounds; a menu opened in a small view (the
+    /// Edit panel under Record) may still use the room around it, so it
+    /// opens where it fits instead of scrolling.
+    static ROOM: std::cell::Cell<Option<R>> = const { std::cell::Cell::new(None) };
+}
+
+/// Set the room menus may use (the window's views area), or none.
+pub fn set_room(r: Option<R>) {
+    ROOM.with(|c| c.set(r));
+}
+
+/// The bounds a menu opened with `bounds` uses: the window's room when
+/// `bounds` lies inside it (a view's rectangle), else `bounds` as given.
+pub fn room(bounds: R) -> R {
+    match ROOM.with(|c| c.get()) {
+        Some(room)
+            if bounds.x >= room.x - 0.5
+                && bounds.y >= room.y - 0.5
+                && bounds.right() <= room.right() + 0.5
+                && bounds.bottom() <= room.bottom() + 0.5 =>
+        {
+            room
+        }
+        _ => bounds,
+    }
+}
+
+/// Where a menu `w` by `h` opened at (x, y) goes inside `b` (1.6.5 ui):
+/// down and right of the pointer when it fits, else up from the pointer
+/// when that fits, else moved up just enough; at the side the same.
+pub fn place(x: f32, y: f32, w: f32, h: f32, b: R, flip: bool) -> (f32, f32) {
+    let x = if x + w <= b.right() - 2.0 || !flip {
+        x
+    } else if x - w - 4.0 >= b.x + 2.0 {
+        x - w - 4.0
+    } else {
+        x
+    };
+    let y = if y + h <= b.bottom() - 2.0 || !flip {
+        y
+    } else if y - h - 4.0 >= b.y + 2.0 {
+        y - h - 4.0
+    } else {
+        y
+    };
+    (
+        x.min(b.right() - w - 2.0).max(b.x + 2.0),
+        y.min(b.bottom() - h - 2.0).max(b.y + 2.0),
+    )
+}
+
 impl<A: Clone> Menu<A> {
-    /// A menu of `rows` at (x, y), kept inside `bounds`.
+    /// A menu of `rows` at (x, y), kept inside `bounds` (or the window's
+    /// room around them, see `room`).
     pub fn open(rows: Vec<Row<A>>, x: f32, y: f32, bounds: R) -> Menu<A> {
         Self::titled("", rows, x, y, bounds)
     }
 
     pub fn titled(title: &str, rows: Vec<Row<A>>, x: f32, y: f32, bounds: R) -> Menu<A> {
+        Self::placed(title, rows, x, y, room(bounds), true)
+    }
+
+    fn placed(title: &str, rows: Vec<Row<A>>, x: f32, y: f32, bounds: R, flip: bool) -> Menu<A> {
         let wd = want_width(&rows, title).min(bounds.w - 4.0);
         let th = if title.is_empty() { 0.0 } else { 18.0 };
         let h = (PAD * 2.0 + th + rows.iter().map(|r| r.height()).sum::<f32>()).min(bounds.h - 4.0);
-        let x = x.min(bounds.right() - wd - 2.0).max(bounds.x + 2.0);
-        let y = y.min(bounds.bottom() - h - 2.0).max(bounds.y + 2.0);
+        let (x, y) = place(x, y, wd, h, bounds, flip);
         Menu {
             rows,
             at: R::new(x.round(), y.round(), wd, h),
@@ -420,7 +478,9 @@ impl<A: Clone> Menu<A> {
             return;
         };
         let rr = self.row_rect(i);
-        let mut m = Menu::open(rows.clone(), 0.0, rr.y - PAD, self.bounds);
+        // A submenu lines up with its row (moved up when it must), never
+        // flipped above it.
+        let mut m = Menu::placed("", rows.clone(), 0.0, rr.y - PAD, self.bounds, false);
         // To the right, or to the left when there is no room.
         let right = self.at.right() + 1.0;
         let x = if right + m.at.w <= self.bounds.right() - 2.0 {
@@ -911,6 +971,46 @@ mod tests {
     }
 
     // 1.6.3 rec
+    /// 1.6.5 ui: a menu opened low in a small view (the Edit panel under
+    /// Record) opens upward into the window's room instead of scrolling;
+    /// near the right edge it opens to the left; it scrolls only when
+    /// the whole window is too short.
+    #[test]
+    fn a_menu_opens_where_it_fits_and_scrolls_only_when_nothing_fits() {
+        let rows =
+            || -> Vec<Row<u8>> { (0..14).map(|i| Row::item(format!("ROW {i}"), i)).collect() };
+        let panel = R::new(0.0, 655.0, 1920.0, 485.0);
+        let room = R::new(0.0, 50.0, 1920.0, 1100.0);
+        set_room(Some(room));
+        let m = Menu::open(rows(), 700.0, 1000.0, panel);
+        assert!(!m.scrolls(), "{:?}", m.at);
+        assert!(
+            m.at.bottom() <= 1000.0,
+            "opened up from the pointer {:?}",
+            m.at
+        );
+        assert!(m.at.y >= room.y);
+        // Low and right: up and to the left of the pointer.
+        let m = Menu::open(rows(), 1900.0, 1100.0, panel);
+        assert!(
+            m.at.right() <= 1900.0 && m.at.bottom() <= 1100.0,
+            "{:?}",
+            m.at
+        );
+        // Room to spare below: down from the pointer as always.
+        let m = Menu::open(rows(), 300.0, 100.0, room);
+        assert_eq!((m.at.x, m.at.y), (300.0, 100.0));
+        // A window too short for it: it scrolls.
+        set_room(Some(R::new(0.0, 50.0, 800.0, 200.0)));
+        let m = Menu::open(rows(), 10.0, 60.0, R::new(0.0, 50.0, 800.0, 200.0));
+        assert!(m.scrolls());
+        // Bounds outside the room (a detached window's own) stay as given.
+        set_room(Some(room));
+        let b = R::new(0.0, 0.0, 300.0, 300.0);
+        assert_eq!(super::room(b), b);
+        set_room(None);
+    }
+
     #[test]
     fn a_menu_taller_than_the_window_scrolls_by_wheel_arrows_and_keys() {
         let long: Vec<Row<u32>> = (0..40).map(|i| Row::item(format!("ROW {i}"), i)).collect();

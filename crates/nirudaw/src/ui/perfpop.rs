@@ -200,18 +200,10 @@ fn lines(st: &Status, p: &Project, connected: bool, ui_cpu: f32, pin: bool) -> V
             Line::Plain
         },
     ));
-    let tracks = (st.tracks_load * 100.0).round();
-    v.push((
-        if st.dsp_workers > 0 {
-            format!(
-                "{} worker threads share the tracks (one thread would need {tracks:.0}%)",
-                st.dsp_workers
-            )
-        } else {
-            format!("One DSP thread: the tracks take {tracks:.0}% of the block")
-        },
-        Line::Small,
-    ));
+    // 1.6.5 ui: one core or several, and why.
+    for l in cores_lines(st) {
+        v.push((l, Line::Small));
+    }
     v.push((
         format!(
             "Engine {:.1}%  ·  UI {:.1}% of a core",
@@ -234,6 +226,32 @@ fn lines(st: &Status, p: &Project, connected: bool, ui_cpu: f32, pin: bool) -> V
             })
             .collect();
         v.push((format!("Heaviest: {}", names.join("  ·  ")), Line::Plain));
+    }
+    // 1.6.5 ui: the heaviest plugins, with their tracks.
+    if !st.heavy_fx.is_empty() {
+        let names: Vec<String> = st
+            .heavy_fx
+            .iter()
+            .map(|&(id, pct)| {
+                let plugin = p
+                    .slot(id)
+                    .map(|s| {
+                        crate::plugins::find(&s.plugin)
+                            .map(|e| e.name.to_uppercase())
+                            .unwrap_or_else(|| s.plugin.to_uppercase())
+                    })
+                    .unwrap_or_else(|| "?".into());
+                let short = super::record::short_plugin_name(&plugin).to_string();
+                let track = p
+                    .slot_track(id)
+                    .map(|t| format!(" ({})", w::track_name(t)))
+                    .unwrap_or_default();
+                format!("{short}{track} {pct:.1}%")
+            })
+            .collect();
+        for l in wrap(&format!("Plugins: {}", names.join("  ·  ")), 56) {
+            v.push((l, Line::Plain));
+        }
     }
     v.push(("XRUNS".to_string(), Line::Title));
     if st.xruns == 0 {
@@ -261,6 +279,28 @@ fn lines(st: &Status, p: &Project, connected: bool, ui_cpu: f32, pin: bool) -> V
         ));
     }
     v
+}
+
+/// 1.6.5 ui: how the tracks are processed: one thread, or worker
+/// threads on more cores, and when they take part.
+fn cores_lines(st: &Status) -> Vec<String> {
+    let tracks = (st.tracks_load * 100.0).round();
+    let on = (crate::engine::rt::PAR_ON * 100.0).round();
+    let off = (crate::engine::rt::PAR_OFF * 100.0).round();
+    let text = if st.dsp_workers > 0 {
+        format!(
+            "{} worker threads share the tracks on more cores. One thread would need {tracks:.0}% of the block; under {off:.0}% it goes back to one core.",
+            st.dsp_workers
+        )
+    } else if st.dsp_ready > 0 {
+        format!(
+            "One core: the tracks take {tracks:.0}% of the block. {} worker threads join above {on:.0}%; below that one core is quicker.",
+            st.dsp_ready
+        )
+    } else {
+        format!("One core: the tracks take {tracks:.0}% of the block (no worker threads).")
+    };
+    wrap(&text, 56)
 }
 
 /// Words into lines of at most `n` characters.

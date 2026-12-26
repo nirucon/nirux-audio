@@ -702,6 +702,34 @@ impl Fake {
         self.status.lufs_s = if moving { -15.0 } else { -70.0 };
         self.status.lufs_i = if moving { -16.2 } else { self.status.lufs_i };
         self.status.cpu = if moving { 0.07 } else { 0.01 };
+        // 1.6.5 ui: NIRUDAW_FAKE_PERF=1 fills the CPU popover's details
+        // (screenshots only): one core at 30 %, seven workers waiting, the
+        // first tracks and effects as the heaviest.
+        if std::env::var("NIRUDAW_FAKE_PERF").is_ok() {
+            self.status.cpu = 0.31;
+            self.status.cpu_peak = 0.38;
+            self.status.tracks_load = 0.30;
+            self.status.dsp_ready = 7;
+            self.status.engine_cpu = 6.4;
+            self.status.heavy = self
+                .project
+                .tracks
+                .iter()
+                .take(3)
+                .enumerate()
+                .map(|(i, t)| (t.id, 4.2 - i as f32 * 1.1))
+                .collect();
+            self.status.heavy_fx = self
+                .project
+                .tracks
+                .iter()
+                .flat_map(|t| t.fx.iter().chain(t.instrument.iter()))
+                .filter(|s| s.plugin != "nirustrip")
+                .take(3)
+                .enumerate()
+                .map(|(i, s)| (s.id, 3.1 - i as f32 * 0.8))
+                .collect();
+        }
         if self.status.recording {
             self.status.rec_seconds += 1.0 / 30.0;
         }
