@@ -1273,6 +1273,16 @@ impl Engine {
         }
         const SUB: usize = 32;
         let glide = 1.0 - (-(SUB as f32) / (0.012 * self.sr)).exp();
+        // A mono rig (one amp, a mono cab) has the same samples on both
+        // sides and both sides' filters in the same state: the left is
+        // worked out and copied, the same samples to the bit.
+        let twin = a[..n]
+            .iter()
+            .zip(&b[..n])
+            .all(|(x, y)| x.to_bits() == y.to_bits())
+            && self.cab_filt[0][0].same(&self.cab_filt[1][0])
+            && self.cab_filt[0][1].same(&self.cab_filt[1][1]);
+        let sides = if twin { 1 } else { 2 };
         let mut k0 = 0;
         while k0 < n {
             let k1 = (k0 + SUB).min(n);
@@ -1291,7 +1301,7 @@ impl Engine {
             for k in k0..k1 {
                 let wl = self.cab_lo_w.next(lo_want);
                 let wh = self.cab_hi_w.next(hi_want);
-                for (side, buf) in [&mut *a, &mut *b].into_iter().enumerate() {
+                for (side, buf) in [&mut *a, &mut *b].into_iter().enumerate().take(sides) {
                     let x = buf[k];
                     let f = self.cab_filt[side][0].tick(x);
                     let y = x + wl * (f - x);
@@ -1300,6 +1310,10 @@ impl Engine {
                 }
             }
             k0 = k1;
+        }
+        if twin {
+            b[..n].copy_from_slice(&a[..n]);
+            self.cab_filt[1] = self.cab_filt[0];
         }
     }
 
