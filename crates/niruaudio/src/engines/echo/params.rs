@@ -152,15 +152,21 @@ pub static PARAMS: [ParamInfo; 16] = [
 
 /// The delay time in milliseconds for the current settings and tempo.
 pub fn time_ms(values: &[f32], bpm: f64) -> f32 {
+    time_ms_within(values, bpm, MAX_MS, SYNC_MAX_MS)
+}
+
+/// `time_ms` for an echo made with other limits (`Echo::with_max`):
+/// `max` for a free time and a reversed one, `sync_max` for a synced one.
+pub fn time_ms_within(values: &[f32], bpm: f64, max_ms: f32, sync_max: f32) -> f32 {
     let sync = (values[SYNC] as usize).min(SYNC_BEATS.len() - 1);
     if sync == 0 {
-        return values[TIME].clamp(MIN_MS, MAX_MS);
+        return values[TIME].clamp(MIN_MS, max_ms);
     }
     let ms = (SYNC_BEATS[sync] * 60000.0 / bpm.max(1.0)) as f32;
     let max = if values[MODE] as usize == MODE_REVERSE {
-        MAX_MS
+        max_ms
     } else {
-        SYNC_MAX_MS
+        sync_max
     };
     ms.clamp(MIN_MS, max)
 }

@@ -212,13 +212,47 @@ pub struct Echo {
     pub wet_peak: f32,
     /// Delay in milliseconds right now (follows the glide).
     pub now_ms: f32,
+    /// The longest free (and reversed) time and the longest synced time.
+    max_ms: f32,
+    sync_max_ms: f32,
+    /// What the line has room for.
+    cap_ms: f32,
 }
 
 impl Echo {
     pub fn new(sr: f32) -> Self {
+        Self::make(sr, MAX_MS, SYNC_MAX_MS)
+    }
+
+    /// An echo with room for free, reversed and synced times up to
+    /// `max_ms` (the line is sized once, here). It plays `new`'s limits
+    /// until `set_limits` raises them, and the same sound as `new` for any
+    /// time `new` allows.
+    pub fn with_max(sr: f32, max_ms: f32) -> Self {
+        let mut e = Self::make(sr, max_ms.max(MAX_MS), max_ms.max(SYNC_MAX_MS));
+        e.cap_ms = e.max_ms;
+        e.max_ms = MAX_MS;
+        e.sync_max_ms = SYNC_MAX_MS;
+        e
+    }
+
+    /// The longest free (and reversed) time and synced time from now on,
+    /// within what the line was made for.
+    pub fn set_limits(&mut self, max_ms: f32, sync_max_ms: f32) {
+        self.max_ms = max_ms.clamp(MIN_MS, self.cap_ms);
+        self.sync_max_ms = sync_max_ms.clamp(MIN_MS, self.cap_ms);
+    }
+
+    fn make(sr: f32, max_ms: f32, sync_max_ms: f32) -> Self {
         let sr = sr.max(8000.0);
-        // Room for 2 x 2 s (reverse grains) plus Wide and modulation.
-        let len = ((sr * 4.4) as usize).next_power_of_two();
+        // Room for 2 x 2 s (reverse grains) plus Wide and modulation; a
+        // longer echo for twice its reversed time, Wide and modulation.
+        let secs = if max_ms <= MAX_MS && sync_max_ms <= SYNC_MAX_MS {
+            4.4
+        } else {
+            (2.0 * max_ms.max(sync_max_ms) * 0.001 * WIDE + 0.3).max(4.4)
+        };
+        let len = ((sr * secs) as usize).next_power_of_two();
         let mut e = Echo {
             sr,
             mask: len - 1,
@@ -265,6 +299,9 @@ impl Echo {
             tail: 0,
             wet_peak: 0.0,
             now_ms: 350.0,
+            max_ms,
+            sync_max_ms,
+            cap_ms: max_ms.max(sync_max_ms),
         };
         let ramp = (sr * 0.02) as u32;
         for r in [
@@ -447,7 +484,7 @@ impl Echo {
             stereo: (values[STEREO] as usize).min(ST_WIDE),
             heads: (values[HEADS] as usize).min(HEAD_MASK.len() - 1),
         };
-        let ms = time_ms(values, bpm);
+        let ms = time_ms_within(values, bpm, self.max_ms, self.sync_max_ms);
         let target = (ms * 0.001 * sr).max(2.0);
         let fb = values[FEEDBACK] / 100.0;
         let drive = values[DRIVE] / 100.0;
