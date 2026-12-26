@@ -28,6 +28,7 @@ mod mod_page;
 mod tracks_page;
 // 1.6.0 ui
 mod assist_page;
+mod io_page; // 1.6.5 io
 pub use assist_page::{assist_outs, AHit};
 
 /// What a panel wants done.
@@ -61,6 +62,9 @@ enum Field {
     Artist,
     /// 1.6.0 ui: the ASSIST question (or a recipe's goal).
     Ask,
+    // 1.6.5 io
+    /// Settings > I/O: a channel's name.
+    IoName,
 }
 
 /// Export REGION's range index of song 0 (parts count from 0).
@@ -73,6 +77,17 @@ enum Hit {
     /// 1.6.4 devices: the INPUT DEVICE (None: same as output, else the
     /// device id).
     InputDevice(Option<String>),
+    // 1.6.5 io
+    /// Settings > I/O: show the outputs (else the inputs).
+    IoSide(bool),
+    /// Settings > I/O: scroll the channel rows.
+    IoScroll(i32),
+    /// Settings > I/O: name a channel (inputs, channel).
+    IoName(bool, u16),
+    /// Settings > I/O: link a channel into a stereo pair, or unlink.
+    IoStereo(bool, u16, bool),
+    /// Settings > I/O: hide a channel from the menus, or show it.
+    IoHide(bool, u16, bool),
     Close,
     /// The greyed MP3 option (no libmp3lame).
     NoMp3,
@@ -270,6 +285,10 @@ pub struct Panels {
     filter: TextEdit,
     addr: TextEdit,
     track_name: TextEdit,
+    // 1.6.5 io
+    /// Settings > I/O: the channel name typed, the side shown, the scroll.
+    io_name: TextEdit,
+    io: io_page::IoUi,
     /// The artist of an MP3 export (seeded from settings.json).
     artist: TextEdit,
     artist_seeded: bool,
@@ -524,6 +543,8 @@ impl Panels {
             filter: TextEdit::new("").with_max_len(30),
             addr: TextEdit::new("").with_max_len(80),
             track_name: TextEdit::new("").with_max_len(32),
+            io_name: TextEdit::new("").with_max_len(crate::iomap::NAME_MAX),
+            io: Default::default(),
             artist: TextEdit::new("").with_max_len(60),
             artist_seeded: false,
             sel: 0,
@@ -609,6 +630,19 @@ impl Panels {
     pub fn close(&mut self) {
         if !self.modal() {
             self.end_test();
+            // 1.6.5 io: a channel name being typed is kept.
+            if let Some((input, ch)) = self.io.editing.take() {
+                self.sends.push(ToEngine::SetIo {
+                    change: crate::iomap::IoChange::Name {
+                        input,
+                        ch,
+                        name: crate::iomap::clean_name(self.io_name.text()),
+                    },
+                });
+                if self.focus == Some(Field::IoName) {
+                    self.focus = None;
+                }
+            }
             // 1.6.0 ui: a card heard as B goes back to A.
             if matches!(self.open, Some(PanelKind::Assist)) {
                 for o in self.assist.end_compare() {
@@ -762,7 +796,8 @@ impl Panels {
             let wd = 300.0f32.min(area.w);
             return R::new(area.x - wd + wd * shown, area.y, wd, area.h);
         }
-        let wide = (self.open == Some(PanelKind::Settings) && self.tab == KEYS_TAB)
+        let wide = (self.open == Some(PanelKind::Settings)
+            && (self.tab == KEYS_TAB || self.tab == io_page::IO_TAB))
             || self.open == Some(PanelKind::Assist);
         let wd = if wide {
             (area.w * 0.6).clamp(560.0, 820.0).min(area.w)
@@ -791,6 +826,7 @@ impl Panels {
             Field::TrackName => &self.track_name,
             Field::Artist => &self.artist,
             Field::Ask => &self.ask,
+            Field::IoName => &self.io_name,
         };
         draw_text_field(
             c,
@@ -814,6 +850,7 @@ impl Panels {
             Field::TrackName => &mut self.track_name,
             Field::Artist => &mut self.artist,
             Field::Ask => &mut self.ask,
+            Field::IoName => &mut self.io_name,
         }
     }
 
@@ -2006,11 +2043,22 @@ impl Panels {
         y
     }
 
-    fn tabs(&mut self, c: &mut Canvas, b: R, pal: &Palette, names: &[&str]) {
-        let tw = (b.w - 4.0 * (names.len() as f32 - 1.0)) / names.len() as f32;
-        for (i, n) in names.iter().enumerate() {
-            let r = R::new(b.x + i as f32 * (tw + 4.0), b.y, tw, 24.0);
-            self.btn(c, r, pal, n, self.tab == i as u8, Hit::Tab(i as u8));
+    /// The tab row: (id, label) in the order drawn, each as wide as its
+    /// label needs (1.6.5 io: seven tabs fit a narrow panel).
+    fn tabs(&mut self, c: &mut Canvas, b: R, pal: &Palette, names: &[(u8, &str)]) {
+        let gap = 4.0;
+        let ws: Vec<f32> = names
+            .iter()
+            .map(|(_, n)| c.text_width(Face::Sans, 9.5, n, 0.6) + 16.0)
+            .collect();
+        let total: f32 = ws.iter().sum();
+        let room = b.w - gap * (names.len() as f32 - 1.0);
+        let k = room / total.max(1.0);
+        let mut x = b.x;
+        for ((id, n), wd) in names.iter().zip(ws) {
+            let r = R::new(x, b.y, wd * k, 24.0);
+            self.btn(c, r, pal, n, self.tab == *id, Hit::Tab(*id));
+            x += wd * k + gap;
         }
     }
 
@@ -2020,7 +2068,15 @@ impl Panels {
             c,
             b,
             pal,
-            &["DEVICE", "CONTROLLERS", "MIRROR", "TIME", "KEYS", "ASSIST"],
+            &[
+                (0, "DEVICE"),
+                (io_page::IO_TAB, "I/O"),
+                (1, "CONTROLLERS"),
+                (2, "MIRROR"),
+                (3, "TIME"),
+                (KEYS_TAB, "KEYS"),
+                (assist_page::ASSIST_TAB, "ASSIST"),
+            ],
         );
         let mut y = b.y + 36.0;
         let s = &st.status;
@@ -2523,6 +2579,7 @@ impl Panels {
                 }
             }
             KEYS_TAB => self.draw_keys(c, b, y, st, ctx),
+            io_page::IO_TAB => self.draw_io(c, b, y, st, pal),
             assist_page::ASSIST_TAB => self.draw_assist_settings(c, b, y, ctx),
             _ => {
                 let p = ctx.project;
@@ -4488,6 +4545,13 @@ impl Panels {
                 }
                 true
             }
+            // 1.6.5 io: the channel rows scroll.
+            MouseEv::Wheel { dy, .. }
+                if self.open == Some(PanelKind::Settings) && self.tab == io_page::IO_TAB =>
+            {
+                self.io_scroll(if dy > 0.0 { -2 } else { 2 });
+                true
+            }
             MouseEv::Wheel { dy, .. } if self.open == Some(PanelKind::Assist) => {
                 // 1.6.0 ui: the preview scrolls.
                 if dy > 0.0 {
@@ -4540,6 +4604,35 @@ impl Panels {
                 }
             }
             return true;
+        }
+        // 1.6.5 io: naming a channel: Enter keeps it, Tab goes on to the
+        // next channel (Shift+Tab the one before), Escape forgets it.
+        if self.focus == Some(Field::IoName) && self.io.editing.is_some() {
+            match k.key {
+                Some(Key::Escape) => {
+                    self.io.editing = None;
+                    self.focus = None;
+                    return true;
+                }
+                Some(Key::Enter) => {
+                    if let Some(m) = self.io_commit(st) {
+                        out.push(PanelOut::Send(m));
+                    }
+                    return true;
+                }
+                Some(Key::Tab) => {
+                    let next = self.io_next(st, k.shift);
+                    if let Some(m) = self.io_commit(st) {
+                        out.push(PanelOut::Send(m));
+                    }
+                    if let Some((input, ch)) = next {
+                        self.io_edit(input, ch, st);
+                        self.io_show(st);
+                    }
+                    return true;
+                }
+                _ => {}
+            }
         }
         // 1.6.0 ui: the ASSIST preview: Ctrl+Enter sends, Escape cancels;
         // Settings > ASSIST: Up and Down pick a model.
@@ -4769,6 +4862,15 @@ impl Panels {
     }
 
     fn activate(&mut self, h: Hit, st: &EngineState, ctx: &Ctx, out: &mut Vec<PanelOut>) {
+        // 1.6.5 io: a name being typed is kept by any other click.
+        if self.io.editing.is_some() && !matches!(h, Hit::Field(Field::IoName)) {
+            if let Some(m) = self.io_commit(st) {
+                out.push(PanelOut::Send(m));
+            }
+        }
+        if self.io_hit(h.clone(), st, out) {
+            return;
+        }
         if self.loopback_hit(h.clone(), st, out) {
             return;
         }
@@ -4918,6 +5020,12 @@ impl Panels {
                     }
                 }
             }
+            // 1.6.5 io: taken by `io_hit` first.
+            Hit::IoSide(_)
+            | Hit::IoScroll(_)
+            | Hit::IoName(..)
+            | Hit::IoStereo(..)
+            | Hit::IoHide(..) => {}
             Hit::InputDevice(input) => {
                 if let Some(d) = cur_dev {
                     send(
