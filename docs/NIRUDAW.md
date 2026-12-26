@@ -398,7 +398,48 @@ clips, see [Reamp](#reamp)), the edit group rows (below), the folder
 and HIDE rows (see [Folders](#folders-tracks-inside-a-track)),
 SAVE AS TEMPLATE and DELETE TRACK, with the
 sixteen colours as swatches below (the track's own colour is marked). The
-arrow keys, `Return` and `Escape` work in it.
+arrow keys, `Return` and `Escape` work in it. The colours show on the
+menu's own page only: MOVE TO FOLDER, TRACK SIZE, HIDE and the channel
+presets list just their rows and BACK.
+
+### Renaming tracks one after another
+
+Double-click a track's name in Record (or RENAME in its track menu) and
+type. `Enter` keeps the name, `Escape` leaves it as it was. **`Tab`**
+keeps it and goes straight on to the next track shown, its name selected,
+so you can name a whole session in one go; **`Shift+Tab`** goes back one.
+At the last track `Tab` keeps the name and stops (it does not wrap).
+Hidden tracks and the tracks of a closed folder are stepped over.
+
+Mix does the same on the channels, in every look (DEFAULT, COMPACT and
+CONSOLE): RENAME in a channel's menu, or a double-click on its name (the
+scribble strip in CONSOLE), types the name right there; `Tab` and
+`Shift+Tab` go along the channels shown, scrolling to them. A click
+elsewhere keeps what you typed.
+
+Clips still named after their track follow a rename: "AUDIO 1 T1" on the
+track AUDIO 1 becomes "GIT AMBIENT L T1" when the track is renamed GIT
+AMBIENT L (also a clip named just "AUDIO 1"). Names you typed yourself
+stay. The rename and the clips are one undo step.
+
+### Picking several tracks
+
+- **`Ctrl` + click** a track's header (in Record; a channel's name in
+  Mix) adds it to the picked tracks, or drops it again.
+- **`Shift` + click** picks every track from the selected one to the one
+  clicked (`Ctrl+Shift` + click adds that range to what is picked).
+- A plain click selects one track again.
+
+Picked headers light up with a bar along their right edge; in Mix the
+picked channels light up. With several tracks picked, the track menu of
+any of them works on all of them: MOVE n TRACKS TO FOLDER > (INTO ...,
+OUT OF ITS FOLDER), NEW FOLDER FROM n TRACKS (also `Ctrl+Shift+G`), a
+colour, TRACK SIZE and DELETE n TRACKS. Drag one of the picked headers
+and they all go: onto a folder's header they go in at its end, onto a
+line between tracks they land there together, in their order. Each is
+one undo step. A picked folder takes its tracks along, and a folder never
+goes into itself. SIZE, FOCUS and the size keys count the picked tracks
+as selected too.
 
 **RENDER IN PLACE** renders the track with its effects to a new audio
 track right below it (named "SNARE RENDER"); the original is muted and
@@ -441,7 +482,9 @@ Make one:
 
 - **NEW FOLDER FROM SELECTED** in the track menu, or `Ctrl+Shift+G`: a new
   folder above the selected track, holding it and its edit group (with no
-  track selected, `Ctrl+Shift+G` makes an empty folder at the end).
+  track selected, `Ctrl+Shift+G` makes an empty folder at the end). With
+  several tracks picked (`Ctrl` + click, `Shift` + click) it holds all of
+  them, see [Picking several tracks](#picking-several-tracks).
   `Ctrl+G` stays GO TO.
 - **NEW EMPTY FOLDER BELOW** in the track menu.
 - Drag a track header onto the middle of a folder's header: the folder
@@ -1768,6 +1811,11 @@ Above the tracks Record has these rows, top to bottom:
   drag its edges to resize it, click its loop sign to loop it (again: the
   loop off). Dragging a part moves the music, as below.
 - **LYRICS & CHORDS** (under the parts, see below).
+
+SONGS, PARTS and LYRICS & CHORDS are thin rows while they are empty, so
+the tracks get the room; hover one for what it is for. Double-click and
+right-click work on the thin row as on a full one, and the row grows as
+soon as it holds something (or while a lyric is typed).
 
 Bars go in and out across every track at once: the clips (cut where the
 edit begins), their automation, the master's automation, markers, parts,
@@ -3103,7 +3151,9 @@ The defaults:
 | `Ctrl+Alt+W` | MODULATORS for the selected track | | `Alt+N` | snap: GRID, BAR, FREE |
 | `1` to `7`, `0` | Record: the grid 1/1 to 1/64, ADAPTIVE | | `Shift+T` | Record: straight, triplet, dotted grid |
 | `Ctrl+J` | glue the selected clips (or the range) | | `Ctrl` + drag on an empty lane | a time range |
-| `Ctrl+Shift+G` | new folder from the selected track | | `Ctrl+H` | hide the selected track |
+| `Ctrl+Shift+G` | new folder from the selected (or picked) tracks | | `Ctrl+H` | hide the selected track |
+| `Ctrl` + click a header | pick a track (again: drop it) | | `Shift` + click a header | pick the tracks from the selected one |
+| `Tab`, `Shift+Tab` | renaming a track: keep it, rename the next, the previous | | double-click a name | rename the track (Record and Mix) |
 | `Ctrl+Shift+H` | show every hidden track | | `Ctrl+Alt+H` | TRACKS panel (hide, show, folders) |
 | `Ctrl+Alt+W` | MODULATORS for the selected track | | `Ctrl+Alt+F` | Record: every track in the window (FIT) |
 | `Ctrl+Alt+Up`, `Ctrl+Alt+Down` | Record: all tracks one size bigger, smaller | | `Ctrl+Alt+Shift+Up`, `Ctrl+Alt+Shift+Down` | Record: the selected tracks one size bigger, smaller |
