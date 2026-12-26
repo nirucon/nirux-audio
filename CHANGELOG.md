@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.52.0 (2026-12-26)
+
+- NIRUDAW 1.6.5: I/O and tracks. Old projects open and render exactly
+  as before.
+- Settings has an I/O tab: which device the inputs and the outputs use,
+  changeable right there, and every input and output channel with its
+  number, a name you type (GUITAR DI, PHONES), MONO or STEREO (link
+  1/2, 3/4 ...) and SHOWN or HIDDEN. The names are kept per device, so
+  two interfaces each keep theirs. A track's IN menu and the output
+  pairs show the names; a project opened on another device moves a
+  track to the input with the same name (one undo step). The line under
+  the project name reads "IN+OUT: device" or "IN: x · OUT: y" and opens
+  the tab.
+- The device list marks HDMI as a screen with outputs only, the LAPTOP
+  tag is only on the computer's own sound, and the INPUT row agrees with
+  the list.
+- Tracks: Ctrl+click and Shift+click pick several tracks; moving into or
+  out of a folder, a new folder from them, colour, size and delete then
+  work on all of them in one undo step. Renaming, Tab goes on to the
+  next track (Shift+Tab back), in Record and in Mix. Clips still named
+  after the track take its new name. Empty SONGS, PARTS and LYRICS rows
+  stay thin until used. The MOVE TO FOLDER menu no longer shows colours.
+- Mix: CONSOLE channels show their effects (INSERTS: open, bypass,
+  reorder, add); COMPACT has an FX chip. The top bar fits narrow windows
+  without overlapping, and menus open where they fit instead of
+  scrolling. The CPU popover says whether one core or several work and
+  lists the heaviest plugins.
+- NIRURIG 1.0.2: about 4% less CPU with exactly the same sound.
+
 ## 0.51.0 (2026-12-25)
 
 - NIRUDAW 1.6.4: the click and audio inputs. Old projects open and
