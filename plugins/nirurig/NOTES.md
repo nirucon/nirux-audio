@@ -11,7 +11,7 @@ VST3 only (`Plugin::lv2()` is false, since it loads files).
 ```
 INPUT (level, tuner, gate)
   -> PEDALS 1..4 (oversampled with the amp)
-  -> AMP (or a NAM capture, or a pack amp)
+  -> AMP (or a NAM capture, a pack capture, or a pack amp)
   -> LOOP 1..2
   -> CAB + MICS (two mics, blend, position, distance, axis; or a user IR)
   -> POST (modulation, delay, reverb, room)
@@ -89,6 +89,16 @@ Plus **NAM Capture** (a `.nam` file through NIRUNAM's engine, which now lives
 in `niruaudio::engines::nam`; GAIN drives it by up to 12 dB either way) and
 **Pack Amp** (an amp from an installed pack, chosen in the packs list).
 
+Since 1.2 the NAM Capture amp also plays a pack capture: the text slot
+`pack_nam = "pack/stem"` (`<pack>/nam/<stem>.nam`), saved in presets. When
+it is set it plays instead of the `nam` file (which stays the project's,
+as before); choosing a file below clears it, and a click on the amp's name
+steps through the pack captures. In DUAL, amp B as NAM Capture plays the
+same capture (as Pack Amp shares `pack_amp`). When the capture is missing
+or does not load, **THAMES stands in** on the preset's channel and knobs
+(the face says so) and the latency is 0; when the capture turns up the
+amp changes to it under the switch fade.
+
 FJORD's Hot and Hotter channels are the "Metal Z" sound: tight low end,
 aggressive upper mids, saturated but articulate. They were voiced from the
 owner's description of the hot channels of a Swedish boutique 120 W head;
@@ -140,7 +150,10 @@ mic changes the tone and not the loudness. A new IR crossfades in over
 | Tiny Radio | a small radio speaker (vocals, lo-fi) | |
 
 **User IR** plays any `.wav` (mono or stereo, resampled) from the `ir`
-library instead; **Off** skips the cab (for a real cab or another IR
+library instead, or (1.2) a pack IR, `pack_ir = "pack/stem"`
+(`<pack>/irs/<stem>.wav`, saved in presets, played instead of the `ir`
+file; a missing one plays the generated British 4x12 with the preset's
+mics); **Off** skips the cab (for a real cab or another IR
 plugin). Cab keys in a pack: `id`, `name`, `speakers`, `size`, `res_hz`,
 `res_q`, `hf_hz`, `hf_order`, `cap_hz`, `cap_db`, `peaks_hz`, `peaks_db`,
 `peaks_q`, `box_ms`, `box_db`, `spread_m`, `tolex`, `grille`, `piping`, and
@@ -166,6 +179,66 @@ dynamics, Modulation, Delay, Reverb) and EMPTY SLOT. A click picks one (a
 pedal put in an empty slot is switched on); Escape, the close mark, a
 right click or a click elsewhere closes it. The wheel over the name and a
 right click on it still step through the kinds.
+
+### Synth pedals and RELIC (1.2)
+
+Appended to both type lists (after the time pedals), in every slot. The
+picker shows them in two more groups, SYNTH and CAPTURE. A pedal of these
+kinds starts from its own knob settings when it is picked.
+
+| Pedal | Type | Knobs | |
+| --- | --- | --- | --- |
+| **Specter** | envelope filter | FREQ, RESO, SENSE, DECAY | a resonant low-pass your picking moves. FREQ is where it rests (120 Hz to 4 kHz); SENSE is bipolar: right of noon a hard pick opens it (up to five octaves), left of noon it closes, noon does nothing; DECAY is how fast it falls back (40 ms to 1.2 s). |
+| **Lattice** | step filter | RATE, DEPTH, RESO, SHAPE | the same filter moved around 900 Hz by up to three octaves either way. RATE 0.05 Hz to 16 Hz. SHAPE has three zones (the knob shows which): LFO (a sine), GLIDE (random steps it glides between) and STEPS (sample and hold, each step in 1.5 ms). |
+| **Halo** | ring mod | FREQ, DRIFT, MIX, TONE | the input times a sine carrier (20 Hz to 2.4 kHz): bells, metal, broken radio. DRIFT wanders the carrier by up to an octave, slowly and at random; TONE is a low-pass on the wet (1.2 kHz to 19 kHz). No tracking. |
+| **Pulsar** | square synth | SUB, FILTER, ENV, LEVEL | the note's zero crossings (the fundamental, with hysteresis) flip a square and, every other rising one, a sub octave; SUB blends square to sub. The steps are band limited (polyBLEP) so it does not alias, the playing's level shapes it (a compressed synth sustain, gated below about -66 dBFS), and a low-pass from FILTER (150 Hz to 6 kHz) opens with ENV (up to four octaves). LEVEL -18 dB to +6 dB. Play single notes. |
+| **Relic** | NAM pedal | INPUT, TONE, LEVEL, MIX | a NAM capture of a real pedal (see below). INPUT -12 to +12 dB into the model, TONE a tilt after it (darker left, brighter right, flat at noon), LEVEL -12 to +12 dB, MIX dry to wet (dry and wet blend in phase). |
+
+The filters are state variable filters in the topology preserving form,
+stable however fast the cutoff moves; the cutoff is worked out every
+sample from smoothed controls (no zipper noise), the input is lowered as
+the resonance rises and the filter's states are softly bounded, so full
+resonance rings but never runs away (tests drive them with noise up to
++32 dBFS). Their random sources are seeded: a render repeats.
+
+Preset keys: `p1_type = "Specter (envelope filter)"`, `"Lattice (step
+filter)"`, `"Halo (ring mod)"`, `"Pulsar (square synth)"`, `"Relic (NAM
+pedal)"`, then `p1_a` to `p1_d` in the knob order above.
+
+**RELIC's capture** is a text slot per pedal slot: `p1_nam` to `p4_nam`,
+`l1_nam`, `l2_nam`, saved in presets. It is a pack capture `"pack/stem"`
+(the file `<pack>/nam/<stem>.nam`) or a `.nam` file (absolute, `~/` or
+relative to the preset). On the pedal, the line under the name shows the
+capture (MISSING or FAILED in the warning colour); a click there steps
+through the pack captures, a right click or the wheel goes back. Dragging
+the pedal to another slot takes its capture along. The model is loaded on
+the loader thread like the NAM amp's and goes in under a 6 ms crossfade to
+the dry signal: changing the capture never clicks. Before the amp the
+pedal runs at the host rate (down from the oversampled signal and back
+up); in the loop it plays both sides in DUAL. A model at another rate than
+the host's adds its latency to the plugin's.
+
+```toml
+[params]
+p1_type = "Relic (NAM pedal)"
+p1_on = "On"
+p1_a = 55      # INPUT
+p1_b = 50      # TONE
+p1_c = 45      # LEVEL
+p1_d = 100     # MIX
+amp = "NAM Capture"
+cab = "User IR"
+[strings]
+p1_nam = "my-pack/hm2"
+pack_nam = "my-pack/sunn-model-t-midgain"
+pack_ir = "my-pack/sunn-412"
+```
+
+Cost on othala (Xeon W-1250, one core, 48 kHz, 256 frames): the Init rig
+2.9 % of a core; the NAM Capture amp with a standard WaveNet capture 3.1 %,
+plus a RELIC with the same capture before the amp 6.0 % (an A2 capture:
+2.4 % and 4.6 %); a RELIC in the loop with THAMES 5.5 %. Each synth pedal
+adds 0.5 % to 0.9 %.
 
 ### Time pedals (1.1)
 
@@ -287,7 +360,9 @@ pack.toml          name, version, requires, author
 presets/*.toml     NIRURIG presets
 amps/*.toml        amp voicings (as above)
 cabs/*.toml        cab voicings
-irs/*.wav          IRs the cabs name
+irs/*.wav          IRs the cabs name, and IR captures (1.2)
+nam/*.nam          NAM captures of amps and pedals (1.2)
+captures.toml      the captures the pack uses, fetched per machine (1.2)
 ```
 
 ```toml
@@ -307,6 +382,47 @@ preset list is open: no restart needed. A
 preset uses a pack amp with `amp = "Pack Amp"` and the string
 `pack_amp = "<pack folder>/<amp id>"` (the same for `cab = "Pack Cab"` and
 `pack_cab`). The built in pack is compiled into the plugin.
+
+### Captures (1.2)
+
+Real captures (NAM models of amps and pedals, impulse responses, for
+example from TONE3000) live inside the pack: `nam/<stem>.nam` and
+`irs/<stem>.wav`. Presets name them by pack and stem, never by an absolute
+path, so a pack works on every machine. The files are not in git or in
+the pack's release: `tools/t3k fetch` downloads them to each machine,
+using `captures.toml`:
+
+```toml
+[[capture]]
+file = "sunn-model-t-midgain.nam"
+kind = "nam"          # or "ir"
+tone_id = 13705
+model_id = 387387
+title = "1998 Sunn Model T Reissue: Mid Gain-Mid Vol"
+creator = "..."
+license = "t3k"
+url = "https://www.tone3000.com/tones/..."
+```
+
+NIRURIG reads `file` and `kind` (the rest is for the fetch tool and the
+credits). The text slots that name captures, all saved in presets (a
+preset without one clears it):
+
+| Key | For | Plays |
+| --- | --- | --- |
+| `pack_nam` | the NAM Capture amp (and amp B in DUAL) | `<pack>/nam/<stem>.nam`, instead of the `nam` file |
+| `pack_ir` | the User IR cab | `<pack>/irs/<stem>.wav`, instead of the `ir` file |
+| `p1_nam` .. `p4_nam`, `l1_nam`, `l2_nam` | a RELIC pedal in that slot | a pack capture, or a `.nam` file |
+
+**A missing capture** (listed but not fetched, or named by a preset and
+not there) never makes the rig crash or go silent: the NAM Capture amp
+plays THAMES in its place, a RELIC passes the dry signal (as if bypassed),
+a pack IR plays the British 4x12. The POST page's pack list says "N
+captures missing, run tools/t3k fetch" for a pack whose `captures.toml`
+lists files that are not there, and the preset browser marks a preset
+whose captures are missing (a warning mark before its star, and a line in
+its description). The loader looks for a missing capture again every two
+seconds or so: one fetched while the rig plays comes in by itself.
 
 ### Releasing a pack (spec)
 
@@ -334,7 +450,7 @@ project).
 ## Real time
 
 Nothing on the audio thread allocates, locks or waits. The cab IRs, NAM
-captures, user IRs and pack voicings are built or read on the loader thread
+captures (the amp's and each RELIC's), user IRs and pack voicings are built or read on the loader thread
 and handed over through lock free mailboxes; the old one goes back to the
 loader to be freed. Renders for export (offline) build them on the spot,
 so a render is the same every time.

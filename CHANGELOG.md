@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+- NIRURIG 1.2.0: real NAM captures in packs, a NAM pedal and four synth
+  pedals. Every older preset and saved session loads and sounds exactly
+  the same (all 28 factory presets and the installed packs render to the
+  same samples).
+- Packs can hold captures: NAM models in `<pack>/nam/*.nam` and impulse
+  responses in `<pack>/irs/*.wav`, listed in `<pack>/captures.toml` and
+  fetched to each machine (they are not part of the pack's files). A
+  preset names one as "pack/stem": `pack_nam` for the NAM Capture amp,
+  `pack_ir` for the User IR cab, `p1_nam` to `p4_nam`, `l1_nam` and
+  `l2_nam` for a pedal slot.
+- RELIC (NAM pedal) in every slot: a capture of a real pedal (an HM-2, a
+  fuzz) with INPUT, TONE, LEVEL and MIX. Click the capture line on the
+  pedal for the next pack capture.
+- Synth pedals in every slot, in a new SYNTH group of the picker: SPECTER
+  (envelope filter: FREQ, RESO, SENSE up or down, DECAY), LATTICE (step
+  filter: RATE, DEPTH, RESO, SHAPE with LFO, GLIDE and STEPS), HALO (ring
+  modulator: FREQ, DRIFT, MIX, TONE) and PULSAR (square wave synth with a
+  sub octave: SUB, FILTER, ENV, LEVEL).
+- A capture that is not on the machine yet never silences the rig: the
+  NAM Capture amp plays THAMES in its place (on the preset's channel and
+  knobs), a missing pedal capture bypasses its pedal, a missing pack IR
+  plays the British 4x12. POST lists "N captures missing, run tools/t3k
+  fetch" for such a pack, the browser marks the presets, and a capture
+  fetched while the rig plays is picked up within a few seconds.
+- The NAM Capture amp steps through the pack captures when its name is
+  clicked; a file chosen below still plays (it clears the pack capture).
+
 ## 0.53.0 (2026-12-26)
 
 - NIRURIG 1.1.0: a new preset browser, four delay pedals and four reverb
