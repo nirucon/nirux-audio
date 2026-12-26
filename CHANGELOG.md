@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.54.0 (2026-12-27)
 
 - NIRURIG 1.2.0: real NAM captures in packs, a NAM pedal and four synth
   pedals. Every older preset and saved session loads and sounds exactly
