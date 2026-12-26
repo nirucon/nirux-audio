@@ -196,6 +196,8 @@ impl Plugin for NiruRig {
 niruaudio::export_plugin!(NiruRig);
 
 #[cfg(test)]
+mod perf_tests;
+#[cfg(test)]
 mod tests;
 
 /// The standalone app (`niruapp`): the guitar on the audio input played
