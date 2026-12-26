@@ -126,8 +126,8 @@ impl DeviceIo {
                     first
                 };
                 grow(side, last);
-                for k in first..=last {
-                    side[k].hidden = *hidden;
+                for c in &mut side[first..=last] {
+                    c.hidden = *hidden;
                 }
             }
             IoChange::Stereo { ch, on, .. } => {
