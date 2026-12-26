@@ -24,18 +24,36 @@ then spreads them.
 
 ## Views
 
-- **SIMPLE**: the preset browser (factory presets by category, user presets,
-  pack presets) and four big knobs: GAIN, TONE (a tilt after the cab), ROOM
-  and MIX (the dry or wet balance of delay, reverb and modulation). Input,
-  Gate, Output, Tuner mute and Dual.
+- **SIMPLE**: the preset browser and four big knobs: GAIN, TONE (a tilt
+  after the cab), ROOM and MIX (the dry or wet balance of delay, reverb and
+  modulation). Input, Gate, Output, Tuner mute and Dual.
+- **The preset browser** (1.1): a source column on the left (Favorites,
+  Recent, Factory, one entry per installed pack by its `pack.toml` name,
+  and User when there are user presets), each with its count. A source
+  shows its presets by category; a category heading folds and opens. The
+  search field looks through every preset's name, category and
+  description (the first `# ...` line of the preset file), all words must
+  match; a hit shows where it comes from. The bottom line shows the
+  description of the preset under the keyboard (or the loaded one). Click
+  a preset to load it; right click it, or click the star at its right
+  end, to make it a favorite (the same list as the star in the header).
+  The wheel scrolls. After a click in the panel the keyboard works there:
+  typing searches, Up and Down move, Page Up, Page Down, Home and End
+  jump, Enter loads, Escape clears the search and a second Escape gives
+  the keys back to the editor (arrows step presets again). Favorites and
+  Recent (the last eight loaded) are kept in
+  `~/.config/nirux-audio/favorites/nirurig.txt` and
+  `~/.config/nirux-audio/recent/nirurig.txt`, shared with the header's
+  preset menu.
 - **RIG**: the pedalboard (click a slot's name to choose a pedal, drag a
   pedal onto another slot of its row to swap them, footswitch to bypass), the
   amp with a face drawn from its voicing's colours (arrows change the amp,
   buttons the channel, the tube choice and Bright), the cabinet with the two
   microphones to drag over the cone (centre is bright, edge is dark),
   distance and blend bars, and the input, amp and mic settings.
-- **POST**: Dual, modulation, delay (synced or free), reverb (with shimmer
-  and freeze), room, tone, FX mix and output, and the list of installed packs.
+- **POST**: Dual, modulation, delay (synced or free, seven types, stereo,
+  character and LONG), reverb (with shimmer and freeze), room, tone, FX mix
+  and output, and the list of installed packs.
 
 The tuner reads the input all the time (YIN, shown on SIMPLE); Tuner mute
 silences the output while tuning.
@@ -141,6 +159,78 @@ In the loop (after the amp): **Mirage** (chorus), **Comet** (flanger),
 **Eclipse** (phaser), **Lantern** (tremolo), and Torch, Vise, Tide and
 Permafrost. Every pedal has four knobs and a footswitch with a short
 crossfade.
+
+### Time pedals (1.1)
+
+Four delays and four reverbs, in every slot (before the amp and in the
+loop), appended to both type lists:
+
+| Pedal | Type | Knobs | |
+| --- | --- | --- | --- |
+| **Ferric** | tape delay | TIME, FDBK, MIX, AGE | wow, flutter and drift, a saturating record head, every repeat darker; AGE darkens (7.2 kHz down to 2 kHz), wobbles more and adds a little hiss. FDBK reaches a loop gain of 0.97 at 90 % and 1.15 at 100 %: from about 92 % it runs away into the head's saturation, which holds it (the wet peaks around -6 dBFS at the slot, always under -3). |
+| **Quartz** | digital delay | TIME, FDBK, MIX, TONE | exact repeats; TONE is a low pass in the loop from 900 Hz to 20 kHz and off at the top (clean). A time change crossfades over 60 ms. |
+| **Aurora** | ambient delay | TIME, FDBK, MIX, DIFFUSE | four allpasses inside the loop, so every repeat smears further into a cloud, a slow light modulation; DIFFUSE sets the smear (allpass gain 0.3 to 0.72), the depth and, in stereo, a crossfeed. |
+| **Orbit** | modern delay | TIME, FDBK, MIX, DUCK | band limited repeats (260 Hz to 4.2 kHz) that duck while you play (6 ms attack) and bloom in the gaps (120 ms release); DUCK sets how deep. |
+| **Coil** | spring reverb | DWELL, TONE, MIX, DRIP | a three spring tank per channel: each spring a delay line with a dispersive allpass chain (the chirp) and the tank's band limits in its loop; DWELL is an RT60 of 0.6 s to 6 s, DRIP the chirp and how hard transients hit the springs. |
+| **Obsidian** | dark plate | DECAY, DARK, MIX, PRE | the shared reverb engine's Plate, dense, darkening as it rings; DECAY 0.6 s to 12 s, DARK takes the high decay and a high cut down (10 kHz to 1.6 kHz), PRE a pre-delay of 0 to 250 ms. |
+| **Nebula** | cloud reverb | DECAY, TONE, MIX, BLOOM | the reverb engine's Abyss at full size, a huge moving cloud; DECAY 2 s to 30 s, BLOOM a slow swell in (up to 1.2 s) and more movement. |
+| **Wraith** | reverse reverb | LENGTH, TONE, MIX, DENSITY | a hall played backwards in overlapping windows: every note comes back as a rising ghost; LENGTH 150 ms to 2.5 s, DENSITY the hall's decay and size. |
+
+TIME on the delays is exponential: 20 ms at 0, about 450 ms at 50 %, 1.4 s
+at 70 % and 10 s at 100 % (the knob shows the time). Below 100 % FDBK every
+delay's tail dies away (Ferric: below about 92 %); Quartz, Aurora and Orbit
+at 100 % hold their repeats, limited just under full scale. MIX: dry and
+wet both full at 50 %, dry only at 0, wet only at 100. Each reverb's wet sits
+about 3 dB under the dry at noon.
+
+Bypass keeps the trails: the input fades out over 10 ms and the echoes or
+the reverb ring on. Changing the type starts the new pedal clean.
+
+The time pedals run at the host rate. In a slot before the amp the
+oversampled signal goes down to the host rate for the effect and its wet
+comes back up (the dry stays at the oversampled rate); in the loop they
+run on the amp's side, in stereo in DUAL. A slot before the amp is mono, a
+loop slot has two lines. Every slot holds a ten second line, the spring
+and a reverb from the start (about 17 MB per instance at 48 kHz for the six
+slots), so nothing is allocated while playing (a test counts it).
+
+Preset keys: the slot's type by name, `p1_type = "Ferric (tape delay)"`
+(also `"Quartz (digital delay)"`, `"Aurora (ambient delay)"`, `"Orbit
+(modern delay)"`, `"Coil (spring reverb)"`, `"Obsidian (dark plate)"`,
+`"Nebula (cloud reverb)"`, `"Wraith (reverse reverb)"`), then `p1_a` to
+`p1_d` (0 to 100) in the knob order above; `l1_` and `l2_` for the loop.
+
+## The post delay
+
+Types: Tape, Multi, BBD, Digital and Reverse (NIRUDELAY's echo engine, as
+in 1.0), and since 1.1 **Ambient** and **Modern** (the delay pedals'
+engine: Aurora's and Orbit's voices, in stereo). Parameters appended in
+1.1, after every older one:
+
+- `dly_char` (Character, 0 to 100 %, default 20): the echo engine's Age for
+  the first five types (1.0 had it fixed at 20 %, so old presets sound the
+  same), Diffuse for Ambient, Duck for Modern.
+- `dly_stereo` (Mono, Stereo, Ping-pong, Wide; default Stereo, the fixed
+  1.0 setting).
+- `dly_long` (Long x5, default off): Delay Time times five, up to 10 s,
+  and synced times up to 10 s (off: 2 s free, 4 s synced, as in 1.0).
+  Delay Time itself keeps its 20 ms to 2 s range so saved automation of it
+  means the same in every host.
+
+```toml
+dly_on = "On"
+dly_mode = "Ambient"
+dly_time = 1400       # x5 with Long: 7 s
+dly_long = "On"
+dly_fb = 70
+dly_char = 80         # Diffuse
+dly_stereo = "Ping-pong"
+```
+
+The echo engine is made with room for 10 s (`Echo::with_max`) and plays
+1.0's limits until Long raises them, so every 1.0 setting renders to the
+same samples. Switching between an echo type and Ambient or Modern lets
+the other engine's tail ring out.
 
 ## Presets
 
@@ -263,7 +353,8 @@ nirurig`) check them on every build:
 ## Left out of 1.0
 
 - A standalone app (the NIRUX audio apps are for instruments).
-- Spring reverb, cab sims other than the generated ones and the user IR.
+- Cab sims other than the generated ones and the user IR (a spring reverb
+  came in 1.1 as the Coil pedal).
 - LV2 (the plugin loads files).
 - Skin colour files in packs: an amp's voicing carries its colours.
 - The FULL view is split in two tabs, RIG and POST, to stay readable.

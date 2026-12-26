@@ -849,7 +849,7 @@ fn the_editor_fits_and_reaches_every_parameter() {
     }
     for p in [
         AMP, CHANNEL, BASS, MID, TREBLE, PRESENCE, DEPTH, MASTER, TUBES, CAB, MIC_A_POS, MIC_B_POS,
-        MIC_A_DIST, MIC_B_DIST, MIC_BLEND, BRIGHT,
+        MIC_A_DIST, MIC_B_DIST, MIC_BLEND, BRIGHT, DLY_TIME,
     ] {
         used[p] = true;
     }

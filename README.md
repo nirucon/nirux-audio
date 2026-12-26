@@ -169,10 +169,14 @@ modelled tube amps (oversampled triode stages, the tone stack of each
 family, a power amp with sag, presence and depth), an effects loop, a
 cabinet with two microphones you drag over the cone, a user IR or a NAM
 capture, then modulation, delay, reverb and room, and DUAL for two amps
-left and right. Amps and cabs are TOML voicings, so preset packs in
+left and right. Four delay pedals (tape, digital, ambient and modern, up to
+10 s) and four reverb pedals (spring, dark plate, cloud and reverse) fit any
+slot. Amps and cabs are TOML voicings, so preset packs in
 `~/.local/share/nirux-audio/packs` can add amps, cabs and presets. 28 level
 matched presets from Metal Z and Saw Sweden to Bass Goth, Fog Bank and Radio
-Voice. SIMPLE view with four big knobs, RIG and POST for everything. No
+Voice, in a browser with favorites, recent presets, a column per pack, folding
+categories and a search over names and descriptions. SIMPLE view with four
+big knobs, RIG and POST for everything. No
 latency (a NAM capture reports its own). CLAP and VST3 only.
 [Notes](plugins/nirurig/NOTES.md)
 

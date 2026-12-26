@@ -14,8 +14,10 @@
 //! run once and feed two amps and two cabs, panned left and right.
 use crate::amp::{AmpDsp, Knobs};
 use crate::cabgen::{self, MicPlace};
+use crate::delays::{Delay, Settings, Voice};
 use crate::params::*;
 use crate::pedals::Pedal;
+use crate::timefx::{is_time, TimeSlot};
 use crate::voicing::{builtin_amps, builtin_cabs, AmpVoicing, Tubes};
 use niruaudio::dsp::oversample::{Oversampler, Oversampler2};
 use niruaudio::dsp::{db_to_gain, Biquad, DenormalGuard, Shape};
@@ -383,6 +385,10 @@ pub struct Engine {
     os1: Oversampler,
     os2: Oversampler2,
     pre: [Pedal; PRE_SLOTS],
+    /// The time pedals (delays, reverbs) of the slots before the amp
+    /// (mono) and in the loop (two channels for DUAL).
+    tpre: [TimeSlot; PRE_SLOTS],
+    tloop: [TimeSlot; LOOP_SLOTS],
     loops: [[Pedal; 2]; LOOP_SLOTS],
     loop_fx: [modfx::fx::Fx; LOOP_SLOTS],
     loop_vals: [Vec<f32>; LOOP_SLOTS],
@@ -409,6 +415,14 @@ pub struct Engine {
     echo_vals: Vec<f32>,
     dly_send: Sm,
     dly_quiet: usize,
+    /// The post delay's Ambient and Modern modes (the rig's delay engine).
+    post_dly: Delay,
+    post_set: Settings,
+    post_send: Sm,
+    post_quiet: usize,
+    /// The echo engine's mode while Ambient or Modern plays (its tail
+    /// rings out in the mode it had).
+    echo_mode: f32,
     verb: verb::reverb::Reverb,
     verb_vals: Vec<f32>,
     rev_send: Sm,
@@ -498,6 +512,8 @@ impl Engine {
             os1,
             os2,
             pre: std::array::from_fn(|_| Pedal::new(os_sr, max)),
+            tpre: std::array::from_fn(|_| TimeSlot::new(sr, 1)),
+            tloop: std::array::from_fn(|_| TimeSlot::new(sr, 2)),
             loops: std::array::from_fn(|_| [Pedal::new(sr, sr), Pedal::new(sr, sr)]),
             loop_fx: std::array::from_fn(|_| modfx::fx::Fx::new(sr)),
             loop_vals: std::array::from_fn(|_| values_of(&modfx::params::PARAMS)),
@@ -519,10 +535,15 @@ impl Engine {
             modfx: modfx::fx::Fx::new(sr),
             mod_vals: values_of(&modfx::params::PARAMS),
             mod_wet: Sm::new(sr, 15.0, 0.0),
-            echo: echo::echo::Echo::new(sr),
+            echo: echo::echo::Echo::with_max(sr, crate::delays::MAX_MS),
             echo_vals: values_of(&echo::params::PARAMS),
             dly_send: Sm::new(sr, 10.0, 0.0),
             dly_quiet: usize::MAX,
+            post_dly: Delay::new(sr, 2),
+            post_set: Settings::default(),
+            post_send: Sm::new(sr, 10.0, 0.0),
+            post_quiet: usize::MAX,
+            echo_mode: 0.0,
             verb: verb::reverb::Reverb::new(sr),
             verb_vals: values_of(&verb::params::PARAMS),
             rev_send: Sm::new(sr, 10.0, 0.0),
@@ -576,6 +597,10 @@ impl Engine {
         for p in &mut self.pre {
             p.reset();
         }
+        for t in self.tpre.iter_mut().chain(self.tloop.iter_mut()) {
+            t.reset();
+        }
+        self.post_dly.reset();
         for l in &mut self.loops {
             for p in l {
                 p.reset();
@@ -850,7 +875,11 @@ impl Engine {
                 values[b + S_C],
                 values[b + S_D],
             ];
-            self.pre[s].prepare(slot_kind(values, s), values[b + S_ON] > 0.5, k);
+            let kind = slot_kind(values, s);
+            let on = values[b + S_ON] > 0.5;
+            let timed = is_time(kind);
+            self.pre[s].prepare(if timed { Kind::Empty } else { kind }, on, k);
+            self.tpre[s].prepare(kind, on, k);
         }
         for s in 0..LOOP_SLOTS {
             let b = slot_base(PRE_SLOTS + s);
@@ -866,9 +895,11 @@ impl Engine {
                 kind,
                 Kind::Chorus | Kind::Flanger | Kind::Phaser | Kind::Tremolo
             );
+            let timed = is_time(kind);
             for p in &mut self.loops[s] {
-                p.prepare(if is_mod { Kind::Empty } else { kind }, on, k);
+                p.prepare(if is_mod || timed { Kind::Empty } else { kind }, on, k);
             }
+            self.tloop[s].prepare(kind, on, k);
             if is_mod {
                 loop_mod_values(&mut self.loop_vals[s], kind, k);
             }
@@ -917,13 +948,34 @@ impl Engine {
         }
         {
             use echo::params as e;
+            let mode = values[DLY_MODE].max(0.0) as usize;
+            if mode < DLY_ECHO_MODES {
+                self.echo_mode = values[DLY_MODE];
+            }
+            let (max, sync_max) = post_delay_limits(values);
+            self.echo.set_limits(max, sync_max);
             let v = &mut self.echo_vals;
-            v[e::MODE] = values[DLY_MODE];
-            v[e::TIME] = values[DLY_TIME];
+            v[e::MODE] = self.echo_mode;
+            v[e::TIME] = post_delay_ms(values);
             v[e::SYNC] = values[DLY_SYNC];
             v[e::FEEDBACK] = values[DLY_FB];
+            v[e::AGE] = values[DLY_CHAR];
+            v[e::STEREO] = values[DLY_STEREO];
             v[e::MIX] = 100.0;
             v[e::OUTPUT] = 0.0;
+            if mode >= DLY_ECHO_MODES {
+                self.post_set = Settings {
+                    voice: if mode == DLY_MODERN {
+                        Voice::Modern
+                    } else {
+                        Voice::Ambient
+                    },
+                    ms: post_delay_ms(values),
+                    feedback: (values[DLY_FB] / 100.0).clamp(0.0, 1.0),
+                    character: (values[DLY_CHAR] / 100.0).clamp(0.0, 1.0),
+                    stereo: values[DLY_STEREO].max(0.0) as usize,
+                };
+            }
         }
         {
             use verb::params as p;
@@ -976,7 +1028,7 @@ impl Engine {
             self.voicing(amp_ids[0]).is_some(),
             dual && self.voicing(amp_ids[1]).is_some(),
         ];
-        let any_pedal = self.pre.iter().any(|p| p.active());
+        let any_pedal = self.pre.iter().any(|p| p.active()) || self.tpre.iter().any(|t| t.active());
         // A block at a time at the oversampled rate (the same samples as
         // one sample at a time through the whole chain; see
         // `AmpDsp::process_block`).
@@ -989,7 +1041,11 @@ impl Engine {
             self.os2
                 .up_block(&xa[..n], &xb[..n], &mut ua[..m], &mut ub[..m]);
             if any_pedal {
-                for s in self.pre.iter_mut() {
+                for (s, t) in self.pre.iter_mut().zip(self.tpre.iter_mut()) {
+                    if t.active() {
+                        t.process_os(&mut ua[..m], f);
+                        continue;
+                    }
                     if s.idle() {
                         continue;
                     }
@@ -1011,7 +1067,11 @@ impl Engine {
         } else if any_pedal || modelled[0] {
             self.os1.up_block(&a[..n], &mut ua[..m]);
             if any_pedal {
-                for s in self.pre.iter_mut() {
+                for (s, t) in self.pre.iter_mut().zip(self.tpre.iter_mut()) {
+                    if t.active() {
+                        t.process_os(&mut ua[..m], f);
+                        continue;
+                    }
                     if s.idle() {
                         continue;
                     }
@@ -1102,7 +1162,13 @@ impl Engine {
                     }
                 }
             }
-            if !is_mod {
+            if self.tloop[s].active() {
+                if dual {
+                    self.tloop[s].process(&mut a[..n], Some(&mut b[..n]));
+                } else {
+                    self.tloop[s].process(&mut a[..n], None);
+                }
+            } else if !is_mod {
                 if self.loops[s][0].active() {
                     for v in a.iter_mut().take(n) {
                         *v = self.loops[s][0].tick(*v);
@@ -1185,7 +1251,11 @@ impl Engine {
         } else {
             120.0
         };
-        let dly_on = values[DLY_ON] > 0.5;
+        let post_mode = values[DLY_MODE].max(0.0) as usize >= DLY_ECHO_MODES;
+        let dly_any = values[DLY_ON] > 0.5;
+        // The echo engine plays the first five types, the rig's own delay
+        // Ambient and Modern; a change lets the other's tail ring out.
+        let dly_on = dly_any && !post_mode;
         if dly_on || self.dly_quiet < (self.sr as usize) * 4 || self.dly_send.v > 1e-4 {
             let send_t = if dly_on { 1.0 } else { 0.0 };
             let mut wa = [0.0f32; CH];
@@ -1208,6 +1278,38 @@ impl Engine {
                 0
             } else {
                 self.dly_quiet.saturating_add(n)
+            };
+        }
+        let post_on = dly_any && post_mode;
+        if post_on || self.post_quiet < (self.sr as usize) * 4 || self.post_send.v > 1e-4 {
+            let send_t = if post_on { 1.0 } else { 0.0 };
+            let mut wa = [0.0f32; CH];
+            let mut wb = [0.0f32; CH];
+            for k in 0..n {
+                let s = self.post_send.next(send_t);
+                wa[k] = l[k] * s;
+                wb[k] = r[k] * s;
+            }
+            let mut set = self.post_set;
+            let sync = values[DLY_SYNC].max(0.0) as usize;
+            if sync > 0 {
+                let beats = echo::params::SYNC_BEATS[sync.min(echo::params::SYNC_BEATS.len() - 1)];
+                let cap = post_delay_limits(values).1;
+                set.ms = ((beats * 60000.0 / bpm.max(1.0)) as f32).min(cap);
+            }
+            self.post_dly
+                .process(&set, 1.0, &mut wa[..n], Some(&mut wb[..n]));
+            let g = values[DLY_MIX] / 100.0 * fx;
+            let mut e = 0.0f32;
+            for k in 0..n {
+                l[k] += g * wa[k];
+                r[k] += g * wb[k];
+                e = e.max(wa[k].abs() + wb[k].abs());
+            }
+            self.post_quiet = if post_on || e > 1e-5 {
+                0
+            } else {
+                self.post_quiet.saturating_add(n)
             };
         }
         let rev_on = values[REV_ON] > 0.5;
@@ -1342,7 +1444,20 @@ impl Engine {
             } else {
                 1.0
             };
-            t = t.max(values[DLY_TIME] / 1000.0 * repeats + 0.2);
+            t = t.max(post_delay_ms(values) / 1000.0 * repeats + 0.2);
+        }
+        for s in 0..SLOTS {
+            let b = slot_base(s);
+            let kind = slot_kind(values, s);
+            if values[b + S_ON] > 0.5 && is_time(kind) {
+                let k = [
+                    values[b + S_A],
+                    values[b + S_B],
+                    values[b + S_C],
+                    values[b + S_D],
+                ];
+                t = t.max(crate::timefx::tail_secs(kind, k));
+            }
         }
         (t * self.sr) as u32
     }

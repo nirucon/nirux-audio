@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+- NIRURIG 1.1.0: a new preset browser, four delay pedals and four reverb
+  pedals. Every older preset and saved session loads and sounds exactly
+  the same.
+- Preset browser on SIMPLE: a source column (Favorites, Recent, Factory,
+  one entry per installed pack, User) with counts, categories that fold,
+  and a search over names, categories and descriptions. The selected
+  preset's description shows at the bottom. Wheel scrolling; after a click
+  in it the keyboard searches, Up and Down move, Enter loads, Escape
+  clears. Right click or the row's star makes a favorite.
+- Delay pedals for every slot, before the amp and in the loop: Ferric
+  (tape, AGE), Quartz (digital, TONE), Aurora (ambient, DIFFUSE) and Orbit
+  (modern, DUCK), TIME from 20 ms to 10 s. Reverb pedals: Coil (spring),
+  Obsidian (dark plate), Nebula (cloud) and Wraith (reverse). Bypass lets
+  the trails ring out.
+- The post DELAY has the types Ambient and Modern, a CHARACTER knob (Age,
+  Diffuse or Duck), a STEREO choice (Mono, Stereo, Ping-pong, Wide) and
+  LONG x5 for echoes up to 10 s, free or synced.
+
 ## 0.52.0 (2026-12-26)
 
 - NIRUDAW 1.6.5: I/O and tracks. Old projects open and render exactly

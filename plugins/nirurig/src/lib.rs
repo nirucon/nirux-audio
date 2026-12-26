@@ -6,11 +6,13 @@
 //! data (TOML), and preset packs can add more. CLAP and VST3.
 pub mod amp;
 pub mod cabgen;
+pub mod delays;
 pub mod engine;
 pub mod fx;
 pub mod packs;
 pub mod params;
 pub mod pedals;
+pub mod timefx;
 pub mod tuner;
 pub mod ui;
 pub mod voicing;
@@ -176,6 +178,10 @@ impl Plugin for NiruRig {
         ui::mouse(id, ev, x, y, rect, shared)
     }
 
+    fn display_key(ev: &niruaudio::gui::keys::KeyEvent, shared: &Shared) -> bool {
+        ui::key(ev, shared)
+    }
+
     fn display_help(id: u32, x: f32, y: f32, rect: R, shared: &Shared) -> Option<String> {
         ui::help(id, x, y, rect, shared)
     }
@@ -199,6 +205,8 @@ niruaudio::export_plugin!(NiruRig);
 mod perf_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod time_tests;
 
 /// The standalone app (`niruapp`): the guitar on the audio input played
 /// through the rig.

@@ -90,7 +90,19 @@ pub const FX_MIX: usize = ROOM + 2;
 pub const OUTPUT: usize = ROOM + 3;
 pub const WIDTH: usize = ROOM + 4;
 
-pub const COUNT: usize = WIDTH + 1; // 91
+// ---- Appended in 1.1 --------------------------------------------------------------------
+/// The post delay's character: Age for Tape, Multi, BBD, Digital and
+/// Reverse (the old fixed 20 % is the default), Diffuse for Ambient, Duck
+/// for Modern.
+pub const DLY_CHAR: usize = WIDTH + 1; // 91
+/// The post delay's stereo: Mono, Stereo (the old fixed one), Ping-pong, Wide.
+pub const DLY_STEREO: usize = WIDTH + 2;
+/// The post delay's range switch: Time x5 (up to 10 s), synced times up
+/// to 10 s. Off is the 1.0 range (Delay Time keeps its 20 ms to 2 s, so
+/// saved automation of it keeps its meaning in every host).
+pub const DLY_LONG: usize = WIDTH + 3;
+
+pub const COUNT: usize = DLY_LONG + 1; // 94
 
 /// The first parameter of pedal slot `s` (0..3 before the amp, 4..5 the loop).
 pub const fn slot_base(s: usize) -> usize {
@@ -121,6 +133,15 @@ pub enum Kind {
     Flanger,
     Phaser,
     Tremolo,
+    // Appended in 1.1: the time pedals (`timefx.rs`).
+    TapeDelay,
+    DigitalDelay,
+    AmbientDelay,
+    ModernDelay,
+    Spring,
+    DarkPlate,
+    Cloud,
+    ReverseVerb,
 }
 
 pub struct KindInfo {
@@ -258,6 +279,70 @@ pub const KINDS: &[KindInfo] = &[
         help: "Pulsing tremolo",
         color: (110, 40, 52),
     },
+    KindInfo {
+        kind: Kind::TapeDelay,
+        name: "FERRIC",
+        what: "TAPE DELAY",
+        knobs: ["TIME", "FDBK", "MIX", "AGE"],
+        help: "Worn tape echo up to 10 s; Age darkens and wobbles",
+        color: (112, 74, 44),
+    },
+    KindInfo {
+        kind: Kind::DigitalDelay,
+        name: "QUARTZ",
+        what: "DIGITAL DELAY",
+        knobs: ["TIME", "FDBK", "MIX", "TONE"],
+        help: "Clean, exact repeats up to 10 s",
+        color: (178, 184, 190),
+    },
+    KindInfo {
+        kind: Kind::AmbientDelay,
+        name: "AURORA",
+        what: "AMBIENT DELAY",
+        knobs: ["TIME", "FDBK", "MIX", "DIFFUSE"],
+        help: "Repeats that smear into a cloud",
+        color: (46, 104, 98),
+    },
+    KindInfo {
+        kind: Kind::ModernDelay,
+        name: "ORBIT",
+        what: "MODERN DELAY",
+        knobs: ["TIME", "FDBK", "MIX", "DUCK"],
+        help: "Filtered repeats that duck while you play",
+        color: (58, 62, 120),
+    },
+    KindInfo {
+        kind: Kind::Spring,
+        name: "COIL",
+        what: "SPRING REVERB",
+        knobs: ["DWELL", "TONE", "MIX", "DRIP"],
+        help: "A three spring tank: drip and boing",
+        color: (140, 132, 112),
+    },
+    KindInfo {
+        kind: Kind::DarkPlate,
+        name: "OBSIDIAN",
+        what: "DARK PLATE",
+        knobs: ["DECAY", "DARK", "MIX", "PRE"],
+        help: "A dense plate that darkens as it rings",
+        color: (26, 26, 30),
+    },
+    KindInfo {
+        kind: Kind::Cloud,
+        name: "NEBULA",
+        what: "CLOUD REVERB",
+        knobs: ["DECAY", "TONE", "MIX", "BLOOM"],
+        help: "A huge moving cloud up to 30 s; Bloom swells",
+        color: (92, 64, 128),
+    },
+    KindInfo {
+        kind: Kind::ReverseVerb,
+        name: "WRAITH",
+        what: "REVERSE REVERB",
+        knobs: ["LENGTH", "TONE", "MIX", "DENSITY"],
+        help: "Reverb played backwards: rising ghosts",
+        color: (120, 128, 138),
+    },
 ];
 
 pub fn kind_info(k: Kind) -> &'static KindInfo {
@@ -277,6 +362,14 @@ pub const PRE_KINDS: &[Kind] = &[
     Kind::Compressor,
     Kind::Swell,
     Kind::Freeze,
+    Kind::TapeDelay,
+    Kind::DigitalDelay,
+    Kind::AmbientDelay,
+    Kind::ModernDelay,
+    Kind::Spring,
+    Kind::DarkPlate,
+    Kind::Cloud,
+    Kind::ReverseVerb,
 ];
 pub const PRE_NAMES: &[&str] = &[
     "Empty",
@@ -290,6 +383,14 @@ pub const PRE_NAMES: &[&str] = &[
     "Vise (compressor)",
     "Tide (swell)",
     "Permafrost (freeze)",
+    "Ferric (tape delay)",
+    "Quartz (digital delay)",
+    "Aurora (ambient delay)",
+    "Orbit (modern delay)",
+    "Coil (spring reverb)",
+    "Obsidian (dark plate)",
+    "Nebula (cloud reverb)",
+    "Wraith (reverse reverb)",
 ];
 /// The types a loop slot offers.
 pub const LOOP_KINDS: &[Kind] = &[
@@ -302,6 +403,14 @@ pub const LOOP_KINDS: &[Kind] = &[
     Kind::Compressor,
     Kind::Swell,
     Kind::Freeze,
+    Kind::TapeDelay,
+    Kind::DigitalDelay,
+    Kind::AmbientDelay,
+    Kind::ModernDelay,
+    Kind::Spring,
+    Kind::DarkPlate,
+    Kind::Cloud,
+    Kind::ReverseVerb,
 ];
 pub const LOOP_NAMES: &[&str] = &[
     "Empty",
@@ -313,6 +422,14 @@ pub const LOOP_NAMES: &[&str] = &[
     "Vise (compressor)",
     "Tide (swell)",
     "Permafrost (freeze)",
+    "Ferric (tape delay)",
+    "Quartz (digital delay)",
+    "Aurora (ambient delay)",
+    "Orbit (modern delay)",
+    "Coil (spring reverb)",
+    "Obsidian (dark plate)",
+    "Nebula (cloud reverb)",
+    "Wraith (reverse reverb)",
 ];
 
 pub fn slot_kinds(s: usize) -> &'static [Kind] {
@@ -373,7 +490,16 @@ pub const MICS: &[&str] = &["Dynamic D7", "Ribbon R2", "Condenser C4"];
 pub const MOD_MODES: &[&str] = &[
     "Chorus", "Ensemble", "Flanger", "Phaser", "Vibrato", "Tremolo", "Rotary",
 ];
-pub const DLY_MODES: &[&str] = &["Tape", "Multi", "BBD", "Digital", "Reverse"];
+/// The post delay's types: the first five are NIRUDELAY's echo engine,
+/// Ambient and Modern (1.1) the rig's own delay engine (`delays.rs`).
+pub const DLY_MODES: &[&str] = &[
+    "Tape", "Multi", "BBD", "Digital", "Reverse", "Ambient", "Modern",
+];
+/// DLY_MODES below this run on the echo engine.
+pub const DLY_ECHO_MODES: usize = 5;
+pub const DLY_AMBIENT: usize = 5;
+pub const DLY_MODERN: usize = 6;
+pub const DLY_STEREOS: &[&str] = &["Mono", "Stereo", "Ping-pong", "Wide"];
 pub const DLY_SYNCS: &[&str] = &[
     "Off", "1/1", "1/2", "1/2 D", "1/2 T", "1/4", "1/4 D", "1/4 T", "1/8", "1/8 D", "1/8 T",
     "1/16", "1/16 D", "1/16 T",
@@ -796,6 +922,20 @@ pub static PARAMS: [ParamInfo; COUNT] = [
     ParamInfo::float("output", "Output", "Output", -24.0, 12.0, 0.0, Unit::Db).help("Output level"),
     ParamInfo::float("width", "Width", "Width", 0.0, 200.0, 100.0, Unit::Percent)
         .help("Stereo width of the effects and dual"),
+    ParamInfo::float(
+        "dly_char",
+        "Delay Character",
+        "DlyChar",
+        0.0,
+        100.0,
+        20.0,
+        Unit::Percent,
+    )
+    .help("Age, or Diffuse (Ambient), Duck (Modern)"),
+    ParamInfo::choice("dly_stereo", "Delay Stereo", "DlyStereo", DLY_STEREOS, 1)
+        .help("Mono, stereo, ping-pong or wide"),
+    ParamInfo::toggle("dly_long", "Delay Long", "Long", false)
+        .help("Time range x5: echoes up to 10 s"),
 ];
 
 pub fn defaults() -> Vec<f32> {
@@ -804,4 +944,81 @@ pub fn defaults() -> Vec<f32> {
 
 const _: () = assert!(PRE_KINDS.len() == PRE_NAMES.len());
 const _: () = assert!(LOOP_KINDS.len() == LOOP_NAMES.len());
-const _: () = assert!(COUNT == 91);
+const _: () = assert!(COUNT == 94);
+
+/// The post delay's free time in ms (Delay Time, x5 with Long).
+pub fn post_delay_ms(values: &[f32]) -> f32 {
+    let t = values[DLY_TIME].clamp(20.0, 2000.0);
+    if values[DLY_LONG] > 0.5 {
+        t * 5.0
+    } else {
+        t
+    }
+}
+
+/// The longest free and synced post delay (ms): the 1.0 limits, or 10 s
+/// with Long.
+pub fn post_delay_limits(values: &[f32]) -> (f32, f32) {
+    if values[DLY_LONG] > 0.5 {
+        (10_000.0, 10_000.0)
+    } else {
+        (2000.0, 4000.0)
+    }
+}
+
+// ---- The time pedals' knobs ----------------------------------------------------------
+/// The delay pedals' TIME knob (0..100): 20 ms to 10 s, exponential
+/// (50 % is about 450 ms, 70 % 1.4 s).
+pub fn pedal_delay_ms(knob: f32) -> f32 {
+    20.0 * 500f32.powf((knob / 100.0).clamp(0.0, 1.0))
+}
+
+/// COIL's DWELL: an RT60 of 0.6 s to 6 s.
+pub fn spring_rt(knob: f32) -> f32 {
+    0.6 * 10f32.powf((knob / 100.0).clamp(0.0, 1.0))
+}
+
+/// OBSIDIAN's DECAY: 0.6 s to 12 s (ms).
+pub fn plate_ms(knob: f32) -> f32 {
+    600.0 * 20f32.powf((knob / 100.0).clamp(0.0, 1.0))
+}
+
+/// OBSIDIAN's PRE: a pre-delay of 0 to 250 ms.
+pub fn plate_pre_ms(knob: f32) -> f32 {
+    let k = (knob / 100.0).clamp(0.0, 1.0);
+    250.0 * k * k
+}
+
+/// NEBULA's DECAY: 2 s to 30 s (ms).
+pub fn cloud_ms(knob: f32) -> f32 {
+    2000.0 * 15f32.powf((knob / 100.0).clamp(0.0, 1.0))
+}
+
+/// WRAITH's LENGTH: each backwards swell, 150 ms to 2.5 s.
+pub fn reverse_ms(knob: f32) -> f32 {
+    150.0 * (2500.0f32 / 150.0).powf((knob / 100.0).clamp(0.0, 1.0))
+}
+
+pub fn fmt_ms(ms: f32) -> String {
+    if ms < 1000.0 {
+        format!("{} ms", ms.round())
+    } else {
+        format!("{:.2} s", ms / 1000.0)
+    }
+}
+
+/// The text under a pedal knob when it is not a plain percentage (a
+/// time pedal's time, decay or pre-delay).
+pub fn knob_text(kind: Kind, k: usize, v: f32) -> Option<String> {
+    match (kind, k) {
+        (Kind::TapeDelay | Kind::DigitalDelay | Kind::AmbientDelay | Kind::ModernDelay, 0) => {
+            Some(fmt_ms(pedal_delay_ms(v)))
+        }
+        (Kind::Spring, 0) => Some(fmt_ms(spring_rt(v) * 1000.0)),
+        (Kind::DarkPlate, 0) => Some(fmt_ms(plate_ms(v))),
+        (Kind::DarkPlate, 3) => Some(fmt_ms(plate_pre_ms(v))),
+        (Kind::Cloud, 0) => Some(fmt_ms(cloud_ms(v))),
+        (Kind::ReverseVerb, 0) => Some(fmt_ms(reverse_ms(v))),
+        _ => None,
+    }
+}

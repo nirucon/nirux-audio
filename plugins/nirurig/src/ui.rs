@@ -24,6 +24,8 @@ pub const D_PEDALS: u32 = 3;
 pub const D_AMP: u32 = 4;
 pub const D_CAB: u32 = 5;
 pub const D_PACKS: u32 = 6;
+/// The post delay's Time knob (drawn here: it shows the time with Long).
+pub const D_DLY_TIME: u32 = 7;
 /// A selector for a choice parameter: `SEL0 + param`.
 pub const SEL0: u32 = 1000;
 
@@ -45,6 +47,9 @@ pub const R_PEDALS: R = R::new(16.0, 94.0, 1068.0, 206.0);
 pub const R_AMP: R = R::new(16.0, 310.0, 652.0, 214.0);
 pub const R_CAB: R = R::new(680.0, 310.0, 404.0, 214.0);
 pub const R_PACKS: R = R::new(588.0, 520.0, 496.0, 192.0);
+/// Around the post delay's Time knob (centre 420, 440; 44 across).
+pub const R_DLY_TIME: R = R::new(384.0, 392.0, 72.0, 96.0);
+const DLY_KNOB: (f32, f32, f32) = (420.0, 440.0, 44.0);
 
 fn rgb(c: (u8, u8, u8)) -> Rgb {
     Rgb(c.0, c.1, c.2)
@@ -186,9 +191,15 @@ pub fn editor_spec() -> EditorSpec {
             tg(DLY_ON, 396.0, 250.0, 90.0, "On"),
             sel(DLY_MODE, 500.0, 244.0, 206.0),
             sel(DLY_SYNC, 500.0, 290.0, 206.0),
-            knob(DLY_TIME, 434.0, 420.0, 52.0, "Time"),
-            knob(DLY_FB, 550.0, 420.0, 52.0, "Feedback"),
-            knob(DLY_MIX, 666.0, 420.0, 52.0, "Mix"),
+            sel(DLY_STEREO, 500.0, 336.0, 206.0),
+            tg(DLY_LONG, 396.0, 343.0, 90.0, "Long x5"),
+            Widget::Display {
+                rect: R_DLY_TIME,
+                id: D_DLY_TIME,
+            },
+            knob(DLY_FB, 506.0, 440.0, 44.0, "Feedback"),
+            knob(DLY_CHAR, 592.0, 440.0, 44.0, "Character"),
+            knob(DLY_MIX, 678.0, 440.0, 44.0, "Mix"),
             group(736.0, 216.0, 348.0, 290.0, "REVERB"),
             tg(REV_ON, 756.0, 250.0, 90.0, "On"),
             sel(REV_SPACE, 860.0, 244.0, 206.0),
@@ -332,15 +343,19 @@ struct UserCache {
     list: Vec<Preset>,
     /// When the packs folder last changed, as last seen.
     packs_at: Option<std::time::SystemTime>,
+    /// The usable packs: (the link's folder name, the pack's name).
+    packs: Vec<(String, String)>,
 }
 
 static USER: Mutex<UserCache> = Mutex::new(UserCache {
     at: None,
     list: Vec::new(),
     packs_at: None,
+    packs: Vec::new(),
 });
 
-fn user_presets() -> Vec<Preset> {
+/// The user's presets (the pack links included) and the usable packs.
+fn user_presets() -> (Vec<Preset>, Vec<(String, String)>) {
     let mut u = USER.lock().unwrap_or_else(|e| e.into_inner());
     let stale = u.at.is_none_or(|t| t.elapsed().as_secs() >= 3);
     if stale {
@@ -359,53 +374,449 @@ fn user_presets() -> Vec<Preset> {
         u.list = niruaudio::preset::user_dir("nirurig")
             .map(|d| niruaudio::preset::list_user(&PARAMS, &d))
             .unwrap_or_default();
+        u.packs = crate::packs::list()
+            .into_iter()
+            .filter(|p| p.problem.is_none())
+            .map(|p| (crate::packs::link_name(&p.name), p.name))
+            .collect();
         u.at = Some(std::time::Instant::now());
     }
-    u.list.clone()
+    (u.list.clone(), u.packs.clone())
 }
 
-/// The browser's rows: a category title or a preset.
-enum Row {
-    Title(String),
-    Item(Preset),
+// ---- The preset browser ---------------------------------------------------------------
+//
+// A source column (Favorites, Recent, Factory, one entry per pack, User),
+// the presets of the chosen source by category (each folds), a search
+// over every preset (name, category and the description line), and the
+// description of the preset under the keyboard. Click a preset to load it;
+// the arrows move, Enter loads, typing searches once the panel was clicked.
+
+/// Where presets come from (the source column).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Src {
+    Favorites,
+    Recent,
+    Factory,
+    Pack(String),
+    User,
 }
 
-fn rows() -> Vec<Row> {
-    let mut out = Vec::new();
-    let mut cats: Vec<String> = Vec::new();
-    let all: Vec<Preset> = factory().iter().cloned().chain(user_presets()).collect();
-    for p in &all {
-        if !cats.contains(&p.category) {
-            cats.push(p.category.clone());
+impl Src {
+    fn title(&self) -> String {
+        match self {
+            Src::Favorites => "FAVORITES".into(),
+            Src::Recent => "RECENT".into(),
+            Src::Factory => "FACTORY".into(),
+            Src::Pack(n) => n.to_uppercase(),
+            Src::User => "USER".into(),
         }
     }
+}
+
+/// The browser's state (the editor thread only).
+struct Browse {
+    /// None: the source of the loaded preset, chosen at the first look.
+    src: Option<Src>,
+    query: String,
+    /// Keys go to the browser (after a click in it, until Escape).
+    focus: bool,
+    /// The preset the keyboard is on (its description is shown).
+    sel: Option<String>,
+    /// Folded categories: (source, category).
+    folded: Vec<(Src, String)>,
+    /// The row under the mouse.
+    hover: Option<usize>,
+}
+
+static BROWSE: Mutex<Browse> = Mutex::new(Browse {
+    src: None,
+    query: String::new(),
+    focus: false,
+    sel: None,
+    folded: Vec::new(),
+    hover: None,
+});
+
+fn browse() -> std::sync::MutexGuard<'static, Browse> {
+    BROWSE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Favorites and recent presets: the files the editor's star and preset
+/// menu use (in memory only in tests, so nothing of the user's changes).
+struct Lists {
+    at: Option<std::time::Instant>,
+    fav: niruaudio::browser::NameList,
+    recent: niruaudio::browser::NameList,
+}
+
+static LISTS: Mutex<Lists> = Mutex::new(Lists {
+    at: None,
+    fav: niruaudio::browser::NameList {
+        path: None,
+        names: Vec::new(),
+    },
+    recent: niruaudio::browser::NameList {
+        path: None,
+        names: Vec::new(),
+    },
+});
+
+fn lists() -> std::sync::MutexGuard<'static, Lists> {
+    let mut l = LISTS.lock().unwrap_or_else(|e| e.into_inner());
+    if l.at.is_none() && !cfg!(test) {
+        let slug = crate::INFO.slug;
+        l.fav.path = Some(niruaudio::browser::favorites_path(slug));
+        l.recent.path = Some(niruaudio::browser::recent_path(slug));
+    }
+    // Another window (or the header's star) may have changed them.
+    if l.at.is_none_or(|t| t.elapsed().as_millis() >= 700) {
+        l.fav.reload();
+        l.recent.reload();
+        l.at = Some(std::time::Instant::now());
+    }
+    l
+}
+
+fn toggle_favorite(name: &str) {
+    let mut l = lists();
+    if l.fav.path.is_some() {
+        let _ = l.fav.toggle(name);
+    } else if let Some(i) = l.fav.names.iter().position(|n| n == name) {
+        l.fav.names.remove(i);
+    } else {
+        l.fav.names.push(name.to_string());
+    }
+}
+
+fn push_recent(name: &str) {
+    let mut l = lists();
+    if l.recent.path.is_some() {
+        let _ = l.recent.push_front(name, niruaudio::browser::RECENT);
+    } else {
+        l.recent.names.retain(|n| n != name);
+        l.recent.names.insert(0, name.to_string());
+        l.recent.names.truncate(niruaudio::browser::RECENT);
+    }
+}
+
+/// A preset and where it comes from.
+struct Item {
+    p: Preset,
+    src: Src,
+}
+
+/// Every preset: the factory ones, then the user folder (a pack's presets
+/// are linked in under the pack's name).
+fn library() -> Vec<Item> {
+    let mut out: Vec<Item> = factory()
+        .iter()
+        .map(|p| Item {
+            p: p.clone(),
+            src: Src::Factory,
+        })
+        .collect();
+    let (list, packs) = user_presets();
+    let dir = niruaudio::preset::user_dir("nirurig");
+    for p in list {
+        let top = p
+            .path
+            .as_deref()
+            .zip(dir.as_deref())
+            .and_then(|(f, d)| f.strip_prefix(d).ok())
+            .and_then(|r| r.components().next())
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let src = match packs.iter().find(|(link, _)| *link == top) {
+            Some((_, name)) => Src::Pack(name.clone()),
+            None => Src::User,
+        };
+        out.push(Item { p, src });
+    }
+    out
+}
+
+/// The sources in the column, with their counts.
+fn sources(lib: &[Item], l: &Lists) -> Vec<(Src, usize)> {
+    let count = |s: &Src| lib.iter().filter(|i| &i.src == s).count();
+    let in_lib = |names: &[String]| {
+        names
+            .iter()
+            .filter(|n| lib.iter().any(|i| &i.p.name == *n))
+            .count()
+    };
+    let mut v = vec![
+        (Src::Favorites, in_lib(&l.fav.names)),
+        (Src::Recent, in_lib(&l.recent.names)),
+        (Src::Factory, count(&Src::Factory)),
+    ];
+    let mut packs: Vec<String> = Vec::new();
+    for i in lib {
+        if let Src::Pack(n) = &i.src {
+            if !packs.contains(n) {
+                packs.push(n.clone());
+            }
+        }
+    }
+    packs.sort_by_key(|n| n.to_lowercase());
+    for n in packs {
+        let s = Src::Pack(n);
+        let c = count(&s);
+        v.push((s, c));
+    }
+    let users = count(&Src::User);
+    if users > 0 {
+        v.push((Src::User, users));
+    }
+    v
+}
+
+/// A row of the list: a category heading or a preset (index in the library).
+#[derive(Clone, Debug, PartialEq)]
+enum Row {
+    Head {
+        cat: String,
+        count: usize,
+        folded: bool,
+    },
+    Item(usize),
+}
+
+fn matches(p: &Preset, words: &[String]) -> bool {
+    let hay = format!("{} {} {}", p.name, p.category, p.comment).to_lowercase();
+    words.iter().all(|w| hay.contains(w.as_str()))
+}
+
+/// The rows the browser shows for `b`.
+fn view(lib: &[Item], b: &Browse, l: &Lists, src: &Src) -> Vec<Row> {
+    let words: Vec<String> = b
+        .query
+        .to_lowercase()
+        .split_whitespace()
+        .map(str::to_string)
+        .collect();
+    let picked: Vec<usize> = if !words.is_empty() {
+        (0..lib.len())
+            .filter(|&i| matches(&lib[i].p, &words))
+            .collect()
+    } else {
+        match src {
+            Src::Favorites => (0..lib.len())
+                .filter(|&i| l.fav.contains(&lib[i].p.name))
+                .collect(),
+            Src::Recent => {
+                // In the order they were loaded, no headings.
+                let mut v = Vec::new();
+                for n in &l.recent.names {
+                    if let Some(i) = lib.iter().position(|it| &it.p.name == n) {
+                        if !v.contains(&i) {
+                            v.push(i);
+                        }
+                    }
+                }
+                return v.into_iter().map(Row::Item).collect();
+            }
+            s => (0..lib.len()).filter(|&i| &lib[i].src == s).collect(),
+        }
+    };
+    let mut cats: Vec<String> = Vec::new();
+    for &i in &picked {
+        if !cats.contains(&lib[i].p.category) {
+            cats.push(lib[i].p.category.clone());
+        }
+    }
+    let mut out = Vec::new();
     for c in cats {
-        out.push(Row::Title(c.clone()));
-        for p in all.iter().filter(|p| p.category == c) {
-            out.push(Row::Item(p.clone()));
+        let items: Vec<usize> = picked
+            .iter()
+            .copied()
+            .filter(|&i| lib[i].p.category == c)
+            .collect();
+        let folded = words.is_empty() && b.folded.contains(&(src.clone(), c.clone()));
+        out.push(Row::Head {
+            cat: c,
+            count: items.len(),
+            folded,
+        });
+        if !folded {
+            out.extend(items.into_iter().map(Row::Item));
         }
     }
     out
 }
 
-const ROW_H: f32 = 22.0;
+/// The source to show: the chosen one, or the loaded preset's.
+fn current_src(b: &mut Browse, lib: &[Item], shared: &Shared) -> Src {
+    if let Some(s) = &b.src {
+        return s.clone();
+    }
+    let name = shared.preset_name();
+    let s = lib
+        .iter()
+        .find(|i| i.p.name == name)
+        .map(|i| i.src.clone())
+        .unwrap_or(Src::Factory);
+    b.src = Some(s.clone());
+    s
+}
 
-fn row_rects(rect: R, n: usize, scroll: f32) -> Vec<R> {
-    let cols = 2;
-    let per = ((rect.h - 40.0) / ROW_H).floor() as usize;
-    let cw = (rect.w - 24.0) / cols as f32;
-    (0..n)
+const ROW_H: f32 = 22.0;
+const SRC_H: f32 = 26.0;
+const SRC_W: f32 = 170.0;
+const FOOT_H: f32 = 62.0;
+
+/// The parts of the panel.
+struct Geo {
+    search: R,
+    sources: R,
+    list: R,
+    foot: R,
+}
+
+fn geo(rect: R) -> Geo {
+    let top = rect.y + 40.0;
+    let foot = R::new(
+        rect.x + 12.0,
+        rect.bottom() - FOOT_H - 6.0,
+        rect.w - 24.0,
+        FOOT_H,
+    );
+    let sw = (rect.w * 0.45).min(250.0);
+    Geo {
+        search: R::new(rect.right() - 12.0 - sw, rect.y + 7.0, sw, 24.0),
+        sources: R::new(rect.x + 8.0, top, SRC_W, foot.y - top - 6.0),
+        list: R::new(
+            rect.x + 18.0 + SRC_W,
+            top,
+            rect.w - SRC_W - 40.0,
+            foot.y - top - 6.0,
+        ),
+        foot,
+    }
+}
+
+fn src_rect(g: &Geo, i: usize) -> R {
+    // A gap after Recent: the lists of their own above, the banks below.
+    let gap = if i >= 2 { 9.0 } else { 0.0 };
+    R::new(
+        g.sources.x,
+        g.sources.y + i as f32 * SRC_H + gap,
+        g.sources.w,
+        SRC_H - 2.0,
+    )
+}
+
+/// How many rows fit in the list.
+fn visible(g: &Geo) -> usize {
+    (g.list.h / ROW_H).floor().max(1.0) as usize
+}
+
+/// The rows on screen: (row index, rect).
+fn row_rects(g: &Geo, n: usize, scroll: usize) -> Vec<(usize, R)> {
+    (scroll..n.min(scroll + visible(g)))
         .map(|i| {
-            let col = (i / per.max(1)) as f32 - scroll;
-            let row = (i % per.max(1)) as f32;
-            R::new(
-                rect.x + 12.0 + col * cw,
-                rect.y + 32.0 + row * ROW_H,
-                cw - 8.0,
-                ROW_H,
-            )
+            let y = g.list.y + (i - scroll) as f32 * ROW_H;
+            (i, R::new(g.list.x, y, g.list.w, ROW_H))
         })
         .collect()
+}
+
+fn max_scroll(g: &Geo, n: usize) -> usize {
+    n.saturating_sub(visible(g))
+}
+
+fn get_scroll() -> usize {
+    SCROLL.lock().unwrap_or_else(|e| e.into_inner()).max(0.0) as usize
+}
+
+fn set_scroll(v: usize) {
+    *SCROLL.lock().unwrap_or_else(|e| e.into_inner()) = v as f32;
+}
+
+/// A five-pointed star.
+fn star(c: &mut Canvas, cx: f32, cy: f32, r: f32, col: Rgb, a: f32, filled: bool) {
+    let pts: Vec<(f32, f32)> = (0..10)
+        .map(|k| {
+            let ang = -std::f32::consts::FRAC_PI_2 + k as f32 * std::f32::consts::PI / 5.0;
+            let rr = if k % 2 == 0 { r } else { r * 0.45 };
+            (cx + rr * ang.cos(), cy + rr * ang.sin())
+        })
+        .collect();
+    if filled {
+        // As triangles from the centre (the polygon is not convex).
+        for k in 0..10 {
+            let a0 = pts[k];
+            let a1 = pts[(k + 1) % 10];
+            c.polygon(&[(cx, cy), a0, a1], col, a);
+        }
+    } else {
+        let mut ring = pts.clone();
+        ring.push(pts[0]);
+        c.polyline(&ring, col, a, 1.0);
+    }
+}
+
+/// A triangle pointing down (open) or right (folded).
+fn fold_mark(c: &mut Canvas, x: f32, y: f32, folded: bool, col: Rgb) {
+    let s = 3.5;
+    if folded {
+        c.polygon(
+            &[(x - s * 0.6, y - s), (x + s * 0.9, y), (x - s * 0.6, y + s)],
+            col,
+            0.9,
+        );
+    } else {
+        c.polygon(
+            &[(x - s, y - s * 0.6), (x + s, y - s * 0.6), (x, y + s * 0.9)],
+            col,
+            0.9,
+        );
+    }
+}
+
+/// `text` cut to `w` with an ellipsis.
+fn fit(c: &mut Canvas, face: Face, size: f32, text: &str, w: f32) -> String {
+    fit_spaced(c, face, size, text, w, 0.0)
+}
+
+/// `fit` for text drawn with letter spacing.
+fn fit_spaced(c: &mut Canvas, face: Face, size: f32, text: &str, w: f32, sp: f32) -> String {
+    if c.text_width(face, size, text, sp) <= w {
+        return text.to_string();
+    }
+    let mut s: String = text.to_string();
+    while !s.is_empty() && c.text_width(face, size, &format!("{s}..."), sp) > w {
+        s.pop();
+    }
+    format!("{}...", s.trim_end())
+}
+
+/// Words of `text` in lines of at most `w`, at most `max` lines.
+fn wrap(c: &mut Canvas, size: f32, text: &str, w: f32, max: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for word in text.split_whitespace() {
+        let next = if cur.is_empty() {
+            word.to_string()
+        } else {
+            format!("{cur} {word}")
+        };
+        if c.text_width(Face::Sans, size, &next, 0.0) > w && !cur.is_empty() {
+            lines.push(std::mem::take(&mut cur));
+            cur = word.to_string();
+        } else {
+            cur = next;
+        }
+    }
+    if !cur.is_empty() {
+        lines.push(cur);
+    }
+    if lines.len() > max {
+        let rest = lines[max - 1..].join(" ");
+        lines.truncate(max - 1);
+        lines.push(fit(c, Face::Sans, size, &rest, w));
+    }
+    lines
 }
 
 fn draw_presets(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
@@ -413,86 +824,571 @@ fn draw_presets(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     label(
         c,
         rect.x + 14.0,
-        rect.y + 10.0,
+        rect.y + 12.0,
         Align::Left,
         pal,
         "PRESETS",
         9.0,
     );
+    let g = geo(rect);
+    let lib = library();
+    let l = lists();
+    let mut b = browse();
+    let src = current_src(&mut b, &lib, shared);
+    let searching = !b.query.trim().is_empty();
+    let rows = view(&lib, &b, &l, &src);
     let cur = shared.preset_name();
-    let list = rows();
-    let scroll = *SCROLL.lock().unwrap_or_else(|e| e.into_inner());
-    for (r, row) in row_rects(rect, list.len(), scroll).iter().zip(&list) {
-        if r.x < rect.x || r.right() > rect.right() + 1.0 {
-            continue;
+    // ---- Search field -------------------------------------------------------
+    let sr = g.search;
+    c.rrect(sr, 5.0, Rgb::BLACK, 0.28);
+    c.rrect_stroke(
+        sr,
+        5.0,
+        if b.focus { pal.accent } else { pal.edge },
+        if b.focus { 0.8 } else { 1.0 },
+        1.0,
+    );
+    let (mx, my) = (sr.x + 13.0, sr.cy() - 1.0);
+    c.ring(mx, my, 4.0, pal.label, 0.9, 1.3);
+    c.line(mx + 3.0, my + 3.0, mx + 6.5, my + 6.5, pal.label, 0.9, 1.5);
+    let tx = sr.x + 24.0;
+    if b.query.is_empty() {
+        c.text(
+            Face::Sans,
+            11.0,
+            tx,
+            sr.y + 6.0,
+            Align::Left,
+            pal.label,
+            0.6,
+            if b.focus {
+                "Type to search"
+            } else {
+                "Search name, type, description"
+            },
+        );
+    } else {
+        let q = fit(c, Face::Sans, 11.5, &b.query, sr.w - 50.0);
+        let w = c.text(
+            Face::Sans,
+            11.5,
+            tx,
+            sr.y + 5.5,
+            Align::Left,
+            pal.text,
+            1.0,
+            &q,
+        );
+        if b.focus {
+            c.line(
+                tx + w + 2.0,
+                sr.y + 6.0,
+                tx + w + 2.0,
+                sr.bottom() - 6.0,
+                pal.accent,
+                0.9,
+                1.2,
+            );
         }
-        match row {
-            Row::Title(t) => {
-                c.text(
+        // A clear button.
+        let (cx, cy) = (sr.right() - 12.0, sr.cy());
+        c.line(cx - 3.5, cy - 3.5, cx + 3.5, cy + 3.5, pal.label, 0.9, 1.3);
+        c.line(cx - 3.5, cy + 3.5, cx + 3.5, cy - 3.5, pal.label, 0.9, 1.3);
+    }
+    if b.focus && b.query.is_empty() {
+        c.line(
+            tx - 2.0,
+            sr.y + 6.0,
+            tx - 2.0,
+            sr.bottom() - 6.0,
+            pal.accent,
+            0.9,
+            1.2,
+        );
+    }
+    // ---- Sources --------------------------------------------------------------
+    for (i, (s, n)) in sources(&lib, &l).iter().enumerate() {
+        let r = src_rect(&g, i);
+        if r.bottom() > g.sources.bottom() + 1.0 {
+            break;
+        }
+        let on = !searching && *s == src;
+        if on {
+            c.rrect(r, 4.0, pal.accent, 0.22);
+            c.rrect(R::new(r.x, r.y + 4.0, 3.0, r.h - 8.0), 1.5, pal.accent, 1.0);
+        }
+        let col = if on { pal.text } else { pal.label };
+        let mut x = r.x + 12.0;
+        if *s == Src::Favorites {
+            star(
+                c,
+                x + 4.0,
+                r.cy(),
+                5.0,
+                pal.accent,
+                if on { 1.0 } else { 0.8 },
+                true,
+            );
+            x += 14.0;
+        }
+        let count = n.to_string();
+        let cw = c.text_width(Face::Sans, 10.0, &count, 0.0);
+        let t = fit_spaced(
+            c,
+            Face::Sans,
+            10.5,
+            &s.title(),
+            r.right() - x - cw - 16.0,
+            0.6,
+        );
+        c.text_spaced(
+            Face::Sans,
+            10.5,
+            x,
+            r.y + 6.0,
+            Align::Left,
+            col,
+            1.0,
+            &t,
+            0.6,
+        );
+        c.text(
+            Face::Sans,
+            10.0,
+            r.right() - 8.0,
+            r.y + 7.0,
+            Align::Right,
+            pal.label,
+            0.7,
+            &count,
+        );
+        if i == 1 {
+            let y = r.bottom() + 5.5;
+            c.line(r.x + 8.0, y, r.right() - 8.0, y, pal.edge, 1.0, 1.0);
+        }
+    }
+    let dx = g.list.x - 10.0;
+    c.line(dx, g.sources.y, dx, g.sources.bottom(), pal.edge, 1.0, 1.0);
+    // ---- The list -------------------------------------------------------------
+    let n = rows.len();
+    let ms = max_scroll(&g, n);
+    let scroll = get_scroll().min(ms);
+    if rows.is_empty() {
+        let msg = if searching {
+            format!("Nothing matches \"{}\"", b.query.trim())
+        } else {
+            match src {
+                Src::Favorites => {
+                    "No favorites yet: star a preset in the header, or right click it here".into()
+                }
+                Src::Recent => "Presets you load show up here".into(),
+                _ => "No presets here".into(),
+            }
+        };
+        for (k, line) in wrap(c, 11.0, &msg, g.list.w - 20.0, 3).iter().enumerate() {
+            c.text(
+                Face::Sans,
+                11.0,
+                g.list.x + 10.0,
+                g.list.y + 12.0 + k as f32 * 16.0,
+                Align::Left,
+                pal.label,
+                0.8,
+                line,
+            );
+        }
+    }
+    let old_clip = c.clip;
+    c.clip = Some(g.list);
+    for (i, r) in row_rects(&g, n, scroll) {
+        match &rows[i] {
+            Row::Head { cat, count, folded } => {
+                if b.hover == Some(i) {
+                    c.rrect(r.shrink(1.0), 4.0, pal.accent, 0.08);
+                }
+                fold_mark(c, r.x + 8.0, r.cy(), *folded, pal.accent);
+                c.text_spaced(
                     Face::Sans,
                     10.0,
-                    r.x + 2.0,
+                    r.x + 18.0,
                     r.y + 6.0,
                     Align::Left,
                     pal.accent,
                     1.0,
-                    &t.to_uppercase(),
+                    &cat.to_uppercase(),
+                    0.6,
+                );
+                c.text(
+                    Face::Sans,
+                    10.0,
+                    r.right() - 12.0,
+                    r.y + 6.5,
+                    Align::Right,
+                    pal.label,
+                    0.6,
+                    &count.to_string(),
                 );
             }
-            Row::Item(p) => {
+            Row::Item(k) => {
+                let p = &lib[*k].p;
                 let on = p.name == cur;
+                let sel = b.focus && b.sel.as_deref() == Some(p.name.as_str());
+                let body = R::new(r.x, r.y + 1.0, r.w - 4.0, r.h - 2.0);
                 if on {
-                    c.rrect(
-                        R::new(r.x, r.y + 1.0, r.w, r.h - 2.0),
-                        4.0,
-                        pal.accent,
-                        0.25,
-                    );
+                    c.rrect(body, 4.0, pal.accent, 0.25);
+                } else if b.hover == Some(i) {
+                    c.rrect(body, 4.0, pal.accent, 0.08);
                 }
+                if sel {
+                    c.rrect_stroke(body, 4.0, pal.accent, 0.9, 1.0);
+                }
+                let fav = l.fav.contains(&p.name);
+                let mut room = r.w - 52.0;
+                if searching {
+                    // Where a hit comes from, on the right.
+                    let from = lib[*k].src.title();
+                    let fw = c.text_width(Face::Sans, 8.5, &from, 0.5);
+                    c.text_spaced(
+                        Face::Sans,
+                        8.5,
+                        r.right() - 32.0,
+                        r.y + 7.0,
+                        Align::Right,
+                        pal.label,
+                        0.55,
+                        &from,
+                        0.5,
+                    );
+                    room -= fw + 12.0;
+                }
+                let t = fit(c, Face::Sans, 12.0, &p.name, room);
                 c.text(
                     Face::Sans,
                     12.0,
-                    r.x + 14.0,
+                    r.x + 18.0,
                     r.y + 4.0,
                     Align::Left,
                     if on { pal.text } else { pal.label },
                     1.0,
-                    &p.name,
+                    &t,
                 );
+                let (sx, sy) = (r.right() - 16.0, r.cy());
+                if fav {
+                    star(c, sx, sy, 5.0, pal.accent, 0.95, true);
+                } else if b.hover == Some(i) || sel {
+                    star(c, sx, sy, 5.0, pal.label, 0.5, false);
+                }
             }
+        }
+    }
+    c.clip = old_clip;
+    // The scroll bar.
+    if ms > 0 {
+        let tr = R::new(g.list.right() + 6.0, g.list.y + 2.0, 3.0, g.list.h - 4.0);
+        c.rrect(tr, 1.5, Rgb::BLACK, 0.3);
+        let vis = visible(&g) as f32;
+        let h = (tr.h * vis / n as f32).max(18.0);
+        let y = tr.y + (tr.h - h) * scroll as f32 / ms as f32;
+        c.rrect(R::new(tr.x, y, tr.w, h), 1.5, pal.accent, 0.7);
+    }
+    // ---- The description ------------------------------------------------------------
+    let f = g.foot;
+    c.line(f.x, f.y - 3.0, f.right(), f.y - 3.0, pal.edge, 1.0, 1.0);
+    let shown = b
+        .sel
+        .clone()
+        .filter(|_| b.focus)
+        .unwrap_or_else(|| cur.clone());
+    if let Some(it) = lib.iter().find(|i| i.p.name == shown) {
+        let head = it.p.name.to_uppercase();
+        let w = c.text_spaced(
+            Face::Sans,
+            10.5,
+            f.x + 6.0,
+            f.y + 6.0,
+            Align::Left,
+            pal.text,
+            1.0,
+            &head,
+            0.6,
+        );
+        let wher = format!("{}  /  {}", it.src.title(), it.p.category.to_uppercase());
+        c.text_spaced(
+            Face::Sans,
+            9.0,
+            f.x + 18.0 + w,
+            f.y + 7.5,
+            Align::Left,
+            pal.label,
+            0.7,
+            &wher,
+            0.5,
+        );
+        let text = if it.p.comment.is_empty() {
+            "No description.".to_string()
+        } else {
+            it.p.comment.clone()
+        };
+        for (k, line) in wrap(c, 11.0, &text, f.w - 12.0, 2).iter().enumerate() {
+            c.text(
+                Face::Sans,
+                11.0,
+                f.x + 6.0,
+                f.y + 24.0 + k as f32 * 15.0,
+                Align::Left,
+                pal.label,
+                0.95,
+                line,
+            );
         }
     }
 }
 
+/// Load a preset from the browser.
+fn load_preset(shared: &Shared, p: &Preset) {
+    shared.apply(&p.values, &p.name, true);
+    for (slot, key) in [(STR_PACK_AMP, "pack_amp"), (STR_PACK_CAB, "pack_cab")] {
+        shared.set_string(slot, p.string(key).unwrap_or(""));
+    }
+    push_recent(&p.name);
+}
+
+/// The row at `y` in the list, if any.
+fn row_at(g: &Geo, n: usize, x: f32, y: f32) -> Option<(usize, R)> {
+    row_rects(g, n, get_scroll().min(max_scroll(g, n)))
+        .into_iter()
+        .find(|(_, r)| r.contains(x, y))
+}
+
 fn presets_mouse(ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) -> bool {
+    let g = geo(rect);
+    let lib = library();
+    let l = lists();
+    let mut b = browse();
+    let src = current_src(&mut b, &lib, shared);
+    let rows = view(&lib, &b, &l, &src);
+    drop(l);
     match ev {
-        MouseEvent::Wheel { dy, .. } => {
-            let list = rows();
-            let per = ((rect.h - 40.0) / ROW_H).floor().max(1.0);
-            let cols = (list.len() as f32 / per).ceil();
-            let mut s = SCROLL.lock().unwrap_or_else(|e| e.into_inner());
-            *s = (*s - dy.signum()).clamp(0.0, (cols - 2.0).max(0.0));
-            true
-        }
-        MouseEvent::Down { button: 1, .. } => {
-            let list = rows();
-            let scroll = *SCROLL.lock().unwrap_or_else(|e| e.into_inner());
-            for (r, row) in row_rects(rect, list.len(), scroll).iter().zip(&list) {
-                if let Row::Item(p) = row {
-                    if r.contains(x, y) {
-                        shared.apply(&p.values, &p.name, true);
-                        for (slot, key) in [(STR_PACK_AMP, "pack_amp"), (STR_PACK_CAB, "pack_cab")]
-                        {
-                            shared.set_string(slot, p.string(key).unwrap_or(""));
-                        }
-                        return true;
-                    }
-                }
+        MouseEvent::Move => {
+            let h = row_at(&g, rows.len(), x, y).map(|(i, _)| i);
+            if h != b.hover {
+                b.hover = h;
+                return true;
             }
             false
         }
+        MouseEvent::Wheel { dy, .. } => {
+            if !g.list.grow(4.0).contains(x, y) {
+                return false;
+            }
+            let ms = max_scroll(&g, rows.len());
+            let s = get_scroll().min(ms) as i64 - 3 * dy.signum() as i64;
+            set_scroll(s.clamp(0, ms as i64) as usize);
+            b.hover = None;
+            true
+        }
+        MouseEvent::Down { button, .. } => {
+            b.focus = true;
+            if g.search.contains(x, y) {
+                if !b.query.is_empty() && x > g.search.right() - 24.0 {
+                    b.query.clear();
+                    set_scroll(0);
+                }
+                return true;
+            }
+            for (i, (s, _)) in sources(&lib, &lists()).iter().enumerate() {
+                if src_rect(&g, i).contains(x, y) {
+                    b.src = Some(s.clone());
+                    b.query.clear();
+                    b.sel = None;
+                    set_scroll(0);
+                    return true;
+                }
+            }
+            let Some((i, r)) = row_at(&g, rows.len(), x, y) else {
+                return rect.contains(x, y);
+            };
+            match &rows[i] {
+                Row::Head { cat, .. } => {
+                    if button == 1 {
+                        let key = (src.clone(), cat.clone());
+                        if let Some(k) = b.folded.iter().position(|f| *f == key) {
+                            b.folded.remove(k);
+                        } else {
+                            b.folded.push(key);
+                        }
+                    }
+                }
+                Row::Item(k) => {
+                    let p = &lib[*k].p;
+                    b.sel = Some(p.name.clone());
+                    let on_star = x > r.right() - 28.0;
+                    if button == 3 || (button == 1 && on_star) {
+                        toggle_favorite(&p.name);
+                    } else if button == 1 {
+                        drop(b);
+                        load_preset(shared, p);
+                    }
+                }
+            }
+            true
+        }
         _ => false,
     }
+}
+
+/// Keys for the browser (after a click in it, on the SIMPLE page):
+/// typing searches, up and down move, Enter loads, Escape clears the
+/// search and then lets go of the keyboard.
+pub fn key(ev: &niruaudio::gui::keys::KeyEvent, shared: &Shared) -> bool {
+    use niruaudio::gui::keys::Key;
+    if shared.scope[SC_PAGE].get() as u8 != PAGE_SIMPLE {
+        return false;
+    }
+    let mut b = browse();
+    if !b.focus || ev.ctrl || ev.alt || ev.paste.is_some() {
+        if let (true, Some(t)) = (b.focus, &ev.paste) {
+            b.query.push_str(t.lines().next().unwrap_or(""));
+            set_scroll(0);
+            return true;
+        }
+        return false;
+    }
+    let lib = library();
+    let l = lists();
+    let src = current_src(&mut b, &lib, shared);
+    let rows = view(&lib, &b, &l, &src);
+    drop(l);
+    let items: Vec<usize> = rows
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| matches!(r, Row::Item(_)).then_some(i))
+        .collect();
+    let name_of = |row: usize| match rows[row] {
+        Row::Item(k) => lib[k].p.name.clone(),
+        _ => String::new(),
+    };
+    let at = b
+        .sel
+        .as_ref()
+        .and_then(|s| items.iter().position(|&i| name_of(i) == *s));
+    let go = |b: &mut Browse, pos: usize| {
+        if let Some(&row) = items.get(pos) {
+            b.sel = Some(name_of(row));
+            // Keep it in view (the panel's own size is known only when
+            // drawn: the standard one is used, the draw clamps).
+            let g = geo(R_PRESETS);
+            let vis = visible(&g);
+            let s = get_scroll();
+            if row < s + 1 {
+                set_scroll(row.saturating_sub(1));
+            } else if row >= s + vis {
+                set_scroll(row + 1 - vis);
+            }
+        }
+    };
+    match ev.key {
+        Some(Key::Escape) => {
+            if b.query.is_empty() {
+                b.focus = false;
+            } else {
+                b.query.clear();
+                set_scroll(0);
+            }
+            true
+        }
+        Some(Key::Down) => {
+            let p = at
+                .map(|a| (a + 1).min(items.len().saturating_sub(1)))
+                .unwrap_or(0);
+            go(&mut b, p);
+            true
+        }
+        Some(Key::Up) => {
+            let p = at.map(|a| a.saturating_sub(1)).unwrap_or(0);
+            go(&mut b, p);
+            true
+        }
+        Some(Key::PageDown) => {
+            let p = at
+                .map(|a| (a + 10).min(items.len().saturating_sub(1)))
+                .unwrap_or(0);
+            go(&mut b, p);
+            true
+        }
+        Some(Key::PageUp) => {
+            let p = at.map(|a| a.saturating_sub(10)).unwrap_or(0);
+            go(&mut b, p);
+            true
+        }
+        Some(Key::Home) => {
+            go(&mut b, 0);
+            true
+        }
+        Some(Key::End) => {
+            go(&mut b, items.len().saturating_sub(1));
+            true
+        }
+        Some(Key::Enter) => {
+            let pick = at.or(if items.is_empty() { None } else { Some(0) });
+            if let Some(pos) = pick {
+                if let Row::Item(k) = rows[items[pos]] {
+                    b.sel = Some(lib[k].p.name.clone());
+                    drop(b);
+                    load_preset(shared, &lib[k].p);
+                }
+            }
+            true
+        }
+        Some(Key::Backspace) => {
+            b.query.pop();
+            set_scroll(0);
+            b.sel = None;
+            true
+        }
+        Some(_) => false,
+        None => match &ev.text {
+            Some(t) if !t.chars().any(char::is_control) => {
+                b.query.push_str(t);
+                set_scroll(0);
+                b.sel = None;
+                true
+            }
+            _ => false,
+        },
+    }
+}
+
+/// Pictures only (the `snap` example): open the browser on a source
+/// ("factory", "favorites", "recent", "user" or a pack's name) with a
+/// search typed and the keyboard on `sel`.
+#[doc(hidden)]
+pub fn preview_browser(src: &str, query: &str, sel: Option<&str>) {
+    let mut b = browse();
+    b.src = Some(match src.to_lowercase().as_str() {
+        "favorites" => Src::Favorites,
+        "recent" => Src::Recent,
+        "factory" => Src::Factory,
+        "user" => Src::User,
+        _ => Src::Pack(src.to_string()),
+    });
+    b.query = query.to_string();
+    b.focus = sel.is_some() || !query.is_empty();
+    b.sel = sel.map(str::to_string);
+}
+
+/// What the browser's look depends on besides the parameters.
+fn browser_look(h: &mut impl Hasher) {
+    let b = browse();
+    format!(
+        "{:?}{}{}{:?}{:?}{:?}",
+        b.src, b.query, b.focus, b.sel, b.folded, b.hover
+    )
+    .hash(h);
+    drop(b);
+    let l = lists();
+    l.fav.names.hash(h);
+    l.recent.names.hash(h);
 }
 
 // ---- The chain at a glance ------------------------------------------------------
@@ -891,7 +1787,7 @@ fn draw_pedal(c: &mut Canvas, r: R, shared: &Shared, s: usize, pal: &Palette) {
             info.knobs[k],
             norm(shared, p),
             false,
-            &PARAMS[p].format(shared.get(p)),
+            &knob_text(kind, k, shared.get(p)).unwrap_or_else(|| PARAMS[p].format(shared.get(p))),
             &kp,
             hot,
         );
@@ -1798,6 +2694,7 @@ pub fn draw(id: u32, c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
         D_AMP => draw_amp(c, rect, shared, pal),
         D_CAB => draw_cab(c, rect, shared, pal),
         D_PACKS => draw_packs(c, rect, shared, pal),
+        D_DLY_TIME => draw_dly_time(c, shared, pal),
         id if id >= SEL0 && ((id - SEL0) as usize) < COUNT => {
             draw_sel((id - SEL0) as usize, c, rect, shared, pal)
         }
@@ -1817,7 +2714,8 @@ pub fn look(id: u32, shared: &Shared) -> u64 {
         D_PRESETS => {
             shared.preset_name().hash(&mut h);
             hash_f(&mut h, *SCROLL.lock().unwrap_or_else(|e| e.into_inner()));
-            user_presets().len().hash(&mut h);
+            user_presets().0.len().hash(&mut h);
+            browser_look(&mut h);
         }
         D_PACKS => {
             (std::time::SystemTime::now()
@@ -1847,6 +2745,12 @@ pub fn mouse(id: u32, ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) 
         D_PEDALS => pedals_mouse(ev, x, y, rect, shared),
         D_AMP => amp_mouse(ev, x, y, rect, shared),
         D_CAB => cab_mouse(ev, x, y, rect, shared),
+        D_DLY_TIME => {
+            let (kx, ky, size) = DLY_KNOB;
+            let r = size * 0.5 + 6.0;
+            let hit = ((x - kx).powi(2) + (y - ky).powi(2) < r * r).then_some(DLY_TIME);
+            knob_mouse(ev, y, shared, hit)
+        }
         id if id >= SEL0 && ((id - SEL0) as usize) < COUNT => {
             sel_mouse((id - SEL0) as usize, ev, x, rect, shared)
         }
@@ -1880,16 +2784,46 @@ pub fn help(id: u32, x: f32, y: f32, rect: R, shared: &Shared) -> Option<String>
             Some("Click the name to change amp; channels, tubes and bright on the right".into())
         }
         D_CAB => Some("Drag a mic over the cone; the wheel over a mic sets its distance".into()),
-        D_PRESETS => Some("Click a preset to load it; the wheel scrolls".into()),
+        D_PRESETS => Some(
+            "Click to load, right click or the star for a favorite; type to search, arrows and Enter"
+                .into(),
+        ),
         D_CHAIN => Some("Click a block to open its page".into()),
         D_TUNER => Some("Play an open string; Tuner mute silences the output".into()),
         D_PACKS => Some("Preset packs and whether this NIRURIG can use them".into()),
+        D_DLY_TIME => Some("Time between echoes; Long makes it x5 (10 s)".into()),
         id if id >= SEL0 && ((id - SEL0) as usize) < COUNT => Some(format!(
             "{}: click or scroll to change",
             PARAMS[(id - SEL0) as usize].help
         )),
         _ => None,
     }
+}
+
+/// The post delay's Time knob: its value as played (x5 with Long).
+fn draw_dly_time(c: &mut Canvas, shared: &Shared, pal: &Palette) {
+    let (x, y, size) = DLY_KNOB;
+    let hot = matches!(drag(), Some(Drag::Knob(p, ..)) if p == DLY_TIME);
+    let v = shared.snapshot();
+    let text = if v.len() > DLY_SYNC && v[DLY_SYNC] >= 0.5 {
+        DLY_SYNCS[(v[DLY_SYNC] as usize).min(DLY_SYNCS.len() - 1)].to_string()
+    } else if v.len() == COUNT {
+        fmt_ms(post_delay_ms(&v))
+    } else {
+        PARAMS[DLY_TIME].format(shared.get(DLY_TIME))
+    };
+    knob(
+        c,
+        x,
+        y,
+        size,
+        "Time",
+        norm(shared, DLY_TIME),
+        false,
+        &text,
+        pal,
+        hot,
+    );
 }
 
 // ---- Click tests ----------------------------------------------------------------------
@@ -1966,61 +2900,183 @@ mod click_tests {
         SERIAL.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// The browser starts on the factory presets, nothing folded.
+    fn fresh_browser() {
+        let mut b = browse();
+        b.src = Some(Src::Factory);
+        b.query.clear();
+        b.focus = false;
+        b.sel = None;
+        b.folded.clear();
+        b.hover = None;
+        drop(b);
+        set_scroll(0);
+    }
+
+    /// The rows the browser shows now.
+    fn shown(u: &Ui) -> (Vec<Item>, Vec<Row>) {
+        let lib = library();
+        let l = lists();
+        let mut b = browse();
+        let src = current_src(&mut b, &lib, &u.shared);
+        let rows = view(&lib, &b, &l, &src);
+        drop(b);
+        drop(l);
+        (lib, rows)
+    }
+
+    fn key(u: &Ui, k: niruaudio::gui::keys::KeyEvent) -> bool {
+        super::key(&k, &u.shared)
+    }
+
     /// The owner's bug: at any scale, clicking a preset loads that preset
     /// (it used to load the one about four rows up, and the top row did
-    /// nothing).
+    /// nothing). Now with the source column, scrolling and folding.
     #[test]
     fn every_preset_row_loads_its_preset() {
         let _g = guard();
         for s in SCALES {
             let mut u = Ui::new(s);
             u.page(PAGE_SIMPLE);
+            fresh_browser();
             let rect = u.rect(D_PRESETS);
-            let list = rows();
-            let mut clicked = 0;
-            for (r, row) in row_rects(rect, list.len(), 0.0).iter().zip(&list) {
-                if r.x < rect.x || r.right() > rect.right() + 1.0 {
-                    continue;
+            let g = geo(rect);
+            let (lib, rows) = shown(&u);
+            assert!(rows.len() > visible(&g), "the factory list scrolls");
+            let mut clicked: Vec<String> = Vec::new();
+            let mut scroll = 0;
+            loop {
+                for (i, r) in row_rects(&g, rows.len(), scroll) {
+                    let Row::Item(k) = rows[i] else { continue };
+                    let p = &lib[k].p;
+                    u.shared.apply(&p.values, "elsewhere", false);
+                    u.click(1, r.x + 40.0, r.cy());
+                    assert_eq!(u.shared.preset_name(), p.name, "scale {s}");
+                    if !clicked.contains(&p.name) {
+                        clicked.push(p.name.clone());
+                    }
                 }
-                let Row::Item(p) = row else { continue };
-                u.shared.apply(&p.values, "elsewhere", false);
-                u.click(1, r.cx(), r.cy());
-                assert_eq!(u.shared.preset_name(), p.name, "scale {s}");
-                clicked += 1;
+                if scroll >= max_scroll(&g, rows.len()) {
+                    break;
+                }
+                u.wheel_at(g.list.cx(), g.list.cy(), -1.0);
+                let now = get_scroll();
+                assert!(now > scroll, "the wheel scrolls");
+                scroll = now;
             }
-            assert!(clicked >= 20, "{clicked} rows");
-            // The ones from the owner's report, and the top row.
-            let first = list
-                .iter()
-                .find_map(|row| match row {
-                    Row::Item(p) => Some(p.name.clone()),
-                    _ => None,
-                })
+            assert_eq!(
+                clicked.len(),
+                factory().len(),
+                "every factory preset, scale {s}"
+            );
+            // Recent remembers what was loaded, newest first.
+            let l = lists();
+            assert_eq!(l.recent.names.len(), niruaudio::browser::RECENT);
+            drop(l);
+            // A heading folds its category and opens it again.
+            fresh_browser();
+            let (_, rows) = shown(&u);
+            let (i, r) = row_rects(&g, rows.len(), 0)
+                .into_iter()
+                .find(|(i, _)| matches!(rows[*i], Row::Head { .. }))
                 .unwrap();
-            for name in [
-                first.as_str(),
-                "Radio Voice",
-                "Industrial Vox",
-                "Bass Grind",
-            ] {
-                let Some((r, _)) = row_rects(rect, list.len(), 0.0)
-                    .into_iter()
-                    .zip(&list)
-                    .find(|(_, row)| matches!(row, Row::Item(p) if p.name == name))
-                else {
-                    panic!("{name} is not in the list");
-                };
-                if r.right() > rect.right() + 1.0 {
-                    continue; // pushed off by user presets
-                }
-                u.shared.apply(
-                    &PARAMS.iter().map(|p| p.default).collect::<Vec<_>>(),
-                    "elsewhere",
-                    false,
-                );
-                u.click(1, r.cx(), r.cy());
-                assert_eq!(u.shared.preset_name(), name, "scale {s}");
-            }
+            let Row::Head { count, .. } = rows[i] else {
+                unreachable!()
+            };
+            u.click(1, r.cx(), r.cy());
+            let (_, folded) = shown(&u);
+            assert_eq!(folded.len(), rows.len() - count, "scale {s}");
+            u.click(1, r.cx(), r.cy());
+            assert_eq!(shown(&u).1.len(), rows.len());
+        }
+    }
+
+    #[test]
+    fn the_browser_searches_steps_and_keeps_favorites() {
+        use niruaudio::gui::keys::{Key, KeyEvent};
+        let _g = guard();
+        let mut u = Ui::new(1.0);
+        u.page(PAGE_SIMPLE);
+        fresh_browser();
+        let rect = u.rect(D_PRESETS);
+        let g = geo(rect);
+        // Keys are the editor's until the panel is clicked.
+        assert!(!key(&u, KeyEvent::text("b")));
+        u.click(1, g.search.cx(), g.search.cy());
+        for ch in "bells".chars() {
+            assert!(key(&u, KeyEvent::text(&ch.to_string())));
+        }
+        let (lib, rows) = shown(&u);
+        let names: Vec<&str> = rows
+            .iter()
+            .filter_map(|r| match r {
+                Row::Item(k) => Some(lib[*k].p.name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(names.contains(&"Distant Bells"), "{names:?}");
+        // The description line is searched too.
+        let words = ["drone".to_string()];
+        assert!(lib
+            .iter()
+            .any(|i| !i.p.name.to_lowercase().contains("drone") && matches(&i.p, &words)));
+        // Down and Enter load the first hit.
+        assert!(key(&u, KeyEvent::key(Key::Down)));
+        assert!(key(&u, KeyEvent::key(Key::Enter)));
+        assert_eq!(u.shared.preset_name(), names[0]);
+        // Escape clears the search, a second one lets the keys go.
+        assert!(key(&u, KeyEvent::key(Key::Escape)));
+        assert!(browse().query.is_empty());
+        assert!(key(&u, KeyEvent::key(Key::Escape)));
+        assert!(!key(&u, KeyEvent::key(Key::Down)));
+        // A right click makes a favorite; the Favorites source lists it.
+        fresh_browser();
+        let (lib, rows) = shown(&u);
+        let (i, r) = row_rects(&g, rows.len(), 0)
+            .into_iter()
+            .find(|(i, _)| matches!(rows[*i], Row::Item(_)))
+            .unwrap();
+        let Row::Item(k) = rows[i] else {
+            unreachable!()
+        };
+        let name = lib[k].p.name.clone();
+        let was = lists().fav.contains(&name);
+        u.click(3, r.x + 40.0, r.cy());
+        assert_eq!(lists().fav.contains(&name), !was);
+        let r0 = src_rect(&g, 0);
+        u.click(1, r0.cx(), r0.cy());
+        let (lib, rows) = shown(&u);
+        let favs: Vec<&str> = rows
+            .iter()
+            .filter_map(|r| match r {
+                Row::Item(k) => Some(lib[*k].p.name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(favs.contains(&name.as_str()), !was);
+        if !was {
+            toggle_favorite(&name);
+        }
+        // Another page: the keys are the editor's again.
+        u.page(PAGE_RIG);
+        assert!(!key(&u, KeyEvent::text("x")));
+    }
+
+    #[test]
+    fn the_post_delay_time_knob_turns_and_shows_long_times() {
+        let _g = guard();
+        for s in SCALES {
+            let mut u = Ui::new(s);
+            u.page(PAGE_POST);
+            let (x, y, _) = DLY_KNOB;
+            u.put(DLY_TIME, 380.0);
+            let before = u.get(DLY_TIME);
+            u.drag((x, y), (x, y - 40.0));
+            assert!(u.get(DLY_TIME) > before, "scale {s}");
+            u.put(DLY_TIME, 1500.0);
+            u.put(DLY_LONG, 1.0);
+            let v = u.shared.snapshot();
+            assert_eq!(fmt_ms(post_delay_ms(&v)), "7.50 s");
         }
     }
 

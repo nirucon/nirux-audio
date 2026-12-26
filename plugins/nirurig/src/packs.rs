@@ -288,12 +288,7 @@ pub fn link_presets_in(data: &Path, version: &str) -> Vec<String> {
         if !src.is_dir() {
             continue;
         }
-        let safe: String = pack
-            .name
-            .chars()
-            .map(|c| if c == '/' || c == '\\' { '-' } else { c })
-            .collect();
-        let link = user.join(&safe);
+        let link = user.join(link_name(&pack.name));
         if std::fs::read_link(&link).is_ok_and(|t| t == src) {
             continue;
         }
@@ -305,6 +300,14 @@ pub fn link_presets_in(data: &Path, version: &str) -> Vec<String> {
         let _ = std::os::unix::fs::symlink(&src, &link);
     }
     problems
+}
+
+/// The folder name of a pack's presets in the user preset folder.
+pub fn link_name(pack_name: &str) -> String {
+    pack_name
+        .chars()
+        .map(|c| if c == '/' || c == '\\' { '-' } else { c })
+        .collect()
 }
 
 pub fn link_presets() -> Vec<String> {
