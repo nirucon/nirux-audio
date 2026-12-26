@@ -38,6 +38,9 @@ pub fn words_after_edit(old: &[f64], old_text: &str, new_text: &str) -> Vec<f64>
 /// hint).
 pub const FULL_H: f32 = 34.0;
 pub const EMPTY_H: f32 = 18.0;
+/// The hint of the empty lane (1.6.5 tracks: its tooltip while thin).
+pub const HINT: &str =
+    "LYRICS & CHORDS: double-click to write lyrics or chords (Shift: a chord, \" / \" a new bar)";
 /// The chord row's height (the top of the full lane).
 const CHORD_H: f32 = 14.0;
 
@@ -134,6 +137,10 @@ impl Lane {
         word_boxes.clear();
         let word_moving = self.word_moving.get();
         if p.lyrics.is_empty() {
+            // 1.6.5 tracks: a thin row says it in its tooltip.
+            if r.h < EMPTY_H {
+                return;
+            }
             c.text(
                 Face::Sans,
                 8.5,
@@ -265,11 +272,16 @@ impl Lane {
         } else {
             "CHORDS"
         };
+        let thin = r.h < EMPTY_H;
         c.text_spaced(
             Face::Sans,
-            7.5,
+            if thin { 6.5 } else { 7.5 },
             x,
-            r.y + 4.0,
+            if thin {
+                r.y + (r.h - 8.0) * 0.5
+            } else {
+                r.y + 4.0
+            },
             Align::Left,
             pal.label,
             1.0,

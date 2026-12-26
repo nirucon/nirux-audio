@@ -33,10 +33,17 @@ pub enum SizeAct {
 }
 
 /// The selected tracks: the selected track (with its edit group while
-/// group editing is on) and the tracks of the selected clips, in the
+/// group editing is on), the picked tracks (1.6.5: Ctrl+click and
+/// Shift+click on headers) and the tracks of the selected clips, in the
 /// project's order.
-pub fn selected(p: &Project, track: Option<u32>, clips: &[u32], groups_on: bool) -> Vec<u32> {
-    let mut want: Vec<u32> = Vec::new();
+pub fn selected(
+    p: &Project,
+    track: Option<u32>,
+    picked: &[u32],
+    clips: &[u32],
+    groups_on: bool,
+) -> Vec<u32> {
+    let mut want: Vec<u32> = picked.to_vec();
     if let Some(t) = track.and_then(|id| p.track(id)) {
         want.push(t.id);
         if let (true, Some(g)) = (groups_on, t.x.group) {
@@ -470,14 +477,14 @@ mod tests {
         want.sort_by_key(|id| p.tracks.iter().position(|t| t.id == *id));
         assert_eq!(with_subtrees(&p, &[d]), want);
         // The selection: the folder brings everything in it.
-        assert_eq!(selected(&p, Some(d), &[], false), want);
+        assert_eq!(selected(&p, Some(d), &[], &[], false), want);
         let op = set(&p, &with_subtrees(&p, &[d]), Size::Large.height()).unwrap();
         crate::ops::apply(&mut p, &op).unwrap();
         for t in &p.tracks {
             let inside = want.contains(&t.id);
             assert_eq!(t.height == Size::Large.height(), inside, "{}", t.name);
         }
-        let (_, now) = focus(&p, &selected(&p, Some(d), &[], false));
+        let (_, now) = focus(&p, &selected(&p, Some(d), &[], &[], false));
         for (id, h) in now {
             assert_eq!(h >= Size::Large.height(), want.contains(&id));
         }
@@ -540,8 +547,8 @@ mod tests {
         let mut p = project(4);
         Arc::make_mut(&mut p.tracks[2]).x.group = Some(1);
         Arc::make_mut(&mut p.tracks[3]).x.group = Some(1);
-        assert_eq!(selected(&p, Some(3), &[], true), vec![3, 4]);
-        assert_eq!(selected(&p, Some(3), &[], false), vec![3]);
-        assert!(selected(&p, None, &[], true).is_empty());
+        assert_eq!(selected(&p, Some(3), &[], &[], true), vec![3, 4]);
+        assert_eq!(selected(&p, Some(3), &[], &[], false), vec![3]);
+        assert!(selected(&p, None, &[], &[], true).is_empty());
     }
 }

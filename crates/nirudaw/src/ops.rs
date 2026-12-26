@@ -1052,7 +1052,16 @@ fn apply_op(p: &mut Project, op: &Op) -> Result<(), String> {
             }
             let t = track_mut(p, *id)?;
             match field.clone() {
-                TrackField::Name(v) => t.name = v,
+                TrackField::Name(v) => {
+                    // 1.6.5 tracks: clips still named after the track
+                    // ("AUDIO 1 T1") take the new name; typed ones stay.
+                    for c in t.clips.iter_mut() {
+                        if let Some(n) = crate::model::follow_name(&c.name, &t.name, &v) {
+                            Arc::make_mut(c).name = n;
+                        }
+                    }
+                    t.name = v
+                }
                 TrackField::Color(v) => t.color = v,
                 TrackField::Gain(v) => t.gain_db = v.clamp(-24.0, 24.0),
                 TrackField::Volume(v) => t.volume_db = v.clamp(-144.0, 12.0),
@@ -2410,6 +2419,36 @@ mod tests {
             h.apply(&mut p, &op).unwrap();
         }
         p
+    }
+
+    /// 1.6.5 tracks: a rename takes the clips the track named along;
+    /// one undo brings both back.
+    #[test]
+    fn renaming_a_track_renames_its_take_clips_and_undoes_as_one() {
+        let mut p = project();
+        let mut h = History::default();
+        let a = p.tracks[0].id;
+        let old = p.tracks[0].name.clone();
+        let mut c1 = midi_clip(0.0, 4.0, vec![]);
+        c1.id = 900;
+        c1.name = format!("{old} T1");
+        let mut c2 = midi_clip(4.0, 4.0, vec![]);
+        c2.id = 901;
+        c2.name = "my riff".into();
+        Arc::make_mut(&mut p.tracks[0]).clips = vec![Arc::new(c1), Arc::new(c2)];
+        let before = p.clone();
+        h.apply(
+            &mut p,
+            &Op::SetTrack {
+                id: a,
+                field: TrackField::Name("GIT AMBIENT L".into()),
+            },
+        )
+        .unwrap();
+        let names: Vec<&str> = p.tracks[0].clips.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["GIT AMBIENT L T1", "my riff"]);
+        h.undo(&mut p);
+        assert_eq!(p, before);
     }
 
     /// One example of every Op kind, applied, undone and redone.

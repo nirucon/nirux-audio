@@ -69,6 +69,17 @@ impl Fx {
                     UiChange::Adaptive(v) => self.ui.adaptive = v,
                     UiChange::Magnetic(v) => self.ui.magnetic = v,
                 },
+                // 1.6.5 tracks: the picked tracks, as the frame keeps them.
+                Action::SelectTracks { tracks, primary } => {
+                    let mut v: Vec<u32> = Vec::new();
+                    for id in tracks {
+                        if !v.contains(id) {
+                            v.push(*id);
+                        }
+                    }
+                    self.ui.tracks = if v.len() > 1 { v } else { Vec::new() };
+                    self.ui.track = *primary;
+                }
                 _ => {}
             }
         }

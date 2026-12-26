@@ -298,6 +298,9 @@ pub struct TrackMenu {
     /// The folders MOVE TO FOLDER lists, and whether the track is in one.
     folders: Vec<(u32, String)>,
     in_folder: bool,
+    /// 1.6.5 tracks: the picked tracks the menu works on (empty: the
+    /// track alone).
+    pub picked: Vec<u32>,
 }
 
 fn swatches() -> usize {
@@ -314,7 +317,7 @@ impl TrackMenu {
         // 1.6.1 route: a VCA fader has no sound to copy, render or record.
         if t.kind == TrackKind::Vca {
             let items = vec![Item::Rename, Item::Delete];
-            let h = Self::height(items.len());
+            let h = Self::height(items.len(), true);
             let x = x.min(bounds.right() - WIDTH - 2.0).max(bounds.x + 2.0);
             let y = y.min(bounds.bottom() - h - 2.0).max(bounds.y + 2.0);
             return TrackMenu {
@@ -333,6 +336,7 @@ impl TrackMenu {
                 labels: Vec::new(),
                 folders: Vec::new(),
                 in_folder: false,
+                picked: Vec::new(),
             };
         }
         let mut items = vec![Item::Duplicate, Item::DuplicateEmpty, Item::Rename];
@@ -370,7 +374,7 @@ impl TrackMenu {
         items.push(Item::Modulate);
         items.push(Item::SaveTemplate);
         items.push(Item::Delete);
-        let h = Self::height(items.len());
+        let h = Self::height(items.len(), true);
         let x = x.min(bounds.right() - WIDTH - 2.0).max(bounds.x + 2.0);
         let y = y.min(bounds.bottom() - h - 2.0).max(bounds.y + 2.0);
         TrackMenu {
@@ -389,6 +393,7 @@ impl TrackMenu {
             labels: Vec::new(),
             folders: Vec::new(),
             in_folder: false,
+            picked: Vec::new(),
         }
     }
 
@@ -568,6 +573,53 @@ impl TrackMenu {
         self
     }
 
+    /// 1.6.5 tracks: the menu of a track among picked tracks works on
+    /// all of them (colour, delete, folders); `ids` in any order.
+    pub fn with_picked(mut self, p: &crate::model::Project, ids: &[u32]) -> TrackMenu {
+        if ids.len() < 2 || !ids.contains(&self.track) {
+            return self;
+        }
+        let picked: Vec<u32> = p
+            .tracks
+            .iter()
+            .map(|t| t.id)
+            .filter(|id| ids.contains(id))
+            .collect();
+        let n = picked.len();
+        let moved = super::sizes::with_subtrees(p, &picked);
+        self.folders.retain(|(f, _)| !moved.contains(f));
+        self.in_folder = picked
+            .iter()
+            .any(|id| p.track(*id).is_some_and(|t| t.x.parent.is_some()));
+        self.has_clips = moved
+            .iter()
+            .any(|id| p.track(*id).is_some_and(|t| !t.clips.is_empty()));
+        self.labels
+            .push((Item::Delete, format!("DELETE {n} TRACKS")));
+        self.labels
+            .push((Item::NewFolder, format!("NEW FOLDER FROM {n} TRACKS")));
+        self.labels
+            .push((Item::MoveToFolder, format!("MOVE {n} TRACKS TO FOLDER  >")));
+        let can_move = !self.folders.is_empty() || self.in_folder;
+        let has = self.items.contains(&Item::MoveToFolder);
+        if can_move && !has {
+            if let Some(at) = self.items.iter().position(|i| *i == Item::NewEmptyFolder) {
+                self.items.insert(at + 1, Item::MoveToFolder);
+            }
+        } else if !can_move && has {
+            self.items.retain(|i| *i != Item::MoveToFolder);
+        }
+        self.picked = picked;
+        self.fit();
+        self
+    }
+
+    /// 1.6.5 tracks: the colours show on the menu's own page only (not
+    /// under MOVE TO FOLDER, TRACK SIZE, HIDE or the channel presets).
+    pub fn colors(&self) -> bool {
+        self.main.is_empty()
+    }
+
     /// 1.6.2 sizes: TRACK SIZE  > (Record) before MODULATE....
     pub fn with_sizes(mut self) -> TrackMenu {
         // Before MODULATE..., or before DELETE (a VCA's short menu).
@@ -593,15 +645,19 @@ impl TrackMenu {
 
     /// Height and place for the rows it has now.
     fn fit(&mut self) {
-        let h = Self::height(self.items.len());
+        let h = Self::height(self.items.len(), self.colors());
         let b = self.bounds;
         self.at.h = h;
         self.at.x = self.at.x.min(b.right() - WIDTH - 2.0).max(b.x + 2.0);
         self.at.y = self.at.y.min(b.bottom() - h - 2.0).max(b.y + 2.0);
     }
 
-    fn height(items: usize) -> f32 {
-        PAD * 2.0 + items as f32 * ROW + 10.0 + swatch_rows() as f32 * (SW + GAP) - GAP + 4.0
+    fn height(items: usize, colors: bool) -> f32 {
+        if colors {
+            PAD * 2.0 + items as f32 * ROW + 10.0 + swatch_rows() as f32 * (SW + GAP) - GAP + 4.0
+        } else {
+            PAD * 2.0 + items as f32 * ROW
+        }
     }
 
     pub fn item_rect(&self, i: usize) -> R {
@@ -630,6 +686,9 @@ impl TrackMenu {
         }
         if let Some(i) = (0..self.items.len()).find(|i| self.item_rect(*i).contains(x, y)) {
             return Some(Pos::Item(i));
+        }
+        if !self.colors() {
+            return None;
         }
         (0..swatches())
             .find(|k| self.swatch_rect(*k).grow(GAP * 0.5).contains(x, y))
@@ -677,7 +736,8 @@ impl TrackMenu {
                 // 1.6.2 folders
                 Item::MoveToFolder => {
                     self.main = std::mem::take(&mut self.items);
-                    self.labels.clear();
+                    self.labels
+                        .retain(|(i, _)| !matches!(i, Item::MoveInto(..)));
                     for (k, (id, name)) in self.folders.iter().enumerate() {
                         let it = Item::MoveInto(k as u8, *id);
                         self.items.push(it);
@@ -741,6 +801,20 @@ impl TrackMenu {
         }
         let n = self.items.len();
         let s = swatches();
+        // 1.6.5 tracks: a page without colours steps through its rows.
+        if !self.colors() {
+            let next = match (k.key, self.hover) {
+                (Some(Key::Escape), _) => return Out::Close,
+                (Some(Key::Enter), Some(p)) => return self.choose(p),
+                (Some(Key::Down), Some(Pos::Item(i))) => Pos::Item((i + 1) % n),
+                (Some(Key::Up), Some(Pos::Item(i))) => Pos::Item((i + n - 1) % n),
+                (Some(Key::Down), _) => Pos::Item(0),
+                (Some(Key::Up), _) => Pos::Item(n - 1),
+                _ => return Out::Keep,
+            };
+            self.hover = Some(next);
+            return Out::Keep;
+        }
         let next = match (k.key, self.hover) {
             (Some(Key::Escape), _) => return Out::Close,
             (Some(Key::Enter), Some(p)) => return self.choose(p),
@@ -831,7 +905,10 @@ impl TrackMenu {
                 );
             }
         }
-        // The colours.
+        // The colours (the menu's own page only).
+        if !self.colors() {
+            return;
+        }
         let top = self.at.y + PAD + self.items.len() as f32 * ROW + 4.0;
         c.rect(R::new(r.x + 8.0, top, r.w - 16.0, 1.0), Rgb::BLACK, 0.3);
         for (k, (_, _)) in super::edit::PALETTE.iter().enumerate() {
@@ -865,8 +942,19 @@ impl TrackMenu {
 
 /// Do what was picked for track `track` of `proj` (RENAME is the view's
 /// own: true).
-pub fn act(track: &Track, proj: &crate::model::Project, p: Pick, out: &mut Vec<Action>) -> bool {
+pub fn act(
+    track: &Track,
+    proj: &crate::model::Project,
+    picked: &[u32],
+    p: Pick,
+    out: &mut Vec<Action>,
+) -> bool {
     let id = track.id;
+    // 1.6.5 tracks: picked tracks do it together, as one undo step.
+    if picked.len() > 1 && picked.contains(&id) && many_act(proj, picked, p, out) {
+        out.push(Action::Redraw);
+        return false;
+    }
     if let Pick::Item(it) = p {
         if folder_act(track, proj, it, out) {
             out.push(Action::Redraw);
@@ -1063,6 +1151,48 @@ pub fn act(track: &Track, proj: &crate::model::Project, p: Pick, out: &mut Vec<A
     }
     out.push(Action::Redraw);
     false
+}
+
+/// 1.6.5 tracks: what the picked tracks do together (true: done).
+fn many_act(p: &crate::model::Project, ids: &[u32], pick: Pick, out: &mut Vec<Action>) -> bool {
+    use super::folders_ui as fu;
+    let n = fu::roots(p, ids).len();
+    let (op, say) = match pick {
+        Pick::Color(ci) => (fu::color_many(p, ids, ci), None),
+        Pick::Item(Item::Delete) => (
+            fu::delete_many(p, ids),
+            Some(format!("{n} tracks deleted (Ctrl+Z brings them back)")),
+        ),
+        Pick::Item(Item::MoveInto(_, f)) => {
+            let fname = p
+                .track(f)
+                .map(|x| super::widgets::track_name(x))
+                .unwrap_or_default();
+            (
+                fu::into_many(p, ids, f),
+                Some(format!(
+                    "{n} tracks are in {fname} now (they play through it)"
+                )),
+            )
+        }
+        Pick::Item(Item::OutOfFolder) => (fu::out_many(p, ids), None),
+        Pick::Item(Item::NewFolder) => (
+            Some(Op::NewFolder {
+                ids: fu::roots(p, ids),
+                name: "FOLDER".into(),
+                index: None,
+            }),
+            Some(format!("A new folder holds the {n} tracks")),
+        ),
+        _ => return false,
+    };
+    if let Some(op) = op {
+        out.push(Action::Op(op));
+        if let Some(s) = say {
+            out.push(Action::Say(s));
+        }
+    }
+    true
 }
 
 // 1.6.2 folders
@@ -1324,6 +1454,7 @@ mod tests {
         act(
             &t,
             &crate::model::Project::new("T"),
+            &[],
             Pick::Item(Item::GroupNext),
             &mut out,
         );
@@ -1353,6 +1484,7 @@ mod tests {
         act(
             &t,
             &crate::model::Project::new("T"),
+            &[],
             Pick::Item(Item::GroupEditOn),
             &mut out,
         );
@@ -1376,6 +1508,7 @@ mod tests {
         assert!(!act(
             &t,
             &crate::model::Project::new("T"),
+            &[],
             Pick::Item(Item::DuplicateEmpty),
             &mut out
         ));
@@ -1392,6 +1525,7 @@ mod tests {
         act(
             &t,
             &crate::model::Project::new("T"),
+            &[],
             Pick::Color(5),
             &mut out,
         );
@@ -1406,6 +1540,7 @@ mod tests {
         assert!(act(
             &t,
             &crate::model::Project::new("T"),
+            &[],
             Pick::Item(Item::Rename),
             &mut out
         ));
@@ -1413,6 +1548,147 @@ mod tests {
     }
 
     // 1.6.2 folders
+    /// 1.6.5 tracks: MOVE TO FOLDER (and the other pages) shows its rows
+    /// without the colours; BACK brings them back.
+    #[test]
+    fn the_colours_show_on_the_menus_own_page_only() {
+        use crate::ops::apply;
+        let bounds = R::new(0.0, 0.0, 1920.0, 1080.0);
+        let mut p = crate::model::Project::new("F");
+        for n in ["A", "B"] {
+            apply(
+                &mut p,
+                &Op::AddTrack {
+                    kind: TrackKind::Audio,
+                    name: n.into(),
+                    plugin: None,
+                    index: None,
+                },
+            )
+            .unwrap();
+        }
+        let a = p.tracks[0].id;
+        apply(
+            &mut p,
+            &Op::NewFolder {
+                ids: vec![a],
+                name: "GIT".into(),
+                index: None,
+            },
+        )
+        .unwrap();
+        let tb = p.tracks.last().unwrap().clone();
+        let mut m = TrackMenu::open(&tb, 100.0, 100.0, bounds).with_folders(&p, false);
+        assert!(m.colors());
+        let main_h = m.at.h;
+        let k = m
+            .items
+            .iter()
+            .position(|i| *i == Item::MoveToFolder)
+            .unwrap();
+        let r = m.item_rect(k);
+        assert_eq!(m.click(r.cx(), r.cy()), Out::Keep);
+        assert!(!m.colors());
+        assert!(m.at.h < main_h);
+        assert_eq!(m.at.h, PAD * 2.0 + m.items.len() as f32 * ROW);
+        // Nothing below the rows answers as a colour.
+        let below = m.at.y + PAD + m.items.len() as f32 * ROW + 12.0;
+        assert_eq!(m.pos_at(m.at.x + 20.0, below), None);
+        // The keys step through the rows only.
+        assert_eq!(m.key(&key(Key::Up)), Out::Keep);
+        assert_eq!(m.hover, Some(Pos::Item(m.items.len() - 1)));
+        assert_eq!(m.key(&key(Key::Down)), Out::Keep);
+        assert_eq!(m.hover, Some(Pos::Item(0)));
+        // BACK: the colours again.
+        let b = m.item_rect(m.items.len() - 1);
+        assert_eq!(m.click(b.cx(), b.cy()), Out::Keep);
+        assert!(m.colors());
+        assert_eq!(m.at.h, main_h);
+    }
+
+    /// 1.6.5 tracks: the menu of a picked track works on all of them.
+    #[test]
+    fn a_picked_tracks_menu_moves_colours_and_deletes_them_all() {
+        use crate::ops::apply;
+        let bounds = R::new(0.0, 0.0, 1920.0, 1080.0);
+        let mut p = crate::model::Project::new("F");
+        for n in ["A", "B", "C", "D"] {
+            apply(
+                &mut p,
+                &Op::AddTrack {
+                    kind: TrackKind::Audio,
+                    name: n.into(),
+                    plugin: None,
+                    index: None,
+                },
+            )
+            .unwrap();
+        }
+        let ids: Vec<u32> = p.tracks.iter().map(|t| t.id).collect();
+        apply(
+            &mut p,
+            &Op::NewFolder {
+                ids: vec![],
+                name: "GIT".into(),
+                index: None,
+            },
+        )
+        .unwrap();
+        let f = p.tracks.last().unwrap().id;
+        let picked = vec![ids[3], ids[1], ids[2]];
+        let t = p.track(ids[1]).unwrap().clone();
+        let m = TrackMenu::open(&t, 100.0, 100.0, bounds)
+            .with_folders(&p, false)
+            .with_picked(&p, &picked);
+        assert_eq!(m.picked, vec![ids[1], ids[2], ids[3]]);
+        assert_eq!(m.label_of(Item::Delete), "DELETE 3 TRACKS");
+        assert!(m.items.contains(&Item::MoveToFolder));
+        // INTO GIT: one step, in their order.
+        let mut out = Vec::new();
+        act(&t, &p, &picked, Pick::Item(Item::MoveInto(0, f)), &mut out);
+        let ops: Vec<&Op> = out
+            .iter()
+            .filter_map(|a| match a {
+                Action::Op(o) => Some(o),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ops.len(), 1);
+        assert!(ops[0].undoable());
+        apply(&mut p, ops[0]).unwrap();
+        let inside: Vec<u32> = p
+            .tracks
+            .iter()
+            .filter(|t| t.x.parent == Some(f))
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(inside, vec![ids[1], ids[2], ids[3]]);
+        // A colour for all three.
+        let mut out = Vec::new();
+        act(&t, &p, &picked, Pick::Color(4), &mut out);
+        for o in &out {
+            if let Action::Op(op) = o {
+                apply(&mut p, op).unwrap();
+            }
+        }
+        assert!(picked.iter().all(|id| p.track(*id).unwrap().color == 4));
+        assert_ne!(p.track(ids[0]).unwrap().color, 4);
+        // A track outside the picked ones: its own menu.
+        let ta = p.track(ids[0]).unwrap().clone();
+        let m = TrackMenu::open(&ta, 100.0, 100.0, bounds).with_picked(&p, &picked);
+        assert!(m.picked.is_empty());
+        // Delete all three.
+        let mut out = Vec::new();
+        act(&t, &p, &picked, Pick::Item(Item::Delete), &mut out);
+        for o in &out {
+            if let Action::Op(op) = o {
+                apply(&mut p, op).unwrap();
+            }
+        }
+        assert!(picked.iter().all(|id| p.track(*id).is_none()));
+        assert!(p.track(ids[0]).is_some());
+    }
+
     #[test]
     fn the_folder_rows_move_tracks_between_folders_and_hide_them() {
         use crate::ops::apply;
@@ -1437,7 +1713,7 @@ mod tests {
         assert!(m.items.contains(&Item::NewFolder) && m.items.contains(&Item::HideMenu));
         assert!(!m.items.contains(&Item::MoveToFolder), "no folder yet");
         let mut out = Vec::new();
-        act(&t, &p, Pick::Item(Item::NewFolder), &mut out);
+        act(&t, &p, &[], Pick::Item(Item::NewFolder), &mut out);
         for o in &out {
             if let Action::Op(op) = o {
                 apply(&mut p, op).unwrap();
@@ -1464,7 +1740,7 @@ mod tests {
             panic!("a pick")
         };
         let mut out = Vec::new();
-        act(&tb, &p, pick, &mut out);
+        act(&tb, &p, &[], pick, &mut out);
         for o in &out {
             if let Action::Op(op) = o {
                 apply(&mut p, op).unwrap();
@@ -1488,14 +1764,14 @@ mod tests {
             vec![Item::Hide(1), Item::Hide(2), Item::Hide(3), Item::Back]
         );
         let mut out = Vec::new();
-        act(&tb, &p, Pick::Item(Item::Hide(2)), &mut out);
+        act(&tb, &p, &[], Pick::Item(Item::Hide(2)), &mut out);
         assert!(out.contains(&Action::Op(Op::SetTrack {
             id: b,
             field: TrackField::Hide(2)
         })));
         // UNFOLDER: back to a bus, A and B out of folders.
         let mut out = Vec::new();
-        act(&tf, &p, Pick::Item(Item::Unfolder), &mut out);
+        act(&tf, &p, &[], Pick::Item(Item::Unfolder), &mut out);
         for o in &out {
             if let Action::Op(op) = o {
                 apply(&mut p, op).unwrap();

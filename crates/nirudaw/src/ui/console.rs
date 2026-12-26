@@ -831,6 +831,15 @@ impl Console {
         self.hover = None;
     }
 
+    /// 1.6.5 tracks: track `id`'s scribble strip (where its name is
+    /// typed), when its channel is on screen.
+    pub fn tape_of(&self, r: R, ctx: &Ctx, id: u32) -> Option<R> {
+        self.strips(r, ctx)
+            .into_iter()
+            .find(|(i, _)| ctx.project.tracks.get(*i).map(|t| t.id) == Some(id))
+            .map(|(_, l)| l.tape)
+    }
+
     /// The track whose channel is at (x, y).
     pub fn strip_at(&self, r: R, ctx: &Ctx, x: f32, y: f32) -> Option<u32> {
         self.strips(r, ctx)
@@ -1112,7 +1121,7 @@ impl Console {
             Rgb(232, 220, 186).mix(col, 0.28),
             Rgb(214, 200, 162).mix(col, 0.32),
         );
-        let sel = ctx.ui.track == Some(t.id);
+        let sel = ctx.ui.is_picked(t.id);
         w::text_in(
             c,
             tape.shrink(3.0),
@@ -1186,7 +1195,7 @@ impl Console {
         let out_of_desk = desk_out(t);
         let panel = panel_color(model);
         let (ink_hi, ink_lo) = ink(panel);
-        let sel = ctx.ui.track == Some(t.id);
+        let sel = ctx.ui.is_picked(t.id);
         let a = R::new(
             g.all.x,
             g.vu.bottom() + 4.0,
@@ -2103,6 +2112,14 @@ impl Console {
             }
             return false;
         };
+        // 1.6.5 tracks: Ctrl+click and Shift+click on a scribble strip
+        // pick channels.
+        if ctl == Ctl::Tape && button == 1 && (m.mods.ctrl || m.mods.shift) && !m.mods.alt {
+            let order = super::folders_ui::mix_order(ctx.project);
+            out.push(ctx.ui.pick_click(&order, track, m.mods.ctrl, m.mods.shift));
+            out.push(Action::Redraw);
+            return true;
+        }
         if ctx.ui.track != Some(track) {
             out.push(Action::SelectTrack(Some(track)));
         }
@@ -2183,7 +2200,14 @@ impl Console {
             }
             Ctl::Tape => {
                 if double {
-                    out.push(Action::Show(ViewId::Record));
+                    // 1.6.5 tracks: a double-click types a new name (the
+                    // first click's width change is taken back).
+                    self.big = if self.big == Some(track) {
+                        None
+                    } else {
+                        Some(track)
+                    };
+                    out.push(Action::RenameTrack(track));
                 } else {
                     self.big = if self.big == Some(track) {
                         None

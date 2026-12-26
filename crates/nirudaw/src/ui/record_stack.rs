@@ -1181,9 +1181,19 @@ impl RecordView {
                         ))
                     }
                 }
-                None if ctx.project.parts.is_empty() => None,
+                None if ctx.project.parts.is_empty() => say(
+                    "PARTS: double-click or right-click to add parts (INTRO, VERSE, CHORUS ...), then drag them to rearrange the song",
+                ),
                 None => say("Double-click or right-click to add a part here"),
             };
+        }
+        // 1.6.5 tracks: the empty SONGS and LYRICS rows are thin; their
+        // tooltip says what they are for.
+        if ctx.project.songs.is_empty() && g.songs.contains(x, y) {
+            return say(crate::ui::songs_lane::HINT);
+        }
+        if ctx.project.lyrics.is_empty() && g.lyrics.contains(x, y) {
+            return say(crate::ui::lyrics_lane::HINT);
         }
         None
     }

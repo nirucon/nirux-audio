@@ -2093,6 +2093,17 @@ impl App {
             (_, Some('n')) if plain => self.open_panel(PanelKind::NewTrack),
             (_, Some('t')) if k.ctrl => self.open_panel(PanelKind::NewTrack),
             // 1.6.2 folders: a new folder, hide, show all, TRACKS.
+            // 1.6.5 tracks: the picked tracks go in together.
+            (_, Some('g')) if k.ctrl && k.shift && !k.alt && self.ui.tracks.len() > 1 => {
+                let ids = super::folders_ui::roots(&p, &self.ui.tracks);
+                let n = ids.len();
+                self.op(Op::NewFolder {
+                    ids,
+                    name: "FOLDER".into(),
+                    index: None,
+                });
+                self.say(&format!("A new folder holds the {n} tracks"), false);
+            }
             (_, Some('g')) if k.ctrl && k.shift && !k.alt => {
                 match self.ui.track.and_then(|id| p.track(id)) {
                     Some(t) => {
@@ -2855,9 +2866,33 @@ impl App {
                 Action::Op(op) => self.op(op),
                 Action::Send(m) => self.conn.send(&m),
                 Action::SelectTrack(t) => {
+                    // 1.6.5 tracks: a track outside the picked ones drops
+                    // them; one of them (a right click) keeps them.
+                    if !t.is_some_and(|id| self.ui.tracks.contains(&id)) {
+                        self.ui.tracks.clear();
+                    }
                     if self.ui.track != t {
                         self.ui.track = t;
                         self.conn.send(&ToEngine::Select { track: t });
+                    }
+                    self.all_full();
+                }
+                Action::SelectTracks { tracks, primary } => {
+                    let mut v: Vec<u32> = Vec::new();
+                    for id in tracks {
+                        if !v.contains(&id) {
+                            v.push(id);
+                        }
+                    }
+                    if let Some(p) = primary {
+                        if !v.is_empty() && !v.contains(&p) {
+                            v.push(p);
+                        }
+                    }
+                    self.ui.tracks = if v.len() > 1 { v } else { Vec::new() };
+                    if self.ui.track != primary {
+                        self.ui.track = primary;
+                        self.conn.send(&ToEngine::Select { track: primary });
                     }
                     self.all_full();
                 }
@@ -2945,6 +2980,13 @@ impl App {
                 }
                 Action::Say(s) => self.say(&s, false),
                 Action::RenameTrack(id) => {
+                    // 1.6.5 tracks: Mix types the name on the channel.
+                    if self.ui.view == ViewId::Mix {
+                        let ctx = ctx!(self);
+                        self.views.mix.start_rename(id, &ctx);
+                        self.all_full();
+                        continue;
+                    }
                     if self.detached(ViewId::Record).is_none()
                         && self.main_view != Some(ViewId::Record)
                     {

@@ -732,6 +732,31 @@ pub fn take_name(track: &str, n: usize) -> String {
     }
 }
 
+/// 1.6.5 tracks: a clip's name after its track `old` is renamed `new`:
+/// a name the track gave it ("AUDIO 1" or "AUDIO 1 T3", any case) follows
+/// ("GIT AMBIENT L T3"); any other name is the user's (None).
+pub fn follow_name(clip: &str, old: &str, new: &str) -> Option<String> {
+    let (c, o, n) = (clip.trim(), old.trim(), new.trim());
+    if o.is_empty() || n.is_empty() || o == n {
+        return None;
+    }
+    if c.eq_ignore_ascii_case(o) {
+        return Some(n.to_string());
+    }
+    let head = c.get(..o.len())?;
+    let rest = c.get(o.len()..)?;
+    if !head.eq_ignore_ascii_case(o) {
+        return None;
+    }
+    let num = rest
+        .strip_prefix(" T")
+        .or_else(|| rest.strip_prefix(" t"))?;
+    if num.is_empty() || !num.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(take_name(n, num.parse().ok()?))
+}
+
 /// The name of the next take recorded on `t`: one more than the highest
 /// "NAME Tn" among its clips.
 pub fn next_take_name(t: &Track) -> String {
@@ -1953,6 +1978,24 @@ mod tests {
     #[test]
     fn takes_are_named_after_the_track() {
         assert_eq!(take_name("SYNTH", 2), "SYNTH T2");
+        // 1.6.5 tracks: names the track gave follow a rename.
+        assert_eq!(
+            follow_name("AUDIO 1 T1", "AUDIO 1", "GIT AMBIENT L").as_deref(),
+            Some("GIT AMBIENT L T1")
+        );
+        assert_eq!(
+            follow_name("audio 1 t12", "AUDIO 1", "GIT").as_deref(),
+            Some("GIT T12")
+        );
+        assert_eq!(
+            follow_name("AUDIO 1", "AUDIO 1", "GIT").as_deref(),
+            Some("GIT")
+        );
+        assert_eq!(follow_name("AUDIO 1 T1 riff", "AUDIO 1", "GIT"), None);
+        assert_eq!(follow_name("Verse riff", "AUDIO 1", "GIT"), None);
+        assert_eq!(follow_name("AUDIO 12 T1", "AUDIO 1", "GIT"), None);
+        assert_eq!(follow_name("AUDIO 1 T", "AUDIO 1", "GIT"), None);
+        assert_eq!(follow_name("T1", "", "GIT"), None);
         assert_eq!(take_name(" ", 1), "T1");
         let mut t = Track::new(1, "SYNTH", TrackKind::Instrument);
         assert_eq!(next_take_name(&t), "SYNTH T1");

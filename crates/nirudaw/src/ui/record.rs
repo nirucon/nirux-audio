@@ -1168,8 +1168,18 @@ impl RecordView {
 
     fn geo(&self, r: R, ctx: &Ctx) -> Geo {
         let hw = if r.w < 900.0 { 186.0 } else { 232.0 };
-        let lh = lyrics_lane::height(ctx.project);
-        let stack = super::lanes::Stack::with_rows(
+        // 1.6.5 tracks: empty SONGS, PARTS and LYRICS rows are thin (a
+        // lyric being typed keeps its row whole).
+        let typing = matches!(
+            &self.rename,
+            Some((Rename::Lyric(_) | Rename::NewLyric(..), _, _))
+        );
+        let lh = if ctx.project.lyrics.is_empty() && !typing {
+            super::lanes::THIN
+        } else {
+            lyrics_lane::height(ctx.project)
+        };
+        let stack = super::lanes::Stack::with_thin(
             r.x + hw,
             r.y,
             r.w - hw,
@@ -1177,6 +1187,8 @@ impl RecordView {
             lh,
             self.form_shown(ctx),
             ctx.ui.time_row,
+            ctx.project.songs.is_empty(),
+            ctx.project.parts.is_empty(),
         );
         let form = stack.get(TopRow::Form);
         let time = stack.get(TopRow::Time);
@@ -1984,6 +1996,7 @@ impl RecordView {
         let sel = sizes::selected(
             ctx.project,
             ctx.ui.track,
+            &ctx.ui.tracks,
             &ctx.ui.clips,
             !ctx.status.groups_off,
         );
@@ -1997,7 +2010,13 @@ impl RecordView {
     /// Do a SIZE action (the menu, the chips, the keys).
     fn size_act(&mut self, act: &SizeAct, ctx: &Ctx, out: &mut Vec<Action>) {
         let p = ctx.project;
-        let sel = sizes::selected(p, ctx.ui.track, &ctx.ui.clips, !ctx.status.groups_off);
+        let sel = sizes::selected(
+            p,
+            ctx.ui.track,
+            &ctx.ui.tracks,
+            &ctx.ui.clips,
+            !ctx.status.groups_off,
+        );
         let r = self.last_r.get();
         let g = self.geo(r, ctx);
         let mut scroll = self.scroll_y;
@@ -2719,7 +2738,7 @@ impl RecordView {
         let r = g.parts;
         c.rect(r, pal.inset, 1.0);
         c.rect(R::new(r.x, r.bottom() - 1.0, r.w, 1.0), Rgb::BLACK, 0.4);
-        if ctx.project.parts.is_empty() {
+        if ctx.project.parts.is_empty() && r.h > super::lanes::THIN {
             // Say what the row is for until it has parts.
             c.text(
                 Face::Sans,
@@ -2952,7 +2971,7 @@ impl RecordView {
                 &t,
             );
         }
-        super::songs_lane::label(c, r, g.songs.y, ctx);
+        super::songs_lane::label(c, r, g.songs, ctx);
     }
 
     fn tool_buttons(&self, g: &Geo) -> [R; 4] {
@@ -3286,12 +3305,28 @@ impl RecordView {
         let pal = ctx.pal;
         let hr = R::new(g.body.x, row.y, g.hw, row.h);
         let sel = ctx.ui.track == Some(t.id);
+        // 1.6.5 tracks: picked tracks light up more, with an edge.
+        let picked = ctx.ui.tracks.len() > 1 && ctx.ui.tracks.contains(&t.id);
+        let (a0, a1) = if picked {
+            (0.20, 0.14)
+        } else if sel {
+            (0.10, 0.06)
+        } else {
+            (0.0, 0.0)
+        };
         c.gradient(
             hr,
             0.0,
-            pal.chassis_hi.mix(pal.accent, if sel { 0.10 } else { 0.0 }),
-            pal.chassis.mix(pal.accent, if sel { 0.06 } else { 0.0 }),
+            pal.chassis_hi.mix(pal.accent, a0),
+            pal.chassis.mix(pal.accent, a1),
         );
+        if picked {
+            c.rect(
+                R::new(hr.right() - 4.0, hr.y + 1.0, 3.0, hr.h - 2.0),
+                pal.accent,
+                0.85,
+            );
+        }
         c.rect(R::new(hr.x, hr.bottom() - 1.0, hr.w, 1.0), Rgb::BLACK, 0.45);
         c.rect(R::new(hr.right() - 1.0, hr.y, 1.0, hr.h), Rgb::BLACK, 0.5);
         let col = w::track_color(t.color, pal);
@@ -5423,6 +5458,9 @@ impl RecordView {
 
     fn body_key(&mut self, k: &KeyEvent, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
         super::snap::set_view(self.ppb, false);
+        if self.track_tab(k, ctx, out) {
+            return true;
+        }
         if self.lyric_tab(k, ctx, out) {
             return true;
         }
@@ -6208,6 +6246,14 @@ fn rename_key(
     Some(false)
 }
 
+/// 1.6.5 tracks: a track name's field, the name selected (typing
+/// replaces it; an arrow key keeps it).
+fn track_field(name: &str) -> TextEdit {
+    let mut ed = TextEdit::new(name).with_max_len(32);
+    ed.select_all();
+    ed
+}
+
 /// The editing keys of a one-line field (without the X selections).
 pub fn edit_key(ed: &mut TextEdit, k: &KeyEvent) -> bool {
     if let Some(p) = &k.paste {
@@ -6249,7 +6295,8 @@ impl RecordView {
                 .with_groups(ctx.project, ctx.status.groups_off)
                 .with_vcas(ctx.project)
                 .with_folders(ctx.project, false)
-                .with_sizes(),
+                .with_sizes()
+                .with_picked(ctx.project, &ctx.ui.picked()),
         );
         out.push(Action::Redraw);
     }
@@ -6407,6 +6454,7 @@ impl RecordView {
                 let sel = sizes::selected(
                     ctx.project,
                     ctx.ui.track,
+                    &ctx.ui.tracks,
                     &ctx.ui.clips,
                     !ctx.status.groups_off,
                 );
@@ -6425,7 +6473,7 @@ impl RecordView {
             }
             Out::Pick(p) => {
                 if let Some(t) = ctx.project.track(tm.track) {
-                    if super::trackmenu::act(t, ctx.project, p, out) {
+                    if super::trackmenu::act(t, ctx.project, &ctx.ui.picked(), p, out) {
                         self.start_rename(t.id, ctx);
                     }
                 }
@@ -6437,11 +6485,7 @@ impl RecordView {
     /// Rename track `id` in its header.
     pub fn start_rename(&mut self, id: u32, ctx: &Ctx) {
         if let Some(t) = ctx.project.track(id) {
-            self.rename = Some((
-                Rename::Track(id),
-                TextEdit::new(&t.name).with_max_len(32),
-                R::default(),
-            ));
+            self.rename = Some((Rename::Track(id), track_field(&t.name), R::default()));
         }
     }
 
@@ -7809,19 +7853,27 @@ impl RecordView {
                             audio: c.clone(),
                         })));
                     }
-                } else if double && y < row.y + 22.0 {
-                    self.rename = Some((
-                        Rename::Track(id),
-                        TextEdit::new(&t.name).with_max_len(32),
-                        R::default(),
-                    ));
+                } else if double && y < row.y + 22.0 && !m.mods.ctrl && !m.mods.shift {
+                    self.rename = Some((Rename::Track(id), track_field(&t.name), R::default()));
                     out.push(Action::Redraw);
                 } else if button == 3 {
-                    // Right click: the track's menu.
+                    // Right click: the track's menu (1.6.5: on a picked
+                    // track it works on all of them).
                     out.push(Action::SelectTrack(Some(id)));
                     self.open_track_menu(t, x, y, ctx, out);
+                } else if button == 1 && (m.mods.ctrl || m.mods.shift) && !m.mods.alt {
+                    // 1.6.5 tracks: Ctrl+click adds or drops the track,
+                    // Shift+click takes the tracks from the selected one.
+                    let order = super::folders_ui::record_order(ctx.project);
+                    out.push(ctx.ui.pick_click(&order, id, m.mods.ctrl, m.mods.shift));
+                    out.push(Action::Redraw);
                 } else {
-                    out.push(Action::SelectTrack(Some(id)));
+                    // 1.6.5 tracks: a press on one of the picked tracks
+                    // keeps them (to drag them together); a click without
+                    // a drag selects it alone (on the release).
+                    if !(ctx.ui.tracks.len() > 1 && ctx.ui.tracks.contains(&id)) {
+                        out.push(Action::SelectTrack(Some(id)));
+                    }
                     if button == 1 {
                         // `to` is set by the first move (a click moves nothing).
                         self.drag = Some(Drag::TrackMove {
@@ -8794,6 +8846,29 @@ impl RecordView {
                     out.push(Action::Op(Op::SetParts { parts }));
                 }
             }
+            // 1.6.5 tracks: the picked tracks dragged together (into a
+            // folder, or onto a line), one undo step.
+            Drag::TrackMove { id, to, copy, into }
+                if to != NOWHERE
+                    && !copy
+                    && ctx.ui.tracks.len() > 1
+                    && ctx.ui.tracks.contains(&id) =>
+            {
+                let p = ctx.project;
+                let ids = ctx.ui.tracks.clone();
+                let op = match into {
+                    Some(f) => super::folders_ui::into_many(p, &ids, f),
+                    None => super::folders_ui::drop_many(p, &ids, to),
+                };
+                if let Some(op) = op {
+                    out.push(Action::Op(op));
+                    let n = super::folders_ui::roots(p, &ids).len();
+                    out.push(Action::Say(match into.and_then(|f| p.track(f)) {
+                        Some(f) => format!("{n} tracks are in {} now", w::track_name(f)),
+                        None => format!("{n} tracks moved"),
+                    }));
+                }
+            }
             Drag::TrackMove { id, to, copy, into } if to != NOWHERE => {
                 if let Some(from) = ctx.project.track_index(id) {
                     let p = ctx.project;
@@ -8833,7 +8908,15 @@ impl RecordView {
                     }
                 }
             }
-            Drag::TrackMove { .. } => {}
+            // A click on one of the picked tracks (no drag): it alone.
+            Drag::TrackMove { id, .. } => {
+                if ctx.ui.tracks.len() > 1 {
+                    out.push(Action::SelectTracks {
+                        tracks: Vec::new(),
+                        primary: Some(id),
+                    });
+                }
+            }
             Drag::Xf {
                 clip,
                 idx,
@@ -9178,6 +9261,55 @@ impl RecordView {
             Some(lyrics_lane::Hit::Word(..)) | None => {}
         }
         true
+    }
+
+    /// 1.6.5 tracks: Tab in a track's name field keeps it and renames
+    /// the next track shown (Shift+Tab: the one before), its name
+    /// selected; at the last (first) track it just keeps the name.
+    fn track_tab(&mut self, k: &KeyEvent, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
+        if k.key != Some(Key::Tab) || k.ctrl || k.alt {
+            return false;
+        }
+        let Some((Rename::Track(id), ed, _)) = &self.rename else {
+            return false;
+        };
+        let id = *id;
+        let name = ed.text().trim().to_string();
+        if let Some(t) = ctx.project.track(id) {
+            if !name.is_empty() && name != t.name {
+                out.push(Action::Op(Op::SetTrack {
+                    id,
+                    field: TrackField::Name(name),
+                }));
+            }
+        }
+        let order = super::folders_ui::record_order(ctx.project);
+        self.rename = None;
+        if let Some(next) = super::folders_ui::rename_next(&order, id, k.shift) {
+            if let Some(t) = ctx.project.track(next) {
+                self.rename = Some((Rename::Track(next), track_field(&t.name), R::default()));
+                out.push(Action::SelectTrack(Some(next)));
+                self.reveal_track(next, ctx);
+            }
+        }
+        out.push(Action::Redraw);
+        true
+    }
+
+    /// 1.6.5 tracks: scroll so track `id`'s header shows.
+    fn reveal_track(&mut self, id: u32, ctx: &Ctx) {
+        let g = self.geo(self.last_r.get(), ctx);
+        let Some(row) = g.rows.iter().find(|r| {
+            matches!(r.kind, RowKind::Track(i) if ctx.project.tracks.get(i).map(|t| t.id) == Some(id))
+        }) else {
+            return;
+        };
+        let max_y = (g.total - g.body.h).max(0.0);
+        if row.y < g.body.y {
+            self.scroll_y = (self.scroll_y - (g.body.y - row.y)).clamp(0.0, max_y);
+        } else if row.y + row.h > g.body.bottom() {
+            self.scroll_y = (self.scroll_y + (row.y + row.h - g.body.bottom())).clamp(0.0, max_y);
+        }
     }
 
     /// Tab in a lyric field: keep it and write the next one a bar on.
@@ -9801,6 +9933,104 @@ mod tests {
                 alt,
             },
         }
+    }
+
+    /// 1.6.5 tracks: Tab keeps a track's name and renames the next one
+    /// (its name selected), Shift+Tab the one before; Ctrl+click and
+    /// Shift+click on headers pick tracks, a plain click one again, and
+    /// the picked ones drag into a folder together.
+    #[test]
+    fn tab_renames_along_the_tracks_and_ctrl_click_picks_headers() {
+        let dir = crate::ui::edit_tests::tmpdir("tab165");
+        let mut fx = crate::ui::edit_tests::demo(&dir);
+        fx.ui.view = ViewId::Record;
+        let r = R::new(0.0, 0.0, 1366.0, 700.0);
+        let mut v = RecordView::new(Default::default(), Rc::new(RefCell::new(PeakCache::new())));
+        v.last_r.set(r);
+        let order = crate::ui::folders_ui::record_order(&fx.p);
+        assert!(order.len() >= 3);
+        let name = |p: &Project, id: u32| p.track(id).unwrap().name.clone();
+        let (a, b) = (order[0], order[1]);
+        v.start_rename(a, &fx.ctx());
+        let mut out = Vec::new();
+        // The name is selected: typing replaces it.
+        v.key(&key_ev("GIT", false, false), &fx.ctx(), &mut out);
+        v.key(&KeyEvent::key(Key::Tab), &fx.ctx(), &mut out);
+        assert!(matches!(&v.rename, Some((Rename::Track(id), _, _)) if *id == b));
+        // The next name is selected: typing replaces it.
+        v.key(&key_ev("BASS", false, false), &fx.ctx(), &mut out);
+        let mut back = KeyEvent::key(Key::Tab);
+        back.shift = true;
+        v.key(&back, &fx.ctx(), &mut out);
+        assert!(matches!(&v.rename, Some((Rename::Track(id), _, _)) if *id == a));
+        v.key(&KeyEvent::key(Key::Escape), &fx.ctx(), &mut out);
+        assert!(v.rename.is_none());
+        fx.apply(&out);
+        assert_eq!(name(&fx.p, a), "GIT");
+        assert_eq!(name(&fx.p, b), "BASS");
+        // Tab at the last track keeps the name and stops.
+        let last = *order.last().unwrap();
+        v.start_rename(last, &fx.ctx());
+        let mut out = Vec::new();
+        v.key(&KeyEvent::key(Key::Tab), &fx.ctx(), &mut out);
+        assert!(v.rename.is_none());
+
+        // Picking: Ctrl+click two headers, Shift+click a range.
+        fx.ui.track = Some(a);
+        let g = v.geo(r, &fx.ctx());
+        let row_of = |p: &Project, g: &Geo, id: u32| {
+            *g.rows
+                .iter()
+                .find(|row| matches!(row.kind, RowKind::Track(i) if p.tracks[i].id == id))
+                .unwrap()
+        };
+        let click = |v: &mut RecordView,
+                     fx: &crate::ui::edit_tests::Fx,
+                     id: u32,
+                     ctrl: bool,
+                     shift: bool| {
+            let g = v.geo(r, &fx.ctx());
+            let row = row_of(&fx.p, &g, id);
+            let mut m = mouse(
+                MouseEv::Down {
+                    button: 1,
+                    double: false,
+                },
+                g.body.x + g.hw * 0.55,
+                row.y + 10.0,
+                false,
+            );
+            m.mods.ctrl = ctrl;
+            m.mods.shift = shift;
+            let mut out = Vec::new();
+            v.mouse(&m, r, &fx.ctx(), &mut out);
+            m.ev = MouseEv::Up { button: 1 };
+            v.mouse(&m, r, &fx.ctx(), &mut out);
+            out
+        };
+        let _ = row_of(&fx.p, &g, a);
+        let c = order[2];
+        let out = click(&mut v, &fx, c, true, false);
+        fx.apply(&out);
+        assert_eq!(fx.ui.tracks, vec![a, c]);
+        assert_eq!(fx.ui.track, Some(c));
+        let out = click(&mut v, &fx, a, false, true);
+        fx.apply(&out);
+        assert_eq!(fx.ui.track, Some(c));
+        let mut got = fx.ui.tracks.clone();
+        got.sort();
+        let mut want = vec![a, b, c];
+        want.sort();
+        assert_eq!(got, want);
+        // The picked tracks count as selected for SIZE and FOCUS.
+        let sel = sizes::selected(&fx.p, fx.ui.track, &fx.ui.tracks, &[], false);
+        assert!(want.iter().all(|id| sel.contains(id)));
+        // A plain click (no drag) on one of them: it alone.
+        let out = click(&mut v, &fx, b, false, false);
+        fx.apply(&out);
+        assert!(fx.ui.tracks.is_empty());
+        assert_eq!(fx.ui.track, Some(b));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Down, moves and up on the view; the actions they made.
@@ -11205,7 +11435,8 @@ mod tests {
             &mut out,
         );
         let g = v.geo(r, &fx.ctx());
-        assert_eq!(g.lyrics.h, lyrics_lane::EMPTY_H);
+        // 1.6.5 tracks: the empty lane is thin.
+        assert_eq!(g.lyrics.h, crate::ui::lanes::THIN);
         assert_eq!(g.body.y, g.lyrics.bottom());
         v.scroll_x = 0.0;
         let bar = fx.tm.bar_len(0.0);
