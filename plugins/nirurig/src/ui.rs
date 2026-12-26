@@ -1242,6 +1242,10 @@ fn presets_mouse(ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) -> bo
 /// search and then lets go of the keyboard.
 pub fn key(ev: &niruaudio::gui::keys::KeyEvent, shared: &Shared) -> bool {
     use niruaudio::gui::keys::Key;
+    if picker().is_some() && matches!(ev.key, Some(Key::Escape)) {
+        set_picker(None);
+        return true;
+    }
     if shared.scope[SC_PAGE].get() as u8 != PAGE_SIMPLE {
         return false;
     }
@@ -1696,6 +1700,9 @@ fn draw_pedals(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
             c.rrect_stroke(r.grow(3.0), 9.0, pal.accent, 1.0, 2.0);
         }
     }
+    if let Some(p) = picker() {
+        draw_picker(c, rect, shared, pal, p);
+    }
 }
 
 fn draw_pedal(c: &mut Canvas, r: R, shared: &Shared, s: usize, pal: &Palette) {
@@ -1806,6 +1813,306 @@ fn draw_pedal(c: &mut Canvas, r: R, shared: &Shared, s: usize, pal: &Palette) {
     }
 }
 
+// ---- The pedal type picker -----------------------------------------------------------
+//
+// A click on a slot's name (or on an empty slot) opens a panel over the
+// pedal board with the kinds that slot takes, in groups. A click on one
+// picks it; Escape, the close mark, or a click anywhere else closes it. The
+// wheel and a right click on the name still step through the kinds.
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Picker {
+    slot: usize,
+    /// The kind (index in the slot's list) under the mouse.
+    hover: Option<usize>,
+}
+
+static PICKER: Mutex<Option<Picker>> = Mutex::new(None);
+
+fn picker() -> Option<Picker> {
+    *PICKER.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn set_picker(p: Option<Picker>) {
+    *PICKER.lock().unwrap_or_else(|e| e.into_inner()) = p;
+}
+
+/// The picker's groups, in order. Every kind but Empty is in exactly one.
+const PICK_GROUPS: [(&str, &[Kind]); 5] = [
+    (
+        "DRIVE",
+        &[
+            Kind::Overdrive,
+            Kind::Distortion,
+            Kind::Fuzz,
+            Kind::Chainsaw,
+            Kind::DoomFuzz,
+            Kind::Boost,
+        ],
+    ),
+    (
+        "PITCH AND DYNAMICS",
+        &[Kind::Octave, Kind::Compressor, Kind::Swell, Kind::Freeze],
+    ),
+    (
+        "MODULATION",
+        &[Kind::Chorus, Kind::Flanger, Kind::Phaser, Kind::Tremolo],
+    ),
+    (
+        "DELAY",
+        &[
+            Kind::TapeDelay,
+            Kind::DigitalDelay,
+            Kind::AmbientDelay,
+            Kind::ModernDelay,
+        ],
+    ),
+    (
+        "REVERB",
+        &[
+            Kind::Spring,
+            Kind::DarkPlate,
+            Kind::Cloud,
+            Kind::ReverseVerb,
+        ],
+    ),
+];
+
+const PICK_ROW: f32 = 22.0;
+
+/// Where the picker's parts are for `slot` over the pedal board `rect`.
+struct PickGeo {
+    panel: R,
+    close: R,
+    empty: R,
+    /// Group titles: (x, y, column width, title).
+    heads: Vec<(f32, f32, f32, &'static str)>,
+    /// Items: (rect, index in the slot's kind list).
+    items: Vec<(R, usize)>,
+}
+
+fn pick_geo(rect: R, slot: usize) -> PickGeo {
+    let panel = R::new(rect.x + 4.0, rect.y + 4.0, rect.w - 8.0, rect.h - 8.0);
+    let close = R::new(panel.right() - 30.0, panel.y + 6.0, 22.0, 22.0);
+    let empty = R::new(close.x - 112.0, panel.y + 7.0, 104.0, 20.0);
+    let list = slot_kinds(slot);
+    let groups: Vec<(&'static str, Vec<usize>)> = PICK_GROUPS
+        .iter()
+        .map(|(t, kinds)| {
+            let idx: Vec<usize> = kinds
+                .iter()
+                .filter_map(|k| list.iter().position(|x| x == k))
+                .collect();
+            (*t, idx)
+        })
+        .filter(|(_, idx)| !idx.is_empty())
+        .collect();
+    let n = groups.len().max(1) as f32;
+    let col_w = (panel.w - 24.0) / n;
+    let mut heads = Vec::new();
+    let mut items = Vec::new();
+    for (c, (title, idx)) in groups.into_iter().enumerate() {
+        let x = panel.x + 12.0 + c as f32 * col_w;
+        heads.push((x, panel.y + 38.0, col_w - 10.0, title));
+        for (r, i) in idx.into_iter().enumerate() {
+            let y = panel.y + 54.0 + r as f32 * PICK_ROW;
+            items.push((R::new(x, y, col_w - 10.0, PICK_ROW - 2.0), i));
+        }
+    }
+    PickGeo {
+        panel,
+        close,
+        empty,
+        heads,
+        items,
+    }
+}
+
+fn slot_title(slot: usize) -> String {
+    if slot < PRE_SLOTS {
+        format!("PEDAL {}", slot + 1)
+    } else {
+        format!("LOOP {}", slot - PRE_SLOTS + 1)
+    }
+}
+
+fn draw_picker(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette, p: Picker) {
+    let g = pick_geo(rect, p.slot);
+    let cur = kind_of(shared, p.slot);
+    let list = slot_kinds(p.slot);
+    let pn = g.panel;
+    c.rrect(
+        R::new(pn.x + 2.0, pn.y + 3.0, pn.w, pn.h),
+        8.0,
+        Rgb::BLACK,
+        0.4,
+    );
+    c.rrect(pn, 8.0, pal.inset, 1.0);
+    c.rrect(pn, 8.0, Rgb::BLACK, 0.25);
+    c.rrect_stroke(pn, 8.0, pal.accent, 0.6, 1.0);
+    label(
+        c,
+        pn.x + 14.0,
+        pn.y + 12.0,
+        Align::Left,
+        pal,
+        &format!("{}: CHOOSE A PEDAL", slot_title(p.slot)),
+        9.0,
+    );
+    // Empty the slot.
+    let e = g.empty;
+    let is_empty = cur == Kind::Empty;
+    if is_empty {
+        c.rrect(e, 4.0, pal.accent, 0.25);
+    } else if p.hover == Some(0) {
+        c.rrect(e, 4.0, pal.accent, 0.08);
+    }
+    c.rrect_stroke(e, 4.0, pal.edge, 1.0, 1.0);
+    c.text_spaced(
+        Face::Sans,
+        8.5,
+        e.cx(),
+        e.y + 5.5,
+        Align::Center,
+        if is_empty { pal.text } else { pal.label },
+        0.9,
+        "EMPTY SLOT",
+        0.8,
+    );
+    // Close.
+    let x = g.close;
+    let (cx, cy) = (x.cx(), x.cy());
+    c.line(cx - 4.5, cy - 4.5, cx + 4.5, cy + 4.5, pal.label, 0.9, 1.5);
+    c.line(cx - 4.5, cy + 4.5, cx + 4.5, cy - 4.5, pal.label, 0.9, 1.5);
+    c.line(
+        pn.x + 10.0,
+        pn.y + 32.0,
+        pn.right() - 10.0,
+        pn.y + 32.0,
+        pal.edge,
+        1.0,
+        1.0,
+    );
+    for (hx, hy, w, title) in &g.heads {
+        let t = fit_spaced(c, Face::Sans, 9.0, title, *w, 0.8);
+        c.text_spaced(
+            Face::Sans,
+            9.0,
+            *hx + 4.0,
+            *hy,
+            Align::Left,
+            pal.accent,
+            0.9,
+            &t,
+            0.8,
+        );
+    }
+    for (r, i) in &g.items {
+        let kind = list[*i];
+        let info = kind_info(kind);
+        let on = kind == cur;
+        if on {
+            c.rrect(*r, 4.0, pal.accent, 0.25);
+        } else if p.hover == Some(*i) {
+            c.rrect(*r, 4.0, pal.accent, 0.08);
+        }
+        // The enclosure colour.
+        let sw = R::new(r.x + 5.0, r.y + 5.0, 8.0, r.h - 10.0);
+        c.rrect(sw, 2.0, rgb(info.color), 1.0);
+        c.rrect_stroke(sw, 2.0, Rgb::BLACK, 0.5, 1.0);
+        let what = info.what.to_uppercase();
+        let ww = c.text_width(Face::Sans, 8.0, &what, 0.5);
+        let room = r.w - 22.0 - 8.0;
+        let show_what = ww + 60.0 < room;
+        let name_room = if show_what { room - ww - 8.0 } else { room };
+        let t = fit(c, Face::Sans, 12.0, info.name, name_room);
+        c.text(
+            Face::Sans,
+            12.0,
+            r.x + 20.0,
+            r.y + 3.0,
+            Align::Left,
+            if on { pal.text } else { pal.label },
+            1.0,
+            &t,
+        );
+        if show_what {
+            c.text_spaced(
+                Face::Sans,
+                8.0,
+                r.right() - 6.0,
+                r.y + 6.0,
+                Align::Right,
+                pal.label,
+                0.55,
+                &what,
+                0.5,
+            );
+        }
+    }
+}
+
+/// What the picker under the mouse would pick: Some(index), 0 is Empty.
+fn pick_at(g: &PickGeo, x: f32, y: f32) -> Option<usize> {
+    if g.empty.contains(x, y) {
+        return Some(0);
+    }
+    g.items
+        .iter()
+        .find(|(r, _)| r.contains(x, y))
+        .map(|(_, i)| *i)
+}
+
+fn picker_mouse(ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared, p: Picker) -> bool {
+    let g = pick_geo(rect, p.slot);
+    match ev {
+        MouseEvent::Move => {
+            let hover = pick_at(&g, x, y);
+            if hover != p.hover {
+                set_picker(Some(Picker { hover, ..p }));
+            }
+            true
+        }
+        MouseEvent::Down { button, .. } => {
+            if button == 1 {
+                if let Some(i) = pick_at(&g, x, y) {
+                    pick(shared, p.slot, i);
+                    set_picker(None);
+                    return true;
+                }
+                if g.panel.contains(x, y) && !g.close.contains(x, y) {
+                    return true;
+                }
+            }
+            set_picker(None);
+            true
+        }
+        _ => true,
+    }
+}
+
+/// Put kind `i` (of the slot's list) in `slot`; a pedal put in an empty
+/// slot is switched on.
+fn pick(shared: &Shared, slot: usize, i: usize) {
+    let b = slot_base(slot);
+    let was_empty = kind_of(shared, slot) == Kind::Empty;
+    if shared.get(b + S_TYPE) != i as f32 {
+        set(shared, b + S_TYPE, i as f32);
+    }
+    if was_empty && i > 0 && shared.get(b + S_ON) < 0.5 {
+        set(shared, b + S_ON, 1.0);
+    }
+}
+
+/// For pictures of the editor: open the picker on `slot`.
+#[doc(hidden)]
+pub fn preview_picker(slot: usize, hover: Option<usize>) {
+    set_picker(Some(Picker {
+        slot: slot.min(SLOTS - 1),
+        hover,
+    }));
+}
+
 /// Which slot a pedal dragged to `x` lands in (only within its group).
 fn drop_target(rect: R, from: usize, x: f32) -> Option<usize> {
     let group: Vec<usize> = if from < PRE_SLOTS {
@@ -1835,6 +2142,9 @@ pub fn swap_slots(shared: &Shared, a: usize, b: usize) {
 }
 
 fn pedals_mouse(ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) -> bool {
+    if let Some(p) = picker() {
+        return picker_mouse(ev, x, y, rect, shared, p);
+    }
     // Knobs first (drags, wheel).
     let hit_knob = (0..SLOTS).find_map(|s| {
         if kind_of(shared, s) == Kind::Empty {
@@ -1897,6 +2207,13 @@ fn pedals_mouse(ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) -> boo
                 let n = slot_kinds(s).len();
                 let empty = kind_of(shared, s) == Kind::Empty;
                 if empty || pedal_name_rect(r).contains(x, y) {
+                    if button == 1 {
+                        set_picker(Some(Picker {
+                            slot: s,
+                            hover: None,
+                        }));
+                        return true;
+                    }
                     step_choice(shared, b + S_TYPE, if button == 3 { -1 } else { 1 }, n);
                     if empty {
                         set(shared, b + S_ON, 1.0);
@@ -2707,7 +3024,14 @@ pub fn look(id: u32, shared: &Shared) -> u64 {
     id.hash(&mut h);
     hash_f(&mut h, shared.scope[SC_GEN].get());
     format!("{:?}", drag()).hash(&mut h);
+    if picker().is_some() && shared.scope[SC_PAGE].get() as u8 != PAGE_RIG {
+        // Left behind on another page: closed.
+        set_picker(None);
+    }
     match id {
+        D_PEDALS => {
+            format!("{:?}", picker()).hash(&mut h);
+        }
         D_TUNER => {
             hash_f(&mut h, shared.scope[engine::SC_TUNE_W].get());
         }
@@ -2739,6 +3063,9 @@ pub fn look(id: u32, shared: &Shared) -> u64 {
 /// point is moved back into that space first.
 pub fn mouse(id: u32, ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) -> bool {
     let (x, y) = (rect.x + x, rect.y + y);
+    if id != D_PEDALS && matches!(ev, MouseEvent::Down { .. }) && picker().is_some() {
+        set_picker(None);
+    }
     match id {
         D_PRESETS => presets_mouse(ev, x, y, rect, shared),
         D_CHAIN => chain_mouse(ev, x, y, rect, shared),
@@ -2854,6 +3181,7 @@ mod click_tests {
             assert_eq!(p.scale(), scale);
             *SCROLL.lock().unwrap_or_else(|e| e.into_inner()) = 0.0;
             set_drag(None);
+            set_picker(None);
             let shared = p.shared.clone();
             Ui { p, shared }
         }
@@ -3081,6 +3409,85 @@ mod click_tests {
     }
 
     #[test]
+    fn the_pedal_picker_lists_each_slots_kinds_in_groups_and_picks() {
+        let _g = guard();
+        // Every kind a slot takes (but Empty) is in exactly one group.
+        for slot in 0..SLOTS {
+            for k in slot_kinds(slot).iter().skip(1) {
+                let n = PICK_GROUPS.iter().filter(|(_, ks)| ks.contains(k)).count();
+                assert_eq!(n, 1, "{k:?}");
+            }
+        }
+        for s in [0.75, 1.0, 1.5] {
+            let mut u = Ui::new(s);
+            u.page(PAGE_RIG);
+            let rect = u.rect(D_PEDALS);
+            for slot in 0..SLOTS {
+                let b = slot_base(slot);
+                let list = slot_kinds(slot);
+                let g = pick_geo(rect, slot);
+                // Each item once, all inside the panel, the panel inside
+                // the board and so inside the window at any scale.
+                assert_eq!(g.items.len(), list.len() - 1, "slot {slot}");
+                assert!(g.panel.right() <= rect.right() && g.panel.bottom() <= rect.bottom());
+                for (r, _) in &g.items {
+                    assert!(
+                        r.x >= g.panel.x
+                            && r.right() <= g.panel.right()
+                            && r.bottom() <= g.panel.bottom(),
+                        "slot {slot}: {r:?} in {:?}",
+                        g.panel
+                    );
+                }
+                for (_, w) in g.heads.iter().map(|h| (h.0, h.2)) {
+                    assert!(w > 120.0);
+                }
+                // Open on the name, pick every kind in turn by its row.
+                u.put(b + S_TYPE, 1.0);
+                let nr = pedal_name_rect(pedal_rect(rect, slot));
+                for &(ir, i) in &g.items {
+                    u.click(1, nr.cx(), nr.cy());
+                    assert!(picker().is_some(), "slot {slot} at {s}");
+                    u.click(1, ir.cx(), ir.cy());
+                    assert_eq!(u.get(b + S_TYPE), i as f32, "slot {slot} kind {i} at {s}");
+                    assert!(picker().is_none());
+                }
+                // EMPTY SLOT empties it.
+                u.click(1, nr.cx(), nr.cy());
+                u.click(1, g.empty.cx(), g.empty.cy());
+                assert_eq!(kind_of(&u.shared, slot), Kind::Empty);
+                // Escape closes without a change.
+                u.put(b + S_TYPE, 2.0);
+                u.click(1, nr.cx(), nr.cy());
+                assert!(key(
+                    &u,
+                    niruaudio::gui::keys::KeyEvent::key(niruaudio::gui::keys::Key::Escape)
+                ));
+                assert!(picker().is_none());
+                assert_eq!(u.get(b + S_TYPE), 2.0);
+                // The close mark, a click on the panel's empty part, and
+                // a right click.
+                u.click(1, nr.cx(), nr.cy());
+                u.click(1, g.panel.x + 20.0, g.panel.bottom() - 6.0);
+                assert!(picker().is_some());
+                u.click(1, g.close.cx(), g.close.cy());
+                assert!(picker().is_none());
+                u.click(1, nr.cx(), nr.cy());
+                u.click(3, g.panel.cx(), g.panel.cy());
+                assert!(picker().is_none());
+                assert_eq!(u.get(b + S_TYPE), 2.0);
+            }
+            // A click on another control closes it.
+            let nr = pedal_name_rect(pedal_rect(rect, 0));
+            u.click(1, nr.cx(), nr.cy());
+            assert!(picker().is_some());
+            let amp = u.rect(D_AMP);
+            u.click(1, amp.x + 4.0, amp.bottom() - 4.0);
+            assert!(picker().is_none(), "at {s}");
+        }
+    }
+
+    #[test]
     fn every_chain_block_opens_its_page() {
         let _g = guard();
         for s in SCALES {
@@ -3107,19 +3514,26 @@ mod click_tests {
                 let b = slot_base(slot);
                 let n = slot_kinds(slot).len();
                 let r = pedal_rect(rect, slot);
-                // An empty slot: a click anywhere chooses the first pedal.
+                // An empty slot: a click anywhere opens the picker, a
+                // click on a pedal there puts it in and switches it on.
                 u.put(b + S_TYPE, 0.0);
                 u.put(b + S_ON, 0.0);
                 assert_eq!(kind_of(&u.shared, slot), Kind::Empty);
                 u.click(1, r.cx(), r.cy());
+                assert_eq!(picker().map(|p| p.slot), Some(slot), "slot {slot} at {s}");
+                let g = pick_geo(rect, slot);
+                let (ir, _) = *g.items.iter().find(|(_, i)| *i == 1).unwrap();
+                u.click(1, ir.cx(), ir.cy());
                 assert_eq!(u.get(b + S_TYPE), 1.0, "slot {slot} at {s}");
                 assert_eq!(u.get(b + S_ON), 1.0);
-                // The name steps the kind, right click goes back.
+                assert!(picker().is_none());
+                // The wheel on the name steps the kind, right click goes back.
                 let nr = pedal_name_rect(r);
-                u.click(1, nr.cx(), nr.cy());
+                u.wheel_at(nr.cx(), nr.cy(), -1.0);
                 assert_eq!(u.get(b + S_TYPE), 2.0 % n as f32);
                 u.click(3, nr.cx(), nr.cy());
                 assert_eq!(u.get(b + S_TYPE), 1.0);
+                assert!(picker().is_none());
                 // The footswitch.
                 let (sx, sy) = pedal_switch(r);
                 u.click(1, sx, sy);

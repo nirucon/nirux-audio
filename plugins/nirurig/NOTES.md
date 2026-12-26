@@ -160,6 +160,13 @@ In the loop (after the amp): **Mirage** (chorus), **Comet** (flanger),
 Permafrost. Every pedal has four knobs and a footswitch with a short
 crossfade.
 
+A click on a pedal's name, or on an empty slot, opens the pedal picker
+over the board: the kinds that slot takes in groups (Drive, Pitch and
+dynamics, Modulation, Delay, Reverb) and EMPTY SLOT. A click picks one (a
+pedal put in an empty slot is switched on); Escape, the close mark, a
+right click or a click elsewhere closes it. The wheel over the name and a
+right click on it still step through the kinds.
+
 ### Time pedals (1.1)
 
 Four delays and four reverbs, in every slot (before the amp and in the
