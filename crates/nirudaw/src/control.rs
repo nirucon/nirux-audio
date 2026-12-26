@@ -4579,6 +4579,8 @@ impl Engine {
             tracks_load: (s.track_work.get() * 1000.0).round() / 1000.0,
             engine_cpu: self.perf.engine_cpu,
             heavy: self.perf.heavy.clone(),
+            heavy_fx: self.perf.heavy_fx.clone(),
+            dsp_ready: self.dsp_workers as u32,
             xrun_at: self.perf.xrun_at,
             xrun_cause: self.perf.xrun_cause.clone(),
             low_latency: self.host.low_latency,
@@ -4881,6 +4883,20 @@ impl Engine {
         v.sort_by(|a, b| b.1.total_cmp(&a.1));
         v.truncate(3);
         self.perf.heavy = v;
+        // 1.6.5 ui: the heaviest plugins the same way.
+        let mut f: Vec<(u32, f32)> = Vec::new();
+        for (id, info) in &self.host.slots {
+            let Some(a) = s.slot_ns.get(info.idx) else {
+                continue;
+            };
+            let pct = (a.swap(0, Ordering::Relaxed) as f64 / ns * 100.0) as f32;
+            if pct >= 0.05 {
+                f.push((*id, (pct * 10.0).round() / 10.0));
+            }
+        }
+        f.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        f.truncate(3);
+        self.perf.heavy_fx = f;
     }
 
     /// Why the last xrun likely happened, in words.
@@ -9965,6 +9981,8 @@ struct Perf {
     cpu_ns: u64,
     engine_cpu: f32,
     heavy: Vec<(u32, f32)>,
+    /// 1.6.5 ui: the heaviest plugins (slot id, % of one core).
+    heavy_fx: Vec<(u32, f32)>,
     detail: bool,
 }
 
@@ -9979,6 +9997,7 @@ impl Perf {
             cpu_ns: process_cpu_ns(),
             engine_cpu: 0.0,
             heavy: Vec::new(),
+            heavy_fx: Vec::new(),
             detail: false,
         }
     }

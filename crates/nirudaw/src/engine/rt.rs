@@ -181,6 +181,9 @@ pub struct Status {
     /// Per track (meter index): nanoseconds spent on it since the engine
     /// last read it (the CPU popover's heaviest track, an xrun's cause).
     pub track_ns: Vec<AtomicU64>,
+    /// 1.6.5 ui: per plugin (slot index): nanoseconds spent in it since
+    /// the engine last read it (the CPU popover's heaviest plugins).
+    pub slot_ns: Vec<AtomicU64>,
     /// The device outputs are faded fully down (`Cmd::OutGain` 0).
     pub out_silent: AtomicBool,
     /// MIDI clock in: [`FOLLOW_OFF`], [`FOLLOW_NONE`] (no clock),
@@ -243,6 +246,7 @@ impl Status {
             rec_dropped: AtomicU64::new(0),
             load_peak: AF::default(),
             track_ns: (0..MAX_TRACKS).map(|_| AtomicU64::new(0)).collect(),
+            slot_ns: (0..MAX_SLOTS).map(|_| AtomicU64::new(0)).collect(),
             out_silent: AtomicBool::new(false),
             follow: AtomicU32::new(FOLLOW_OFF),
             follow_bpm: AF::default(),
@@ -2857,6 +2861,17 @@ unsafe fn process_track(c: &Ctx, i: usize) {
     }
 }
 
+/// 1.6.5 ui: add the time since `t0` to plugin `slot`'s count
+/// (`Status::slot_ns`); returns now.
+#[inline]
+fn slot_time(c: &Ctx, slot: usize, t0: u64) -> u64 {
+    let now = mono_ns();
+    if let Some(a) = c.status.slot_ns.get(slot) {
+        a.fetch_add(now.saturating_sub(t0), Ordering::Relaxed);
+    }
+    now
+}
+
 /// Whether the whole chain of a stopped track may skip this slice:
 /// nothing reaches it (no notes, input, automation or morphing; a bus
 /// that hears nothing), it has given exact silence long enough for the
@@ -3030,7 +3045,9 @@ unsafe fn process_track_timed(c: &Ctx, i: usize) {
                 mod_events(c, t, g, events);
                 // A generator passes its audio input through; it runs on
                 // the track buffer (silence so far).
+                let t1 = mono_ns();
                 s.process(l, r, notes, transport, events);
+                slot_time(c, g, t1);
                 let out = s.out_notes();
                 for nt in out {
                     if notes.len() < notes.capacity() {
@@ -3047,7 +3064,9 @@ unsafe fn process_track_timed(c: &Ctx, i: usize) {
                     morph_events(t, i, events, mcur);
                 }
                 mod_events(c, t, i, events);
+                let t1 = mono_ns();
                 s.process(l, r, notes, transport, events);
+                slot_time(c, i, t1);
             }
         }
     }
@@ -3120,6 +3139,9 @@ unsafe fn process_track_timed(c: &Ctx, i: usize) {
     if c.heat_on && t.bus.is_none() {
         trt.heat.process(c.heat, c.desk, l, r, c.compare, false);
     }
+    // 1.6.5 ui: each effect's time (with its automation), one clock
+    // read per effect.
+    let mut t1 = mono_ns();
     for (j, &f) in t.fx.iter().enumerate() {
         if let Some(s) = slot_of(c, f) {
             param_events(t, f, pos, len, events, c.touched, rolling);
@@ -3135,6 +3157,7 @@ unsafe fn process_track_timed(c: &Ctx, i: usize) {
                 }
                 None => s.process(l, r, &[], transport, events),
             }
+            t1 = slot_time(c, f, t1);
         }
     }
     // 1.6.1 route: the key other tracks' effects hear.
