@@ -392,6 +392,95 @@ pub fn input_choices<'a>(list: &'a [DeviceInfo], current: &DeviceInfo) -> Vec<&'
 pub const NO_INPUTS_HINT: &str =
     "This device has no inputs. Choose an INPUT DEVICE, or set the card to Pro Audio in NIRUIO (Cards).";
 
+// 1.6.5 io
+/// A screen's sound (HDMI, DisplayPort): it plays, it never records.
+pub fn is_screen(name: &str) -> bool {
+    let n = name.to_lowercase();
+    n.contains("hdmi") || n.contains("displayport") || n.contains("(dp)")
+}
+
+/// The computer's own sound (the laptop alone): its built-in analog
+/// chip, never a screen's output or a USB interface (whose PipeWire
+/// halves are also called "Analog Stereo").
+pub fn is_built_in(name: &str, bluetooth: bool) -> bool {
+    let n = name.to_lowercase();
+    if bluetooth || is_screen(name) || n.contains("usb") {
+        return false;
+    }
+    let interfaces = [
+        "scarlett",
+        "focusrite",
+        "umc",
+        "behringer",
+        "motu",
+        "audient",
+        "presonus",
+        "steinberg",
+        "zoom",
+        "rme",
+        "babyface",
+        "apollo",
+        "volt",
+        "ssl ",
+        "id4",
+        "id14",
+        "clarett",
+        "solo",
+        "komplete",
+    ];
+    if interfaces.iter().any(|w| n.contains(w)) {
+        return false;
+    }
+    [
+        "hda", "pch", "built-in", "builtin", "analog", "sof-", "alc", "hd audio", "hd-audio",
+    ]
+    .iter()
+    .any(|k| n.contains(k))
+}
+
+/// A device's name made short for one line: "Scarlett 4i4 USB Analog
+/// Surround 4.0" is "Scarlett 4i4", "Ryzen HD Audio Controller Analog
+/// Stereo" is "Ryzen HD Audio Controller", an ALSA "HD-Audio Generic:
+/// HDMI 0 (ALSA)" is "HDMI 0".
+pub fn short_name(name: &str) -> String {
+    let mut n = name.trim();
+    if let Some(i) = n.find(" (ALSA)") {
+        n = &n[..i];
+    }
+    if let Some((_, pcm)) = n.split_once(": ") {
+        n = pcm;
+    }
+    for sep in [
+        " USB",
+        " Analog",
+        " Digital",
+        " Multichannel",
+        " Pro Audio",
+        " Pro",
+        " Mono",
+        " Stereo",
+    ] {
+        if let Some(i) = n.find(sep) {
+            if i > 0 {
+                n = &n[..i];
+            }
+        }
+    }
+    n.trim().to_string()
+}
+
+/// The line that says where sound comes in and goes out: "IN+OUT:
+/// Scarlett 4i4", "IN: Scarlett 4i4 · OUT: Ryzen HD Audio Controller",
+/// "IN: none · OUT: HDMI 0".
+pub fn io_line(input: Option<&str>, output: &str) -> String {
+    let out = short_name(output);
+    match input.map(short_name) {
+        Some(i) if i == out => format!("IN+OUT: {out}"),
+        Some(i) => format!("IN: {i}  ·  OUT: {out}"),
+        None => format!("IN: none  ·  OUT: {out}"),
+    }
+}
+
 // ---------------------------------------------------------------- latency
 
 /// Clicks in the train.
@@ -526,6 +615,56 @@ impl Measurer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_laptop_tag_is_only_the_computers_own_sound() {
+        assert!(is_built_in(
+            "Ryzen HD Audio Controller Analog Stereo",
+            false
+        ));
+        assert!(is_built_in("HD-Audio Generic: ALC222 Analog (ALSA)", false));
+        assert!(is_built_in("Built-in Audio Analog Stereo", false));
+        assert!(!is_built_in("HD-Audio Generic: HDMI 0 (ALSA)", false));
+        assert!(!is_built_in("Scarlett 4i4 USB Analog Stereo", false));
+        assert!(!is_built_in("UMC1820 Multichannel", false));
+        assert!(!is_built_in(
+            "Ryzen HD Audio Controller Analog Stereo",
+            true
+        ));
+        assert!(is_screen(
+            "Rembrandt Radeon High Definition Audio Controller Digital Stereo (HDMI)"
+        ));
+        assert!(!is_screen("Scarlett 4i4 USB Pro"));
+    }
+
+    #[test]
+    fn names_are_short_and_the_io_line_says_in_and_out() {
+        assert_eq!(
+            short_name("Scarlett 4i4 USB Analog Surround 4.0"),
+            "Scarlett 4i4"
+        );
+        assert_eq!(
+            short_name("Ryzen HD Audio Controller Analog Stereo"),
+            "Ryzen HD Audio Controller"
+        );
+        assert_eq!(short_name("HD-Audio Generic: HDMI 0 (ALSA)"), "HDMI 0");
+        assert_eq!(short_name("UMC1820"), "UMC1820");
+        assert_eq!(
+            io_line(
+                Some("Scarlett 4i4 USB Pro"),
+                "Scarlett 4i4 USB Analog Surround 4.0"
+            ),
+            "IN+OUT: Scarlett 4i4"
+        );
+        assert_eq!(
+            io_line(Some("Scarlett 4i4 USB Pro"), "Built-in Audio Analog Stereo"),
+            "IN: Scarlett 4i4  ·  OUT: Built-in Audio"
+        );
+        assert_eq!(
+            io_line(None, "HD-Audio Generic: HDMI 0 (ALSA)"),
+            "IN: none  ·  OUT: HDMI 0"
+        );
+    }
 
     // 1.6.4 devices
     #[test]

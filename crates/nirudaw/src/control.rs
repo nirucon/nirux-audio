@@ -1108,6 +1108,13 @@ impl Engine {
                     .map(|(c, _)| c.to_string());
                 self.audio.input_from = from.filter(|c| dev.as_ref().is_some_and(|d| &d.id != c));
                 self.audio.input_count = out.inputs().len() as u32;
+                // 1.6.5 io: an ALSA output that records nothing (HDMI).
+                if dev.as_ref().is_some_and(|d| {
+                    d.backend == niruio::audio::Backend::Alsa && d.capture.is_empty()
+                }) && out.backend() == niruio::audio::Backend::Alsa
+                {
+                    self.audio.input_count = 0;
+                }
                 if let Some(c) = self.audio.input_from.as_ref() {
                     self.audio.line.push_str(&format!(", inputs from {c}"));
                 }

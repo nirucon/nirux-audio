@@ -413,13 +413,7 @@ fn star_mark(c: &mut Canvas, cx: f32, cy: f32, r: f32, col: Rgb, a: f32, filled:
 
 /// A device that is the computer's own sound (the laptop alone).
 pub fn built_in(d: &DeviceInfo) -> bool {
-    let n = d.name.to_lowercase();
-    !d.bluetooth
-        && [
-            "hda", "pch", "built-in", "builtin", "analog", "sof-", "alc", "generic",
-        ]
-        .iter()
-        .any(|k| n.contains(k))
+    crate::devices::is_built_in(&d.name, d.bluetooth)
 }
 
 const SLIDE_MS: f32 = 140.0;
@@ -1844,10 +1838,15 @@ impl Panels {
         );
         x += 146.0;
         if choices.is_empty() {
-            let why = if cur.backend == "jack" {
-                "No other device has inputs."
-            } else {
+            // 1.6.5 io: says the same as the list (ALSA devices with
+            // inputs record only into themselves).
+            let alsa_in = list.iter().any(|d| d.backend == "alsa" && d.inputs > 0);
+            let why = if cur.backend != "jack" {
                 "ALSA: the device's own inputs only."
+            } else if alsa_in {
+                "No other JACK device has inputs (an ALSA device records only on its own)."
+            } else {
+                "No other device has inputs."
             };
             c.text(
                 Face::Sans,
@@ -1948,6 +1947,9 @@ impl Panels {
                 d.outputs,
                 if d.bluetooth {
                     "  ·  BLUETOOTH"
+                } else if crate::devices::is_screen(&d.name) {
+                    // 1.6.5 io
+                    "  ·  HDMI (SCREEN): OUTPUT ONLY"
                 } else if d.inputs == 0 {
                     // 1.6.4 devices
                     "  ·  NO INPUTS"
