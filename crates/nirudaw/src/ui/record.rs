@@ -6246,6 +6246,14 @@ fn rename_key(
     Some(false)
 }
 
+/// 1.6.5 tracks: a track name's field, the name selected (typing
+/// replaces it; an arrow key keeps it).
+fn track_field(name: &str) -> TextEdit {
+    let mut ed = TextEdit::new(name).with_max_len(32);
+    ed.select_all();
+    ed
+}
+
 /// The editing keys of a one-line field (without the X selections).
 pub fn edit_key(ed: &mut TextEdit, k: &KeyEvent) -> bool {
     if let Some(p) = &k.paste {
@@ -6477,11 +6485,7 @@ impl RecordView {
     /// Rename track `id` in its header.
     pub fn start_rename(&mut self, id: u32, ctx: &Ctx) {
         if let Some(t) = ctx.project.track(id) {
-            self.rename = Some((
-                Rename::Track(id),
-                TextEdit::new(&t.name).with_max_len(32),
-                R::default(),
-            ));
+            self.rename = Some((Rename::Track(id), track_field(&t.name), R::default()));
         }
     }
 
@@ -7850,11 +7854,7 @@ impl RecordView {
                         })));
                     }
                 } else if double && y < row.y + 22.0 && !m.mods.ctrl && !m.mods.shift {
-                    self.rename = Some((
-                        Rename::Track(id),
-                        TextEdit::new(&t.name).with_max_len(32),
-                        R::default(),
-                    ));
+                    self.rename = Some((Rename::Track(id), track_field(&t.name), R::default()));
                     out.push(Action::Redraw);
                 } else if button == 3 {
                     // Right click: the track's menu (1.6.5: on a picked
@@ -9287,9 +9287,7 @@ impl RecordView {
         self.rename = None;
         if let Some(next) = super::folders_ui::rename_next(&order, id, k.shift) {
             if let Some(t) = ctx.project.track(next) {
-                let mut ed = TextEdit::new(&t.name).with_max_len(32);
-                ed.select_all();
-                self.rename = Some((Rename::Track(next), ed, R::default()));
+                self.rename = Some((Rename::Track(next), track_field(&t.name), R::default()));
                 out.push(Action::SelectTrack(Some(next)));
                 self.reveal_track(next, ctx);
             }
@@ -9953,10 +9951,10 @@ mod tests {
         assert!(order.len() >= 3);
         let name = |p: &Project, id: u32| p.track(id).unwrap().name.clone();
         let (a, b) = (order[0], order[1]);
-        let a_name = name(&fx.p, a);
         v.start_rename(a, &fx.ctx());
         let mut out = Vec::new();
-        v.key(&key_ev("X", false, false), &fx.ctx(), &mut out);
+        // The name is selected: typing replaces it.
+        v.key(&key_ev("GIT", false, false), &fx.ctx(), &mut out);
         v.key(&KeyEvent::key(Key::Tab), &fx.ctx(), &mut out);
         assert!(matches!(&v.rename, Some((Rename::Track(id), _, _)) if *id == b));
         // The next name is selected: typing replaces it.
@@ -9968,7 +9966,7 @@ mod tests {
         v.key(&KeyEvent::key(Key::Escape), &fx.ctx(), &mut out);
         assert!(v.rename.is_none());
         fx.apply(&out);
-        assert_eq!(name(&fx.p, a), format!("{a_name}X"));
+        assert_eq!(name(&fx.p, a), "GIT");
         assert_eq!(name(&fx.p, b), "BASS");
         // Tab at the last track keeps the name and stops.
         let last = *order.last().unwrap();
