@@ -413,6 +413,12 @@ enum MenuAct {
     SongEdit(u32, SongMenu),
     /// 1.6.2 sizes: a row of the SIZE menu.
     Size(SizeAct),
+    // 1.6.6 tracks
+    /// The empty room's menu: a new track of a kind, FROM TEMPLATE...,
+    /// and PASTE STRIP as a new track.
+    NewTrack(super::newtrack::Fresh),
+    FromTemplate,
+    PasteStrip,
 }
 
 /// The song menu rows that are not plain ops.
@@ -503,6 +509,10 @@ pub struct RecordView {
     /// FOCUS goes back to.
     vglide: Option<sizes::VGlide>,
     focus_prev: Option<Vec<(u32, u16)>>,
+    // 1.6.6 tracks
+    /// The track selected when the empty room below the tracks was
+    /// clicked (a double-click there copies it).
+    empty_sel: Option<u32>,
     drag: Option<Drag>,
     hover: Option<(f32, f32)>,
     /// The tooltip shown: its text and the control it explains.
@@ -1122,6 +1132,7 @@ impl RecordView {
             scroll_y: 0.0,
             vglide: None,
             focus_prev: None,
+            empty_sel: None,
             drag: None,
             hover: None,
             tip: None,
@@ -5908,7 +5919,15 @@ impl RecordView {
             ("Ctrl+right-click a marker or part", "Its colour"),
             (
                 "Right-click a track header",
-                "Duplicate, rename, freeze, render, export, edit group, template, delete, colour",
+                "Insert below, add effect, show in mixer, arm, duplicate, rename, freeze, render, edit group, template, delete, colour",
+            ),
+            (
+                "Double-click below the tracks",
+                "One more track like the selected one (its rig, effects, next input)",
+            ),
+            (
+                "Right-click below the tracks",
+                "New audio, MIDI or NIRURIG track, bus, folder, from a template, paste strip",
             ),
             (
                 "Ctrl+Alt+D",
@@ -5977,6 +5996,13 @@ impl RecordView {
 impl View for RecordView {
     fn draw(&mut self, c: &mut Canvas, r: R, ctx: &Ctx) {
         self.watch_takes(ctx);
+        // 1.6.6 tracks: a track just made is scrolled into view.
+        if let Some(id) = REVEAL.with(|c| c.get()) {
+            if ctx.project.track(id).is_some() {
+                REVEAL.with(|c| c.set(None));
+                self.reveal_track(id, ctx);
+            }
+        }
         let (main, side) = self.samples.split(r);
         // The files of deleted takes: ask before they go.
         if let Some(rep) = super::taketools::take_pending() {
@@ -6284,11 +6310,104 @@ pub fn edit_key(ed: &mut TextEdit, k: &KeyEvent) -> bool {
 }
 
 impl RecordView {
+    // 1.6.6 tracks
+    /// A press on the empty room below the last track (headers or
+    /// lanes): a double-click makes a track like the selected one at the
+    /// end, a right click opens the new track menu. True: taken.
+    fn empty_down(
+        &mut self,
+        m: &Mouse,
+        button: u8,
+        double: bool,
+        ctx: &Ctx,
+        out: &mut Vec<Action>,
+    ) -> bool {
+        if button == 3 {
+            self.track_menu = None;
+            self.clip_menu = None;
+            let mut items: Vec<(String, MenuAct)> = vec![
+                (
+                    "NEW AUDIO TRACK".into(),
+                    MenuAct::NewTrack(super::newtrack::Fresh::Audio),
+                ),
+                (
+                    "NEW MIDI TRACK".into(),
+                    MenuAct::NewTrack(super::newtrack::Fresh::Midi),
+                ),
+                (
+                    "NEW TRACK WITH NIRURIG".into(),
+                    MenuAct::NewTrack(super::newtrack::Fresh::Rig),
+                ),
+                (
+                    "NEW BUS".into(),
+                    MenuAct::NewTrack(super::newtrack::Fresh::Bus),
+                ),
+                (
+                    "NEW FOLDER".into(),
+                    MenuAct::NewTrack(super::newtrack::Fresh::Folder),
+                ),
+                ("FROM TEMPLATE...".into(), MenuAct::FromTemplate),
+            ];
+            if super::console::copied_strip().is_some() {
+                items.push(("PASTE STRIP AS A NEW TRACK".into(), MenuAct::PasteStrip));
+            }
+            self.open_menu(items, (m.x, m.y, 220.0), out);
+            return true;
+        }
+        if button != 1 {
+            return false;
+        }
+        if !double {
+            // The track selected before this click (the click itself
+            // clears it in the headers) is the one a double-click copies.
+            self.empty_sel = ctx.ui.track;
+            return false;
+        }
+        let sel = self.empty_sel.take().or(ctx.ui.track);
+        let inputs = INPUTS.with(|c| c.get());
+        let made = super::newtrack::like(ctx.project, sel, None, inputs);
+        self.new_track_made(made, out);
+        true
+    }
+
+    /// A track just made: select it, say so and scroll to it.
+    fn new_track_made(&mut self, m: super::newtrack::Made, out: &mut Vec<Action>) {
+        out.push(Action::Op(m.op));
+        out.push(Action::SelectTrack(Some(m.id)));
+        out.push(Action::Say(m.say));
+        reveal_later(m.id);
+        out.push(Action::Redraw);
+    }
+
+    /// A row of the empty room's menu.
+    fn empty_act(&mut self, act: &MenuAct, ctx: &Ctx, out: &mut Vec<Action>) {
+        let inputs = INPUTS.with(|c| c.get());
+        match act {
+            MenuAct::NewTrack(k) => {
+                let m = super::newtrack::fresh(ctx.project, *k, None, inputs);
+                self.new_track_made(m, out);
+            }
+            MenuAct::FromTemplate => {
+                super::panels::new_track_tab(3);
+                self.reqs.borrow_mut().push(Req::Open(PanelKind::NewTrack));
+            }
+            MenuAct::PasteStrip => {
+                let made = super::console::copied_strip()
+                    .and_then(|v| super::newtrack::paste_strip(ctx.project, &v, None, inputs));
+                if let Some(m) = made {
+                    self.new_track_made(m, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// The track menu for `t` at (x, y).
     fn open_track_menu(&mut self, t: &Track, x: f32, y: f32, ctx: &Ctx, out: &mut Vec<Action>) {
         self.menu = None;
         self.track_menu = Some(
             super::trackmenu::TrackMenu::open(t, x, y, self.last_r.get())
+                .with_quick(t, false)
                 .with_groups(ctx.project, ctx.status.groups_off)
                 .with_vcas(ctx.project)
                 .with_folders(ctx.project, false)
@@ -6908,6 +7027,14 @@ impl RecordView {
                     } else if let Some((_, MenuAct::Size(act))) = menu.items.get(i) {
                         let act = act.clone();
                         self.size_act(&act, ctx, out);
+                    } else if let Some((_, act)) = menu.items.get(i).filter(|it| {
+                        matches!(
+                            it.1,
+                            MenuAct::NewTrack(_) | MenuAct::FromTemplate | MenuAct::PasteStrip
+                        )
+                    }) {
+                        let act = act.clone();
+                        self.empty_act(&act, ctx, out);
                     } else if let Some((_, MenuAct::RulerTime)) = menu.items.get(i) {
                         self.ruler_time = !self.ruler_time;
                     } else if let Some((_, MenuAct::TimeRow)) = menu.items.get(i) {
@@ -7274,6 +7401,11 @@ impl RecordView {
         }
         let row = g.rows.iter().find(|r| y >= r.y && y < r.y + r.h).copied();
         // Headers.
+        // 1.6.6 tracks: the empty room below the last track.
+        let below = y >= g.rows.last().map(|r| r.y + r.h).unwrap_or(g.body.y);
+        if row.is_none() && below && self.empty_down(m, button, double, ctx, out) {
+            return true;
+        }
         if x < g.body.x + g.hw {
             let Some(row) = row else {
                 out.push(Action::SelectTrack(None));
@@ -9376,6 +9508,17 @@ impl RecordView {
 /// The device's input channels (2 when unknown).
 fn ctx_inputs(_ctx: &Ctx) -> u16 {
     INPUTS.with(|c| c.get()).max(1)
+}
+
+// 1.6.6 tracks
+thread_local! {
+    /// A new track to scroll into view once the engine has made it.
+    static REVEAL: Cell<Option<u32>> = const { Cell::new(None) };
+}
+
+/// Scroll Record to track `id` as soon as it is in the project.
+pub fn reveal_later(id: u32) {
+    REVEAL.with(|c| c.set(Some(id)));
 }
 
 thread_local! {

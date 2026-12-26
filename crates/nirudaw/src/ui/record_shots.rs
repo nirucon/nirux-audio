@@ -271,3 +271,127 @@ fn mix_vca_shots() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 1.6.6 mix: inserts and sends in every look (a guitar chain with one
+/// insert bypassed, sends to a reverb and a delay return), an insert's
+/// menu and an empty send's menu in CONSOLE, and Record's empty room
+/// menu, at the sizes above.
+#[test]
+fn mix_insert_shots() {
+    use crate::ui::inserts::{chip_menu, new_return, send_menu, ReturnKind};
+    use crate::ui::mix::{MixMode, MixView};
+    let Some(out) = std::env::var_os("NIRUDAW_SHOTS") else {
+        return;
+    };
+    let out = std::path::PathBuf::from(out);
+    std::fs::create_dir_all(&out).expect("shots dir");
+    let dir = tmpdir("mix166-shots");
+    let mut fx = demo(&dir);
+    // The demo numbers its slots by hand: new ids above them.
+    fx.p.next_id = fx.p.next_id.max(10_000);
+    let ids: Vec<u32> = fx.p.tracks.iter().map(|t| t.id).collect();
+    let chains: [&[&str]; 3] = [
+        &["nirurig", "nirueq", "nirucomp", "nirutape", "niruverb"],
+        &["nirucomp", "nirudelay"],
+        &["nirugate"],
+    ];
+    for (id, chain) in ids.iter().zip(chains) {
+        for plugin in chain {
+            crate::ops::apply(
+                &mut fx.p,
+                &Op::AddSlot {
+                    track: *id,
+                    plugin: plugin.to_string(),
+                    instrument: false,
+                    index: None,
+                    state: String::new(),
+                },
+            )
+            .expect("slot");
+        }
+    }
+    // One bypassed insert.
+    let eq = fx.p.tracks[0]
+        .fx
+        .iter()
+        .find(|s| s.plugin == "nirueq")
+        .map(|s| s.id)
+        .expect("eq");
+    crate::ops::apply(&mut fx.p, &Op::BypassSlot { id: eq, on: true }).expect("bypass");
+    for kind in [ReturnKind::Reverb, ReturnKind::Delay] {
+        let (op, _, _) = new_return(&fx.p, ids[0], kind);
+        crate::ops::apply(&mut fx.p, &op).expect("return");
+    }
+    fx.version += 1;
+    for (w, h, scale, tag) in SIZES {
+        let (lw, lh) = (w as f32 / scale, h as f32 / scale);
+        let r = view_rect(lw, lh);
+        for mode in MixMode::ALL {
+            for menu in [None, Some("insert"), Some("send")] {
+                if menu.is_some() && mode != MixMode::Console {
+                    continue;
+                }
+                let mut mv = MixView::new(Default::default());
+                mv.mode = mode;
+                let ctx = fx.ctx();
+                match menu {
+                    Some("insert") => {
+                        let t = &ctx.project.tracks[0];
+                        mv.show_menu(chip_menu(
+                            ctx.project,
+                            t.id,
+                            &t.fx[0],
+                            &[],
+                            (180.0, 300.0),
+                            r,
+                        ));
+                    }
+                    Some("send") => {
+                        let t = &ctx.project.tracks[1];
+                        mv.show_menu(send_menu(ctx.project, t, (260.0, 320.0), r));
+                    }
+                    _ => {}
+                }
+                let mut pm = tiny_skia::Pixmap::new(w, h).expect("pixmap");
+                let mut fonts = Fonts::new();
+                let mut c = Canvas::new(&mut pm, scale, &mut fonts);
+                c.rect(R::new(0.0, 0.0, lw, lh), fx.pal.chassis, 1.0);
+                View::draw(&mut mv, &mut c, r, &ctx);
+                let name = match menu {
+                    Some(m) => format!("mix-ins-{}-{m}menu-{tag}.png", mode.name().to_lowercase()),
+                    None => format!("mix-ins-{}-{tag}.png", mode.name().to_lowercase()),
+                };
+                pm.save_png(out.join(name)).expect("png");
+            }
+        }
+        // Record: the empty room's menu under the last track.
+        let mut v = RecordView::new(Default::default(), Rc::new(RefCell::new(PeakCache::new())));
+        let mut o = Vec::new();
+        let ctx = fx.ctx();
+        v.mouse(&mv(MouseEv::Move, 1.0, 1.0), r, &ctx, &mut o);
+        let g = v.geo(r, &ctx);
+        let y = g
+            .rows
+            .last()
+            .map(|row| row.y + row.h + 30.0)
+            .unwrap_or(r.y + 100.0);
+        let x = g.body.x + 60.0;
+        let down = MouseEv::Down {
+            button: 3,
+            double: false,
+        };
+        v.mouse(&mv(down, x, y), r, &ctx, &mut o);
+        v.mouse(&mv(MouseEv::Up { button: 3 }, x, y), r, &ctx, &mut o);
+        picture(
+            &mut v,
+            &fx,
+            size_of(w, h, scale),
+            &out.join(format!("record-empty-menu-{tag}.png")),
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn size_of(w: u32, h: u32, scale: f32) -> (u32, u32, f32) {
+    (w, h, scale)
+}

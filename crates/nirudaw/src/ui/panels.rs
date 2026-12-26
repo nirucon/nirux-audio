@@ -456,6 +456,17 @@ pub fn settings_tab(t: u8) {
     NEXT_TAB.with(|c| c.set(Some(t)));
 }
 
+// 1.6.6 tracks
+thread_local! {
+    static NEXT_NEW_KIND: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) };
+}
+
+/// The kind NEW TRACK opens on next (0 INSTRUMENT, 1 AUDIO, 2 BUS, 3
+/// TEMPLATE): FROM TEMPLATE... in Record's empty room.
+pub fn new_track_tab(k: u8) {
+    NEXT_NEW_KIND.with(|c| c.set(Some(k)));
+}
+
 /// What MIDI learn binds for a key action: the engine's own action when
 /// there is one ("record"), else the key ("key:zoom_in").
 fn learn_name(id: &str) -> String {
@@ -664,6 +675,10 @@ impl Panels {
                 self.sends.push(ToEngine::ModLearn { id: None });
                 self.mods_ui.pick = None;
             }
+            // 1.6.6 mix: a REPLACE... closed without a pick is forgotten.
+            if matches!(self.open, Some(PanelKind::Picker { .. })) {
+                let _ = super::inserts::take_replace(0, None);
+            }
             if let Some(k) = self.open.take() {
                 // Slides out from where it is (half way in: from there).
                 let shown = (self.opened.elapsed().as_secs_f32() * 1000.0 / SLIDE_MS).min(1.0);
@@ -704,6 +719,11 @@ impl Panels {
         } else if let Some(t) = NEXT_TAB.with(|c| c.take()) {
             self.tab = t;
             self.focus = None;
+        }
+        if matches!(kind, PanelKind::NewTrack) {
+            if let Some(k) = NEXT_NEW_KIND.with(|c| c.take()) {
+                self.kind = k.min(3);
+            }
         }
         // 1.5.1 di: another panel in its place stops a SOUNDCHECK.
         if matches!(self.open, Some(PanelKind::Soundcheck { .. }))
@@ -5702,14 +5722,38 @@ impl Panels {
                 }) => {
                     let items = self.picker_items(instrument);
                     if let Some(e) = items.get(k) {
-                        out.push(PanelOut::Op(Op::AddSlot {
+                        let add = Op::AddSlot {
                             track,
                             plugin: e.slug.to_string(),
                             instrument,
                             index,
                             state: String::new(),
-                        }));
-                        out.push(PanelOut::Say(format!("{} added", e.name), false));
+                        };
+                        // 1.6.6 mix: REPLACE... in an insert's menu: the
+                        // old one goes and the new one takes its place,
+                        // one undo step.
+                        let old = (!instrument)
+                            .then(|| super::inserts::take_replace(track, index))
+                            .flatten()
+                            .filter(|id| ctx.project.slot(*id).is_some());
+                        match old {
+                            Some(id) => {
+                                out.push(PanelOut::Op(Op::Batch {
+                                    ops: vec![Op::RemoveSlot { id }, add],
+                                }));
+                                out.push(PanelOut::Say(
+                                    format!(
+                                        "{} took the insert's place (Ctrl+Z undoes it)",
+                                        e.name
+                                    ),
+                                    false,
+                                ));
+                            }
+                            None => {
+                                out.push(PanelOut::Op(add));
+                                out.push(PanelOut::Say(format!("{} added", e.name), false));
+                            }
+                        }
                         if instrument && !e.factory.is_empty() {
                             // A new instrument: choose its sound next.
                             let slot = ctx.project.next_id + 1;

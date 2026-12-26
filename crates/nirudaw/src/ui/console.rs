@@ -366,15 +366,21 @@ pub fn strip_layout_for(x: f32, wd: f32, body: R, wide: bool, fx: usize) -> Stri
 
 /// The INSERTS rows a normal channel shows for a desk this high (1.6.5
 /// ui): the same on every channel, so the knobs line up across the desk.
+/// 1.6.6 mix: four on a tall desk, three on a laptop's, fewer below.
 pub fn insert_rows(body_h: f32) -> usize {
-    if body_h >= 860.0 {
+    if body_h >= 820.0 {
+        4
+    } else if body_h >= 640.0 {
         3
-    } else if body_h >= 660.0 {
+    } else if body_h >= 540.0 {
         2
     } else {
         1
     }
 }
+
+/// 1.6.6 mix: a normal channel's INSERTS rows are this high.
+const INS_ROW: f32 = 15.0;
 
 /// A channel's layout; `ins`: a normal channel gets the INSERTS section
 /// between DYN and SENDS (1.6.5 ui): its effects as short names with a
@@ -419,7 +425,7 @@ pub fn strip_layout_ins(x: f32, wd: f32, body: R, wide: bool, fx: usize, ins: bo
     let titled = rows.iter().filter(|r| !r.0.is_empty()).count() as f32;
     let ins_rows = if ins { insert_rows(body.h) } else { 0 };
     let ins_h = if ins {
-        14.0 + ins_rows as f32 * SIDE_ROW + 2.0
+        14.0 + ins_rows as f32 * INS_ROW + 2.0
     } else {
         0.0
     };
@@ -444,7 +450,7 @@ pub fn strip_layout_ins(x: f32, wd: f32, body: R, wide: bool, fx: usize, ins: bo
             let iw = wd - 12.0;
             let shown = if fx > ins_rows { ins_rows - 1 } else { fx };
             for i in 0..shown {
-                let ry = y + i as f32 * SIDE_ROW;
+                let ry = y + i as f32 * INS_ROW;
                 ctls.push((
                     Ctl::FxBypass(i),
                     R::new(x + 6.0, ry + 2.0, 10.0, 10.0),
@@ -453,12 +459,12 @@ pub fn strip_layout_ins(x: f32, wd: f32, body: R, wide: bool, fx: usize, ins: bo
                 ctls.push((Ctl::Fx(i), R::new(x + 19.0, ry, iw - 13.0, 14.0), WHITE));
             }
             if fx > ins_rows {
-                let ry = y + shown as f32 * SIDE_ROW;
+                let ry = y + shown as f32 * INS_ROW;
                 ctls.push((Ctl::FxMore, R::new(x + 6.0, ry, iw, 14.0), WHITE));
             } else if fx == 0 {
                 ctls.push((Ctl::FxAdd, R::new(x + 6.0, y, iw, 14.0), WHITE));
             }
-            y += ins_rows as f32 * SIDE_ROW + 2.0;
+            y += ins_rows as f32 * INS_ROW + 2.0;
         }
         if !title.is_empty() {
             titles.push((y, *title, *button));
@@ -732,6 +738,21 @@ pub struct Console {
     leds: RefCell<HashMap<u32, u8>>,
     /// COPY STRIP: the values (all but the channel's own parts).
     pub clipboard: Option<Vec<(String, f32)>>,
+    // 1.6.6 mix
+    /// A menu the desk opened (an insert's, an empty send's), taken by
+    /// the Mix view, which shows it.
+    pub menu_req: Option<super::menu::Menu<super::inserts::MixAct>>,
+}
+
+// 1.6.6 tracks
+thread_local! {
+    /// COPY STRIP's values for the other views (Record's PASTE STRIP).
+    static COPIED: RefCell<Option<Vec<(String, f32)>>> = const { RefCell::new(None) };
+}
+
+/// The strip COPY STRIP copied last (None: nothing copied yet).
+pub fn copied_strip() -> Option<Vec<(String, f32)>> {
+    COPIED.with(|c| c.borrow().clone())
 }
 
 /// A channel's inserts as the wide channel lists them: its effects but
@@ -807,6 +828,7 @@ impl Console {
             clips: RefCell::new(Default::default()),
             leds: RefCell::new(HashMap::new()),
             clipboard: None,
+            menu_req: None,
         }
     }
 
@@ -949,6 +971,16 @@ impl Console {
             .map(|(_, l)| l.tape)
     }
 
+    // 1.6.6 mix
+    /// An insert (its name or its light) is at (x, y): it has its own
+    /// right click menu.
+    pub fn chip_at(&self, r: R, ctx: &Ctx, x: f32, y: f32) -> bool {
+        matches!(
+            self.hit(r, ctx, x, y),
+            Some((_, Ctl::Fx(_) | Ctl::FxBypass(_), _))
+        )
+    }
+
     /// The track whose channel is at (x, y).
     pub fn strip_at(&self, r: R, ctx: &Ctx, x: f32, y: f32) -> Option<u32> {
         self.strips(r, ctx)
@@ -974,6 +1006,16 @@ impl Console {
         let model = v[sp::MODEL];
         let values = match it {
             Item::CopyStrip => {
+                COPIED.with(|c| {
+                    *c.borrow_mut() = Some(
+                        sp::PARAMS
+                            .iter()
+                            .zip(&v)
+                            .filter(|(q, _)| !crate::strip::keeps(q.key))
+                            .map(|(q, x)| (q.key.to_string(), *x))
+                            .collect(),
+                    )
+                });
                 self.clipboard = Some(
                     sp::PARAMS
                         .iter()
@@ -1446,27 +1488,48 @@ impl Console {
                             (ink_hi, ink_lo),
                             hot,
                         );
+                        // 1.6.6 mix: the bus's short name (VERB, DLY)
+                        // under the knob, PRE marked.
                         let mut name = ctx
                             .project
                             .track(s.to)
-                            .map(|b| w::track_name(b))
+                            .map(|b| super::inserts::short_bus(&w::track_name(b)))
                             .unwrap_or_default();
                         if s.pre {
                             name.push_str(" PRE");
                         }
                         w::text_in(
                             c,
-                            R::new(r.x - 4.0, r.bottom() - 1.0, r.w + 8.0, 8.0),
+                            R::new(r.x - 6.0, r.bottom() - 0.5, r.w + 12.0, 8.0),
                             Face::Sans,
                             6.5,
                             Align::Center,
-                            ink_lo,
-                            0.9,
+                            ink_hi,
+                            0.95,
                             &name,
                         );
                     }
                     None => {
-                        c.ring(r.cx(), r.cy(), r.w * 0.3, ink_lo, 0.35, 1.0);
+                        // 1.6.6 mix: an empty send: a faint ring with a
+                        // "+" (a click offers a return or a bus).
+                        c.ring(
+                            r.cx(),
+                            r.cy(),
+                            r.w * 0.3,
+                            ink_lo,
+                            if hot { 0.7 } else { 0.35 },
+                            1.0,
+                        );
+                        c.text(
+                            Face::Sans,
+                            8.0,
+                            r.cx(),
+                            r.cy() - 5.0,
+                            Align::Center,
+                            ink_lo,
+                            if hot { 0.9 } else { 0.5 },
+                            "+",
+                        );
                     }
                 },
                 Ctl::Pan => {
@@ -1604,6 +1667,8 @@ impl Console {
                         if moving {
                             c.rrect_stroke(*r, 2.0, ink_hi, 0.8, 1.0);
                         }
+                        // 1.6.6 mix: what kind of effect it is.
+                        super::inserts::draw_mark(c, *r, &sl.plugin, !sl.bypass);
                         let full = crate::plugins::find(&sl.plugin)
                             .map(|e| e.name.to_string())
                             .unwrap_or_else(|| sl.plugin.clone())
@@ -1617,7 +1682,7 @@ impl Console {
                         };
                         w::text_in(
                             c,
-                            r.shrink(2.0),
+                            R::new(r.x + 6.0, r.y + 2.0, r.w - 8.0, r.h - 4.0),
                             Face::Sans,
                             7.5,
                             Align::Left,
@@ -1778,7 +1843,9 @@ impl Console {
                                     if s.pre { "post" } else { "pre" }
                                 )
                             })
-                            .unwrap_or_else(|| "Click: a new send".into()),
+                            .unwrap_or_else(|| {
+                                "Click: a new reverb or delay return, or a bus".into()
+                            }),
                         Ctl::Fader => format!("{} dB", w::db_text(t.volume_db)),
                         Ctl::Model => "Desk model: click for the next, Shift+click back".into(),
                         Ctl::Tape => {
@@ -1807,7 +1874,7 @@ impl Console {
                             .get(k)
                             .map(|sl| {
                                 format!(
-                                    "{}: click to open, drag to move{}",
+                                    "{}: click to open, drag to move, right-click: menu{}",
                                     crate::plugins::find(&sl.plugin)
                                         .map(|e| e.name)
                                         .unwrap_or("Insert"),
@@ -2356,6 +2423,23 @@ impl Console {
                 field: f,
             })
         };
+        // 1.6.6 mix: an insert's menu.
+        if button == 3 {
+            if let Ctl::Fx(k) | Ctl::FxBypass(k) = ctl {
+                if let Some(sl) = inserts(t).get(k) {
+                    self.menu_req = Some(super::inserts::chip_menu(
+                        ctx.project,
+                        track,
+                        sl,
+                        &ctx.ui.picked(),
+                        (x, y),
+                        r,
+                    ));
+                    self.hover = None;
+                }
+                return true;
+            }
+        }
         // A frozen channel's strip sleeps: say so, never a dead knob.
         if t.frozen.is_some()
             && matches!(
@@ -2505,24 +2589,11 @@ impl Console {
             Ctl::Pan | Ctl::Fader | Ctl::Send(_) => {
                 if let Ctl::Send(k) = ctl {
                     if k >= t.sends.len() {
-                        if k == t.sends.len() {
-                            // A new send to the first bus it does not feed yet.
-                            let to = ctx.project.tracks.iter().find(|b| {
-                                b.kind == TrackKind::Bus
-                                    && b.id != track
-                                    && !t.sends.iter().any(|s| s.to == b.id)
-                            });
-                            match to {
-                                Some(b) => out.push(Action::Op(Op::AddSend {
-                                    track,
-                                    to: b.id,
-                                    level_db: -12.0,
-                                    pre: false,
-                                })),
-                                None => out
-                                    .push(Action::Say("no bus to send to: Ctrl+B adds one".into())),
-                            }
-                        }
+                        // 1.6.6 mix: an empty send: a new reverb or delay
+                        // return, or a bus it does not feed yet.
+                        self.menu_req =
+                            Some(super::inserts::send_menu(ctx.project, t, (x, y + 8.0), r));
+                        self.hover = None;
                         return true;
                     }
                 }
@@ -3168,7 +3239,8 @@ mod tests {
     #[test]
     fn a_channel_shows_its_inserts_and_still_fits_a_laptop() {
         let body = R::new(0.0, 74.0, 1366.0, 768.0 - 98.0);
-        assert_eq!(insert_rows(body.h), 2);
+        // 1.6.6 mix: three on a laptop.
+        assert_eq!(insert_rows(body.h), 3);
         let has = |g: &StripL, c: Ctl| g.ctls.iter().any(|(k, _, _)| *k == c);
         let at = |g: &StripL, c: Ctl| g.ctls.iter().find(|(k, _, _)| *k == c).unwrap().1;
         for n in 0..6 {
@@ -3193,19 +3265,30 @@ mod tests {
             }
             match n {
                 0 => assert!(!has(&g, Ctl::Fx(0)) && rows.len() == 2, "+ and + INSERT"),
-                1 | 2 => {
+                1..=3 => {
                     assert!(has(&g, Ctl::Fx(n - 1)) && !has(&g, Ctl::FxMore));
                 }
                 _ => {
-                    assert!(has(&g, Ctl::Fx(0)) && !has(&g, Ctl::Fx(1)));
+                    assert!(has(&g, Ctl::Fx(1)) && !has(&g, Ctl::Fx(2)));
                     assert!(has(&g, Ctl::FxMore));
                 }
             }
+            // The knobs keep their names (wide enough for them).
+            for (ctl, r, _) in &g.ctls {
+                if matches!(ctl, Ctl::Strip(i) if !matches!(sp::PARAMS[*i].kind, Kind::Toggle | Kind::Choice(_)))
+                {
+                    assert!(r.w >= 18.0, "{ctl:?} {r:?}");
+                }
+            }
         }
-        // A tall desk shows three; the wide channel keeps its side column.
+        // A tall desk shows four; the wide channel keeps its side column.
         let tall = R::new(0.0, 74.0, 1920.0, 1000.0);
-        let g = strip_layout_ins(0.0, 90.0, tall, false, 3, true);
-        assert!(has(&g, Ctl::Fx(2)) && !has(&g, Ctl::FxMore));
+        assert_eq!(insert_rows(tall.h), 4);
+        let g = strip_layout_ins(0.0, 90.0, tall, false, 4, true);
+        assert!(has(&g, Ctl::Fx(3)) && !has(&g, Ctl::FxMore));
+        // A short window: fewer, never none.
+        assert_eq!(insert_rows(560.0), 2);
+        assert_eq!(insert_rows(480.0), 1);
         let wide = strip_layout_ins(0.0, 134.0, tall, true, 3, true);
         assert!(!wide.titles.iter().any(|t| t.1 == "INSERTS"));
         // Without inserts (a VCA) the layout is as before.

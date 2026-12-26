@@ -2155,3 +2155,44 @@ it is off.
 - **Recipes.** EDIT copies a built-in recipe to the user's folder (it
   then replaces the built-in) and opens the file in NIRUNOTE or the
   desktop's editor; NEW RECIPE writes a template; RELOAD reads them again.
+
+## 31. New tracks from the empty room, quick track rows, inserts and sends on every look (1.6.6)
+
+- `ui/newtrack.rs` builds new tracks as plain ops, one `Op::Batch` each
+  (one undo step): `like` (a track like the selected one: kind,
+  instrument with its state, effects with their state but never the
+  console's NIRUSTRIP, colour, a numbered name, the next free input
+  after the selected track's), `fresh` (audio, MIDI with NIRUSYNTH,
+  audio with NIRURIG, bus, folder) and `paste_strip` (a new audio track
+  with a NIRUSTRIP from the strip clipboard). The new track's id is
+  `next_id + 1`, known before the op is applied, so the view selects it
+  and `record::reveal_later` scrolls to it on the next draw. Nothing new
+  is stored in the project file.
+- Record's empty room below the last track: a double-click (the
+  selection is remembered on the first click, which deselects in the
+  headers) calls `like` at the end; a right click opens the plain list
+  menu with `MenuAct::NewTrack`, `FromTemplate` (the NEW TRACK panel on
+  its TEMPLATE kind through `panels::new_track_tab`) and `PasteStrip`
+  (only when `console::copied_strip` has one).
+- The track menu's quick rows (`TrackMenu::with_quick`): INSERT TRACK
+  BELOW (`like` at `subtree_end`), ADD EFFECT... (the picker),
+  SHOW IN MIXER (`mix::reveal_later`) and ARM (a plain `SetTrack`, not
+  an undo step, as the arm button). RENDER, RENDER DRY and EXPORT TRACK
+  moved to a RENDER / EXPORT page so the menu fits a laptop.
+- `ui/inserts.rs` is the inserts and sends logic every Mix look shares:
+  the kind of an effect (`kind_of`, a colour mark), the short bus name
+  for a send (`short_bus`), the insert chip menu (`chip_menu`: OPEN,
+  BYPASS, REPLACE..., REMOVE, COPY TO SELECTED CHANNELS) and the empty
+  send menu (`send_menu`: NEW REVERB RETURN, NEW DELAY RETURN, the
+  busses). REPLACE remembers the slot in a thread-local that the picker
+  takes: the pick becomes `Batch[RemoveSlot, AddSlot at the index]`. A
+  new return is `Batch[AddTrack Bus, AddSlot wet preset, AddSend -12 dB]`.
+  CONSOLE hands its menus to the Mix view (`Console::menu_req`), which
+  draws them over everything and routes the mouse and keys to them.
+- Recording right after a change (1.6.6 fix): `record_as` syncs the
+  program before it sends `Cmd::Record` when a change is waiting. Before,
+  an arm made just before REC reached the audio thread after the record
+  command at the next housekeeping; when a block ran in between, the
+  armed track missed the first block and the take landed one buffer
+  early. That was the occasional RECORD ALIGNMENT -480 frames failure of
+  the loopback test in CI.
