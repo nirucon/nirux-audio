@@ -2534,6 +2534,14 @@ impl Engine {
             self.hops.clear();
         }
         self.reamp_start();
+        // 1.6.6: a change just made (a track armed a moment ago) reaches
+        // the audio thread before the record command, never a block
+        // after it: otherwise the first block of an armed track can be
+        // missing and the take lands one buffer early.
+        if self.need_sync {
+            self.need_sync = false;
+            self.host.sync(&self.project, &self.dir);
+        }
         self.host.send(Cmd::Record(set, loop_range.is_some()));
         self.host.status.playing.store(true, Ordering::Relaxed);
         self.clock_update();

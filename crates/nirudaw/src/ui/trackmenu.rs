@@ -91,6 +91,19 @@ pub enum Item {
     /// A size (`views::SIZES` index) for the track (and the selection
     /// when the track is in it).
     SizeTo(u8),
+    // 1.6.6 tracks
+    /// One more track like this one right below it (as a double-click
+    /// under the last track makes one at the end).
+    InsertBelow,
+    /// The plugin picker for a new effect on the track.
+    AddEffect,
+    /// Mix, scrolled to the track's channel.
+    ShowInMixer,
+    /// Record arm on (false: it is off now) or off.
+    Arm(bool),
+    /// RENDER / EXPORT  >: RENDER IN PLACE, DRY and EXPORT TRACK... on
+    /// their own page (BACK returns).
+    RenderMenu,
 }
 
 // 1.6.2 folders
@@ -221,6 +234,12 @@ impl Item {
             Item::SizeTo(1) => "MEDIUM",
             Item::SizeTo(2) => "LARGE",
             Item::SizeTo(_) => "XL",
+            Item::InsertBelow => "INSERT TRACK BELOW",
+            Item::AddEffect => "ADD EFFECT...",
+            Item::ShowInMixer => "SHOW IN MIXER",
+            Item::Arm(false) => "ARM FOR RECORDING",
+            Item::Arm(true) => "DISARM",
+            Item::RenderMenu => "RENDER / EXPORT  >",
         }
     }
 
@@ -234,6 +253,8 @@ impl Item {
             Item::NewFolder => "Ctrl+Shift+G",
             Item::Hide(3) => "Ctrl+H",
             Item::Sizes => "Ctrl+Alt+Shift+Up",
+            Item::AddEffect => "Shift+F",
+            Item::ShowInMixer => "F3",
             _ => "",
         }
     }
@@ -301,6 +322,9 @@ pub struct TrackMenu {
     /// 1.6.5 tracks: the picked tracks the menu works on (empty: the
     /// track alone).
     pub picked: Vec<u32>,
+    // 1.6.6 tracks
+    /// The first row after the quick rows (a line above it).
+    after_quick: Option<Item>,
 }
 
 fn swatches() -> usize {
@@ -338,6 +362,7 @@ impl TrackMenu {
                 folders: Vec::new(),
                 in_folder: false,
                 picked: Vec::new(),
+                after_quick: None,
             };
         }
         let mut items = vec![Item::Duplicate, Item::DuplicateEmpty, Item::Rename];
@@ -367,10 +392,9 @@ impl TrackMenu {
             }
             items.push(Item::KeepDi(!t.x.no_di));
         }
+        // 1.6.6 tracks: on their own page, so the menu keeps its room.
         if t.kind != TrackKind::Bus && t.frozen.is_none() {
-            items.push(Item::Render);
-            items.push(Item::RenderDry);
-            items.push(Item::ExportTrack);
+            items.push(Item::RenderMenu);
         }
         items.push(Item::Modulate);
         items.push(Item::SaveTemplate);
@@ -394,6 +418,7 @@ impl TrackMenu {
             folders: Vec::new(),
             in_folder: false,
             picked: Vec::new(),
+            after_quick: None,
         }
     }
 
@@ -614,6 +639,31 @@ impl TrackMenu {
         self
     }
 
+    // 1.6.6 tracks
+    /// The quick rows at the top: INSERT TRACK BELOW, ADD EFFECT...,
+    /// SHOW IN MIXER (not in Mix itself) and ARM (tracks that record and
+    /// are not record safe). A VCA fader keeps its short menu.
+    pub fn with_quick(mut self, t: &Track, mix: bool) -> TrackMenu {
+        if t.kind == TrackKind::Vca || self.items.first() != Some(&Item::Duplicate) {
+            return self;
+        }
+        let mut rows = Vec::new();
+        if !t.x.folder {
+            rows.push(Item::InsertBelow);
+        }
+        rows.push(Item::AddEffect);
+        if !mix {
+            rows.push(Item::ShowInMixer);
+        }
+        if matches!(t.kind, TrackKind::Audio | TrackKind::Instrument) && !t.x.rec_safe {
+            rows.push(Item::Arm(t.arm));
+        }
+        self.after_quick = self.items.first().copied();
+        self.items.splice(0..0, rows);
+        self.fit();
+        self
+    }
+
     /// 1.6.5 tracks: the colours show on the menu's own page only (not
     /// under MOVE TO FOLDER, TRACK SIZE, HIDE or the channel presets).
     pub fn colors(&self) -> bool {
@@ -761,6 +811,14 @@ impl TrackMenu {
                     self.fit();
                     Out::Keep
                 }
+                // 1.6.6 tracks
+                Item::RenderMenu => {
+                    self.main = std::mem::take(&mut self.items);
+                    self.items = vec![Item::Render, Item::RenderDry, Item::ExportTrack, Item::Back];
+                    self.hover = Some(Pos::Item(0));
+                    self.fit();
+                    Out::Keep
+                }
                 Item::HideMenu => {
                     self.main = std::mem::take(&mut self.items);
                     self.items = vec![Item::Hide(1), Item::Hide(2), Item::Hide(3), Item::Back];
@@ -863,7 +921,9 @@ impl TrackMenu {
             } else if hot {
                 c.rrect(ir, 3.0, pal.accent, 0.25);
             }
-            if matches!(it, Item::Delete | Item::Render) || Some(*it) == self.first_group {
+            if (matches!(it, Item::Delete | Item::RenderMenu) || Some(*it) == self.first_group)
+                || (i > 0 && Some(*it) == self.after_quick)
+            {
                 // Apart from the rest.
                 c.rect(
                     R::new(ir.x + 4.0, ir.y - 0.5, ir.w - 8.0, 1.0),
@@ -1016,7 +1076,33 @@ pub fn act(
             }))
         }
         // The track menu turns into the export choices itself.
-        Pick::Item(Item::ExportTrack) => {}
+        Pick::Item(Item::ExportTrack) | Pick::Item(Item::RenderMenu) => {}
+        // 1.6.6 tracks
+        Pick::Item(Item::InsertBelow) => {
+            let inputs = super::record::INPUTS.with(|c| c.get());
+            let at = super::newtrack::below_index(proj, id);
+            let m = super::newtrack::like(proj, Some(id), at, inputs);
+            out.push(Action::Op(m.op));
+            out.push(Action::SelectTrack(Some(m.id)));
+            out.push(Action::Say(m.say));
+            super::record::reveal_later(m.id);
+        }
+        Pick::Item(Item::AddEffect) => OPEN.with(|c| {
+            *c.borrow_mut() = Some(super::app::PanelKind::Picker {
+                track: id,
+                instrument: false,
+                index: None,
+            })
+        }),
+        Pick::Item(Item::ShowInMixer) => {
+            out.push(Action::SelectTrack(Some(id)));
+            out.push(Action::Show(super::view::ViewId::Mix));
+            super::mix::reveal_later(id);
+        }
+        Pick::Item(Item::Arm(on)) => out.push(Action::Op(Op::SetTrack {
+            id,
+            field: TrackField::Arm(!on),
+        })),
         Pick::Item(
             it
             @ (Item::GroupNext | Item::GroupArmed | Item::Join(_) | Item::Leave | Item::Dissolve),
@@ -1338,9 +1424,7 @@ mod tests {
                 Item::Rename,
                 Item::Freeze,
                 Item::RecSafe(false),
-                Item::Render,
-                Item::RenderDry,
-                Item::ExportTrack,
+                Item::RenderMenu,
                 Item::Modulate,
                 Item::SaveTemplate,
                 Item::Delete
@@ -1359,6 +1443,52 @@ mod tests {
         // No clips: no FREEZE.
         let m = TrackMenu::open(&track(false), 10.0, 10.0, bounds);
         assert!(!m.items.contains(&Item::Freeze));
+    }
+
+    // 1.6.6 tracks
+    #[test]
+    fn the_quick_rows_come_first_and_the_menu_still_fits_a_laptop() {
+        let bounds = R::new(0.0, 41.0, 1366.0, 703.0);
+        let t = track(true);
+        let m = TrackMenu::open(&t, 600.0, 400.0, bounds)
+            .with_quick(&t, false)
+            .with_sizes();
+        assert_eq!(
+            &m.items[..5],
+            &[
+                Item::InsertBelow,
+                Item::AddEffect,
+                Item::ShowInMixer,
+                Item::Arm(false),
+                Item::Duplicate
+            ]
+        );
+        assert!(m.at.y >= bounds.y && m.at.bottom() <= bounds.bottom());
+        // Mix: no SHOW IN MIXER; a record safe track: no ARM.
+        let mut safe = track(false);
+        safe.x.rec_safe = true;
+        let m = TrackMenu::open(&safe, 10.0, 10.0, bounds).with_quick(&safe, true);
+        assert_eq!(
+            &m.items[..3],
+            &[Item::InsertBelow, Item::AddEffect, Item::Duplicate]
+        );
+        // A VCA keeps its short menu.
+        let vca = Track::new(8, "VCA", TrackKind::Vca);
+        let m = TrackMenu::open(&vca, 10.0, 10.0, bounds).with_quick(&vca, false);
+        assert!(!m.items.contains(&Item::AddEffect));
+        // RENDER / EXPORT opens its own page.
+        let mut m = TrackMenu::open(&t, 100.0, 100.0, bounds);
+        let i = m
+            .items
+            .iter()
+            .position(|i| *i == Item::RenderMenu)
+            .expect("row");
+        let rr = m.item_rect(i);
+        assert_eq!(m.click(rr.cx(), rr.cy()), Out::Keep);
+        assert_eq!(
+            m.items,
+            vec![Item::Render, Item::RenderDry, Item::ExportTrack, Item::Back]
+        );
     }
 
     #[test]

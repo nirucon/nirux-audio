@@ -32,12 +32,14 @@ pub mod fake;
 pub mod folders_ui; // 1.6.2 folders
 pub mod glide;
 pub mod handles;
+pub mod inserts; // 1.6.6 mix
 pub mod keymap;
 pub mod lanes;
 pub mod live;
 pub mod lyrics_lane;
 pub mod menu;
 pub mod mix;
+pub mod newtrack; // 1.6.6 tracks
 pub mod outs_ui; // 1.6.1 outs
 pub mod panels;
 pub mod peaks;

@@ -442,16 +442,46 @@ Each is one undo step.
 ### The track menu and duplicating a track
 
 Right click a track's header in Record (or anywhere on a channel in Mix,
-in every look, but its plugin slots and sends) for the track menu: DUPLICATE TRACK, DUPLICATE
-WITHOUT CLIPS, RENAME, FREEZE or UNFREEZE, RENDER IN PLACE, RENDER IN
-PLACE DRY, EXPORT TRACK..., RECORD SAFE, REAMP... (audio tracks with
-clips, see [Reamp](#reamp)), the edit group rows (below), the folder
-and HIDE rows (see [Folders](#folders-tracks-inside-a-track)),
-SAVE AS TEMPLATE and DELETE TRACK, with the
-sixteen colours as swatches below (the track's own colour is marked). The
-arrow keys, `Return` and `Escape` work in it. The colours show on the
-menu's own page only: MOVE TO FOLDER, TRACK SIZE, HIDE and the channel
-presets list just their rows and BACK.
+in every look, but its plugin slots and sends) for the track menu. Its
+first group is the quick rows (1.6.6): **INSERT TRACK BELOW** (one more
+track like this one right under it, see below), **ADD EFFECT...** (the
+plugin list for this track, like `Shift+F`), **SHOW IN MIXER** (Record
+only: Mix, scrolled to the track's channel) and **ARM FOR RECORDING** or
+**DISARM** (tracks that record and are not record safe; arming is not an
+undo step, as with the header's arm button). Then DUPLICATE TRACK,
+DUPLICATE WITHOUT CLIPS, RENAME, FREEZE or UNFREEZE, RECORD SAFE,
+REAMP... (audio tracks with clips, see [Reamp](#reamp)), **RENDER /
+EXPORT >** (RENDER IN PLACE, RENDER IN PLACE DRY and EXPORT TRACK... on
+their own page), the edit group rows (below), the folder and HIDE rows
+(see [Folders](#folders-tracks-inside-a-track)), SAVE AS TEMPLATE and
+DELETE TRACK, with the sixteen colours as swatches below (the track's own
+colour is marked). The arrow keys, `Return` and `Escape` work in it. The
+colours show on the menu's own page only: RENDER / EXPORT, MOVE TO
+FOLDER, TRACK SIZE, HIDE and the channel presets list just their rows and
+BACK.
+
+### New tracks from the empty room below the tracks
+
+The room in Record below the last track (in the headers and in the lanes)
+makes new tracks (1.6.6):
+
+- **Double-click** it for one more track like the selected one, at the
+  end (before the busses): the same kind, its instrument and effects with
+  their sounds (a guitar track with NIRURIG gets NIRURIG with the same
+  preset; the console's own strip is not copied), its colour, a name like
+  GTR 2, and on an audio track the next input after the selected track's
+  that no other track uses (IN 3 after IN 2, IN 3/4 after IN 1/2; round
+  the device once, then simply the next one). With nothing selected (or a
+  bus, folder or VCA selected) it is a plain audio track on the first
+  free input. The new track is selected and scrolled into view; it is one
+  undo step. **INSERT TRACK BELOW** in the track menu does the same right
+  under that track.
+- **Right click** it for a short menu: NEW AUDIO TRACK (on the first free
+  input), NEW MIDI TRACK (NIRUSYNTH; choose another instrument from its
+  chip), NEW TRACK WITH NIRURIG, NEW BUS, NEW FOLDER, FROM TEMPLATE...
+  (the new track panel on its TEMPLATE list) and, after COPY STRIP in
+  Mix, **PASTE STRIP AS A NEW TRACK** (an audio track with the copied
+  channel strip). Each is one undo step.
 
 ### Renaming tracks one after another
 
@@ -2401,10 +2431,28 @@ the studio's big screen CONSOLE.
   the plugin's window, writes automation like any knob, and is one undo
   step per drag.
 - **COMPACT**: narrow strips (56 to 76 pixels) for many tracks on a small
-  screen: name, meter, fader, pan, mute and solo, and an **FX** chip over
-  the level: how many effects the track has (FX 2, amber when one is
-  bypassed); a click opens the track's FX panel, or the plugin list on
-  **+ FX** when it has none.
+  screen: name, meter, fader, pan, mute and solo, the first inserts as
+  chips (up to four on a tall screen, fewer on a short one, none on a
+  very short one) and an **FX** chip over the level: how many effects the
+  track has (FX 2, amber when one is bypassed); a click opens the track's
+  FX panel, or the plugin list on **+ FX** when it has none.
+
+**Inserts and sends in every look (1.6.6).** An insert is a chip: its
+light (green on; a click bypasses it), a small colour mark for what kind
+of effect it is (orange amp, rig, drive and tape; blue EQ; yellow
+dynamics; teal reverb, delay and modulation; grey the rest) and its name.
+A click opens the plugin's window, a drag moves it up or down (DEFAULT
+and CONSOLE), and a **right click** gives its menu: OPEN, BYPASS,
+**REPLACE...** (the plugin list; what you pick takes its place, one undo
+step), REMOVE and **COPY TO SELECTED CHANNELS** (the plugin with its
+settings at the end of each picked channel's effects, one undo step; pick
+channels with `Ctrl`+click on their names first). A send shows its bus by
+a short name (VERB, DLY, ROOM). An empty send (+ SEND in DEFAULT, the
+empty ring with a `+` in CONSOLE) offers **NEW REVERB RETURN** and **NEW
+DELAY RETURN**: a new bus (VERB, DLY) after the tracks with NIRUVERB (Dark
+Hall) or NIRUDELAY (Quarter Note Tape), fully wet, and this track's send
+to it at -12 dB, all one undo step; below them the busses the track does
+not feed yet.
 
 In every look a folder's strip has an arrow at its top right that hides or
 shows the strips of its tracks (SHOW and HIDE THE FOLDER'S STRIPS in the
@@ -2430,8 +2478,11 @@ are not shown.
   VERB), each with a light that bypasses it (green on, amber bypassed).
   Click a name to open the plugin, drag it up or down to change the
   order, `+` on the INSERTS line adds one (the plugin list), and when a
-  channel has more than it shows (one on a laptop, two or three on a
-  taller screen) the last row says **+2 MORE** and opens the FX panel.
+  channel has more than it shows (three on a laptop, four on a taller
+  screen, fewer in a short window) the last row says **+2 MORE** and
+  opens the FX panel. Each row has the kind's colour mark and the right
+  click menu described above, and each send knob has its bus's short
+  name under it.
   The enlarged channel lists all of them beside its fader. Knob names are
   printed large enough to read, and a knob shows its value while you
   point at it or turn it. Double-click a knob to reset it, `Shift` while

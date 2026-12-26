@@ -188,10 +188,19 @@ fn compact_geo(x: f32, wd: f32, r: R) -> StripG {
     let db = R::new(all.x + 2.0, buttons_y - 16.0, all.w - 4.0, 12.0);
     // 1.6.5 ui: the FX chip over the level.
     let fx = R::new(all.x + 3.0, db.y - 17.0, all.w - 6.0, 14.0);
+    // 1.6.6 mix: the insert chips over the FX chip, when the strip is
+    // tall enough (the same on every strip, so the faders line up).
+    let rows = compact_chip_rows(all.h);
+    let slots = R::new(
+        all.x + 3.0,
+        fx.y - 3.0 - rows as f32 * CHIP_H,
+        all.w - 6.0,
+        rows as f32 * CHIP_H,
+    );
     // 1.6.1 int: a row for the BUS, group and VCA tags (y + 22 to 34)
     // above the fader, so they no longer sit on its scale.
     let y = all.y + 40.0;
-    let fh = (fx.y - 4.0 - y).max(60.0);
+    let fh = (slots.y - 4.0 - y).max(60.0);
     let mw = 8.0;
     let fader = R::new(all.x + 2.0, y, all.w - mw - 8.0, fh);
     let meter = R::new(fader.right() + 2.0, y + 8.0, mw, fh - 16.0);
@@ -205,7 +214,23 @@ fn compact_geo(x: f32, wd: f32, r: R) -> StripG {
         mute: R::new(all.x + 2.0, buttons_y, bw, 16.0),
         solo: R::new(all.x + 4.0 + bw, buttons_y, bw, 16.0),
         fx,
+        slots,
         ..StripG::default()
+    }
+}
+
+// 1.6.6 mix
+/// How many insert chips a COMPACT strip this high shows (none on a very
+/// short one, where the fader needs the room).
+fn compact_chip_rows(h: f32) -> usize {
+    if h >= 560.0 {
+        COMPACT_CHIPS
+    } else if h >= 440.0 {
+        3
+    } else if h >= 340.0 {
+        2
+    } else {
+        0
     }
 }
 
@@ -405,12 +430,20 @@ fn touch_param(d: &MixDrag) -> Option<String> {
     }
 }
 
-/// A short list (bus for a new send).
-struct Menu {
-    track: u32,
-    items: Vec<(String, u32)>,
-    at: R,
-    hover: Option<usize>,
+// 1.6.6 mix
+/// COMPACT: insert chips this high (one row), and how many a strip shows
+/// over its FX chip.
+const CHIP_H: f32 = 15.0;
+const COMPACT_CHIPS: usize = 4;
+
+thread_local! {
+    /// SHOW IN MIXER: the channel to scroll to when Mix draws next.
+    static REVEAL: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+/// Scroll Mix to track `id`'s channel the next time it draws.
+pub fn reveal_later(id: u32) {
+    REVEAL.with(|c| c.set(Some(id)));
 }
 
 #[derive(Default, Clone, Copy)]
@@ -434,7 +467,8 @@ pub struct MixView {
     macro_entry: RefCell<HashMap<u32, &'static crate::plugins::Entry>>,
     scroll: f32,
     drag: Option<MixDrag>,
-    menu: Option<Menu>,
+    /// 1.6.6 mix: an insert's menu or an empty send's (on every look).
+    menu: Option<super::menu::Menu<super::inserts::MixAct>>,
     /// The track menu (a right click on a channel's name).
     track_menu: Option<super::trackmenu::TrackMenu>,
     /// The slot clicked last (Delete removes it).
@@ -479,6 +513,12 @@ pub struct MixView {
 }
 
 impl MixView {
+    /// 1.6.6 mix: show an insert's or a send's menu (the pictures).
+    #[cfg(test)]
+    pub fn show_menu(&mut self, m: super::menu::Menu<super::inserts::MixAct>) {
+        self.menu = Some(m);
+    }
+
     /// 1.6.5 tracks: type a new name for track `id` on its channel.
     pub fn start_rename(&mut self, id: u32, ctx: &Ctx) {
         if let Some(t) = ctx.project.track(id) {
@@ -857,6 +897,44 @@ impl MixView {
         if self.media.mouse(m, out) {
             return true;
         }
+        // 1.6.6 mix: an insert's or a send's menu takes the mouse.
+        if let Some(mut mm) = self.menu.take() {
+            match m.ev {
+                MouseEv::Down { button, .. } => {
+                    let inside = mm.contains(m.x, m.y);
+                    match mm.click(m.x, m.y) {
+                        super::menu::Out::Keep => self.menu = Some(mm),
+                        super::menu::Out::Close => {}
+                        super::menu::Out::Pick(a) => {
+                            super::inserts::act(&a, ctx.project, &self.reqs, out)
+                        }
+                    }
+                    out.push(Action::Redraw);
+                    // A right click elsewhere opens what is under it.
+                    if inside || button != 3 {
+                        return true;
+                    }
+                }
+                MouseEv::Move => {
+                    if mm.hover_at(m.x, m.y) {
+                        out.push(Action::Redraw);
+                    }
+                    self.menu = Some(mm);
+                    return false;
+                }
+                MouseEv::Wheel { dy, .. } => {
+                    if mm.wheel(m.x, m.y, dy) {
+                        out.push(Action::Redraw);
+                    }
+                    self.menu = Some(mm);
+                    return true;
+                }
+                _ => {
+                    self.menu = Some(mm);
+                    return true;
+                }
+            }
+        }
         // The track menu takes the mouse while it is open.
         if let Some(mut tm) = self.track_menu.take() {
             match m.ev {
@@ -878,15 +956,20 @@ impl MixView {
         // A right click anywhere on a channel (but its plugin slots and
         // sends, which have their own): its track menu with the strip's.
         if let MouseEv::Down { button: 3, .. } = m.ev {
+            // 1.6.6 mix: an insert chip has its own menu.
             let id = if self.mode == MixMode::Console {
-                self.console.strip_at(body, ctx, m.x, m.y)
+                self.console
+                    .strip_at(body, ctx, m.x, m.y)
+                    .filter(|_| !self.console.chip_at(body, ctx, m.x, m.y))
             } else {
                 self.strips(body, ctx)
                     .into_iter()
-                    .find(|(_, g)| {
+                    .find(|(i, g)| {
+                        let t = &ctx.project.tracks[*i];
                         g.all.contains(m.x, m.y)
-                            && (self.compact()
-                                || !(g.slots.contains(m.x, m.y) || g.sends.contains(m.x, m.y)))
+                            && !(g.sends.contains(m.x, m.y)
+                                || (self.compact() && self.compact_chip(g, t, m.x, m.y).is_some())
+                                || (!self.compact() && g.slots.contains(m.x, m.y)))
                     })
                     .and_then(|(i, _)| ctx.project.tracks.get(i).map(|t| t.id))
             };
@@ -895,6 +978,7 @@ impl MixView {
                 self.console.unhover();
                 self.track_menu = Some(
                     super::trackmenu::TrackMenu::open(t, m.x, m.y, r)
+                        .with_quick(t, true)
                         .with_strip(self.console.clipboard.is_some())
                         .with_groups(ctx.project, ctx.status.groups_off)
                         .with_vcas(ctx.project)
@@ -932,7 +1016,13 @@ impl MixView {
             }
         }
         if self.mode == MixMode::Console {
-            self.console.mouse(m, body, ctx, out)
+            let taken = self.console.mouse(m, body, ctx, out);
+            // 1.6.6 mix: a menu the desk opened (an insert's, a send's).
+            if let Some(mm) = self.console.menu_req.take() {
+                self.menu = Some(mm);
+                out.push(Action::Redraw);
+            }
+            taken
         } else {
             self.body_mouse(m, body, ctx, out)
         }
@@ -948,6 +1038,16 @@ impl MixView {
         if let Some(mut tm) = self.track_menu.take() {
             let o = tm.key(k);
             self.track_menu_out(tm, o, ctx, out);
+            return true;
+        }
+        // 1.6.6 mix: an insert's or a send's menu.
+        if let Some(mut mm) = self.menu.take() {
+            match mm.key(k) {
+                super::menu::Out::Keep => self.menu = Some(mm),
+                super::menu::Out::Close => {}
+                super::menu::Out::Pick(a) => super::inserts::act(&a, ctx.project, &self.reqs, out),
+            }
+            out.push(Action::Redraw);
             return true;
         }
         // Ctrl+Alt+D: a copy of the selected track (as in Record).
@@ -1065,6 +1165,34 @@ impl MixView {
         v
     }
 
+    // 1.6.6 mix
+    /// How many insert chips a COMPACT strip shows.
+    fn compact_rows(&self, g: &StripG) -> usize {
+        (g.slots.h / CHIP_H).round() as usize
+    }
+
+    /// COMPACT: the rectangle of insert chip `k`.
+    fn compact_chip_rect(g: &StripG, k: usize) -> R {
+        R::new(
+            g.slots.x,
+            g.slots.y + k as f32 * CHIP_H,
+            g.slots.w,
+            CHIP_H - 2.0,
+        )
+    }
+
+    /// COMPACT: the insert chip at (x, y) of track `t`'s strip: its
+    /// index among the inserts and its rectangle.
+    fn compact_chip(&self, g: &StripG, t: &Track, x: f32, y: f32) -> Option<(usize, R)> {
+        if !self.compact() || !g.slots.contains(x, y) {
+            return None;
+        }
+        let n = super::console::inserts(t).len().min(self.compact_rows(g));
+        (0..n)
+            .map(|k| (k, Self::compact_chip_rect(g, k)))
+            .find(|(_, r)| r.contains(x, y))
+    }
+
     fn draw_slot(
         &self,
         c: &mut Canvas,
@@ -1090,7 +1218,11 @@ impl MixView {
                 if sel {
                     c.rrect_stroke(r, 3.0, pal.accent, 1.0, 1.2);
                 }
-                w::lamp(c, r.x + 7.0, r.cy(), 3.0, pal, !s.bypass);
+                // 1.6.6 mix: what kind of effect it is.
+                if !instrument {
+                    super::inserts::draw_mark(c, r, &s.plugin, !s.bypass);
+                }
+                w::lamp(c, r.x + 7.5, r.cy(), 3.0, pal, !s.bypass);
                 let name = e.map(|e| e.name).unwrap_or(s.plugin.as_str()).to_string();
                 let tw = r.w
                     - 18.0
@@ -1322,6 +1454,33 @@ impl MixView {
         mod_mark(c, g.fader, t, ctx);
         w::toggle(c, g.mute, pal, "M", t.mute, Rgb(226, 170, 60));
         w::toggle(c, g.solo, pal, "S", t.solo, Rgb(120, 190, 120));
+        // 1.6.6 mix: the first inserts as chips over the FX chip.
+        if g.slots.h > 0.0 {
+            let ins = super::console::inserts(t);
+            for (k, sl) in ins.iter().take(self.compact_rows(g)).enumerate() {
+                let cr = Self::compact_chip_rect(g, k);
+                let sel = self.slot_sel == Some(sl.id);
+                c.rrect(cr, 2.5, pal.inset, 1.0);
+                if sel {
+                    c.rrect_stroke(cr, 2.5, pal.accent, 1.0, 1.0);
+                }
+                super::inserts::draw_mark(c, cr, &sl.plugin, !sl.bypass);
+                w::lamp(c, cr.x + 7.5, cr.cy(), 2.5, pal, !sl.bypass);
+                let full = crate::plugins::find(&sl.plugin)
+                    .map(|e| e.name.to_string())
+                    .unwrap_or_else(|| sl.plugin.to_uppercase());
+                w::text_in(
+                    c,
+                    R::new(cr.x + 14.0, cr.y, cr.w - 15.0, cr.h),
+                    Face::Sans,
+                    7.5,
+                    Align::Left,
+                    if sl.bypass { pal.label } else { pal.text },
+                    1.0,
+                    super::record::short_plugin_name(&full.to_uppercase()),
+                );
+            }
+        }
         // 1.6.5 ui: the FX chip: how many inserts (lit when one is
         // bypassed), or + FX to add the first.
         if g.fx.w > 0.0 {
@@ -1795,35 +1954,6 @@ impl MixView {
         );
         w::button(c, g.export, pal, "EXPORT", false, false);
     }
-
-    fn draw_menu(&self, c: &mut Canvas, pal: &niruaudio::gui::theme::Palette) {
-        let Some(m) = &self.menu else { return };
-        w::on_top(m.at.grow(3.0));
-        c.rrect(m.at.grow(2.0), 5.0, Rgb::BLACK, 0.45);
-        c.rrect(m.at, 4.0, pal.chassis_hi, 1.0);
-        c.rrect_stroke(m.at, 4.0, pal.edge, 1.0, 1.0);
-        for (k, (name, _)) in m.items.iter().enumerate() {
-            let ir = R::new(
-                m.at.x + 3.0,
-                m.at.y + 3.0 + k as f32 * 20.0,
-                m.at.w - 6.0,
-                20.0,
-            );
-            if m.hover == Some(k) {
-                c.rrect(ir, 3.0, pal.accent, 0.25);
-            }
-            w::text_in(
-                c,
-                R::new(ir.x + 6.0, ir.y, ir.w - 10.0, ir.h),
-                Face::Sans,
-                9.5,
-                Align::Left,
-                pal.text,
-                1.0,
-                name,
-            );
-        }
-    }
 }
 
 impl MixView {
@@ -1890,7 +2020,6 @@ impl MixView {
         c.rect(R::new(mr.x, r.y, 1.0, r.h), Rgb::BLACK, 0.5);
         let g = self.master(r);
         self.draw_master(c, &g, ctx);
-        self.draw_menu(c, pal);
     }
 
     fn body_overlay(&mut self, c: &mut Canvas, r: R, ctx: &Ctx) -> Vec<R> {
@@ -2078,10 +2207,16 @@ impl MixView {
                         .unwrap_or(0.0);
                     self.set_macro(slot, i, n, crate::ipc::ParamGesture::End, out);
                 }
-                if let Some(MixDrag::Slot { id, from, to, .. }) = self.drag.take() {
+                if let Some(MixDrag::Slot { id, from, to, y0 }) = self.drag.take() {
                     if from != to {
                         let index = if to > from { to - 1 } else { to };
                         out.push(Action::Op(Op::MoveSlot { id, index }));
+                    } else if (m.y - y0).abs() < 4.0 {
+                        // 1.6.6 mix: a click (no drag) opens it.
+                        out.push(Action::Send(ToEngine::OpenEditor {
+                            slot: id,
+                            toggle: true,
+                        }));
                     }
                     out.push(Action::Redraw);
                 } else if self.drag.take().is_some() {
@@ -2104,21 +2239,8 @@ impl MixView {
             }
             MouseEv::Move => {
                 let mut hs = None;
-                if let Some(menu) = &mut self.menu {
-                    let k = if menu.at.contains(m.x, m.y) {
-                        let i = ((m.y - menu.at.y - 3.0) / 20.0).floor();
-                        (i >= 0.0 && (i as usize) < menu.items.len()).then_some(i as usize)
-                    } else {
-                        None
-                    };
-                    if k != menu.hover {
-                        menu.hover = k;
-                        out.push(Action::Redraw);
-                    }
-                    return false;
-                }
                 for (i, g) in self.strips(r, ctx) {
-                    if g.slots.contains(m.x, m.y) {
+                    if g.slots.contains(m.x, m.y) && !self.compact() {
                         let t = &ctx.project.tracks[i];
                         let k = ((m.y - g.slots.y) / SLOT_H).floor() as usize;
                         hs = Self::slot_rows(t).get(k).copied().flatten().map(|s| s.id);
@@ -2160,11 +2282,6 @@ impl MixView {
     }
 
     fn body_key(&mut self, k: &KeyEvent, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
-        if self.menu.is_some() && k.key == Some(Key::Escape) {
-            self.menu = None;
-            out.push(Action::Redraw);
-            return true;
-        }
         match k.key {
             Some(Key::Delete) | Some(Key::Backspace) => {
                 if let Some(id) = self.slot_sel.take() {
@@ -2244,7 +2361,7 @@ impl MixView {
     }
 
     fn body_hint(&self, _ctx: &Ctx) -> String {
-        "Drag faders and knobs (Shift fine)  ·  double-click a plugin to open it  ·  ? all keys"
+        "Drag faders and knobs (Shift fine)  ·  click a plugin to open it, right-click for its menu  ·  ? all keys"
             .into()
     }
 
@@ -2253,8 +2370,17 @@ impl MixView {
             ("Drag, wheel", "Faders and knobs"),
             ("Shift+drag", "Fine"),
             ("Double-click a control", "Back to its default"),
-            ("Double-click a plugin", "Open its editor"),
+            ("Click a plugin", "Open its editor"),
+            ("Click a plugin's light", "Bypass it"),
             ("Drag a plugin", "Reorder"),
+            (
+                "Right-click a plugin",
+                "Bypass, replace, remove, copy to the selected channels",
+            ),
+            (
+                "Click an empty send",
+                "A new reverb or delay return, or a bus",
+            ),
             ("Up / Down", "The selected track's fader"),
             ("Left / Right", "Select a track"),
             (
@@ -2278,6 +2404,13 @@ impl View for MixView {
         let cctx = shown.as_deref().map(|p| Ctx { project: p, ..*ctx });
         let ctx = cctx.as_ref().unwrap_or(ctx);
         self.body_r.set(body);
+        // 1.6.6 tracks: SHOW IN MIXER scrolls to the channel.
+        if let Some(id) = REVEAL.with(|c| c.take()) {
+            if self.mode == MixMode::Console {
+                self.last_r.set(body);
+            }
+            self.reveal(id, ctx);
+        }
         if self.mode == MixMode::Console {
             self.last_r.set(body);
             self.console.draw(c, body, ctx);
@@ -2302,6 +2435,9 @@ impl View for MixView {
         }
         if let Some(tm) = &self.track_menu {
             tm.draw(c, ctx.pal);
+        }
+        if let Some(mm) = &self.menu {
+            mm.draw(c, ctx.pal);
         }
         self.media.poll(r);
         if self.media.is_open() {
@@ -2529,20 +2665,6 @@ impl MixView {
         out: &mut Vec<Action>,
     ) -> bool {
         let (x, y) = (m.x, m.y);
-        if let Some(menu) = self.menu.take() {
-            if let Some(i) = menu.hover {
-                if let Some((_, to)) = menu.items.get(i) {
-                    out.push(Action::Op(Op::AddSend {
-                        track: menu.track,
-                        to: *to,
-                        level_db: -12.0,
-                        pre: false,
-                    }));
-                }
-            }
-            out.push(Action::Redraw);
-            return true;
-        }
         let n = ctx.project.mix_shown().len();
         // Scroll bar.
         let (a, content) = Self::area(r, n, self.compact());
@@ -2594,6 +2716,7 @@ impl MixView {
                 out.push(Action::SelectTrack(Some(id)));
             }
             let set = |f: TrackField| Action::Op(Op::SetTrack { id, field: f });
+            let set_bypass = |slot: u32, on: bool| Action::Op(Op::BypassSlot { id: slot, on });
             // 1.6.1 route: a VCA fader has a fader, mute and solo only.
             if t.kind == TrackKind::Vca
                 && !(g.mute.contains(x, y)
@@ -2609,6 +2732,30 @@ impl MixView {
                 out.push(set(TrackField::Solo(!t.solo)));
             } else if g.phase.contains(x, y) {
                 out.push(set(TrackField::Phase(!t.phase)));
+            } else if let Some((k, cr)) = self.compact_chip(&g, t, x, y) {
+                // 1.6.6 mix: an insert chip: its light bypasses it, a
+                // click opens it, a right click gives its menu.
+                if let Some(sl) = super::console::inserts(t).get(k).copied() {
+                    self.slot_sel = Some(sl.id);
+                    if button == 3 {
+                        self.menu = Some(super::inserts::chip_menu(
+                            ctx.project,
+                            id,
+                            sl,
+                            &ctx.ui.picked(),
+                            (x, y),
+                            self.last_r.get(),
+                        ));
+                    } else if x < cr.x + 12.0 {
+                        out.push(set_bypass(sl.id, !sl.bypass));
+                    } else {
+                        out.push(Action::Send(ToEngine::OpenEditor {
+                            slot: sl.id,
+                            toggle: !double,
+                        }));
+                    }
+                    out.push(Action::Redraw);
+                }
             } else if g.fx.contains(x, y) {
                 // 1.6.5 ui: COMPACT's FX chip: the track's plugins (the FX
                 // panel), or the picker when it has none.
@@ -2636,11 +2783,24 @@ impl MixView {
                 self.knob_down(id, KnobWhat::Trim, double, y, ctx, out);
             } else if g.pan.contains(x, y) {
                 self.knob_down(id, KnobWhat::Pan, double, y, ctx, out);
-            } else if g.slots.contains(x, y) {
+            } else if !self.compact() && g.slots.contains(x, y) {
                 let rows = Self::slot_rows(t);
                 let k = ((y - g.slots.y) / SLOT_H).floor() as usize;
                 let inst = t.kind == TrackKind::Instrument;
                 match rows.get(k) {
+                    Some(Some(s)) if button == 3 => {
+                        // 1.6.6 mix: the insert's menu.
+                        self.slot_sel = Some(s.id);
+                        self.menu = Some(super::inserts::chip_menu(
+                            ctx.project,
+                            id,
+                            s,
+                            &ctx.ui.picked(),
+                            (x, y),
+                            self.last_r.get(),
+                        ));
+                        out.push(Action::Redraw);
+                    }
                     Some(Some(s)) => {
                         let rr = R::new(
                             g.slots.x,
@@ -2725,30 +2885,14 @@ impl MixView {
                         self.knob_down(id, KnobWhat::Send(k), double, y, ctx, out);
                     }
                 } else if k == t.sends.len().min(SENDS) {
-                    let items: Vec<(String, u32)> = ctx
-                        .project
-                        .tracks
-                        .iter()
-                        .filter(|b| {
-                            b.kind == TrackKind::Bus
-                                && b.id != id
-                                && !t.sends.iter().any(|s| s.to == b.id)
-                        })
-                        .map(|b| (w::track_name(b), b.id))
-                        .collect();
-                    if items.is_empty() {
-                        out.push(Action::Say("no bus to send to: Ctrl+B adds one".into()));
-                    } else {
-                        let h = items.len() as f32 * 20.0 + 6.0;
-                        let top = (y + 8.0).min(r.bottom() - h - 4.0);
-                        self.menu = Some(Menu {
-                            track: id,
-                            items,
-                            at: R::new(g.sends.x, top, g.sends.w.max(120.0), h),
-                            hover: None,
-                        });
-                        out.push(Action::Redraw);
-                    }
+                    // 1.6.6 mix: a new reverb or delay return, or a bus.
+                    self.menu = Some(super::inserts::send_menu(
+                        ctx.project,
+                        t,
+                        (x, y + 6.0),
+                        self.last_r.get(),
+                    ));
+                    out.push(Action::Redraw);
                 }
             } else if double && g.name.contains(x, y) {
                 out.push(Action::Show(ViewId::Record));
@@ -2802,7 +2946,9 @@ impl MixView {
         out: &mut Vec<Action>,
     ) {
         self.slot_sel = Some(s.id);
+        let _ = (button, track);
         if double {
+            // 1.6.6 mix: the first click opened it; it stays open.
             out.push(Action::Send(ToEngine::OpenEditor {
                 slot: s.id,
                 toggle: false,
@@ -2814,13 +2960,15 @@ impl MixView {
             }));
         } else if m.x > rr.right() - 13.0 {
             out.push(Action::Op(Op::RemoveSlot { id: s.id }));
-        } else if button == 3 {
-            self.reqs.borrow_mut().push(Req::Open(PanelKind::Picker {
-                track,
-                instrument,
-                index: if instrument { None } else { Some(fx_index) },
+        } else if instrument {
+            // 1.6.6 mix: a click opens it (an instrument does not move).
+            out.push(Action::Send(ToEngine::OpenEditor {
+                slot: s.id,
+                toggle: true,
             }));
-        } else if !instrument {
+        } else {
+            // A click opens it when let go where it was (1.6.6 mix), a
+            // drag moves it.
             self.drag = Some(MixDrag::Slot {
                 id: s.id,
                 from: fx_index,
@@ -2886,6 +3034,19 @@ impl MixView {
         } else if g.slots.contains(x, y) {
             let k = ((y - g.slots.y) / SLOT_H).floor() as usize;
             match ms.fx.get(k) {
+                // 1.6.6 mix: the insert's menu.
+                Some(s) if button == 3 => {
+                    self.slot_sel = Some(s.id);
+                    self.menu = Some(super::inserts::chip_menu(
+                        ctx.project,
+                        0,
+                        s,
+                        &[],
+                        (x, y),
+                        self.last_r.get(),
+                    ));
+                    out.push(Action::Redraw);
+                }
                 Some(s) => {
                     let rr = R::new(
                         g.slots.x,
