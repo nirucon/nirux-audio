@@ -456,7 +456,8 @@ impl Pedal {
         let slow = self.env2.tick(x);
         if !self.held {
             self.buf[self.wpos] = x;
-            self.wpos = (self.wpos + 1) % n;
+            let w = self.wpos + 1;
+            self.wpos = if w >= n { w - n } else { w };
         }
         // A strong new note (re)captures once enough of it is in.
         if fast > self.sense && fast > slow * 1.8 {
@@ -481,9 +482,12 @@ impl Pedal {
                 let pos = *r * g;
                 let i = pos as usize;
                 let fr = pos - i as f32;
-                let base = (self.wpos + n - self.grain) % n;
-                let a = self.buf[(base + i) % n];
-                let b = self.buf[(base + i + 1) % n];
+                // Every index below 2n: one subtraction wraps it, the
+                // same as `%`.
+                let wrap = |k: usize| if k >= n { k - n } else { k };
+                let base = wrap(self.wpos + n - self.grain);
+                let a = self.buf[wrap(base + i)];
+                let b = self.buf[wrap(base + i + 1)];
                 let win = 0.5 - 0.5 * (2.0 * std::f32::consts::PI * *r).cos();
                 frozen += (a + (b - a) * fr) * win;
                 *r += 1.0 / g;

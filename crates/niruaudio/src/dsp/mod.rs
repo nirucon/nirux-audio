@@ -116,6 +116,16 @@ pub enum Shape {
 }
 
 impl Biquad {
+    /// The same coefficients and the same state, to the bit: two filters
+    /// that are the same now give the same samples for the same input.
+    pub fn same(&self, o: &Biquad) -> bool {
+        let a = [
+            self.b0, self.b1, self.b2, self.a1, self.a2, self.z1, self.z2,
+        ];
+        let b = [o.b0, o.b1, o.b2, o.a1, o.a2, o.z1, o.z2];
+        a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits())
+    }
+
     /// Move the coefficients toward a plain wire: `t` 0 keeps the filter,
     /// 1 passes the input through. The poles stay inside the unit circle
     /// (the stable region is convex and holds the wire), so a filter can

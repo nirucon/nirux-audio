@@ -140,6 +140,9 @@ impl Room {
             return;
         }
         let n = self.buf[0].len();
+        // The positions wrap by one subtraction (`pos` < n, every tap
+        // 1..n-1 back): the same indices as `%` without a division.
+        let wrap = |i: usize| if i >= n { i - n } else { i };
         for i in 0..l.len() {
             let x = [l[i], r[i]];
             let mono = 0.5 * (x[0] + x[1]);
@@ -148,11 +151,12 @@ impl Room {
             }
             let mut early = [0.0f32; 2];
             for (c, e) in early.iter_mut().enumerate() {
+                let buf = &self.buf[c][..n];
                 for &(d, g) in &self.taps[c] {
-                    *e += self.buf[c][(self.pos + n - d.min(n - 1)) % n] * g;
+                    *e += buf[wrap(self.pos + n - d.min(n - 1))] * g;
                 }
             }
-            self.pos = (self.pos + 1) % n;
+            self.pos = wrap(self.pos + 1);
             // The tail: a four-line feedback delay network (Hadamard).
             let o: [f32; 4] = std::array::from_fn(|k| self.fdn[k][self.fpos[k]]);
             let h = [
@@ -165,7 +169,12 @@ impl Room {
                 let v = 0.5 * h[k] * self.fb + mono * 0.25;
                 self.fz[k] += self.damp * (v - self.fz[k]);
                 self.fdn[k][self.fpos[k]] = self.fz[k];
-                self.fpos[k] = (self.fpos[k] + 1) % self.flen[k];
+                let p = self.fpos[k] + 1;
+                self.fpos[k] = if p >= self.flen[k] {
+                    p - self.flen[k]
+                } else {
+                    p
+                };
             }
             let tail = [0.6 * (o[0] + o[2]), 0.6 * (o[1] + o[3])];
             let wl = self.lp[0].tick(early[0] + tail[0]);

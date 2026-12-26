@@ -147,6 +147,17 @@ impl Adaa {
         y as f32
     }
 
+    /// The same state to the bit (the same output for the same input).
+    pub fn same(&self, o: &Adaa) -> bool {
+        let a = [
+            self.x1, self.u1, self.q1, self.kp, self.kn, self.ikp, self.ikn,
+        ];
+        let b = [o.x1, o.u1, o.q1, o.kp, o.kn, o.ikp, o.ikn];
+        a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits())
+            && self.f1.to_bits() == o.f1.to_bits()
+            && self.primed == o.primed
+    }
+
     #[inline(always)]
     fn remember(&mut self, x: f32, u: f32) {
         self.x1 = x;
@@ -788,9 +799,44 @@ impl AmpDsp {
         for v in buf.iter_mut() {
             *v = self.depth.tick(*v);
         }
-        for v in buf.iter_mut() {
-            *v = self.power_tick(*v);
+        self.power_block(buf);
+    }
+
+    /// The power amp over a block. With the same tube on both sides
+    /// (every setting but BOTH) the two halves have the same filter and
+    /// curve in the same state, so they give the same sample: it is
+    /// worked out once and added twice, the same sums to the bit.
+    fn power_block(&mut self, buf: &mut [f32]) {
+        let twin = self.pc[0].kp.to_bits() == self.pc[1].kp.to_bits()
+            && self.pc[0].kn.to_bits() == self.pc[1].kn.to_bits()
+            && self.tube_eq[0].same(&self.tube_eq[1])
+            && self.p_adaa[0].same(&self.p_adaa[1]);
+        if !twin {
+            for v in buf.iter_mut() {
+                *v = self.power_tick(*v);
+            }
+            return;
         }
+        let (kp, kn) = (self.pc[0].kp, self.pc[0].kn);
+        for v in buf.iter_mut() {
+            let h = (1.0 - 0.45 * self.sag_amt * self.sag_env).max(0.35);
+            let ih = 1.0 / h;
+            let u = self.tube_eq[0].tick(*v) * ih;
+            let t = 0.5 * h * self.p_adaa[0].asym(u, kp, kn);
+            let mut out = 0.0;
+            out += t;
+            out += t;
+            let e = out.abs();
+            let a = if e > self.sag_env {
+                self.sag_a
+            } else {
+                self.sag_r
+            };
+            self.sag_env += a * (e - self.sag_env);
+            *v = out * self.comp.next();
+        }
+        self.tube_eq[1] = self.tube_eq[0];
+        self.p_adaa[1] = self.p_adaa[0];
     }
 
     /// The power amp for one sample (after presence and depth).
