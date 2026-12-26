@@ -79,7 +79,7 @@ fn project(name: &str) -> (Project, u32) {
         &mut p,
         Op::SetTrack {
             id: a,
-            field: TrackField::Input(Input { audio: vec![0, 1] }),
+            field: TrackField::Input(Input::of(vec![0, 1])),
         },
     );
     (p, a)
@@ -470,7 +470,7 @@ fn a_grouped_punch_lands_on_the_same_frames_on_both_tracks() {
         &mut p,
         Op::SetTrack {
             id: b,
-            field: TrackField::Input(Input { audio: vec![0, 1] }),
+            field: TrackField::Input(Input::of(vec![0, 1])),
         },
     );
     for (t, nm) in [(a, "di"), (b, "mic")] {

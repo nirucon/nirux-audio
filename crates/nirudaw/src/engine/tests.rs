@@ -190,7 +190,7 @@ fn automation_is_sample_accurate() {
         &mut p,
         Op::SetTrack {
             id: a,
-            field: TrackField::Input(Input { audio: vec![0, 1] }),
+            field: TrackField::Input(Input::of(vec![0, 1])),
         },
     );
     op(
@@ -242,7 +242,7 @@ fn automation_held_by_a_hand_does_not_play() {
         &mut p,
         Op::SetTrack {
             id: a,
-            field: TrackField::Input(Input { audio: vec![0, 1] }),
+            field: TrackField::Input(Input::of(vec![0, 1])),
         },
     );
     op(
@@ -585,7 +585,7 @@ fn count_in_output(pre_roll: bool) -> Vec<f32> {
         &mut p,
         Op::SetTrack {
             id: a,
-            field: TrackField::Input(Input { audio: vec![0, 1] }),
+            field: TrackField::Input(Input::of(vec![0, 1])),
         },
     );
     op(
@@ -1615,7 +1615,7 @@ fn a_part_glides_into_the_next_over_its_bars() {
         &mut p,
         Op::SetTrack {
             id: a,
-            field: TrackField::Input(Input { audio: vec![0, 1] }),
+            field: TrackField::Input(Input::of(vec![0, 1])),
         },
     );
     op(
@@ -2314,7 +2314,7 @@ fn clip_project(d: &std::path::Path, xf: bool) -> (Project, u32) {
         &mut p,
         Op::SetTrack {
             id: a,
-            field: TrackField::Input(Input { audio: vec![0, 1] }),
+            field: TrackField::Input(Input::of(vec![0, 1])),
         },
     );
     let _ = d.exists();

@@ -25,6 +25,9 @@ pub struct EngineState {
     pub status: Status,
     /// The device list (list, current, first start).
     pub devices: Option<(Vec<DeviceInfo>, Option<DeviceInfo>, bool)>,
+    // 1.6.5 io
+    /// The device in use's channels (Settings, I/O; the IN menu).
+    pub io: Option<crate::iomap::IoView>,
     pub projects: Vec<ProjectInfo>,
     /// Export progress: (what, 0..1).
     pub progress: Option<(String, f32)>,
@@ -97,6 +100,7 @@ impl Default for EngineState {
             dirty: false,
             status: Status::default(),
             devices: None,
+            io: None,
             projects: Vec::new(),
             progress: None,
             message: None,
@@ -208,6 +212,10 @@ impl EngineState {
                 first_start,
             } => {
                 self.devices = Some((list, current, first_start));
+                ch.other = true;
+            }
+            FromEngine::Io { view } => {
+                self.io = view;
                 ch.other = true;
             }
             FromEngine::Outputs { info } => {

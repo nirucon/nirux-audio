@@ -24,6 +24,7 @@ pub mod generate;
 pub mod glue; // 1.6.2 snap
 pub mod groove;
 pub mod groups;
+pub mod iomap; // 1.6.5 io
 pub mod ipc;
 pub mod keepdi;
 pub mod links;

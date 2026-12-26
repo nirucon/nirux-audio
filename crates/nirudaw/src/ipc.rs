@@ -823,6 +823,13 @@ pub enum ToEngine {
     },
     /// Ask for `FromEngine::Outputs`.
     Outputs,
+    // 1.6.5 io
+    /// Name, link or hide a channel of the device in use (the inputs on
+    /// the INPUT DEVICE when one is chosen); answered with
+    /// `FromEngine::Io`.
+    SetIo {
+        change: crate::iomap::IoChange,
+    },
     // 1.6.1 mod
     /// LEARN a target for modulator `id`: the next fader, pan, send or
     /// plugin knob touched joins it (None: stop learning).
@@ -1122,6 +1129,12 @@ pub enum FromEngine {
     /// The device's places for the cue mixes and speaker sets.
     Outputs {
         info: crate::outs::OutputsInfo,
+    },
+    // 1.6.5 io
+    /// The device in use: where the inputs come from and the outputs go,
+    /// and their channels (None: no device).
+    Io {
+        view: Option<crate::iomap::IoView>,
     },
     Devices {
         list: Vec<DeviceInfo>,

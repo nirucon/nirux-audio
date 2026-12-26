@@ -1108,6 +1108,13 @@ impl Engine {
                     .map(|(c, _)| c.to_string());
                 self.audio.input_from = from.filter(|c| dev.as_ref().is_some_and(|d| &d.id != c));
                 self.audio.input_count = out.inputs().len() as u32;
+                // 1.6.5 io: an ALSA output that records nothing (HDMI).
+                if dev.as_ref().is_some_and(|d| {
+                    d.backend == niruio::audio::Backend::Alsa && d.capture.is_empty()
+                }) && out.backend() == niruio::audio::Backend::Alsa
+                {
+                    self.audio.input_count = 0;
+                }
                 if let Some(c) = self.audio.input_from.as_ref() {
                     self.audio.line.push_str(&format!(", inputs from {c}"));
                 }
@@ -1150,6 +1157,128 @@ impl Engine {
         self.retro_key.clear();
         self.retro_secs = 0;
         self.host.send(Cmd::Trims(self.trims.0, self.trims.1));
+        // 1.6.5 io: named inputs find their channels on this device.
+        self.follow_input_names();
+    }
+
+    // 1.6.5 io
+    /// The ids of the devices the inputs come from and the outputs go to
+    /// (the INPUT DEVICE's for the inputs when it gave them).
+    fn io_ids(&self) -> Option<(String, String)> {
+        let d = self.audio.device.as_ref()?;
+        let input = self
+            .audio
+            .input_from
+            .clone()
+            .unwrap_or_else(|| d.id.clone());
+        Some((input, d.id.clone()))
+    }
+
+    /// The device in use as Settings, I/O and the IN menu show it.
+    fn io_view(&self) -> Option<crate::iomap::IoView> {
+        let d = self.audio.device.as_ref()?;
+        let (in_id, out_id) = self.io_ids()?;
+        let short = |p: &String| p.split_once(':').map(|(_, b)| b).unwrap_or(p).to_string();
+        let (ins, outs): (Vec<String>, Vec<String>) = match self.audio.out.as_ref() {
+            Some(o) => (
+                o.inputs()
+                    .iter()
+                    .take(self.audio.input_count as usize)
+                    .map(short)
+                    .collect(),
+                o.outputs().iter().map(short).collect(),
+            ),
+            None => (
+                d.capture.iter().map(short).collect(),
+                d.playback.iter().map(short).collect(),
+            ),
+        };
+        let in_name = if ins.is_empty() {
+            String::new()
+        } else if self.audio.input_from.is_some() {
+            in_id.clone()
+        } else {
+            d.name.clone()
+        };
+        Some(crate::iomap::IoView::new(
+            &in_name,
+            &ins,
+            &self.profiles.io(&in_id),
+            &d.name,
+            &outs,
+            &self.profiles.io(&out_id),
+        ))
+    }
+
+    fn io_msg(&self) -> FromEngine {
+        FromEngine::Io {
+            view: self.io_view(),
+        }
+    }
+
+    /// Name, link or hide a channel of the device in use.
+    fn set_io(&mut self, change: crate::iomap::IoChange) {
+        let (Some(view), Some((in_id, out_id))) = (self.io_view(), self.io_ids()) else {
+            self.message("No device in use", true);
+            return;
+        };
+        let input = change.input();
+        let (id, count) = if input {
+            (in_id, view.in_ports.len())
+        } else {
+            (out_id, view.out_ports.len())
+        };
+        if self.profiles.change_io(&id, &change, count) {
+            if let Err(e) = self.profiles.save() {
+                self.message(&format!("devices.json: {e}"), true);
+            }
+            let m = self.io_msg();
+            self.broadcast(&m);
+        }
+    }
+
+    /// Audio tracks set to a named input move to the channels with that
+    /// name on the device in use (one undo step), when they are not on
+    /// them already: "GUITAR DI" is input 1 on one interface and 5 on
+    /// another.
+    fn follow_input_names(&mut self) {
+        let Some(view) = self.io_view().filter(|v| !v.in_ports.is_empty()) else {
+            return;
+        };
+        let mut moved = Vec::new();
+        let ops: Vec<Op> = self
+            .project
+            .tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Audio)
+            .filter_map(|t| {
+                let to = crate::iomap::follow(&view, &t.input)?;
+                moved.push(format!("{} to {}", t.name, view.label(true, &to)));
+                Some(Op::SetTrack {
+                    id: t.id,
+                    field: TrackField::Input(Input {
+                        audio: to,
+                        name: t.input.name.clone(),
+                    }),
+                })
+            })
+            .collect();
+        if ops.is_empty() {
+            return;
+        }
+        let op = if ops.len() == 1 {
+            ops.into_iter()
+                .next()
+                .unwrap_or(Op::Batch { ops: Vec::new() })
+        } else {
+            Op::Batch { ops }
+        };
+        if self.apply(op, None) {
+            self.message(
+                &format!("Inputs by name on this device: {}", moved.join(", ")),
+                false,
+            );
+        }
     }
 
     #[allow(clippy::type_complexity)]
@@ -1212,6 +1341,38 @@ impl Engine {
             MultiOutput::open(&o, Box::new(src)),
             (host, meas_tx, meas_back),
         )
+    }
+
+    // 1.6.5 io
+    /// What the status line says when a device opens: "IN+OUT: Scarlett
+    /// 4i4  ·  48 kHz 256" (or "IN: ...  ·  OUT: ..."), or why there is no
+    /// sound.
+    fn device_message(&self) -> String {
+        let (Some(o), Some(v)) = (self.audio.out.as_ref(), self.io_view()) else {
+            return self.audio.line.clone();
+        };
+        if o.backend() == niruio::audio::Backend::Null {
+            return self.audio.line.clone();
+        }
+        let input = (!v.in_device.is_empty()).then_some(v.in_device.as_str());
+        let mut line = format!(
+            "{}  ·  {} kHz {}",
+            devices::io_line(input, &v.out_device),
+            o.rate() as f32 / 1000.0,
+            o.buffer_frames()
+        );
+        // What went wrong (a device not there) stays in the line: the
+        // "(...)" after the buffer.
+        let full = &self.audio.line;
+        if let Some(k) = full.find(" kHz ") {
+            if let Some(i) = full[k..].find(" (") {
+                let tail = &full[k + i..];
+                if let Some(e) = tail.rfind(')') {
+                    line.push_str(&tail[..=e]);
+                }
+            }
+        }
+        line
     }
 
     fn device_list_msg(&self, list: Vec<MultiDevice>) -> FromEngine {
@@ -5067,6 +5228,9 @@ impl Engine {
                 // 1.6.1 outs
                 let info = self.outputs_info();
                 self.reply(client, &FromEngine::Outputs { info });
+                // 1.6.5 io
+                let m = self.io_msg();
+                self.reply(client, &m);
                 self.send_status(Some(client));
             }
             ToEngine::Setlist { cmd } => self.setlist_cmd(client, cmd),
@@ -5542,9 +5706,13 @@ impl Engine {
                 self.remember_profile();
                 let m = self.device_list_msg(self.audio.device.iter().cloned().collect());
                 self.broadcast(&m);
-                let line = self.audio.line.clone();
+                // 1.6.5 io
+                let m = self.io_msg();
+                self.broadcast(&m);
+                let line = self.device_message();
                 self.message(&line, self.audio.out.is_none());
             }
+            ToEngine::SetIo { change } => self.set_io(change),
             ToEngine::MeasureLatency { out, input } => self.measure(out, input),
             ToEngine::Loopback { cmd } => self.loopback_cmd(cmd),
             ToEngine::Reamp { di, out, input } => self.make_reamp(di, out, input),
@@ -5903,6 +6071,8 @@ impl Engine {
         self.need_sync = false;
         self.send_input_track();
         self.send_project();
+        // 1.6.5 io
+        self.follow_input_names();
     }
 
     fn open_editor(&mut self, slot: u32) {
@@ -8668,7 +8838,7 @@ pub fn render_ops(p: &Project, t: &Track, freeze: bool, file: String, frames: u6
         },
         Op::SetTrack {
             id: new_id,
-            field: TrackField::Input(Input { audio: vec![0, 1] }),
+            field: TrackField::Input(Input::of(vec![0, 1])),
         },
         Op::SetTrack {
             id: new_id,

@@ -31,7 +31,7 @@ fn dc_project(d: &std::path::Path) -> (Project, u32) {
         &mut p,
         Op::SetTrack {
             id: pad,
-            field: TrackField::Input(Input { audio: vec![0, 1] }),
+            field: TrackField::Input(Input::of(vec![0, 1])),
         },
     );
     op(

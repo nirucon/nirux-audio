@@ -305,16 +305,7 @@ pub fn list_devices(backend: Backend, jack_lib: Option<&str>) -> Vec<MultiDevice
         });
         let cards = std::fs::read_to_string("/proc/asound/cards").unwrap_or_default();
         let pcm = std::fs::read_to_string("/proc/asound/pcm").unwrap_or_default();
-        for d in alsa_pcms(&cards, &pcm, "playback") {
-            v.push(MultiDevice {
-                backend: Backend::Alsa,
-                bluetooth: looks_bluetooth(&d.name),
-                id: d.id,
-                name: d.name,
-                capture: lr(),
-                playback: lr(),
-            });
-        }
+        v.extend(alsa_devices(&cards, &pcm));
     }
     v.push(MultiDevice {
         backend: Backend::Null,
@@ -325,6 +316,31 @@ pub fn list_devices(backend: Backend, jack_lib: Option<&str>) -> Vec<MultiDevice
         bluetooth: false,
     });
     v
+}
+
+/// The ALSA PCMs that play, as devices: inputs only where the same PCM
+/// also records (an HDMI output has none).
+fn alsa_devices(cards: &str, pcm: &str) -> Vec<MultiDevice> {
+    let lr = || vec!["L".to_string(), "R".to_string()];
+    let records: Vec<String> = alsa_pcms(cards, pcm, "capture")
+        .into_iter()
+        .map(|d| d.id)
+        .collect();
+    alsa_pcms(cards, pcm, "playback")
+        .into_iter()
+        .map(|d| MultiDevice {
+            backend: Backend::Alsa,
+            bluetooth: looks_bluetooth(&d.name),
+            capture: if records.contains(&d.id) {
+                lr()
+            } else {
+                Vec::new()
+            },
+            id: d.id,
+            name: d.name,
+            playback: lr(),
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------- JACK
@@ -1015,6 +1031,20 @@ impl MultiOutput {
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicU64;
+
+    #[test]
+    fn an_alsa_output_without_capture_has_no_inputs() {
+        let cards = " 0 [Generic        ]: HDA-Intel - HD-Audio Generic\n";
+        let pcm = "00-00: ALC222 Analog : ALC222 Analog : playback 1 : capture 1\n\
+                   00-02: ALC222 Alt Analog : ALC222 Alt Analog : capture 1\n\
+                   00-03: HDMI 0 : HDMI 0 : playback 1\n";
+        let v = alsa_devices(cards, pcm);
+        assert_eq!(v.len(), 2);
+        assert_eq!(v[0].capture.len(), 2, "{}", v[0].name);
+        assert!(v[1].name.contains("HDMI"));
+        assert!(v[1].capture.is_empty());
+        assert_eq!(v[1].playback.len(), 2);
+    }
 
     #[test]
     fn bluetooth_names() {

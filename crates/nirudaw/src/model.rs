@@ -895,11 +895,24 @@ pub fn value_at(points: &[(f64, f32)], beat: f64) -> Option<f32> {
 pub struct Input {
     #[serde(default)]
     pub audio: Vec<u16>,
+    // 1.6.5 io
+    /// The name the channels had when the track was set to them ("GUITAR
+    /// DI"): on another device the track moves to the channels with that
+    /// name there (`iomap::follow`). None: just the numbers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 impl Default for Input {
     fn default() -> Self {
-        Input { audio: vec![0] }
+        Input::of(vec![0])
+    }
+}
+
+impl Input {
+    /// Channels without a name.
+    pub fn of(audio: Vec<u16>) -> Input {
+        Input { audio, name: None }
     }
 }
 

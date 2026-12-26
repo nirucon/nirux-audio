@@ -557,7 +557,7 @@ pub fn template(t: Template, name: &str) -> Project {
             );
             let id = last_track(&p, "AUDIO");
             if let Some(tr) = p.track_mut(id) {
-                tr.input = Input { audio: vec![0] };
+                tr.input = Input::of(vec![0]);
             }
         }
         Template::Ensamverk => ensamverk(&mut p),

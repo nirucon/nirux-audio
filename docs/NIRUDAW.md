@@ -48,6 +48,9 @@ inputs of another card:
   Audio in NIRUIO (Cards)." The same line shows when you arm an audio
   track or give it an IN. The Pro Audio profile gives one device with
   every input and output of the card, which is usually the best choice.
+- The list marks a screen's sound (HDMI, DisplayPort) as "HDMI (SCREEN):
+  OUTPUT ONLY", and "THE COMPUTER ALONE (LAPTOP)" only on the computer's
+  own sound, never on a USB interface or a screen.
 - **HARDWARE CHECKLIST**: what to try on the interface and controllers
   that are connected, to tick off by hand (see
   [Hardware checklist](#hardware-checklist)).
@@ -58,6 +61,47 @@ inputs of another card:
 
 The test stops when you leave the page. The first-start guide never shows
 when NIRUDAW runs from a script or a test (`NIRUDAW_AUDIO` set).
+
+### Inputs and outputs by name (Settings, I/O)
+
+Settings, **I/O** says plainly where the sound comes in and goes out:
+"IN+OUT: Scarlett 18i20" when one device does both, "IN: UMC1820 · OUT:
+Scarlett 18i20" when the inputs come from another one. The same line is
+under the project's name at the top right (a click there opens I/O; the
+tooltip has the rate, the buffer and anything that went wrong), and the
+status line says it when a device opens.
+
+- **IN** and **OUT** are rows of buttons: SAME AS OUTPUT or another device
+  with inputs for IN, every device that plays for OUT (choosing one opens
+  it, as in DEVICE).
+- **INPUTS** and **OUTPUTS** list every channel with its number, its port
+  (what the system calls it: AUX0, FL ...), its name, MONO or STEREO and
+  whether it shows in the menus.
+  - Click a name and type ("GUITAR DI", "VOCAL MIC", "MONITORS",
+    "PHONES"): `Enter` keeps it, `Tab` keeps it and goes on to the next
+    channel (`Shift+Tab` the one before), `Escape` forgets it. A port with
+    a name of its own ("Mic 1") shows it until you type another.
+  - **MONO** on 1, 2, 3 ... links that channel with its neighbour into a
+    stereo pair (1/2, 3/4 ...); **STEREO** unlinks it. A pair has one name
+    and is one row in the menus.
+  - **SHOWN** or **HIDDEN**: hidden channels (an unused ADAT input) leave
+    the menus. A track already on one still shows it.
+  - The wheel, UP and DOWN scroll a long list.
+- The names are kept per device in `devices.json` (`io`, by device), so a
+  Focusrite and a Behringer each keep their own. The inputs are named on
+  the device they come from (the INPUT DEVICE when one is chosen).
+- A track's **IN** button shows the name ("IN 1  GUITAR DI", "IN 3/4
+  SYNTH"), and a click opens the IN menu: every shown input by name, a
+  stereo pair as one row, then the other neighbours as pairs (IN 9/10)
+  for a stereo source not linked yet. The one in use is marked `>`.
+- The output pairs for cue mixes and speakers (DEVICE, CUE and OUTPUTS)
+  show their names too ("3-4 PHONES").
+- **A name follows the track.** A track set to a named input keeps the
+  name with its channel numbers. Opened with another interface, it moves
+  to the channel with the same name there (GUITAR DI on 1 of the
+  Focusrite, on 5 of the Behringer): one undo step, and the status line
+  says which tracks moved. Without a name, or a name not on that device,
+  it stays on its number. Old projects open unchanged.
 
 NIRUDAW is two programs: the **engine**, which plays the sound, and the
 **window** you work in. If the window crashes, the sound goes on and the

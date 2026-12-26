@@ -213,9 +213,7 @@ impl TrackTemplate {
             fields.push(TrackField::Pan(self.pan));
         }
         if self.kind == TrackKind::Audio && !self.input.is_empty() {
-            fields.push(TrackField::Input(Input {
-                audio: self.input.clone(),
-            }));
+            fields.push(TrackField::Input(Input::of(self.input.clone())));
         }
         for field in fields {
             push(&mut q, Op::SetTrack { id, field })?;
