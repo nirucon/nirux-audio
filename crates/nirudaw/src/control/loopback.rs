@@ -611,13 +611,7 @@ fn test(o: &Opts, root: &Path, r: &mut Report) -> Result<(), String> {
         .into_iter()
         .chain(ret2.zip(second.map(|s| s.1)))
     {
-        set(
-            &mut e,
-            id,
-            TrackField::Input(Input {
-                audio: vec![input as u16],
-            }),
-        );
+        set(&mut e, id, TrackField::Input(Input::of(vec![input as u16])));
         set(&mut e, id, TrackField::Monitor(Monitor::Off));
     }
     if let Some(r2) = ret2 {
@@ -1188,7 +1182,7 @@ impl Engine {
             },
             Op::SetTrack {
                 id,
-                field: TrackField::Input(Input { audio: vec![input] }),
+                field: TrackField::Input(Input::of(vec![input])),
             },
             Op::SetTrack {
                 id,

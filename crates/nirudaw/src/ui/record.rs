@@ -7805,9 +7805,7 @@ impl RecordView {
                         (cur + 1) % choices.len()
                     };
                     if let Some(c) = choices.get(next) {
-                        out.push(set(TrackField::Input(crate::model::Input {
-                            audio: c.clone(),
-                        })));
+                        out.push(set(TrackField::Input(crate::model::Input::of(c.clone()))));
                     }
                 } else if double && y < row.y + 22.0 {
                     self.rename = Some((

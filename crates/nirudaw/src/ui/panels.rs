@@ -5717,7 +5717,7 @@ impl Panels {
             let id = p.next_id + 1;
             ops.push(Op::SetTrack {
                 id,
-                field: crate::ops::TrackField::Input(crate::model::Input { audio: vec![0, 1] }),
+                field: crate::ops::TrackField::Input(crate::model::Input::of(vec![0, 1])),
             });
         }
         let op = if ops.len() == 1 {

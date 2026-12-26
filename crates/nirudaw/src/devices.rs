@@ -179,6 +179,12 @@ pub struct Profiles {
     pub last: Option<String>,
     #[serde(default)]
     pub devices: BTreeMap<String, Profile>,
+    // 1.6.5 io
+    /// Each device's channel names, stereo pairs and hidden channels (by
+    /// device id; kept apart from `devices` so an INPUT DEVICE that was
+    /// never opened on its own keeps them too).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub io: BTreeMap<String, crate::iomap::DeviceIo>,
 }
 
 impl Profiles {
@@ -221,6 +227,27 @@ impl Profiles {
             }
             None => Profile::new(d),
         }
+    }
+
+    // 1.6.5 io
+    /// Device `id`'s channels (all default when never set).
+    pub fn io(&self, id: &str) -> crate::iomap::DeviceIo {
+        self.io.get(id).cloned().unwrap_or_default()
+    }
+
+    /// Apply `c` to device `id`'s channels (a side of `count`); a device
+    /// back to all default is forgotten. Returns whether it changed.
+    pub fn change_io(&mut self, id: &str, c: &crate::iomap::IoChange, count: usize) -> bool {
+        let mut io = self.io(id);
+        if !io.apply(c, count) {
+            return false;
+        }
+        if io.is_default() {
+            self.io.remove(id);
+        } else {
+            self.io.insert(id.to_string(), io);
+        }
+        true
     }
 
     /// Remember `p` as the profile of `id`, the device in use.
@@ -615,6 +642,32 @@ impl Measurer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_device_keeps_its_own_channel_names() {
+        use crate::iomap::IoChange;
+        let mut p = Profiles::default();
+        let name = |n: &str| IoChange::Name {
+            input: true,
+            ch: 0,
+            name: n.into(),
+        };
+        assert!(p.change_io("Scarlett 4i4 USB Pro", &name("GUITAR DI"), 4));
+        assert!(p.change_io("UMC1820", &name("KICK"), 18));
+        assert_eq!(p.io("Scarlett 4i4 USB Pro").inputs[0].name, "GUITAR DI");
+        assert_eq!(p.io("UMC1820").inputs[0].name, "KICK");
+        let text = serde_json::to_string(&p).unwrap();
+        let back: Profiles = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, p);
+        // Back to nothing: forgotten.
+        assert!(p.change_io("UMC1820", &name(""), 18));
+        assert!(!p.io.contains_key("UMC1820"));
+        // A devices.json from 1.6.4 (no "io") loads, and one without
+        // names writes no "io".
+        let old: Profiles = serde_json::from_str(r#"{"last":"x","devices":{}}"#).unwrap();
+        assert!(old.io.is_empty());
+        assert!(!serde_json::to_string(&old).unwrap().contains("\"io\""));
+    }
 
     #[test]
     fn the_laptop_tag_is_only_the_computers_own_sound() {

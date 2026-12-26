@@ -33,6 +33,119 @@ pub struct Fake {
     /// input and output are two devices (a Scarlett on split PipeWire
     /// profiles); the device in use and its INPUT DEVICE.
     split: Option<(String, Option<String>)>,
+    // 1.6.5 io
+    /// `NIRUDAW_FAKE_DEVICES=studio`: a studio's devices and what
+    /// Settings, I/O set (kept while the fake runs).
+    studio: Option<Studio>,
+}
+
+// 1.6.5 io
+/// The studio: the device in use, its INPUT DEVICE, each device's
+/// channels.
+struct Studio {
+    current: String,
+    input: Option<String>,
+    io: std::collections::BTreeMap<String, crate::iomap::DeviceIo>,
+}
+
+/// The studio's devices with their ports (capture, playback).
+fn studio_devices() -> Vec<(DeviceInfo, Vec<String>, Vec<String>)> {
+    let d = |id: &str, backend: &str, ins: Vec<String>, outs: Vec<String>| {
+        (
+            DeviceInfo {
+                id: id.into(),
+                name: id.into(),
+                backend: backend.into(),
+                inputs: ins.len() as u32,
+                outputs: outs.len() as u32,
+                bluetooth: false,
+                input_device: None,
+            },
+            ins,
+            outs,
+        )
+    };
+    let aux =
+        |pre: &str, n: usize| -> Vec<String> { (0..n).map(|k| format!("{pre}_AUX{k}")).collect() };
+    let lr = |pre: &str| vec![format!("{pre}_FL"), format!("{pre}_FR")];
+    vec![
+        d(
+            "Scarlett 18i20 USB Pro",
+            "jack",
+            aux("capture", 18),
+            aux("playback", 20),
+        ),
+        d(
+            "UMC1820 Pro",
+            "jack",
+            aux("capture", 18),
+            aux("playback", 20),
+        ),
+        d(
+            "Ryzen HD Audio Controller Analog Stereo",
+            "jack",
+            lr("capture"),
+            lr("playback"),
+        ),
+        d(
+            "HD-Audio Generic: HDMI 0 (ALSA)",
+            "alsa",
+            Vec::new(),
+            vec!["L".into(), "R".into()],
+        ),
+        d(
+            "System default (ALSA)",
+            "alsa",
+            vec!["L".into(), "R".into()],
+            vec!["L".into(), "R".into()],
+        ),
+    ]
+}
+
+/// A studio as it looks after naming: the 18i20's inputs and outputs.
+fn studio_io() -> std::collections::BTreeMap<String, crate::iomap::DeviceIo> {
+    use crate::iomap::{DeviceIo, IoChange};
+    let mut io = DeviceIo::default();
+    let name = |input: bool, ch: u16, n: &str| IoChange::Name {
+        input,
+        ch,
+        name: n.into(),
+    };
+    let pair = |input: bool, ch: u16| IoChange::Stereo {
+        input,
+        ch,
+        on: true,
+    };
+    for c in [
+        name(true, 0, "VOCAL MIC"),
+        name(true, 1, "GUITAR DI"),
+        pair(true, 2),
+        name(true, 2, "SYNTH"),
+        name(true, 4, "KICK"),
+        name(true, 5, "SNARE"),
+        pair(true, 6),
+        name(true, 6, "OVERHEADS"),
+        IoChange::Hidden {
+            input: true,
+            ch: 16,
+            hidden: true,
+        },
+        IoChange::Hidden {
+            input: true,
+            ch: 17,
+            hidden: true,
+        },
+        pair(false, 0),
+        name(false, 0, "MONITORS"),
+        pair(false, 2),
+        name(false, 2, "PHONES"),
+        pair(false, 4),
+        name(false, 4, "PHONES 2"),
+    ] {
+        let n = if c.input() { 18 } else { 20 };
+        io.apply(&c, n);
+    }
+    [("Scarlett 18i20 USB Pro".to_string(), io)].into()
 }
 
 /// 1.6.4 devices: the split card's devices (JACK).
@@ -330,7 +443,63 @@ impl Fake {
             quit: false,
             split: (std::env::var("NIRUDAW_FAKE_DEVICES").as_deref() == Ok("split"))
                 .then(|| ("Scarlett 4i4 USB Analog Surround 4.0".to_string(), None)),
+            studio: (std::env::var("NIRUDAW_FAKE_DEVICES").as_deref() == Ok("studio")).then(|| {
+                Studio {
+                    current: "Scarlett 18i20 USB Pro".into(),
+                    input: None,
+                    io: studio_io(),
+                }
+            }),
         }
+    }
+
+    // 1.6.5 io
+    /// The studio's list and the device in use.
+    fn studio_msg(&self) -> Option<FromEngine> {
+        let st = self.studio.as_ref()?;
+        let list: Vec<DeviceInfo> = studio_devices().into_iter().map(|d| d.0).collect();
+        let mut cur = list.iter().find(|d| d.id == st.current)?.clone();
+        if let Some(i) = st
+            .input
+            .as_ref()
+            .and_then(|i| list.iter().find(|d| &d.id == i))
+        {
+            cur.inputs = i.inputs;
+            cur.input_device = Some(i.id.clone());
+        }
+        Some(FromEngine::Devices {
+            list,
+            current: Some(cur),
+            first_start: false,
+        })
+    }
+
+    /// The studio's device in use as Settings, I/O shows it.
+    fn studio_io_msg(&self) -> Option<FromEngine> {
+        let st = self.studio.as_ref()?;
+        let all = studio_devices();
+        let out = all.iter().find(|d| d.0.id == st.current)?;
+        let inp = st
+            .input
+            .as_ref()
+            .and_then(|i| all.iter().find(|d| &d.0.id == i))
+            .unwrap_or(out);
+        let io = |id: &str| st.io.get(id).cloned().unwrap_or_default();
+        let in_name = if inp.1.is_empty() {
+            ""
+        } else {
+            inp.0.name.as_str()
+        };
+        Some(FromEngine::Io {
+            view: Some(crate::iomap::IoView::new(
+                in_name,
+                &inp.1,
+                &io(&inp.0.id),
+                &out.0.name,
+                &out.2,
+                &io(&out.0.id),
+            )),
+        })
     }
 
     /// 1.6.4 devices: the split card's list and the device in use, as
@@ -396,7 +565,13 @@ impl Fake {
         match m {
             ToEngine::Hello { .. } => {
                 let p = self.project_msg();
-                let d = match self.split_msg() {
+                // 1.6.5 io
+                if let Some(io) = self.studio_io_msg() {
+                    if let Some(c) = self.clients.get_mut(who) {
+                        let _ = send(&mut c.s, &io);
+                    }
+                }
+                let d = match self.split_msg().or_else(|| self.studio_msg()) {
                     Some(m) => m,
                     None => FromEngine::Devices {
                         list: vec![
@@ -569,6 +744,25 @@ impl Fake {
                 );
             }
             ToEngine::Save => self.say("Saved", false),
+            // 1.6.5 io
+            ToEngine::SetIo { change } => {
+                let count = self.studio_io_msg().and_then(|m| match m {
+                    FromEngine::Io { view: Some(v) } => Some(v),
+                    _ => None,
+                });
+                if let (Some(st), Some(v)) = (self.studio.as_mut(), count) {
+                    let id = if change.input() {
+                        st.input.clone().unwrap_or_else(|| st.current.clone())
+                    } else {
+                        st.current.clone()
+                    };
+                    let n = v.count(change.input());
+                    st.io.entry(id).or_default().apply(&change, n);
+                    if let Some(io) = self.studio_io_msg() {
+                        self.broadcast(&io);
+                    }
+                }
+            }
             ToEngine::Devices => {
                 self.first_start = false;
                 self.handle_devices();
@@ -579,6 +773,16 @@ impl Fake {
                     *id = choice.id.clone();
                     if let Some(i) = choice.input.as_ref() {
                         *input = Some(i.clone()).filter(|i| !i.is_empty());
+                    }
+                }
+                // 1.6.5 io
+                if let Some(st) = self.studio.as_mut() {
+                    if st.current != choice.id {
+                        st.input = None;
+                    }
+                    st.current = choice.id.clone();
+                    if let Some(i) = choice.input.as_ref() {
+                        st.input = Some(i.clone()).filter(|i| !i.is_empty());
                     }
                 }
                 self.status.device =
@@ -628,6 +832,14 @@ impl Fake {
     fn handle_devices(&mut self) {
         if let Some(m) = self.split_msg() {
             self.broadcast(&m);
+            return;
+        }
+        // 1.6.5 io
+        if let Some(m) = self.studio_msg() {
+            self.broadcast(&m);
+            if let Some(io) = self.studio_io_msg() {
+                self.broadcast(&io);
+            }
             return;
         }
         let m = FromEngine::Devices {
