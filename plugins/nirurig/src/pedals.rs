@@ -92,6 +92,10 @@ pub struct Pedal {
     quiet: u32,
     /// The synth pedals (1.2).
     syn: crate::synth::Synth,
+    /// HOWL (1.4): the filter's state, Q and how much of the lows pass.
+    wic: [f32; 2],
+    wq: f32,
+    wlow: f32,
 }
 
 impl Pedal {
@@ -141,6 +145,9 @@ impl Pedal {
             dry: 1.0,
             quiet: 0,
             syn: crate::synth::Synth::new(sr),
+            wic: [0.0; 2],
+            wq: 4.0,
+            wlow: 0.3,
         }
     }
 
@@ -313,6 +320,17 @@ impl Pedal {
             Kind::EnvFilter | Kind::StepFilter | Kind::RingMod | Kind::SquareSynth => {
                 self.syn.prepare(kind, [a, b, c, d], snap);
             }
+            Kind::Wah => {
+                // The pedal's position glides (10 ms): an expression
+                // pedal's steps never zipper.
+                set(&mut self.gain, a);
+                self.wq = crate::params::wah_q(b * 100.0);
+                set(
+                    &mut self.level,
+                    db_to_gain(crate::params::wah_level_db(c * 100.0)),
+                );
+                self.wlow = d;
+            }
             // Chorus, flanger, phaser and tremolo run in the loop on the
             // shared modulation engine (`engine.rs`), the time pedals and
             // the NAM pedal in their own slots, not here.
@@ -345,6 +363,7 @@ impl Pedal {
         self.wpos = 0;
         self.buf.fill(0.0);
         self.syn.reset();
+        self.wic = [0.0; 2];
     }
 
     /// One sample.
@@ -471,7 +490,39 @@ impl Pedal {
             k @ (Kind::EnvFilter | Kind::StepFilter | Kind::RingMod | Kind::SquareSynth) => {
                 self.syn.run(k, x)
             }
+            Kind::Wah => self.wah(x),
             _ => x,
+        }
+    }
+
+    /// HOWL: a resonant band-pass (a state variable filter in the
+    /// topology preserving form) swept 350 Hz to 2.2 kHz, over some of the
+    /// low-pass (the lows a wah lets through under its peak).
+    #[inline]
+    fn wah(&mut self, x: f32) -> f32 {
+        let pos = self.gain.next();
+        let f = 350.0 * (2200.0f32 / 350.0).powf(pos);
+        // tan(pi f / sr) by its series (pi f / sr stays under 0.15).
+        let w = std::f32::consts::PI * f / self.sr;
+        let w2 = w * w;
+        let g = w * (1.0 + w2 * (1.0 / 3.0 + w2 * (2.0 / 15.0)));
+        let k = 1.0 / self.wq;
+        let a1 = 1.0 / (1.0 + g * (g + k));
+        let a2 = g * a1;
+        let a3 = g * a2;
+        let v3 = x - self.wic[1];
+        let v1 = a1 * self.wic[0] + a2 * v3;
+        let v2 = self.wic[1] + a2 * self.wic[0] + a3 * v3;
+        self.wic[0] = 2.0 * v1 - self.wic[0];
+        self.wic[1] = 2.0 * v2 - self.wic[1];
+        // The peak at 2.2 sqrt(Q): about +10 dB at Q 2, +17 dB at Q 10.
+        let y = (v1 * 2.2 / self.wq.sqrt() + 0.5 * self.wlow * v2) * self.level.next();
+        // The buffer transistor runs out above full scale (and six wahs
+        // in a row at the top of their range stay finite).
+        if y.abs() <= 1.0 {
+            y
+        } else {
+            y.signum() * (1.0 + (y.abs() - 1.0).tanh())
         }
     }
 

@@ -2044,7 +2044,13 @@ const PICK_GROUPS: [(&str, &[Kind]); 7] = [
     ),
     (
         "PITCH AND DYNAMICS",
-        &[Kind::Octave, Kind::Compressor, Kind::Swell, Kind::Freeze],
+        &[
+            Kind::Octave,
+            Kind::Compressor,
+            Kind::Swell,
+            Kind::Freeze,
+            Kind::Wah,
+        ],
     ),
     (
         "MODULATION",

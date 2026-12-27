@@ -1344,3 +1344,50 @@ fn offline_renders_from_a_fresh_instance_are_identical() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_wah_sweeps_from_heel_to_toe_without_zipper() {
+    use crate::pedals::Pedal;
+    let level = |pedal: f32, f: f32| {
+        let mut p = Pedal::new(SR, SR);
+        p.prepare(Kind::Wah, true, [pedal, 55.0, 65.0, 30.0]);
+        let x = sine(SR, f, -18.0, 24000);
+        let y: Vec<f32> = x.iter().map(|s| p.tick(*s)).collect();
+        db(rms(&y[12000..])) - db(rms(&x[12000..]))
+    };
+    // Heel: the lows ring; toe: the highs.
+    assert!(level(0.0, 400.0) > level(0.0, 2000.0) + 10.0);
+    assert!(level(100.0, 2000.0) > level(100.0, 400.0) + 10.0);
+    // A pedal moved in coarse MIDI steps (every 5 ms) sounds like one
+    // moved smoothly: no zipper on top of the sweep.
+    let x = sine(SR, 700.0, -18.0, 48000);
+    let sweep = |step: bool| {
+        let mut p = Pedal::new(SR, SR);
+        let mut y = Vec::with_capacity(x.len());
+        for (i, s) in x.iter().enumerate() {
+            if !step || i % 240 == 0 {
+                let pos = (i as f32 / x.len() as f32 * 2.0).min(1.0) * 100.0;
+                let pos = if step { (pos / 8.0).round() * 8.0 } else { pos };
+                p.prepare(Kind::Wah, true, [pos, 55.0, 65.0, 30.0]);
+            }
+            y.push(p.tick(*s));
+        }
+        max_d2(&y[4000..])
+    };
+    let (smooth, stepped) = (sweep(false), sweep(true));
+    assert!(
+        db(stepped) - db(smooth) < 3.0,
+        "{}",
+        db(stepped) - db(smooth)
+    );
+    // Six wahs at the top of their range stay finite and bounded.
+    let mut ps: Vec<Pedal> = (0..6).map(|_| Pedal::new(SR, SR)).collect();
+    for p in &mut ps {
+        p.prepare(Kind::Wah, true, [100.0; 4]);
+    }
+    let x = sine(SR, 2200.0, 0.0, 4800);
+    for s in x {
+        let v = ps.iter_mut().fold(s, |v, p| p.tick(v));
+        assert!(v.is_finite() && v.abs() <= 2.0);
+    }
+}

@@ -193,6 +193,8 @@ pub enum Kind {
     SquareSynth,
     // Appended in 1.3: the convolution reverb (`irverb.rs`).
     IrVerb,
+    // Appended in 1.4: the wah (`pedals.rs`), for an expression pedal.
+    Wah,
 }
 
 pub struct KindInfo {
@@ -442,6 +444,15 @@ pub const KINDS: &[KindInfo] = &[
         help: "A convolution reverb playing a pack IR (up to 30 s); click the IR to change it",
         color: (70, 82, 78),
     },
+    KindInfo {
+        kind: Kind::Wah,
+        name: "HOWL",
+        what: "WAH",
+        knobs: ["PEDAL", "Q", "LEVEL", "LOWS"],
+        help:
+            "A wah: PEDAL sweeps 350 Hz to 2.2 kHz; map an expression pedal to it (MIDI page: WAH)",
+        color: (40, 40, 40),
+    },
 ];
 
 pub fn kind_info(k: Kind) -> &'static KindInfo {
@@ -475,6 +486,7 @@ pub const PRE_KINDS: &[Kind] = &[
     Kind::RingMod,
     Kind::SquareSynth,
     Kind::IrVerb,
+    Kind::Wah,
 ];
 pub const PRE_NAMES: &[&str] = &[
     "Empty",
@@ -502,6 +514,7 @@ pub const PRE_NAMES: &[&str] = &[
     "Halo (ring mod)",
     "Pulsar (square synth)",
     "Grotto (IR reverb)",
+    "Howl (wah)",
 ];
 /// The types a loop slot offers.
 pub const LOOP_KINDS: &[Kind] = &[
@@ -528,6 +541,7 @@ pub const LOOP_KINDS: &[Kind] = &[
     Kind::RingMod,
     Kind::SquareSynth,
     Kind::IrVerb,
+    Kind::Wah,
 ];
 pub const LOOP_NAMES: &[&str] = &[
     "Empty",
@@ -553,6 +567,7 @@ pub const LOOP_NAMES: &[&str] = &[
     "Halo (ring mod)",
     "Pulsar (square synth)",
     "Grotto (IR reverb)",
+    "Howl (wah)",
 ];
 
 pub fn slot_kinds(s: usize) -> &'static [Kind] {
@@ -1228,11 +1243,27 @@ pub fn knob_text(kind: Kind, k: usize, v: f32) -> Option<String> {
         (Kind::SquareSynth, 1) => Some(fmt_hz(square_filter_hz(v))),
         (Kind::IrVerb, 1) => Some(ir_tone_text(v)),
         (Kind::IrVerb, 3) => Some(fmt_ms(crate::irverb::pre_ms(v))),
+        (Kind::Wah, 0) => Some(fmt_hz(wah_hz(v))),
+        (Kind::Wah, 2) => Some(fmt_db(wah_level_db(v))),
         _ => None,
     }
 }
 
 // ---- The 1.2 pedals' knobs ----------------------------------------------------------
+/// HOWL's PEDAL: the peak from 350 Hz (heel) to 2.2 kHz (toe).
+pub fn wah_hz(knob: f32) -> f32 {
+    350.0 * (2200.0f32 / 350.0).powf((knob / 100.0).clamp(0.0, 1.0))
+}
+
+/// HOWL's Q (2 to 10) and LEVEL (-12 dB to +6 dB).
+pub fn wah_q(knob: f32) -> f32 {
+    2.0 + 8.0 * (knob / 100.0).clamp(0.0, 1.0)
+}
+
+pub fn wah_level_db(knob: f32) -> f32 {
+    -12.0 + 18.0 * (knob / 100.0).clamp(0.0, 1.0)
+}
+
 /// RELIC's INPUT and LEVEL: -12 dB to +12 dB, 0 dB at noon.
 pub fn nam_pedal_db(knob: f32) -> f32 {
     ((knob / 100.0).clamp(0.0, 1.0) - 0.5) * 24.0
@@ -1356,6 +1387,7 @@ pub fn kind_defaults(kind: Kind) -> Option<[f32; 4]> {
         Kind::RingMod => Some([45.0, 20.0, 60.0, 60.0]),
         Kind::SquareSynth => Some([40.0, 35.0, 60.0, 50.0]),
         Kind::IrVerb => Some([100.0, 50.0, 40.0, 0.0]),
+        Kind::Wah => Some([50.0, 55.0, 65.0, 30.0]),
         _ => None,
     }
 }
