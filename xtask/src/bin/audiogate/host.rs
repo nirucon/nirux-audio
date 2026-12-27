@@ -144,6 +144,7 @@ impl Lib {
                 latency,
                 tail,
                 render,
+                offline: std::cell::Cell::new(false),
                 n_ins,
                 n_outs,
                 instrument,
@@ -195,6 +196,10 @@ pub struct Inst {
     tail: *const clap_plugin_tail,
     /// CLAP `render` (null when the plugin has none).
     render: *const clap_plugin_render,
+    /// Told to render offline (and it agreed): its renders are not part
+    /// of the real-time check (offline a plugin may wait or build on the
+    /// audio thread; a bounce has no deadline).
+    offline: std::cell::Cell<bool>,
     pub n_ins: usize,
     pub n_outs: usize,
     pub instrument: bool,
@@ -362,7 +367,8 @@ impl Inst {
     /// what they play on a thread of their own (impulse responses,
     /// samples, models) wait for it offline, so two renders are the same
     /// bit for bit whatever the load on the machine. False when the
-    /// plugin has no `render` extension or refuses the mode.
+    /// plugin has no `render` extension or refuses the mode. Offline
+    /// renders are left out of the real-time check.
     pub fn set_offline(&self, on: bool) -> bool {
         if self.render.is_null() {
             return false;
@@ -372,12 +378,14 @@ impl Inst {
         } else {
             CLAP_RENDER_REALTIME
         };
-        unsafe {
+        let ok = unsafe {
             match (*self.render).set {
                 Some(f) => f(self.p, mode),
                 None => false,
             }
-        }
+        };
+        self.offline.set(on && ok);
+        ok
     }
 
     pub fn deactivate(&mut self) {
@@ -574,9 +582,14 @@ impl Inst {
                 out_events: &output,
             };
             let t0 = thread_cpu();
-            rt::enter();
+            let watched = !self.offline.get();
+            if watched {
+                rt::enter();
+            }
             unsafe { ((*self.p).process.unwrap())(self.p, &pr) };
-            rt::leave();
+            if watched {
+                rt::leave();
+            }
             let dt = thread_cpu() - t0;
             out.cpu += dt;
             out.block_cpu.push((len, dt));

@@ -244,7 +244,8 @@ fn check_ids(c: &mut Ctx, params: &[Param]) {
 /// Every rate and block size with the default settings: finite, bounded,
 /// no subnormals, the same sound whatever the block size, and no slow
 /// blocks in the tail (denormals). Rendered offline (but `realtime`
-/// plugins); clicks, silence, latency and fuzz stay real time.
+/// plugins), so outside the real-time check: that covers the presets in
+/// real time, clicks, silence, latency and fuzz.
 fn check_matrix(c: &mut Ctx, lib: &Lib) {
     let rates: &[f64] = if c.quick { &[48000.0, 192000.0] } else { RATES };
     let mut worst_peak = 0.0f32;
@@ -750,35 +751,54 @@ fn check_presets(c: &mut Ctx, lib: &Lib) -> (f64, String, f64) {
             k += 1;
         }
         c.phase(&format!("preset {key}"));
-        let mut inst = lib.instance();
-        if let Some(s) = st {
-            if !inst.load_preset(s.as_bytes()) {
-                broken.push(format!("{key}: does not load"));
-                continue;
-            }
-        }
-        // Offline, as a bounce: the fingerprint is the preset's sound,
+        // In real time for the CPU cost and the real-time check, then
+        // offline, as a bounce, for the fingerprint: the preset's sound,
         // not how soon a loader thread got done on a busy machine
         // (NIRUSPACE's response once came a few blocks late in CI).
-        inst.set_offline(c.offline());
-        inst.activate(48000.0, 512);
-        let (l, r, ev) = stimulus(&inst, 48000.0, 1.0);
-        let o = render(&inst, &l, &r, &ev, &[512]);
-        let (fin, pk, _) = bounded(&o);
-        if !fin {
-            broken.push(format!("{key}: not finite"));
+        let modes: &[bool] = if c.offline() {
+            &[false, true]
+        } else {
+            &[false]
+        };
+        let mut last = None;
+        let mut failed = false;
+        for &offline in modes {
+            let mut inst = lib.instance();
+            if let Some(s) = st {
+                if !inst.load_preset(s.as_bytes()) {
+                    broken.push(format!("{key}: does not load"));
+                    failed = true;
+                    break;
+                }
+            }
+            inst.set_offline(offline);
+            inst.activate(48000.0, 512);
+            let (l, r, ev) = stimulus(&inst, 48000.0, 1.0);
+            let o = render(&inst, &l, &r, &ev, &[512]);
+            let (fin, pk, _) = bounded(&o);
+            let how = if offline { " offline" } else { "" };
+            if !fin {
+                broken.push(format!("{key}{how}: not finite"));
+                failed = true;
+                break;
+            }
+            if pk > 31.6 {
+                broken.push(format!("{key}{how}: peak {:.1} dBFS", db(pk as f64)));
+            }
+            if !offline {
+                let cpu = o.cpu / (o.l.len() as f64 / 48000.0) * 100.0;
+                if st.is_none() {
+                    default_cpu = cpu;
+                }
+                if cpu > heaviest.0 {
+                    heaviest = (cpu, key.clone());
+                }
+            }
+            last = Some(o);
+        }
+        let Some(o) = last.filter(|_| !failed) else {
             continue;
-        }
-        if pk > 31.6 {
-            broken.push(format!("{key}: peak {:.1} dBFS", db(pk as f64)));
-        }
-        let cpu = o.cpu / (o.l.len() as f64 / 48000.0) * 100.0;
-        if st.is_none() {
-            default_cpu = cpu;
-        }
-        if cpu > heaviest.0 {
-            heaviest = (cpu, key.clone());
-        }
+        };
         let fp = fingerprint(&o.l, &o.r, 12);
         c.hashes
             .push_str(&format!("preset {key}\t{:016x}\n", bits_hash(&o.l, &o.r)));
