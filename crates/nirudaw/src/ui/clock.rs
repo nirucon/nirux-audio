@@ -310,6 +310,15 @@ pub const HINTS: &[(&str, &str)] = &[
         "loopback_150",
         "New in 1.5: Settings > DEVICE > LOOPBACK TEST checks your interface with a cable and makes recordings line up",
     ),
+    // 1.8.0 strips
+    (
+        "strips_180",
+        "New in 1.8: STRIP... in the track menu loads a ready channel (VOCAL CLEAN, GUITAR WALL, DRUM BUS ...); SAVE STRIP AS... keeps your own",
+    ),
+    (
+        "master_180",
+        "New in 1.8: MASTER... on the master channel puts on a target (STREAMING -14 LUFS, DOOM LOUD ...) and vintage characters with an AMOUNT",
+    ),
 ];
 
 /// The next hint not seen yet.

@@ -588,6 +588,9 @@ pub struct MasterL {
     /// 1.6.3 edmix: the master fader's level in dB, under it.
     pub db: R,
     pub export: R,
+    // 1.8.0 master
+    /// MASTER...: the master presets (beside EXPORT).
+    pub presets: R,
 }
 
 pub fn master_layout(x: f32, body: R) -> MasterL {
@@ -615,7 +618,9 @@ pub fn master_layout(x: f32, body: R) -> MasterL {
     let xtalk = R::new(x + 16.0 + bw, y, bw, 18.0);
     let compare = R::new(x + 22.0 + 2.0 * bw, y, bw, 18.0);
     y += 28.0;
-    let export = R::new(x + 10.0, all.bottom() - 30.0, MASTER_W - 20.0, 24.0);
+    let half = (MASTER_W - 26.0) * 0.5;
+    let presets = R::new(x + 10.0, all.bottom() - 30.0, half, 24.0);
+    let export = R::new(x + 16.0 + half, all.bottom() - 30.0, half, 24.0);
     let limiter = R::new(x + 10.0, export.y - 26.0, MASTER_W - 20.0, 18.0);
     let fader = R::new(all.cx() - 30.0, y, 60.0, (limiter.y - 22.0 - y).max(40.0));
     let db = R::new(fader.x - 10.0, fader.bottom() + 2.0, fader.w + 20.0, 11.0);
@@ -634,6 +639,7 @@ pub fn master_layout(x: f32, body: R) -> MasterL {
         fader,
         db,
         export,
+        presets,
     }
 }
 
@@ -2055,6 +2061,7 @@ impl Console {
         );
         self.cap_button(c, m.limiter, ms.limiter, pal.accent, "LIMITER");
         w::button(c, m.export, pal, "EXPORT", false, false);
+        w::button(c, m.presets, pal, "MASTER...", false, !ms.look.is_empty());
     }
 
     /// The needles (VU per channel, the master pair, GR).
@@ -2743,6 +2750,11 @@ impl Console {
             out.push(Action::Op(Op::SetMaster {
                 field: MasterField::Limiter(!ms.limiter),
             }));
+        } else if g.presets.contains(x, y) {
+            // 1.8.0 master
+            self.reqs
+                .borrow_mut()
+                .push(Req::Open(PanelKind::MasterPresets));
         } else if g.export.contains(x, y) {
             self.reqs.borrow_mut().push(Req::Open(PanelKind::Export));
         } else if g.fader.contains(x, y) {

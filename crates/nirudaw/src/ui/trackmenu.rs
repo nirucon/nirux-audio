@@ -116,6 +116,11 @@ pub enum Item {
     /// MAKE KIT FROM N TRACKS: the picked NIRUSAMPLE tracks become one
     /// NIRUDRUMS track (`drumkit`).
     MakeKit,
+    // 1.8.0 strips
+    /// STRIP...: the strip presets for the track; SAVE STRIP AS...: the
+    /// same panel with the name to keep this channel under.
+    Strips,
+    SaveStrip,
 }
 
 // 1.7.0 timing
@@ -284,6 +289,8 @@ impl Item {
             Item::OffsetStep(_) => "STEP",
             Item::OffsetZero => "NO OFFSET (0 MS)",
             Item::MakeKit => "MAKE KIT FROM TRACKS",
+            Item::Strips => "STRIP...",
+            Item::SaveStrip => "SAVE STRIP AS...",
         }
     }
 
@@ -458,6 +465,9 @@ impl TrackMenu {
             labels.push((Item::TimeOffset, offset_label(offset)));
         }
         items.push(Item::Modulate);
+        // 1.8.0 strips
+        items.push(Item::Strips);
+        items.push(Item::SaveStrip);
         items.push(Item::SaveTemplate);
         items.push(Item::Delete);
         let h = Self::height(items.len(), true);
@@ -1317,6 +1327,13 @@ pub fn act(
                 field: TrackField::Vcas(vcas),
             }));
         }
+        // 1.8.0 strips
+        Pick::Item(Item::Strips | Item::SaveStrip) => OPEN.with(|c| {
+            *c.borrow_mut() = Some(super::app::PanelKind::Strips {
+                track: Some(id),
+                save: p == Pick::Item(Item::SaveStrip),
+            })
+        }),
         // 1.5.1 di
         Pick::Item(Item::Modulate) => {
             OPEN.with(|c| *c.borrow_mut() = Some(super::app::PanelKind::Mods { track: Some(id) }))
@@ -1588,6 +1605,8 @@ mod tests {
                 Item::RenderMenu,
                 Item::TimeOffset,
                 Item::Modulate,
+                Item::Strips,
+                Item::SaveStrip,
                 Item::SaveTemplate,
                 Item::Delete
             ]

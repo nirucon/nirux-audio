@@ -329,6 +329,9 @@ struct MasterG {
     meter: R,
     db: R,
     export: R,
+    // 1.8.0 master
+    /// MASTER...: the master presets.
+    presets: R,
 }
 
 fn master_geo(x: f32, r: R) -> MasterG {
@@ -346,7 +349,10 @@ fn master_geo(x: f32, r: R) -> MasterG {
     y += 36.0;
     let slots = R::new(ix, y, iw, SLOT_H * 4.0);
     y += slots.h + 8.0;
-    let export = R::new(ix, all.bottom() - 30.0, iw, 24.0);
+    // 1.8.0 master: MASTER... beside EXPORT.
+    let half = (iw - 6.0) * 0.5;
+    let presets = R::new(ix, all.bottom() - 30.0, half, 24.0);
+    let export = R::new(ix + half + 6.0, all.bottom() - 30.0, half, 24.0);
     let db = R::new(ix, export.y - 20.0, iw, 14.0);
     let fh = (db.y - 4.0 - y).max(60.0);
     let fader = R::new(ix + 4.0, y, iw * 0.45, fh);
@@ -363,6 +369,7 @@ fn master_geo(x: f32, r: R) -> MasterG {
         meter,
         db,
         export,
+        presets,
     }
 }
 
@@ -406,6 +413,13 @@ enum MixDrag {
         n0: f32,
     },
     Heat {
+        y0: f32,
+        v0: f32,
+    },
+    // 1.8.0 master
+    /// A master character's AMOUNT (its index in `Master::look`).
+    Amount {
+        index: usize,
         y0: f32,
         v0: f32,
     },
@@ -1932,6 +1946,11 @@ impl MixView {
                 SLOT_H - 2.0,
             );
             match m.fx.get(k) {
+                // 1.8.0 master: a character shows its AMOUNT.
+                Some(s) if (k < 3 || m.fx.len() == 4) && m.look.character_of(s.id).is_some() => {
+                    let i = m.look.character_of(s.id).unwrap_or(0);
+                    self.draw_character(c, rr, s, i, &m.look.characters[i], pal);
+                }
                 Some(s) if k < 3 || m.fx.len() == 4 => self.draw_slot(c, rr, Some(s), false, pal),
                 Some(_) => {
                     c.text(
@@ -1965,6 +1984,56 @@ impl MixView {
             &format!("{} dB", w::db_text(m.volume_db)),
         );
         w::button(c, g.export, pal, "EXPORT", false, false);
+        w::button(c, g.presets, pal, "MASTER...", false, !m.look.is_empty());
+    }
+
+    // 1.8.0 master
+    /// A character's row on the master: its name, AMOUNT in % and a knob
+    /// that turns it (drag, wheel; a double-click: 50 %).
+    fn draw_character(
+        &self,
+        c: &mut Canvas,
+        r: R,
+        s: &Slot,
+        index: usize,
+        ch: &crate::masters::Character,
+        pal: &niruaudio::gui::theme::Palette,
+    ) {
+        c.rrect(r, 3.0, pal.inset, 1.0);
+        if self.slot_sel == Some(s.id) {
+            c.rrect_stroke(r, 3.0, pal.accent, 1.0, 1.2);
+        }
+        super::inserts::draw_mark(c, r, &s.plugin, !s.bypass);
+        w::lamp(c, r.x + 7.5, r.cy(), 3.0, pal, !s.bypass);
+        let label = format!("{} {:.0}%", ch.name, ch.amount * 100.0);
+        w::text_in(
+            c,
+            R::new(r.x + 14.0, r.y, r.w - 46.0, r.h),
+            Face::Sans,
+            8.5,
+            Align::Left,
+            if s.bypass { pal.label } else { pal.accent },
+            1.0,
+            &label,
+        );
+        if r.w >= 80.0 {
+            let k = Self::macro_rect(r);
+            let hot = matches!(&self.drag, Some(MixDrag::Amount { index: i, .. }) if *i == index);
+            w::small_knob(c, k.cx(), k.cy(), k.w, ch.amount, false, pal, hot);
+        }
+    }
+
+    /// AMOUNT of master character `index` to `v`, with what to say.
+    fn set_amount(index: usize, v: f32, ctx: &Ctx, out: &mut Vec<Action>) {
+        let p = ctx.project;
+        if let Some(op) = crate::masters::amount_op(p, index, v) {
+            let name = p.master.look.characters[index].name.clone();
+            out.push(Action::Op(op));
+            out.push(Action::Say(format!(
+                "{name} AMOUNT {:.0} %",
+                v.clamp(0.0, 1.0) * 100.0
+            )));
+        }
     }
 }
 
@@ -3003,7 +3072,12 @@ impl MixView {
     ) -> bool {
         let (x, y) = (m.x, m.y);
         let ms = &ctx.project.master;
-        if g.export.contains(x, y) {
+        if g.presets.contains(x, y) {
+            // 1.8.0 master
+            self.reqs
+                .borrow_mut()
+                .push(Req::Open(PanelKind::MasterPresets));
+        } else if g.export.contains(x, y) {
             self.reqs.borrow_mut().push(Req::Open(PanelKind::Export));
         } else if g.limiter.contains(x, y) {
             out.push(Action::Op(Op::SetMaster {
@@ -3066,6 +3140,23 @@ impl MixView {
                         g.slots.w,
                         SLOT_H - 2.0,
                     );
+                    // 1.8.0 master: a character's knob turns its AMOUNT.
+                    if let Some(i) = ms.look.character_of(s.id) {
+                        if rr.w >= 80.0 && Self::macro_rect(rr).grow(2.0).contains(x, y) {
+                            self.slot_sel = Some(s.id);
+                            if double {
+                                Self::set_amount(i, crate::masters::START_AMOUNT, ctx, out);
+                            } else {
+                                self.drag = Some(MixDrag::Amount {
+                                    index: i,
+                                    y0: y,
+                                    v0: ms.look.characters[i].amount,
+                                });
+                            }
+                            out.push(Action::Redraw);
+                            return true;
+                        }
+                    }
                     let s = s.clone();
                     self.slot_down(m, button, double, &s, rr, 0, false, k, out);
                 }
@@ -3142,6 +3233,10 @@ impl MixView {
                 self.set_macro(slot, i, n, crate::ipc::ParamGesture::Drag, out);
                 out.push(Action::Redraw);
             }
+            MixDrag::Amount { index, y0, v0 } => {
+                let v = (v0 + (y0 - m.y) * 0.004 * fine).clamp(0.0, 1.0);
+                Self::set_amount(index, (v * 100.0).round() / 100.0, ctx, out);
+            }
             MixDrag::Heat { y0, v0 } => {
                 let mut h = ctx.project.master.heat;
                 h.amount = (v0 + (y0 - m.y) * 0.004 * fine).clamp(0.0, 1.0);
@@ -3168,6 +3263,23 @@ impl MixView {
             return Some(Action::Op(Op::SetMaster {
                 field: MasterField::Volume(db),
             }));
+        }
+        // 1.8.0 master: the wheel on a character's row steps AMOUNT.
+        if mg.slots.contains(m.x, m.y) {
+            let k = ((m.y - mg.slots.y) / SLOT_H).floor() as usize;
+            let look = &ctx.project.master.look;
+            if let Some(i) = ctx
+                .project
+                .master
+                .fx
+                .get(k)
+                .and_then(|s| look.character_of(s.id))
+            {
+                let d = if m.mods.ctrl { 0.01 } else { 0.05 };
+                let v = look.characters[i].amount + dy.signum() * d;
+                return crate::masters::amount_op(ctx.project, i, (v * 100.0).round() / 100.0)
+                    .map(Action::Op);
+            }
         }
         for (i, g) in self.strips(r, ctx) {
             let t = &ctx.project.tracks[i];

@@ -143,6 +143,13 @@ pub enum MixAct {
         track: u32,
         kind: ReturnKind,
     },
+    // 1.8.0 strips
+    /// STRIP...: the strip presets for a track; MASTER PRESETS... for
+    /// the master.
+    Strips {
+        track: u32,
+    },
+    MasterPresets,
 }
 
 /// The tracks COPY TO SELECTED CHANNELS copies an insert of `from` to:
@@ -210,8 +217,14 @@ pub fn chip_menu(
     } else {
         rows.push(Row::item("REMOVE", MixAct::Remove { slot: s.id }).key("Delete"));
     }
+    // 1.8.0 strips
+    rows.push(Row::Sep);
+    if track == 0 {
+        rows.push(Row::item("MASTER PRESETS...", MixAct::MasterPresets));
+    } else {
+        rows.push(Row::item("STRIP...", MixAct::Strips { track }));
+    }
     if track != 0 && !instrument {
-        rows.push(Row::Sep);
         let label = match to.len() {
             0 => "COPY TO SELECTED CHANNELS".to_string(),
             1 => "COPY TO THE SELECTED CHANNEL".to_string(),
@@ -282,19 +295,11 @@ pub fn send_targets<'a>(p: &'a Project, t: &Track) -> Vec<&'a Track> {
 /// (NIRUDELAY, Quarter Note Tape) after the tracks, and `track`'s send
 /// to it at -12 dB: one undo step. The bus's id is the project's next.
 pub fn new_return(p: &Project, track: u32, kind: ReturnKind) -> (Op, u32, String) {
-    use crate::project::preset_state;
     let bus = p.next_id + 1;
+    // 1.8.0 strips: the same returns a strip preset makes.
     let (base, plugin, state) = match kind {
-        ReturnKind::Reverb => (
-            "VERB",
-            "niruverb",
-            preset_state::<niruverb::NiruVerb>("Dark Hall", true),
-        ),
-        ReturnKind::Delay => (
-            "DLY",
-            "nirudelay",
-            preset_state::<nirudelay::NiruDelay>("Quarter Note Tape", true),
-        ),
+        ReturnKind::Reverb => crate::strips::Return::Reverb.plugin(),
+        ReturnKind::Delay => crate::strips::Return::Delay.plugin(),
     };
     let name = super::newtrack::unique_name(p, base);
     let op = Op::Batch {
@@ -426,6 +431,11 @@ pub fn act(a: &MixAct, p: &Project, reqs: &super::app::Reqs, out: &mut Vec<Actio
             out.push(Action::Op(op));
             out.push(Action::Say(say));
         }
+        MixAct::Strips { track } => reqs.borrow_mut().push(Req::Open(PanelKind::Strips {
+            track: Some(*track),
+            save: false,
+        })),
+        MixAct::MasterPresets => reqs.borrow_mut().push(Req::Open(PanelKind::MasterPresets)),
     }
     out.push(Action::Redraw);
 }
@@ -538,6 +548,16 @@ mod tests {
             slot: s.id,
             to: vec![vox]
         }));
+        // 1.8.0 strips
+        assert!(acts.contains(&MixAct::Strips { track: gtr }));
+        let m = chip_menu(&p, 0, &s, &[], (100.0, 100.0), b);
+        assert!(m.rows.iter().any(|r| matches!(
+            r,
+            Row::Item {
+                act: Some(MixAct::MasterPresets),
+                ..
+            }
+        )));
         // Nothing else picked: COPY is greyed.
         let m = chip_menu(&p, gtr, &s, &[gtr], (100.0, 100.0), b);
         assert!(!m.rows.iter().any(|r| matches!(

@@ -419,6 +419,9 @@ enum MenuAct {
     NewTrack(super::newtrack::Fresh),
     FromTemplate,
     PasteStrip,
+    // 1.8.0 strips
+    /// NEW TRACK FROM STRIP...: the strip picker for a new track.
+    FromStrip,
 }
 
 /// The song menu rows that are not plain ops.
@@ -6386,6 +6389,7 @@ impl RecordView {
                     MenuAct::NewTrack(super::newtrack::Fresh::Folder),
                 ),
                 ("FROM TEMPLATE...".into(), MenuAct::FromTemplate),
+                ("NEW TRACK FROM STRIP...".into(), MenuAct::FromStrip),
             ];
             if super::console::copied_strip().is_some() {
                 items.push(("PASTE STRIP AS A NEW TRACK".into(), MenuAct::PasteStrip));
@@ -6430,6 +6434,10 @@ impl RecordView {
                 super::panels::new_track_tab(3);
                 self.reqs.borrow_mut().push(Req::Open(PanelKind::NewTrack));
             }
+            MenuAct::FromStrip => self.reqs.borrow_mut().push(Req::Open(PanelKind::Strips {
+                track: None,
+                save: false,
+            })),
             MenuAct::PasteStrip => {
                 let made = super::console::copied_strip()
                     .and_then(|v| super::newtrack::paste_strip(ctx.project, &v, None, inputs));
@@ -7076,7 +7084,10 @@ impl RecordView {
                     } else if let Some((_, act)) = menu.items.get(i).filter(|it| {
                         matches!(
                             it.1,
-                            MenuAct::NewTrack(_) | MenuAct::FromTemplate | MenuAct::PasteStrip
+                            MenuAct::NewTrack(_)
+                                | MenuAct::FromTemplate
+                                | MenuAct::PasteStrip
+                                | MenuAct::FromStrip
                         )
                     }) {
                         let act = act.clone();
