@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.56.0 (2026-12-27)
 
 - NIRUDAW 1.7.0, timing:
   - The click comes out with the mix: it, the count-in and the voice cues
