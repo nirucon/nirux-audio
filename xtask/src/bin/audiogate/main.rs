@@ -35,6 +35,10 @@ struct Ctx {
     quick: bool,
     cfg: Config,
     fails: usize,
+    /// "what<TAB>hash" of every render that compares a sound (matrix and
+    /// presets), written to OUT/SLUG.hashes.txt: two runs or two builds
+    /// rendered the same bit for bit when the files match.
+    hashes: String,
 }
 
 #[derive(Default)]
@@ -239,7 +243,8 @@ fn check_ids(c: &mut Ctx, params: &[Param]) {
 
 /// Every rate and block size with the default settings: finite, bounded,
 /// no subnormals, the same sound whatever the block size, and no slow
-/// blocks in the tail (denormals).
+/// blocks in the tail (denormals). Rendered offline (but `realtime`
+/// plugins); clicks, silence, latency and fuzz stay real time.
 fn check_matrix(c: &mut Ctx, lib: &Lib) {
     let rates: &[f64] = if c.quick { &[48000.0, 192000.0] } else { RATES };
     let mut worst_peak = 0.0f32;
@@ -250,9 +255,15 @@ fn check_matrix(c: &mut Ctx, lib: &Lib) {
         for &b in BLOCKS {
             c.phase(&format!("matrix {sr} {b}"));
             let mut inst = lib.instance();
+            // Offline, as a bounce: the block sizes compare one sound.
+            inst.set_offline(c.offline());
             inst.activate(sr, 4096);
             let (l, r, ev) = stimulus(&inst, sr, 2.0);
             let o = render(&inst, &l, &r, &ev, &[b]);
+            c.hashes.push_str(&format!(
+                "matrix {sr} {b}\t{:016x}\n",
+                bits_hash(&o.l, &o.r)
+            ));
             let (fin, pk, sub) = bounded(&o);
             if !fin {
                 c.report(
@@ -769,6 +780,8 @@ fn check_presets(c: &mut Ctx, lib: &Lib) -> (f64, String, f64) {
             heaviest = (cpu, key.clone());
         }
         let fp = fingerprint(&o.l, &o.r, 12);
+        c.hashes
+            .push_str(&format!("preset {key}\t{:016x}\n", bits_hash(&o.l, &o.r)));
         if let Some(g) = golden.get(&key) {
             let worst = g
                 .iter()
@@ -823,6 +836,19 @@ fn check_presets(c: &mut Ctx, lib: &Lib) -> (f64, String, f64) {
         );
     }
     (default_cpu, heaviest.1, heaviest.0)
+}
+
+/// FNV-1a over the bits of both channels: renders that are the same bit
+/// for bit have the same hash.
+fn bits_hash(l: &[f32], r: &[f32]) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for x in l.iter().chain(r) {
+        for b in x.to_bits().to_le_bytes() {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x100_0000_01b3);
+        }
+    }
+    h
 }
 
 /// The longest the fuzz check waits for a declared tail (seconds).
@@ -985,6 +1011,7 @@ fn main() {
         bless: args.iter().any(|a| a == "--bless"),
         quick: args.iter().any(|a| a == "--quick"),
         fails: 0,
+        hashes: String::new(),
     };
     let _ = std::fs::create_dir_all(&c.out);
     let mut lib = Lib::open(&args[0]);
@@ -1077,6 +1104,7 @@ fn main() {
             c.slug
         ),
     );
+    let _ = std::fs::write(c.out.join(format!("{}.hashes.txt", c.slug)), &c.hashes);
     println!("DONE\t{}", c.fails);
     std::process::exit(if c.fails > 0 { 1 } else { 0 });
 }
