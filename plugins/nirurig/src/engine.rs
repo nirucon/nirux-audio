@@ -118,8 +118,10 @@ pub fn nam_file(r: &str) -> Result<String, CaptureError> {
 /// Load the model a reference names, at `sr`.
 pub fn load_nam(r: &str, sr: f32) -> Result<Box<NamBox>, CaptureError> {
     let f = nam_file(r)?;
-    niruaudio::engines::nam::engine::load_model(&f, sr)
-        .map(|(_, eng)| {
+    // Parsed once, through the preload cache (1.4).
+    crate::live::nam_file(&f)
+        .and_then(|file| niruaudio::engines::nam::engine::AmpEngine::new(&file, sr))
+        .map(|eng| {
             Box::new(NamBox {
                 eng,
                 path: r.to_string(),
@@ -131,7 +133,7 @@ pub fn load_nam(r: &str, sr: f32) -> Result<Box<NamBox>, CaptureError> {
 /// The IR a reference names, read through `cache` (the last one read):
 /// a pack IR ("pack/stem") or a `.wav` file.
 pub fn load_ir<'a>(
-    cache: &'a mut Option<(String, IrData)>,
+    cache: &'a mut Option<(String, Arc<IrData>)>,
     r: &str,
     sr: f32,
 ) -> Result<&'a IrData, CaptureError> {
@@ -140,7 +142,7 @@ pub fn load_ir<'a>(
     }
     *cache = None;
     let f = capture_path(r, CaptureKind::Ir)?;
-    let data = IrData::read(&f.to_string_lossy(), sr)
+    let data = crate::live::ir_data(&f.to_string_lossy(), sr)
         .map_err(|e| CaptureError::Bad(format!("IR: {e}")))?;
     *cache = Some((r.to_string(), data));
     Ok(&cache.as_ref().unwrap().1)
@@ -259,11 +261,8 @@ fn mic_place(m: [i32; 4]) -> MicPlace {
 }
 
 fn read_ir(path: &str, sr: f32) -> Result<Vec<f32>, String> {
-    use niruaudio::engines::nam::{resample, wav};
-    let bytes = std::fs::read(path).map_err(|_| "cannot read IR".to_string())?;
-    let w = wav::parse(&bytes)?;
-    let c = w.channels.first().ok_or("empty IR")?;
-    Ok(resample::offline(c, w.sample_rate, sr.round() as u32))
+    // Read once, through the preload cache (1.4).
+    crate::live::wav_mono(path, sr).map(|d| d.to_vec())
 }
 
 /// Build one side's impulse response. `strings` reads a text slot.
@@ -374,6 +373,36 @@ pub struct Mail {
     /// Each slot's GROTTO IR and the post reverb's IR (1.3).
     pub slot_ir: [Mailbox<IrBox>; SLOTS],
     pub post_ir: Mailbox<IrBox>,
+    /// Where the loader reads the values and text slots (1.4: the live
+    /// layer moves a rig between the host's state and its own stage);
+    /// None: the state it was started with.
+    src: std::sync::Mutex<Option<Arc<Shared>>>,
+    /// The loader does nothing while set (a rig ringing out its tails on
+    /// the values it had, or waiting as the spare).
+    pub frozen: AtomicBool,
+    /// Bumped at the end of every pass of the loader.
+    pub passes: std::sync::atomic::AtomicU64,
+}
+
+impl Mail {
+    /// Read from `s` from the next pass on (not on the audio thread).
+    pub fn set_source(&self, s: Arc<Shared>) {
+        *self.src.lock().unwrap_or_else(|e| e.into_inner()) = Some(s);
+    }
+
+    fn source(&self) -> Option<Arc<Shared>> {
+        self.src.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Whether a delivery waits for the audio thread.
+    pub fn pending(&self) -> bool {
+        self.cab.pending()
+            || self.nam.pending()
+            || self.pack_amp.pending()
+            || self.slot_nam.iter().any(|m| m.pending())
+            || self.slot_ir.iter().any(|m| m.pending())
+            || self.post_ir.pending()
+    }
 }
 
 pub struct Loader {
@@ -387,10 +416,11 @@ impl Drop for Loader {
 }
 
 /// Start the loader for an instance at `sr`.
-pub fn spawn(shared: Arc<Shared>, sr: f32, mail: Arc<Mail>, first: CabKey) -> Loader {
+pub fn spawn(base: Arc<Shared>, sr: f32, mail: Arc<Mail>, first: CabKey) -> Loader {
     let quit = Arc::new(AtomicBool::new(false));
     let q = quit.clone();
     let run = move || {
+        let shared = base.clone();
         let problems = crate::packs::link_presets();
         shared.scope[SC_PACKS_BAD].set(problems.len() as f32);
         if let Some(p) = problems.first() {
@@ -402,13 +432,20 @@ pub fn spawn(shared: Arc<Shared>, sr: f32, mail: Arc<Mail>, first: CabKey) -> Lo
         let mut pack_amp = String::new();
         let mut slot_refs: [String; SLOTS] = Default::default();
         let mut ir_refs: [(String, i32); SLOTS] = Default::default();
-        let mut ir_cache: [Option<(String, IrData)>; SLOTS] = Default::default();
+        let mut ir_cache: [Option<(String, Arc<IrData>)>; SLOTS] = Default::default();
         let mut rev_ref: (String, i32) = Default::default();
-        let mut rev_cache: Option<(String, IrData)> = None;
+        let mut rev_cache: Option<(String, Arc<IrData>)> = None;
         // A missing capture is looked for again now and then (it may be
         // fetched while the rig plays).
         let mut recheck = 0u32;
         while !q.load(Ordering::Acquire) {
+            if mail.frozen.load(Ordering::Acquire) {
+                mail.passes.fetch_add(1, Ordering::AcqRel);
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            }
+            let src = mail.source();
+            let shared: &Shared = src.as_deref().unwrap_or(&shared);
             let g = shared.strings_gen.load(Ordering::Acquire);
             let get = |i: usize| shared.get(i);
             let strings = |i: usize| shared.string(i);
@@ -426,7 +463,7 @@ pub fn spawn(shared: Arc<Shared>, sr: f32, mail: Arc<Mail>, first: CabKey) -> Lo
                     _ => 0.0,
                 });
                 mail.cab.post(built.map(Box::new));
-                bump(&shared);
+                bump(shared);
             }
             // The NAM pedals: a slot's capture is loaded while the slot
             // holds a NAM pedal.
@@ -461,7 +498,7 @@ pub fn spawn(shared: Arc<Shared>, sr: f32, mail: Arc<Mail>, first: CabKey) -> Lo
                         }
                     }
                 }
-                bump(&shared);
+                bump(shared);
             }
             // The GROTTO pedals and the post reverb's IR space: an IR is
             // built for its LENGTH (or Decay) while the slot holds one.
@@ -537,7 +574,7 @@ pub fn spawn(shared: Arc<Shared>, sr: f32, mail: Arc<Mail>, first: CabKey) -> Lo
                         }
                     }
                 }
-                bump(&shared);
+                bump(shared);
             }
             let nam_missing = shared.scope[SC_NAM].get() >= 3.0;
             if g != seen_gen || (again && nam_missing) {
@@ -563,7 +600,7 @@ pub fn spawn(shared: Arc<Shared>, sr: f32, mail: Arc<Mail>, first: CabKey) -> Lo
                             }
                         }
                     }
-                    bump(&shared);
+                    bump(shared);
                 }
                 let r = shared.string(STR_PACK_AMP);
                 if r != pack_amp {
@@ -581,7 +618,7 @@ pub fn spawn(shared: Arc<Shared>, sr: f32, mail: Arc<Mail>, first: CabKey) -> Lo
                             mail.pack_amp.post(None);
                         }
                     }
-                    bump(&shared);
+                    bump(shared);
                 }
             }
             mail.cab.collect();
@@ -594,7 +631,9 @@ pub fn spawn(shared: Arc<Shared>, sr: f32, mail: Arc<Mail>, first: CabKey) -> Lo
                 m.collect();
             }
             mail.post_ir.collect();
-            std::thread::sleep(Duration::from_millis(15));
+            mail.passes.fetch_add(1, Ordering::AcqRel);
+            // Quicker while a rig is made ready for a switch (1.4).
+            std::thread::sleep(Duration::from_millis(if src.is_some() { 4 } else { 15 }));
         }
     };
     if std::thread::Builder::new()
@@ -795,7 +834,7 @@ pub struct Engine {
     /// Offline: what each GROTTO (and, last, the post IR) last built or
     /// tried, and the IR it read.
     ir_tried: [(String, i32); SLOTS + 1],
-    ir_cache: [Option<(String, IrData)>; SLOTS + 1],
+    ir_cache: [Option<(String, Arc<IrData>)>; SLOTS + 1],
     input: Sm,
     out: Sm,
     width: Sm,
@@ -1081,8 +1120,43 @@ impl Engine {
         self.nam_slot(s).set_now(m);
     }
 
-    /// Tests: the loader's mailboxes.
-    #[cfg(test)]
+    /// Write the editor's state and read the loader's statuses in `s`
+    /// from now on (1.4, the live layer's switch). Audio thread: the old
+    /// state is only let go (the live layer holds it), never freed here.
+    pub fn set_shared(&mut self, s: Arc<Shared>) {
+        let old = std::mem::replace(&mut self.shared, s);
+        if Arc::strong_count(&old) > 1 {
+            drop(old);
+        } else {
+            std::mem::forget(old);
+        }
+    }
+
+    /// Nothing waits (no delivery, capture or IR for a fade, no fade
+    /// running): the rig plays what its values say.
+    pub fn settled(&self) -> bool {
+        !self.mail.pending()
+            && self.nam_next.is_none()
+            && self.pack_next.is_none()
+            && self.fallback_want == self.nam_fallback
+            && self.sw_dir == 0
+            && self.sw_pos >= 1.0
+            && self.fade == 0
+            && self
+                .npre
+                .iter()
+                .chain(self.nloop.iter())
+                .all(|n| !n.pending && n.next.is_none())
+            && self
+                .tpre
+                .iter()
+                .chain(self.tloop.iter())
+                .map(|t| &t.ir)
+                .chain([&self.post_ir])
+                .all(|p| !p.pending)
+    }
+
+    /// The loader's mailboxes (tests, and the live layer's switch).
     pub fn mailboxes(&self) -> Arc<Mail> {
         self.mail.clone()
     }

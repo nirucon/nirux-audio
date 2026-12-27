@@ -682,10 +682,30 @@ pub const STR_PACK_IR: usize = 11;
 pub const STR_SLOT_IR0: usize = 12;
 /// The post reverb's IR (space IR), the same kind of reference.
 pub const STR_REV_IR: usize = 18;
+/// Appended in 1.4: a name typed on the LIVE page (a bank, a set list, a
+/// song), taken by the editor at once (not a preset's).
+pub const STR_ENTRY: usize = 19;
 pub const STRINGS: &[&str] = &[
-    "nam", "ir", "pack_amp", "pack_cab", "p1_nam", "p2_nam", "p3_nam", "p4_nam", "l1_nam",
-    "l2_nam", "pack_nam", "pack_ir", "p1_ir", "p2_ir", "p3_ir", "p4_ir", "l1_ir", "l2_ir",
+    "nam",
+    "ir",
+    "pack_amp",
+    "pack_cab",
+    "p1_nam",
+    "p2_nam",
+    "p3_nam",
+    "p4_nam",
+    "l1_nam",
+    "l2_nam",
+    "pack_nam",
+    "pack_ir",
+    "p1_ir",
+    "p2_ir",
+    "p3_ir",
+    "p4_ir",
+    "l1_ir",
+    "l2_ir",
     "rev_ir",
+    "live_entry",
 ];
 /// The text slots a preset carries (and clears when it has none).
 pub const PRESET_STRINGS: &[usize] = &[
@@ -1155,7 +1175,7 @@ const _: () = assert!(PRE_KINDS.len() == PRE_NAMES.len());
 const _: () = assert!(LOOP_KINDS.len() == LOOP_NAMES.len());
 const _: () = assert!(COUNT == 100);
 const _: () = assert!(DLY_SYNCS.len() == niruaudio::engines::echo::params::SYNC_BEATS.len());
-const _: () = assert!(STRINGS.len() == STR_REV_IR + 1);
+const _: () = assert!(STRINGS.len() == STR_ENTRY + 1);
 const _: () = assert!(STR_SLOT_IR0 + SLOTS == STR_REV_IR);
 const _: () = assert!(REV_SPACES.len() == REV_IR + 1);
 const _: () = assert!(STR_SLOT_NAM0 + SLOTS == STR_PACK_NAM);

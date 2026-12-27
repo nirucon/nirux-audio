@@ -31,11 +31,14 @@ pub const D_REV_IR: u32 = 8;
 /// A selector for a choice parameter: `SEL0 + param`.
 pub const SEL0: u32 = 1000;
 
-pub const PAGES: &[&str] = &["SIMPLE", "RIG", "POST"];
+pub const PAGES: &[&str] = &["SIMPLE", "RIG", "POST", "LIVE", "MIDI"];
 pub const PAGE_SIMPLE: u8 = 0;
 pub const PAGE_RIG: u8 = 1;
 pub const PAGE_POST: u8 = 2;
-pub const TABS: R = R::new(16.0, 60.0, 330.0, 24.0);
+/// 1.4: banks, set lists and switching; the MIDI controller.
+pub const PAGE_LIVE: u8 = 3;
+pub const PAGE_MIDI: u8 = 4;
+pub const TABS: R = R::new(16.0, 60.0, 550.0, 24.0);
 /// The scope slot holding the page.
 pub const SC_PAGE: usize = 12;
 
@@ -226,6 +229,29 @@ pub fn editor_spec() -> EditorSpec {
             },
         ],
     );
+    // ---- LIVE, MIDI and the stage view (1.4) -----------------------------------
+    use crate::ui_live::{D_LIVE, D_MIDI, D_STAGE, R_LIVE, R_STAGE};
+    add(
+        PAGE_LIVE,
+        vec![Widget::Display {
+            rect: R_LIVE,
+            id: D_LIVE,
+        }],
+    );
+    add(
+        PAGE_MIDI,
+        vec![Widget::Display {
+            rect: R_LIVE,
+            id: D_MIDI,
+        }],
+    );
+    add(
+        niruaudio::gui::editor::MODAL_PAGE,
+        vec![Widget::Display {
+            rect: R_STAGE,
+            id: D_STAGE,
+        }],
+    );
     EditorSpec {
         width: W,
         height: H,
@@ -235,6 +261,9 @@ pub fn editor_spec() -> EditorSpec {
         page_tabs: TABS,
         page_slot: SC_PAGE,
         widget_page: pages,
+        modal: Some(crate::ui_live::modal),
+        param_menu: Some(crate::ui_live::param_menu),
+        param_pick: Some(crate::ui_live::param_pick),
         ..Default::default()
     }
 }
@@ -426,6 +455,10 @@ enum Src {
     Factory,
     Pack(String),
     User,
+    /// 1.4: the banks in footswitch order, and a set list's songs (its
+    /// file name); a click plays through the live layer's switch.
+    Banks,
+    Setlist(String),
 }
 
 impl Src {
@@ -436,7 +469,82 @@ impl Src {
             Src::Factory => "FACTORY".into(),
             Src::Pack(n) => n.to_uppercase(),
             Src::User => "USER".into(),
+            Src::Banks => "BANKS".into(),
+            Src::Setlist(f) => {
+                let name = live_lists()
+                    .sets
+                    .iter()
+                    .find(|(file, _, _)| file == f)
+                    .map(|(_, n, _)| n.clone())
+                    .unwrap_or_else(|| f.clone());
+                format!("SET: {}", name.to_uppercase())
+            }
         }
+    }
+}
+
+/// The banks and set lists as the browser shows them (from the live
+/// layer of the instance last drawn; empty without one).
+#[derive(Clone, Default)]
+struct LiveLists {
+    /// (name, presets) of each bank.
+    banks: Vec<Page>,
+    /// (file, name, songs) of each set list.
+    sets: Vec<(String, String, Vec<Page>)>,
+}
+
+/// A bank or a song: its name and presets.
+type Page = (String, Vec<String>);
+
+static LIVE_LISTS: Mutex<Option<LiveLists>> = Mutex::new(None);
+
+fn live_lists() -> LiveLists {
+    LIVE_LISTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .unwrap_or_default()
+}
+
+fn refresh_live_lists(shared: &Shared) {
+    let v = crate::live::ctl(shared).map(|c| {
+        let n = c.nav();
+        LiveLists {
+            banks: n
+                .bank_list()
+                .into_iter()
+                .map(|b| (b.name, b.presets))
+                .collect(),
+            sets: n
+                .setlists
+                .iter()
+                .map(|s| {
+                    (
+                        s.file.clone(),
+                        s.name.clone(),
+                        s.songs
+                            .iter()
+                            .map(|g| (g.name.clone(), g.scenes.clone()))
+                            .collect(),
+                    )
+                })
+                .collect(),
+        }
+    });
+    *LIVE_LISTS.lock().unwrap_or_else(|e| e.into_inner()) = v;
+}
+
+/// The pages (banks or songs) of a live source: (name, presets).
+fn live_pages(src: &Src) -> Option<Vec<(String, Vec<String>)>> {
+    let l = live_lists();
+    match src {
+        Src::Banks => Some(l.banks),
+        Src::Setlist(f) => l
+            .sets
+            .into_iter()
+            .find(|(file, _, _)| file == f)
+            .map(|(_, _, songs)| songs),
+        _ => None,
     }
 }
 
@@ -579,8 +687,21 @@ fn sources(lib: &[Item], l: &Lists) -> Vec<(Src, usize)> {
     let mut v = vec![
         (Src::Favorites, in_lib(&l.fav.names)),
         (Src::Recent, in_lib(&l.recent.names)),
-        (Src::Factory, count(&Src::Factory)),
     ];
+    // 1.4: the banks and the set lists, what plays live.
+    let ll = live_lists();
+    if !ll.banks.is_empty() {
+        let n = ll
+            .banks
+            .iter()
+            .map(|(_, p)| p.iter().filter(|s| !s.is_empty()).count())
+            .sum();
+        v.push((Src::Banks, n));
+    }
+    for (file, _, songs) in ll.sets {
+        v.push((Src::Setlist(file), songs.len()));
+    }
+    v.push((Src::Factory, count(&Src::Factory)));
     let mut packs: Vec<String> = Vec::new();
     for i in lib {
         if let Src::Pack(n) = &i.src {
@@ -646,6 +767,30 @@ fn view(lib: &[Item], b: &Browse, l: &Lists, src: &Src) -> Vec<Row> {
                     }
                 }
                 return v.into_iter().map(Row::Item).collect();
+            }
+            s @ (Src::Banks | Src::Setlist(_)) => {
+                // In playing order: a heading per bank (or song), then its
+                // presets.
+                let mut out = Vec::new();
+                for (k, (name, presets)) in
+                    live_pages(s).unwrap_or_default().into_iter().enumerate()
+                {
+                    let items: Vec<usize> = presets
+                        .iter()
+                        .filter_map(|n| lib.iter().position(|it| &it.p.name == n))
+                        .collect();
+                    let cat = format!("{} {}", k + 1, name.to_uppercase());
+                    let folded = b.folded.contains(&(s.clone(), cat.clone()));
+                    out.push(Row::Head {
+                        cat,
+                        count: items.len(),
+                        folded,
+                    });
+                    if !folded {
+                        out.extend(items.into_iter().map(Row::Item));
+                    }
+                }
+                return out;
             }
             s => (0..lib.len()).filter(|&i| &lib[i].src == s).collect(),
         }
@@ -735,6 +880,26 @@ fn src_rect(g: &Geo, i: usize) -> R {
         g.sources.w,
         SRC_H - 2.0,
     )
+}
+
+/// Sources past the column's height scroll (the wheel over it): the
+/// first `SRC_SCROLL` after Recent are hidden.
+static SRC_SCROLL: Mutex<usize> = Mutex::new(0);
+
+/// Source `i` on screen (None: scrolled away or below the column).
+fn src_at(g: &Geo, i: usize, n: usize) -> Option<R> {
+    let fit = ((g.sources.h - 9.0) / SRC_H).floor().max(3.0) as usize;
+    let max = n.saturating_sub(fit);
+    let sc = (*SRC_SCROLL.lock().unwrap_or_else(|e| e.into_inner())).min(max);
+    let pos = if i < 2 {
+        i
+    } else if i < 2 + sc {
+        return None;
+    } else {
+        i - sc
+    };
+    let r = src_rect(g, pos);
+    (r.bottom() <= g.sources.bottom() + 1.0).then_some(r)
 }
 
 /// How many rows fit in the list.
@@ -862,6 +1027,7 @@ fn draw_presets(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
         9.0,
     );
     let g = geo(rect);
+    refresh_live_lists(shared);
     let lib = library();
     let l = lists();
     let mut b = browse();
@@ -938,11 +1104,12 @@ fn draw_presets(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
         );
     }
     // ---- Sources --------------------------------------------------------------
-    for (i, (s, n)) in sources(&lib, &l).iter().enumerate() {
-        let r = src_rect(&g, i);
-        if r.bottom() > g.sources.bottom() + 1.0 {
-            break;
-        }
+    let srcs = sources(&lib, &l);
+    let n_src = srcs.len();
+    for (i, (s, n)) in srcs.iter().enumerate() {
+        let Some(r) = src_at(&g, i, n_src) else {
+            continue;
+        };
         let on = !searching && *s == src;
         if on {
             c.rrect(r, 4.0, pal.accent, 0.22);
@@ -1206,6 +1373,42 @@ fn load_preset(shared: &Shared, p: &Preset) {
     push_recent(&p.name);
 }
 
+/// A click on a preset of the BANKS or a set list source: played as a
+/// footswitch would (the second rig, the crossfade). False: not live.
+fn play_live(shared: &Shared, src: &Src, rows: &[Row], i: usize, name: &str) -> bool {
+    let Some(ctl) = crate::live::ctl(shared) else {
+        return false;
+    };
+    let file = match src {
+        Src::Banks => String::new(),
+        Src::Setlist(f) => f.clone(),
+        _ => return false,
+    };
+    let Some(pages) = live_pages(src) else {
+        return false;
+    };
+    let page = rows[..i]
+        .iter()
+        .filter(|r| matches!(r, Row::Head { .. }))
+        .count()
+        .saturating_sub(1);
+    let Some(slot) = pages
+        .get(page)
+        .and_then(|(_, p)| p.iter().position(|n| n == name))
+    else {
+        return false;
+    };
+    if ctl.nav().state.setlist != file {
+        ctl.edit_nav(|n| {
+            n.state.setlist = file;
+            n.pending = None;
+        });
+    }
+    ctl.request(crate::midi::Cmd::Goto(page as u16, slot as u16));
+    push_recent(name);
+    true
+}
+
 /// The row at `y` in the list, if any.
 fn row_at(g: &Geo, n: usize, x: f32, y: f32) -> Option<(usize, R)> {
     row_rects(g, n, get_scroll().min(max_scroll(g, n)))
@@ -1215,6 +1418,7 @@ fn row_at(g: &Geo, n: usize, x: f32, y: f32) -> Option<(usize, R)> {
 
 fn presets_mouse(ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) -> bool {
     let g = geo(rect);
+    refresh_live_lists(shared);
     let lib = library();
     let l = lists();
     let mut b = browse();
@@ -1231,6 +1435,14 @@ fn presets_mouse(ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) -> bo
             false
         }
         MouseEvent::Wheel { dy, .. } => {
+            if g.sources.contains(x, y) {
+                let n = sources(&lib, &lists()).len();
+                let fit = ((g.sources.h - 9.0) / SRC_H).floor().max(3.0) as usize;
+                let max = n.saturating_sub(fit) as i64;
+                let mut sc = SRC_SCROLL.lock().unwrap_or_else(|e| e.into_inner());
+                *sc = ((*sc).min(max as usize) as i64 - dy.signum() as i64).clamp(0, max) as usize;
+                return true;
+            }
             if !g.list.grow(4.0).contains(x, y) {
                 return false;
             }
@@ -1249,8 +1461,9 @@ fn presets_mouse(ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) -> bo
                 }
                 return true;
             }
-            for (i, (s, _)) in sources(&lib, &lists()).iter().enumerate() {
-                if src_rect(&g, i).contains(x, y) {
+            let srcs = sources(&lib, &lists());
+            for (i, (s, _)) in srcs.iter().enumerate() {
+                if src_at(&g, i, srcs.len()).is_some_and(|r| r.contains(x, y)) {
                     b.src = Some(s.clone());
                     b.query.clear();
                     b.sel = None;
@@ -1279,8 +1492,11 @@ fn presets_mouse(ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) -> bo
                     if button == 3 || (button == 1 && on_star) {
                         toggle_favorite(&p.name);
                     } else if button == 1 {
+                        let live = b.query.trim().is_empty();
                         drop(b);
-                        load_preset(shared, p);
+                        if !(live && play_live(shared, &src, &rows, i, &p.name)) {
+                            load_preset(shared, p);
+                        }
                     }
                 }
             }
@@ -1295,6 +1511,10 @@ fn presets_mouse(ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) -> bo
 /// search and then lets go of the keyboard.
 pub fn key(ev: &niruaudio::gui::keys::KeyEvent, shared: &Shared) -> bool {
     use niruaudio::gui::keys::Key;
+    // 1.4: F11 (the stage view), Escape (a learn, the stage view).
+    if crate::ui_live::key(ev, shared) {
+        return true;
+    }
     if picker().is_some() && matches!(ev.key, Some(Key::Escape)) {
         set_picker(None);
         return true;
@@ -1427,6 +1647,8 @@ pub fn preview_browser(src: &str, query: &str, sel: Option<&str>) {
         "recent" => Src::Recent,
         "factory" => Src::Factory,
         "user" => Src::User,
+        "banks" => Src::Banks,
+        s if s.starts_with("set:") => Src::Setlist(s[4..].to_string()),
         _ => Src::Pack(src.to_string()),
     });
     b.query = query.to_string();
@@ -1446,6 +1668,10 @@ fn browser_look(h: &mut impl Hasher) {
     let l = lists();
     l.fav.names.hash(h);
     l.recent.names.hash(h);
+    SRC_SCROLL.lock().unwrap_or_else(|e| e.into_inner()).hash(h);
+    let ll = live_lists();
+    ll.banks.hash(h);
+    ll.sets.hash(h);
 }
 
 // ---- The chain at a glance ------------------------------------------------------
@@ -2459,14 +2685,24 @@ fn pedals_mouse(ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) -> boo
             }
             false
         }
-        MouseEvent::Down { button, .. } => {
+        MouseEvent::Down { button, shift, .. } => {
             if button == 1 && hit_knob.is_some() {
                 return knob_mouse(ev, y, shared, hit_knob);
+            }
+            // 1.4: a right (or middle) click on a knob learns it for MIDI
+            // (Shift: forgets it); a middle click on a pedal its switch.
+            if let (2 | 3, Some(p)) = (button, hit_knob) {
+                crate::ui_live::learn_display(shared, p, shift);
+                return true;
             }
             for s in 0..SLOTS {
                 let r = pedal_rect(rect, s);
                 if !r.contains(x, y) {
                     continue;
+                }
+                if button == 2 {
+                    crate::ui_live::learn_display(shared, slot_base(s) + S_ON, shift);
+                    return true;
                 }
                 let b = slot_base(s);
                 let n = slot_kinds(s).len();
@@ -2795,6 +3031,19 @@ fn amp_mouse(ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) -> bool {
         let (kx, ky) = amp_knob_pos(rect, k);
         ((x - kx).powi(2) + (y - ky).powi(2) < 26.0f32.powi(2)).then_some(*p)
     });
+    if let (
+        MouseEvent::Down {
+            button: 2 | 3,
+            shift,
+            ..
+        },
+        Some(p),
+    ) = (ev, hit)
+    {
+        // 1.4: MIDI learn on an amp knob (Shift: forget).
+        crate::ui_live::learn_display(shared, p, shift);
+        return true;
+    }
     if let MouseEvent::Down { button, .. } = ev {
         let (la, name_r, ra) = amp_arrows(rect);
         let d = if la.contains(x, y) || (button == 3 && name_r.contains(x, y)) {
@@ -3315,6 +3564,9 @@ pub fn background(_id: u32, _c: &mut Canvas, _rect: R, _pal: &Palette) {}
 
 pub fn draw(id: u32, c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     apply_preview(shared);
+    if crate::ui_live::draw(id, c, shared, pal) {
+        return;
+    }
     match id {
         D_PRESETS => draw_presets(c, rect, shared, pal),
         D_CHAIN => draw_chain(c, rect, shared, pal),
@@ -3358,6 +3610,7 @@ pub fn look(id: u32, shared: &Shared) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     id.hash(&mut h);
     hash_f(&mut h, shared.scope[SC_GEN].get());
+    crate::ui_live::look(id, shared, &mut h);
     format!("{:?}", drag()).hash(&mut h);
     if picker().is_some() && shared.scope[SC_PAGE].get() as u8 != PAGE_RIG {
         // Left behind on another page: closed.
@@ -3401,6 +3654,9 @@ pub fn mouse(id: u32, ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) 
     if id != D_PEDALS && matches!(ev, MouseEvent::Down { .. }) && picker().is_some() {
         set_picker(None);
     }
+    if let Some(done) = crate::ui_live::mouse(id, ev, x, y, shared) {
+        return done;
+    }
     match id {
         D_PRESETS => presets_mouse(ev, x, y, rect, shared),
         D_CHAIN => chain_mouse(ev, x, y, rect, shared),
@@ -3411,6 +3667,18 @@ pub fn mouse(id: u32, ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) 
             let (kx, ky, size) = DLY_KNOB;
             let r = size * 0.5 + 6.0;
             let hit = ((x - kx).powi(2) + (y - ky).powi(2) < r * r).then_some(DLY_TIME);
+            if let (
+                MouseEvent::Down {
+                    button: 2 | 3,
+                    shift,
+                    ..
+                },
+                Some(p),
+            ) = (ev, hit)
+            {
+                crate::ui_live::learn_display(shared, p, shift);
+                return true;
+            }
             knob_mouse(ev, y, shared, hit)
         }
         D_REV_IR => rev_ir_mouse(ev, shared),
@@ -3425,6 +3693,12 @@ pub fn mouse(id: u32, ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) 
 /// `mouse`.
 pub fn help(id: u32, x: f32, y: f32, rect: R, shared: &Shared) -> Option<String> {
     let (x, y) = (rect.x + x, rect.y + y);
+    if matches!(
+        id,
+        crate::ui_live::D_LIVE | crate::ui_live::D_MIDI | crate::ui_live::D_STAGE
+    ) {
+        return crate::ui_live::help(id, x, y, shared);
+    }
     match id {
         D_PEDALS => {
             for s in 0..SLOTS {

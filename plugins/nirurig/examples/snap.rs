@@ -7,6 +7,9 @@
 //! (0 to 5) with a kind index under the mouse.
 //! NIRURIG_SNAP_STRINGS="p1_nam=pack/stem;pack_nam=..." sets text slots,
 //! NIRURIG_SNAP_SCOPE="2112=3;2118=1" display states (engine::SC_*).
+//! NIRURIG_SNAP_STAGE=1 shows the stage view (1.4); NIRUAUDIO_SNAP_PAGE=3
+//! the LIVE page, 4 the MIDI page; NIRURIG_SNAP_BROWSER="banks" or
+//! "set:FILE" the live sources.
 fn main() {
     let strings: Vec<(usize, String)> = std::env::var("NIRURIG_SNAP_STRINGS")
         .unwrap_or_default()
@@ -19,7 +22,7 @@ fn main() {
             Some((i, v.trim().to_string()))
         })
         .collect();
-    let scope: Vec<(usize, f32)> = std::env::var("NIRURIG_SNAP_SCOPE")
+    let mut scope: Vec<(usize, f32)> = std::env::var("NIRURIG_SNAP_SCOPE")
         .unwrap_or_default()
         .split(';')
         .filter_map(|kv| {
@@ -27,6 +30,10 @@ fn main() {
             Some((k.trim().parse().ok()?, v.trim().parse().ok()?))
         })
         .collect();
+    // NIRURIG_SNAP_STAGE=1: the stage view (1.4).
+    if std::env::var("NIRURIG_SNAP_STAGE").is_ok_and(|v| v == "1") {
+        scope.push((nirurig::live::sc(nirurig::live::L_STAGE), 1.0));
+    }
     if !strings.is_empty() || !scope.is_empty() {
         nirurig::ui::preview_state(strings, scope);
     }
