@@ -53,6 +53,10 @@ struct Config {
     /// Plugins whose wet path is delayed by modulation on purpose (wow):
     /// the measured delay is reported, not failed.
     wow_delay: Vec<String>,
+    /// Plugins whose offline render is another sound by design (NIRUREF
+    /// passes the mix through when bouncing): their presets and state are
+    /// rendered in real time, every other plugin's offline.
+    realtime: Vec<String>,
 }
 
 fn read_config(gate: &Path) -> Config {
@@ -76,6 +80,7 @@ fn read_config(gate: &Path) -> Config {
                 }
             }
             Some("wow-delay") => c.wow_delay.extend(w.map(str::to_string)),
+            Some("realtime") => c.realtime.extend(w.map(str::to_string)),
             Some("fix") => {
                 let rest: Vec<&str> = w.collect();
                 if rest.len() >= 3 {
@@ -103,6 +108,12 @@ impl Ctx {
         println!("RESULT\t{check}\t{level}\t{detail}");
         let _ = std::io::stdout().flush();
     }
+    /// Whether presets and state render offline (not for `realtime`
+    /// plugins).
+    fn offline(&self) -> bool {
+        !self.cfg.realtime.contains(&self.slug)
+    }
+
     fn phase(&self, p: &str) {
         println!("PHASE\t{p}");
         let _ = std::io::stdout().flush();
@@ -598,6 +609,12 @@ fn check_state(c: &mut Ctx, lib: &Lib) {
     }
     let mut a = a;
     let mut b = b;
+    // Offline, as a bounce: what a plugin loads in the background is
+    // there before its first sample, so the two renders compare the
+    // state and nothing else.
+    let offline = c.offline();
+    a.set_offline(offline);
+    b.set_offline(offline);
     a.activate(48000.0, 512);
     b.activate(48000.0, 512);
     let (l, r, ev) = stimulus(&a, 48000.0, 0.5);
@@ -729,6 +746,10 @@ fn check_presets(c: &mut Ctx, lib: &Lib) -> (f64, String, f64) {
                 continue;
             }
         }
+        // Offline, as a bounce: the fingerprint is the preset's sound,
+        // not how soon a loader thread got done on a busy machine
+        // (NIRUSPACE's response once came a few blocks late in CI).
+        inst.set_offline(c.offline());
         inst.activate(48000.0, 512);
         let (l, r, ev) = stimulus(&inst, 48000.0, 1.0);
         let o = render(&inst, &l, &r, &ev, &[512]);

@@ -29,6 +29,15 @@ fix nirustrip Unit 1
 #                         vinyl wow) around a few samples: not a latency to report.
 wow-delay nirulofi nirudamb niru4tdarkness nirupulse
 
+# Presets and the state check render offline (CLAP render mode), as a
+# bounce does: what a plugin builds on a thread of its own (impulse
+# responses, samples, models) is there from the first sample, so the
+# fingerprints never depend on how busy the machine is.
+# realtime SLUG...        plugins whose offline render is another sound by
+#                         design, rendered in real time instead.
+# NIRUREF is a listening tool: offline it passes the mix through untouched.
+realtime niruref
+
 # Switches that change the route or the whole model with a short crossfade
 # by design (the step they leave is the change itself, not a fault).
 no-click nirubeat:* Output

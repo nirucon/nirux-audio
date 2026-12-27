@@ -8,6 +8,7 @@ use clap_sys::ext::audio_ports::*;
 use clap_sys::ext::latency::*;
 use clap_sys::ext::note_ports::*;
 use clap_sys::ext::params::*;
+use clap_sys::ext::render::*;
 use clap_sys::ext::state::*;
 use clap_sys::ext::tail::*;
 use clap_sys::factory::plugin_factory::*;
@@ -108,6 +109,7 @@ impl Lib {
             let state = ext(CLAP_EXT_STATE) as *const clap_plugin_state;
             let latency = ext(CLAP_EXT_LATENCY) as *const clap_plugin_latency;
             let tail = ext(CLAP_EXT_TAIL) as *const clap_plugin_tail;
+            let render = ext(CLAP_EXT_RENDER) as *const clap_plugin_render;
             let ap = ext(CLAP_EXT_AUDIO_PORTS) as *const clap_plugin_audio_ports;
             let np = ext(CLAP_EXT_NOTE_PORTS) as *const clap_plugin_note_ports;
             let n_ins = ((*ap).count.unwrap())(p, true) as usize;
@@ -141,6 +143,7 @@ impl Lib {
                 state,
                 latency,
                 tail,
+                render,
                 n_ins,
                 n_outs,
                 instrument,
@@ -190,6 +193,8 @@ pub struct Inst {
     state: *const clap_plugin_state,
     latency: *const clap_plugin_latency,
     tail: *const clap_plugin_tail,
+    /// CLAP `render` (null when the plugin has none).
+    render: *const clap_plugin_render,
     pub n_ins: usize,
     pub n_outs: usize,
     pub instrument: bool,
@@ -350,6 +355,29 @@ impl Inst {
         }
         self.active = true;
         self.sr = sr;
+    }
+
+    /// Tell the plugin it renders offline (CLAP `render`, as a host
+    /// bouncing a project does) or in real time again. Plugins that build
+    /// what they play on a thread of their own (impulse responses,
+    /// samples, models) wait for it offline, so two renders are the same
+    /// bit for bit whatever the load on the machine. False when the
+    /// plugin has no `render` extension or refuses the mode.
+    pub fn set_offline(&self, on: bool) -> bool {
+        if self.render.is_null() {
+            return false;
+        }
+        let mode = if on {
+            CLAP_RENDER_OFFLINE
+        } else {
+            CLAP_RENDER_REALTIME
+        };
+        unsafe {
+            match (*self.render).set {
+                Some(f) => f(self.p, mode),
+                None => false,
+            }
+        }
     }
 
     pub fn deactivate(&mut self) {
