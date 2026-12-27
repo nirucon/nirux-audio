@@ -69,6 +69,10 @@ pub enum MasterField {
     /// The CONSOLE's desk model for new strips.
     Desk(u8),
     Heat(crate::model::Heat),
+    // 1.8.0 master
+    /// The master presets on now (a target preset and characters put on
+    /// or off: in the same Batch as their plugins).
+    Look(crate::masters::MasterLook),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -412,6 +416,15 @@ pub enum Op {
     SetViews {
         views: Vec<crate::views::SavedView>,
     },
+    // 1.8.0 master
+    /// AMOUNT of master character `index` (0..1) with the states of the
+    /// plugins it moves (`macros::states`); a drag merges into one step.
+    SetAmount {
+        index: usize,
+        amount: f32,
+        #[serde(default)]
+        states: Vec<(u32, String)>,
+    },
     /// Several Ops as one undo step.
     Batch {
         ops: Vec<Op>,
@@ -463,6 +476,7 @@ impl Op {
             } => Some("master:heat".into()),
             Op::SetLane { track, lane } => Some(format!("lane:{track}:{:?}", lane.target)),
             Op::SetMod { m } => Some(format!("mod:{}", m.id)),
+            Op::SetAmount { index, .. } => Some(format!("amount:{index}")),
             Op::SetClickLevel { .. } => Some("click:level".into()),
             Op::Retime { step: true, .. } => Some("time:step".into()),
             // An edit with its linked parts' copies merges like the edit.
@@ -562,7 +576,11 @@ impl Op {
             Op::SetMaster {
                 field: MasterField::Desk(_),
             } => "Desk model".into(),
+            Op::SetMaster {
+                field: MasterField::Look(_),
+            } => "Master preset".into(),
             Op::SetMaster { .. } => "Master".into(),
+            Op::SetAmount { .. } => "AMOUNT".into(),
             Op::SetName { .. } => "Rename project".into(),
             Op::SetNotes { .. } => "Project notes".into(),
             Op::InsertTime { .. } => "Insert bars".into(),
@@ -1166,6 +1184,11 @@ fn apply_op(p: &mut Project, op: &Op) -> Result<(), String> {
             p.master
                 .automation
                 .retain(|l| !matches!(&l.target, Target::Param(s, _) if s == id));
+            // 1.8.0 master: a preset's plugin removed by hand is off.
+            if !p.master.look.is_empty() {
+                let ids: Vec<u32> = p.master.fx.iter().map(|s| s.id).collect();
+                p.master.look.prune(|s| ids.contains(&s));
+            }
         }
         Op::MoveSlot { id, index } => {
             let list: &mut Vec<Slot> = if p.master.fx.iter().any(|s| s.id == *id) {
@@ -1577,7 +1600,32 @@ fn apply_op(p: &mut Project, op: &Op) -> Result<(), String> {
                 h.drift = h.drift.clamp(0.0, 1.0);
                 p.master.heat = h;
             }
+            MasterField::Look(l) => {
+                let mut l = l.clone();
+                let ids: Vec<u32> = p.master.fx.iter().map(|s| s.id).collect();
+                l.prune(|id| ids.contains(&id));
+                for c in l.characters.iter_mut() {
+                    c.amount = c.amount.clamp(0.0, 1.0);
+                }
+                p.master.look = l;
+            }
         },
+        Op::SetAmount {
+            index,
+            amount,
+            states,
+        } => {
+            let c = p
+                .master
+                .look
+                .characters
+                .get_mut(*index)
+                .ok_or("no such master character")?;
+            c.amount = amount.clamp(0.0, 1.0);
+            for (id, st) in states {
+                p.slot_mut(*id).ok_or("no such plugin")?.state = st.clone();
+            }
+        }
         Op::SetName { name } => p.name = name.clone(),
         Op::SetNotes { notes } => p.notes = notes.clone(),
         Op::InsertTime { at, len } => crate::arrange::insert_time(p, *at, *len),

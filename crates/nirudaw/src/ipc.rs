@@ -665,6 +665,21 @@ pub enum ToEngine {
         track: u32,
         name: String,
     },
+    // 1.8.0 strips
+    /// Keep track `track`'s channel as user strip `name` (its effects
+    /// but the amp, sends by return name, fader, pan; the colour with
+    /// `color`): `strips::save`.
+    SaveStrip {
+        track: u32,
+        name: String,
+        #[serde(default)]
+        color: bool,
+    },
+    /// The level match of a strip or master preset A/B: the master heard
+    /// `db` louder or quieter (not saved, not an undo step; 0: off).
+    AbTrim {
+        db: f32,
+    },
     /// A new track from template `name` (one undo step).
     AddFromTemplate {
         name: String,

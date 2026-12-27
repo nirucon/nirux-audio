@@ -29,6 +29,9 @@ pub mod iomap; // 1.6.5 io
 pub mod ipc;
 pub mod keepdi;
 pub mod links;
+// 1.8.0 master
+pub mod macros;
+pub mod masters;
 // 1.5.2 perf-ui
 pub mod loopback;
 pub mod machine;
@@ -44,6 +47,8 @@ pub mod ops;
 pub mod outs; // 1.6.1 outs
 pub mod overdub;
 pub mod plugins;
+#[cfg(test)]
+pub(crate) mod presetcheck; // 1.8.0 strips
 pub mod project;
 pub mod punch;
 pub mod recmode;
@@ -58,6 +63,7 @@ pub mod smf;
 pub mod songs;
 pub mod soundcheck;
 pub mod strip;
+pub mod strips; // 1.8.0 strips
 pub mod taketools;
 pub mod templates;
 pub mod tempo;

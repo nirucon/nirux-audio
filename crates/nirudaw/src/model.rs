@@ -1663,6 +1663,11 @@ pub struct Master {
     /// HEAT: the whole desk driven harder (0: off, exactly as before).
     #[serde(default)]
     pub heat: Heat,
+    // 1.8.0 master
+    /// The master presets on now: a target and stacked characters with
+    /// their AMOUNT (`masters`; old projects: none).
+    #[serde(default, skip_serializing_if = "crate::masters::MasterLook::is_empty")]
+    pub look: crate::masters::MasterLook,
 }
 
 /// HEAT, the master section's big knob: every track's preamp and
@@ -1723,6 +1728,7 @@ impl Default for Master {
             automation: Vec::new(),
             desk: 0,
             heat: Heat::default(),
+            look: Default::default(),
         }
     }
 }

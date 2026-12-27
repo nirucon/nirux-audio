@@ -673,6 +673,8 @@ pub struct Engine {
     dsp_workers: usize,
     observers: Vec<Observer>,
     trims: (f32, f32),
+    /// 1.8.0 strips: the A/B level match on the master (gain).
+    ab_gain: f32,
     mirror: MirrorState,
     /// Automation writing (touch, latch).
     auto: Writer,
@@ -899,6 +901,7 @@ impl Engine {
             dsp_workers: 0,
             observers: observers(),
             trims: (1.0, 1.0),
+            ab_gain: 1.0,
             mirror: MirrorState::default(),
             auto: Writer::default(),
             edits: Vec::new(),
@@ -1158,7 +1161,7 @@ impl Engine {
         // A new audio thread: its retro rings are made again.
         self.retro_key.clear();
         self.retro_secs = 0;
-        self.host.send(Cmd::Trims(self.trims.0, self.trims.1));
+        self.send_trims();
         // 1.6.5 io: named inputs find their channels on this device.
         self.follow_input_names();
     }
@@ -1885,6 +1888,13 @@ impl Engine {
 
     /// Read changed plugin states into the project at once (no undo
     /// step): before the audio thread is replaced.
+    /// The master and click trims to the audio thread (1.8.0: the master
+    /// one with the A/B level match).
+    fn send_trims(&mut self) {
+        self.host
+            .send(Cmd::Trims(self.trims.0 * self.ab_gain, self.trims.1));
+    }
+
     fn flush_states(&mut self) {
         for (id, st) in self.host.changed_states() {
             if let Some(s) = self.project.slot_mut(id) {
@@ -3954,11 +3964,11 @@ impl Engine {
             }
             Action::MasterVolume => {
                 self.trims.0 = db_to_gain(fader_db(h.value));
-                self.host.send(Cmd::Trims(self.trims.0, self.trims.1));
+                self.send_trims();
             }
             Action::ClickVolume => {
                 self.trims.1 = db_to_gain(fader_db(h.value));
-                self.host.send(Cmd::Trims(self.trims.0, self.trims.1));
+                self.send_trims();
             }
             Action::Param { slot, param } => {
                 if let Some(s) = self.host.slots.get(&slot) {
@@ -5579,6 +5589,33 @@ impl Engine {
                     list: crate::templates::list(),
                 };
                 self.reply(client, &m);
+            }
+            // 1.8.0 strips
+            ToEngine::SaveStrip { track, name, color } => {
+                self.flush_states();
+                let r = match self.project.track(track) {
+                    Some(t) => crate::strips::save(&crate::strips::StripPreset::of(
+                        &self.project,
+                        t,
+                        &name,
+                        color,
+                    )),
+                    None => Err("no such track".into()),
+                };
+                match r {
+                    Ok(_) => self.message(
+                        &format!(
+                            "Strip {} kept (STRIP... > USER)",
+                            crate::strips::clean_name(&name)
+                        ),
+                        false,
+                    ),
+                    Err(e) => self.message(&format!("Strip: {e}"), true),
+                }
+            }
+            ToEngine::AbTrim { db } => {
+                self.ab_gain = db_to_gain(db.clamp(-12.0, 12.0));
+                self.send_trims();
             }
             ToEngine::SaveTemplate { track, name } => {
                 self.flush_states();
