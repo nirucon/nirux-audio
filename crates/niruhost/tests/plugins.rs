@@ -187,24 +187,63 @@ fn offline_render_matches_in_process() {
     }
 }
 
+/// `state` with its `decay` halved (NIRUSPACE: a new response to build).
+fn half_decay(state: &[u8]) -> Vec<u8> {
+    let (head, body) = state.split_at(4);
+    let edit = |b: &[u8]| -> Vec<u8> {
+        let text = String::from_utf8(b.to_vec()).expect("the state is text");
+        let mut done = false;
+        let out: Vec<String> = text
+            .lines()
+            .map(|l| match l.split_once(" = ") {
+                Some(("decay", v)) if !done => {
+                    done = true;
+                    format!("decay = {}", v.trim().parse::<f64>().unwrap() * 0.5)
+                }
+                _ => l.to_string(),
+            })
+            .collect();
+        assert!(done, "no decay in the state");
+        (out.join("\n") + "\n").into_bytes()
+    };
+    let mut v = head.to_vec();
+    if head == b"NHV1" {
+        let n = u32::from_le_bytes(body[..4].try_into().unwrap()) as usize;
+        let comp = edit(&body[4..4 + n]);
+        v.extend_from_slice(&(comp.len() as u32).to_le_bytes());
+        v.extend_from_slice(&comp);
+        v.extend_from_slice(&body[4 + n..]);
+    } else {
+        v.extend_from_slice(&edit(body));
+    }
+    v
+}
+
 // 1.9.0 determinism
 #[test]
 fn offline_renders_tell_the_plugins_and_repeat_bit_for_bit() {
-    // NIRUSPACE builds its response on a thread of its own: told it
-    // renders offline it waits for it, so a render right after loading
-    // has the reverb from the first sample, the same every time.
+    // NIRUSPACE builds its response on a thread of its own. A render
+    // right after a new setting has it from the first sample when the
+    // plugin is told it renders offline (in real time the old response
+    // plays until the new one is there): the same as a render long after,
+    // every time.
     let mut sig = vec![0.0f32; 48000];
     sig[100] = 0.5;
     for f in [Format::Clap, Format::Vst3] {
         let Some(d) = one("NIRUSPACE", f) else { return };
         let mut outs = Vec::new();
-        for _ in 0..3 {
+        for k in 0..4 {
             let mut remote = Remote::spawn(&d, 48000.0, 512).unwrap();
+            let st = half_decay(&remote.state().unwrap());
+            remote.set_state(&st).unwrap();
+            if k == 0 {
+                // The reference: the new response is long built.
+                std::thread::sleep(Duration::from_secs(2));
+            }
             assert!(!remote.offline());
             let (ol, or) =
                 render_offline(std::slice::from_mut(&mut remote), &sig, &sig, 512).unwrap();
             assert!(!remote.offline(), "back to real time after the render");
-            // Well after the click: the reverb's tail.
             let tail = rms(&ol[4800..24000]);
             assert!(tail > 1e-4, "{f:?}: no reverb in the render ({tail:e})");
             outs.push((ol, or));
