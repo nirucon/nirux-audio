@@ -51,6 +51,10 @@ pub enum TrackField {
     MixCollapsed(bool),
     /// Hidden in Record and/or Mix (`HIDE_RECORD`, `HIDE_MIX`).
     Hide(u8),
+    // 1.7.0 timing
+    /// TIME OFFSET in ms (`TrackX::time_offset_ms`; kept within
+    /// +-100 ms on 0.1 ms steps).
+    TimeOffset(f32),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -439,6 +443,8 @@ impl Op {
                     TrackField::Volume(_) => "vol",
                     TrackField::Pan(_) => "pan",
                     TrackField::Gain(_) => "gain",
+                    // 1.7.0 timing: a wheel's steps make one undo step.
+                    TrackField::TimeOffset(_) => "offset",
                     _ => return None,
                 }
             )),
@@ -504,6 +510,7 @@ impl Op {
                 TrackField::MixCollapsed(false) => "Open folder in Mix".into(),
                 TrackField::Hide(0) => "Show track".into(),
                 TrackField::Hide(_) => "Hide track".into(),
+                TrackField::TimeOffset(v) => format!("Time offset {v:+.1} ms"),
                 _ => "Track setting".into(),
             },
             Op::AddSlot { plugin, .. } => format!("Add {}", plugin.to_uppercase()),
@@ -1095,6 +1102,7 @@ fn apply_op(p: &mut Project, op: &Op) -> Result<(), String> {
                 TrackField::Collapsed(v) => t.x.collapsed = v && t.x.folder,
                 TrackField::MixCollapsed(v) => t.x.mix_closed = v && t.x.folder,
                 TrackField::Hide(v) => t.x.hide = v & (HIDE_RECORD | HIDE_MIX),
+                TrackField::TimeOffset(v) => t.x.time_offset_ms = clamp_time_offset(v),
             }
             if matches!(field, TrackField::Output(_)) && has_cycle(p) {
                 return Err("that would make a loop of busses".into());

@@ -614,6 +614,22 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
             }
         }
         track_xfades(t, p, &tm, &mut audio);
+        // 1.7.0 timing: TIME OFFSET moves the notes and the clips (the
+        // whole track, so its crossfades stay as they are). Earlier is
+        // read ahead: the events and clips simply start before their
+        // place, so realtime and offline play it the same.
+        let off = crate::model::time_offset_samples(t.x.time_offset_ms, rate);
+        if off != 0 {
+            for e in midi.iter_mut() {
+                e.0 += off;
+            }
+            for e in gated.iter_mut() {
+                e.0 += off;
+            }
+            for c in audio.iter_mut() {
+                c.start += off;
+            }
+        }
         // Offs before ons at the same sample, so a repeated key restarts.
         midi.sort_by(|a, b| {
             a.0.cmp(&b.0)

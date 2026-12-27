@@ -1024,6 +1024,39 @@ pub struct TrackX {
     /// A hidden track still plays.
     #[serde(default, skip_serializing_if = "is_zero_u8")]
     pub hide: u8,
+    // 1.7.0 timing
+    /// TIME OFFSET (1.7.0): the track's notes and audio clips play this
+    /// many milliseconds later (negative: earlier), sample accurate, in
+    /// playback and in every render. 0 in projects from before.
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub time_offset_ms: f32,
+}
+
+// 1.7.0 timing
+fn is_zero_f32(v: &f32) -> bool {
+    *v == 0.0
+}
+
+/// The TIME OFFSET's range (ms) and its finest step.
+pub const TIME_OFFSET_MAX_MS: f32 = 100.0;
+pub const TIME_OFFSET_STEP_MS: f32 = 0.1;
+
+/// A TIME OFFSET as it is kept: within the range, on 0.1 ms steps.
+pub fn clamp_time_offset(ms: f32) -> f32 {
+    if !ms.is_finite() {
+        return 0.0;
+    }
+    let v = (ms.clamp(-TIME_OFFSET_MAX_MS, TIME_OFFSET_MAX_MS) * 10.0).round() / 10.0;
+    if v == 0.0 {
+        0.0
+    } else {
+        v
+    }
+}
+
+/// A TIME OFFSET in samples at `rate` (positive: later).
+pub fn time_offset_samples(ms: f32, rate: f32) -> i64 {
+    (clamp_time_offset(ms) as f64 * rate as f64 / 1000.0).round() as i64
 }
 
 // 1.6.2 folders
