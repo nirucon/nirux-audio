@@ -97,6 +97,9 @@ const SENSE_GAIN: f32 = 40.0;
 /// resonance).
 const RESO_COMP: f32 = 1.0;
 
+/// HALO's DC blocker (a one pole high pass), Hz.
+const RING_DC_HZ: f32 = 8.0;
+
 fn coef(sr: f32, ms: f32) -> f32 {
     1.0 - (-1.0 / (ms.max(0.01) * 0.001 * sr)).exp()
 }
@@ -141,6 +144,11 @@ pub struct Synth {
     drift_v: f32,
     drift_t: f32,
     drift_k: f32,
+    /// HALO's DC blocker (1.3): on when a NAM capture plays before it
+    /// (a capture's DC offset would ring into a steady tone at the
+    /// carrier), off otherwise so older chains play as they did.
+    dc_on: bool,
+    ring_dc: Hp1,
     /// Square synth: the square's and the sub's state, the samples held
     /// back one for the band-limited steps, the detector.
     sq: f32,
@@ -262,6 +270,8 @@ impl Synth {
             drift_v: 0.0,
             drift_t: 0.0,
             drift_k: 0.0,
+            dc_on: false,
+            ring_dc: Hp1::default(),
             sq: 1.0,
             sub: 1.0,
             held: [0.0; 2],
@@ -278,7 +288,16 @@ impl Synth {
         self.sr = sr;
         self.ks = coef(sr, 12.0);
         self.drift_k = coef(sr, 900.0);
+        self.ring_dc.set(sr, RING_DC_HZ);
         self.tr.set_rate(sr);
+    }
+
+    /// HALO's DC blocker on or off (see `dc_on`).
+    pub fn set_dc_block(&mut self, on: bool) {
+        if on != self.dc_on {
+            self.dc_on = on;
+            self.ring_dc.reset();
+        }
     }
 
     pub fn reset(&mut self) {
@@ -297,6 +316,7 @@ impl Synth {
         self.drift_ph = 0.0;
         self.drift_v = 0.0;
         self.drift_t = 0.0;
+        self.ring_dc.reset();
         self.sq = 1.0;
         self.sub = 1.0;
         self.held = [0.0; 2];
@@ -446,9 +466,12 @@ impl Synth {
                 if self.carrier >= 1.0 {
                     self.carrier -= 1.0;
                 }
+                // After a NAM capture the carrier hears no DC (it would
+                // come out as a steady tone at the carrier).
+                let xm = if self.dc_on { self.ring_dc.tick(x) } else { x };
                 // x sin: half the power, so the wet is lifted 3 dB.
                 let wet =
-                    self.lp[0].tick(x * (TAU * self.carrier).sin()) * std::f32::consts::SQRT_2;
+                    self.lp[0].tick(xm * (TAU * self.carrier).sin()) * std::f32::consts::SQRT_2;
                 x + self.mix * (wet - x)
             }
             Kind::SquareSynth => self.square(x),

@@ -1125,6 +1125,9 @@ impl Engine {
                 p.set_rate(os_sr);
             }
         }
+        // A NAM capture before a slot (a RELIC in an earlier slot, the NAM
+        // Capture amp before the loop): HALO there blocks its DC (1.3).
+        let mut nam_before = false;
         for s in 0..PRE_SLOTS {
             let b = slot_base(s);
             let k = [
@@ -1137,6 +1140,8 @@ impl Engine {
             let on = values[b + S_ON] > 0.5;
             let timed = is_time(kind);
             let own = timed || kind == Kind::NamPedal;
+            self.pre[s].set_dc_block(nam_before);
+            nam_before |= kind == Kind::NamPedal;
             self.pre[s].prepare(if own { Kind::Empty } else { kind }, on, k);
             self.tpre[s].prepare(kind, on, k);
             self.npre[s].prepare(kind, on, k);
@@ -1156,9 +1161,15 @@ impl Engine {
                 Kind::Chorus | Kind::Flanger | Kind::Phaser | Kind::Tremolo
             );
             let timed = is_time(kind) || kind == Kind::NamPedal;
+            if s == 0 {
+                let nam_amp = |i: usize| values[i].max(0.0) as usize == AMP_NAM;
+                nam_before |= nam_amp(AMP) || (values[DUAL] > 0.5 && nam_amp(AMP_B));
+            }
             for p in &mut self.loops[s] {
+                p.set_dc_block(nam_before);
                 p.prepare(if is_mod || timed { Kind::Empty } else { kind }, on, k);
             }
+            nam_before |= kind == Kind::NamPedal;
             self.tloop[s].prepare(kind, on, k);
             self.nloop[s].prepare(kind, on, k);
             if is_mod {

@@ -164,6 +164,12 @@ impl Pedal {
         self.kind
     }
 
+    /// HALO's DC blocker (1.3): on when a NAM capture plays before this
+    /// slot.
+    pub fn set_dc_block(&mut self, on: bool) {
+        self.syn.set_dc_block(on);
+    }
+
     /// Off and fully faded: `tick` would pass every sample through and
     /// change nothing, so it may be skipped.
     #[inline]

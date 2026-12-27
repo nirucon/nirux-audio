@@ -212,6 +212,8 @@ mod perf_tests;
 mod tests;
 #[cfg(test)]
 mod time_tests;
+#[cfg(test)]
+mod v13_tests;
 
 /// The standalone app (`niruapp`): the guitar on the audio input played
 /// through the rig.
