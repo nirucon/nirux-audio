@@ -22,6 +22,7 @@ pub mod gui;
 pub mod hw;
 pub mod idle;
 pub mod music;
+pub mod packs;
 pub mod param;
 pub mod plugin;
 pub mod preset;
