@@ -2825,3 +2825,66 @@ fn a_full_disk_keeps_the_recording_up_to_there() {
     assert_eq!(m.sample(100, 0), sig[100]);
     let _ = std::fs::remove_dir_all(d);
 }
+
+/// 1.8 live: a foot controller's MIDI reaches NIRURIG on an armed audio
+/// track (it counts the events and its volume pedal moves), not on a
+/// track that is not played live, and never an effect that does not ask
+/// for it.
+#[test]
+fn live_midi_reaches_nirurig_on_an_armed_audio_track() {
+    let d = tmp("livefx");
+    let mut p = Project::new("livefx");
+    let track = |p: &mut Project, name: &str| {
+        op(
+            p,
+            Op::AddTrack {
+                kind: TrackKind::Audio,
+                name: name.into(),
+                plugin: None,
+                index: None,
+            },
+        );
+        let a = last_track(p);
+        for plugin in ["nirurig", "nirudelay"] {
+            op(
+                p,
+                Op::AddSlot {
+                    track: a,
+                    plugin: plugin.into(),
+                    instrument: false,
+                    index: None,
+                    state: String::new(),
+                },
+            );
+        }
+        a
+    };
+    let live = track(&mut p, "Guitar");
+    let other = track(&mut p, "Backing");
+    op(
+        &mut p,
+        Op::SetTrack {
+            id: live,
+            field: TrackField::Arm(true),
+        },
+    );
+    let rig_of = |p: &Project, t: u32| p.track(t).unwrap().fx[0].id;
+    let (rig, rig2) = (rig_of(&p, live), rig_of(&p, other));
+    let (mut host, mut rt) = pair(48000.0, None);
+    host.sync(&p, &d);
+    let input = vec![0.0f32; 256];
+    run(&mut rt, &mut host, 4, 256, Some(&input));
+    let seen = |host: &Host, slot: u32| {
+        host.slots[&slot].shared.scope[nirurig::live::sc(nirurig::live::L_MIDI)].get()
+    };
+    assert!(host.slots[&rig].shared.scope.len() > nirurig::live::sc(nirurig::live::L_MIDI));
+    // Two controllers (the FCB1010's pedals): seen whether mapped or not.
+    host.send(Cmd::Midi([0xb0, 7, 0]));
+    host.send(Cmd::Midi([0xb0, 27, 64]));
+    run(&mut rt, &mut host, 2, 256, Some(&input));
+    assert_eq!(seen(&host, rig), 2.0, "the armed track's rig hears them");
+    assert_eq!(seen(&host, rig2), 0.0, "a track not played live does not");
+    let last = host.slots[&rig].shared.scope[nirurig::live::sc(nirurig::live::L_LAST_CC)].get();
+    assert_eq!(last, 28.0, "CC 27 was the last");
+    let _ = std::fs::remove_dir_all(d);
+}

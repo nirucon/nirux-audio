@@ -321,6 +321,9 @@ pub struct Entry {
     /// Takes notes and controllers (instruments, generators, effects with
     /// hardware knobs).
     pub note_input: bool,
+    /// An effect played live with a MIDI controller (NIRURIG): it hears
+    /// the live MIDI of an armed or monitored audio track it is on.
+    pub live_midi: bool,
     // 1.6.1 route
     /// Has a key input (a sidechain: NIRUCOMP, NIRUGATE, NIRUSHAPE).
     pub sidechain: bool,
@@ -537,6 +540,7 @@ fn entry<P: Plugin>() -> Entry {
         kind: P::kind(),
         note_output: P::note_output(),
         note_input: niruaudio::plugin::note_input::<P>(),
+        live_midi: P::live_midi(),
         sidechain: P::sidechain(),
         params: P::params(),
         description: P::info().description,

@@ -3200,8 +3200,20 @@ unsafe fn process_track_timed(c: &Ctx, i: usize) {
     // 1.6.5 ui: each effect's time (with its automation), one clock
     // read per effect.
     let mut t1 = mono_ns();
+    // 1.8 live: the live MIDI (a foot controller) reaches the effects that
+    // want it (NIRURIG) on an audio track played live (armed or
+    // monitored, with an input).
+    let live_fx = t.kind == TrackKind::Audio
+        && t.input.is_some()
+        && (t.armed || t.monitor)
+        && !c.live.is_empty();
     for (j, &f) in t.fx.iter().enumerate() {
         if let Some(s) = slot_of(c, f) {
+            let fx_notes: &[Note] = if live_fx && s.entry().live_midi {
+                c.live
+            } else {
+                &[]
+            };
             param_events(t, f, pos, len, events, c.touched, rolling);
             if mdirty {
                 morph_events(t, f, events, mcur);
@@ -3211,9 +3223,9 @@ unsafe fn process_track_timed(c: &Ctx, i: usize) {
             match t.keys.iter().find(|k| k.fx == j) {
                 Some(k) => {
                     let key = key_of(c, k.src, len);
-                    s.process_keyed(l, r, key, k.delay, &[], transport, events);
+                    s.process_keyed(l, r, key, k.delay, fx_notes, transport, events);
                 }
-                None => s.process(l, r, &[], transport, events),
+                None => s.process(l, r, fx_notes, transport, events),
             }
             t1 = slot_time(c, f, t1);
         }
