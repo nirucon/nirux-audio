@@ -236,6 +236,15 @@ pack_nam = "my-pack/sunn-model-t-midgain"
 pack_ir = "my-pack/sunn-412"
 ```
 
+**DC (1.3).** Some captures put out a steady DC offset (synth preamps
+and odd objects measured -29 to -48 dBFS). The NAM Capture amp and
+RELIC run every model's output through a 4 Hz one pole high pass, so
+it never reaches the reverbs or the output (with the cab Off nothing
+else removes it). HALO also blocks DC at its carrier input (8 Hz) when a
+NAM capture plays before its slot (a RELIC in an earlier slot, or the
+NAM Capture amp before the loop): DC times the carrier is a steady tone.
+Chains without a NAM capture render exactly as in 1.2.
+
 Cost on othala (Xeon W-1250, one core, 48 kHz, 256 frames): the Init rig
 2.9 % of a core; the NAM Capture amp with a standard WaveNet capture 3.1 %,
 plus a RELIC with the same capture before the amp 6.0 % (an A2 capture:
@@ -282,6 +291,84 @@ Preset keys: the slot's type by name, `p1_type = "Ferric (tape delay)"`
 `"Nebula (cloud reverb)"`, `"Wraith (reverse reverb)"`), then `p1_a` to
 `p1_d` (0 to 100) in the knob order above; `l1_` and `l2_` for the loop.
 
+### GROTTO, the convolution reverb (1.3)
+
+| Pedal | Type | Knobs | |
+| --- | --- | --- | --- |
+| **Grotto** | IR reverb | LENGTH, TONE, MIX, PRE | plays an impulse response from a pack (a cave, a hall, a tank, a radio). LENGTH trims the IR with a raised cosine fade over the last 60 % of what is kept: 3 % of it at 0, all of it, untouched, at 100 (the knob shows the seconds that play). TONE: left of noon a low-pass on the wet (20 kHz down to 1.2 kHz), right of noon a low cut (20 Hz up to 600 Hz), exactly flat at noon. MIX as on the other time pedals. PRE a pre-delay of 0 to 250 ms. |
+
+The IR is a text slot per pedal slot: `p1_ir` to `p4_ir`, `l1_ir`,
+`l2_ir`, saved in presets: a pack IR `"pack/stem"` (`<pack>/irs/<stem>.wav`)
+or a `.wav` file. The line under the name shows it (MISSING or FAILED in
+the warning colour); a click steps through the pack IRs, a right click
+or the wheel goes back. Dragging the pedal takes its IR along. It is in
+every slot (appended to both type lists) and in the picker's REVERB
+group; picked, it starts at LENGTH 100, TONE 50, MIX 40, PRE 0.
+
+IRs up to 30 s (longer ones are cut), mono or stereo, any rate (resampled
+to the host's), are read on the loader thread, normalised to unit energy
+over the whole IR (so LENGTH shortens without getting louder; the wet sits
+about 3 dB under the dry at noon) and built into NIRUSPACE's convolver
+(`niruaudio::engines::space`): a direct head of 128 taps and FFT
+partitions of 128, 1024 and 8192 samples whose work is spread over each
+block, so there is no latency and the cost per block stays flat. A new IR
+or a LENGTH change (in 0.5 % steps) crossfades in over 80 ms (a tail that
+rings restarts under the fade). Nothing allocates on the audio thread.
+A stereo IR plays true stereo (left to left, right to right) where the
+slot has two sides (a loop slot in DUAL); a slot before the amp, or the
+mono loop, plays the IR's mid, so it stays mono safe. A missing IR passes
+the dry signal, is looked for again every two seconds, and counts in the
+POST page's captures missing line and the browser's mark like a missing
+capture. Before the amp it runs at the host rate like the other time
+pedals; bypass keeps the tail.
+
+Cost on othala, 48 kHz, a 20 s stereo IR: the IR player 1.6 % to 1.8 %
+of a core (block 64 or 256, one or two sides); the Init rig with GROTTO in
+loop 1 about 2.1 % (the rig alone 0.2 %). The convolver's spectra take
+roughly 45 MB for a 20 s stereo IR (about 30 MB for its mid in a mono
+slot).
+
+```toml
+[params]
+l1_type = "Grotto (IR reverb)"
+l1_on = "On"
+l1_a = 70      # LENGTH
+l1_b = 40      # TONE
+l1_c = 35      # MIX
+l1_d = 20      # PRE
+[strings]
+l1_ir = "my-pack/cathedral"
+```
+
+### Tempo sync (1.3)
+
+Every slot has a sync parameter, appended after the 1.2 parameters:
+`p1_sync` to `p4_sync`, `l1_sync`, `l2_sync`, with the post delay's note
+values (`"Off"`, `"1/1"`, `"1/2"`, `"1/2 D"`, `"1/2 T"`, `"1/4"`,
+`"1/4 D"`, `"1/4 T"`, `"1/8"`, `"1/8 D"`, `"1/8 T"`, `"1/16"`, `"1/16 D"`,
+`"1/16 T"`). Off, the default, plays the knob (an older preset sounds as
+it did). Set, the pedal's first knob follows the note value at the
+host's tempo:
+
+- the delay pedals FERRIC, QUARTZ, AURORA and ORBIT: TIME (up to 10 s);
+- LATTICE: RATE, one LFO cycle or step per note value, locked to the
+  song position while the host plays;
+- the loop's MIRAGE, COMET, ECLIPSE and LANTERN: RATE, locked to the song
+  position while the host plays (1/2 D and 1/16 D, which the modulation
+  engine has no note for, follow the tempo without the lock).
+
+Other pedals ignore it. A host that gives no tempo (and the standalone
+app, which has no tempo of its own) plays 120 bpm, as the post delay
+does. On the pedal a SYNC chip sits left of the footswitch: a click steps
+to the next note value, a right click or the wheel goes back; the knob
+then shows the note value. The sync goes along when the pedal is
+dragged to another slot.
+
+```toml
+l1_type = "Quartz (digital delay)"
+l1_sync = "1/4 D"
+```
+
 ## The post delay
 
 Types: Tape, Multi, BBD, Digital and Reverse (NIRUDELAY's echo engine, as
@@ -313,6 +400,27 @@ The echo engine is made with room for 10 s (`Echo::with_max`) and plays
 1.0's limits until Long raises them, so every 1.0 setting renders to the
 same samples. Switching between an echo type and Ambient or Modern lets
 the other engine's tail ring out.
+
+## The post reverb's IR space (1.3)
+
+`rev_space = "IR"` (appended to the spaces) plays the text slot `rev_ir`
+(a pack IR or a `.wav`) through the same convolver as GROTTO, in stereo
+after the cab: a stereo IR gives a mono rig width. Decay trims it (all of
+it when Decay is as long or longer; the IR line under the space shows the
+seconds that play), Mix sets its level; Shimmer and Freeze belong to the
+reverb engine and do nothing here. The IR line on POST: a click steps
+through the pack IRs (and picks the IR space), a right click or the wheel
+goes back. Switching between the IR space and another lets the other's
+tail ring out. A missing IR adds nothing.
+
+```toml
+rev_on = "On"
+rev_space = "IR"
+rev_decay = 9000
+rev_mix = 30
+[strings]
+rev_ir = "my-pack/hall"
+```
 
 ## Presets
 
@@ -374,7 +482,9 @@ requires = "nirurig >= 1.0"
 author = "..."
 ```
 
-`requires` takes `nirurig >= X.Y[.Z]` or `nirurig = X.Y[.Z]`. A pack this
+`requires` takes `nirurig >= X.Y[.Z]` or `nirurig = X.Y[.Z]`. A pack
+whose presets use GROTTO, the IR space or tempo sync should say
+`requires = "nirurig >= 1.3"`. A pack this
 NIRURIG cannot use is listed on POST with the reason ("needs NIRURIG 1.2 or
 newer (this is 1.0.0)") and left out: its presets, amps and cabs do not
 load. A usable pack's presets appear in the browser as a category of their
@@ -415,11 +525,14 @@ preset without one clears it):
 | `pack_nam` | the NAM Capture amp (and amp B in DUAL) | `<pack>/nam/<stem>.nam`, instead of the `nam` file |
 | `pack_ir` | the User IR cab | `<pack>/irs/<stem>.wav`, instead of the `ir` file |
 | `p1_nam` .. `p4_nam`, `l1_nam`, `l2_nam` | a RELIC pedal in that slot | a pack capture, or a `.nam` file |
+| `p1_ir` .. `p4_ir`, `l1_ir`, `l2_ir` (1.3) | a GROTTO pedal in that slot | `<pack>/irs/<stem>.wav`, or a `.wav` file |
+| `rev_ir` (1.3) | the post reverb's IR space | `<pack>/irs/<stem>.wav`, or a `.wav` file |
 
 **A missing capture** (listed but not fetched, or named by a preset and
 not there) never makes the rig crash or go silent: the NAM Capture amp
 plays THAMES in its place, a RELIC passes the dry signal (as if bypassed),
-a pack IR plays the British 4x12. The POST page's pack list says "N
+a pack IR plays the British 4x12, a GROTTO passes the dry signal, the IR
+space adds nothing. The POST page's pack list says "N
 captures missing, run tools/t3k fetch" for a pack whose `captures.toml`
 lists files that are not there, and the preset browser marks a preset
 whose captures are missing (a warning mark before its star, and a line in
@@ -452,7 +565,8 @@ project).
 ## Real time
 
 Nothing on the audio thread allocates, locks or waits. The cab IRs, NAM
-captures (the amp's and each RELIC's), user IRs and pack voicings are built or read on the loader thread
+captures (the amp's and each RELIC's), user IRs, GROTTO's and the IR
+space's IRs and pack voicings are built or read on the loader thread
 and handed over through lock free mailboxes; the old one goes back to the
 loader to be freed. Renders for export (offline) build them on the spot,
 so a render is the same every time.

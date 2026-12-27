@@ -1,5 +1,36 @@
 # Changelog
 
+## Unreleased
+
+- NIRURIG 1.3.0 (`RIG_VERSION`; packs can `requires = "nirurig >= 1.3"`).
+  Older presets and sessions load as before and render to the same
+  samples, except presets that play a NAM capture (see the DC fix
+  below).
+- GROTTO (IR reverb), a convolution reverb pedal for every slot (in the
+  picker's REVERB group): it plays an impulse response from a pack, up to
+  30 s, mono or stereo, with LENGTH (trims the IR with a smooth fade),
+  TONE (darker or thinner, flat at noon), MIX and PRE (0 to 250 ms). The
+  IR is `p1_ir` to `p4_ir`, `l1_ir`, `l2_ir` ("pack/stem" or a `.wav`);
+  click the IR line on the pedal for the next pack IR. Zero latency,
+  about 1.7 % of a core for a 20 s stereo IR at 48 kHz. A missing IR
+  passes the dry signal and counts as a missing capture.
+- The post reverb has an IR space: `rev_space = "IR"` plays `rev_ir` in
+  stereo after the cab, Decay trims it; the IR line on POST picks it.
+- Tempo sync for the pedals: `p1_sync` to `p4_sync`, `l1_sync`, `l2_sync`
+  (the post delay's note values, default Off). The delay pedals' TIME and
+  the rate of LATTICE, MIRAGE, COMET, ECLIPSE and LANTERN follow the
+  host's tempo; LATTICE and the modulation pedals lock to the song
+  position while the host plays. A SYNC chip on the pedal sets it.
+- NAM captures no longer pass a DC offset: the NAM Capture amp and RELIC
+  block DC (4 Hz) on the model's output, so it no longer reaches the
+  reverbs and the output with the cab Off. Presets with a capture change
+  below a few Hz (one pack preset with two RELICs in a row changes its
+  lows by up to 1.6 dB in one band, as the second capture now gets no
+  DC). HALO also blocks DC at its input after a NAM capture (it rang
+  the offset into a steady tone).
+- The `rigrender` example renders with a playing host at a tempo with
+  `--bpm N`, and sets every capture and IR a preset names.
+
 ## 0.54.0 (2026-12-27)
 
 - NIRURIG 1.2.0: real NAM captures in packs, a NAM pedal and four synth
