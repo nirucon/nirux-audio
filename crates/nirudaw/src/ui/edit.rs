@@ -32,6 +32,9 @@ pub(super) mod cclanes;
 #[path = "edit_vel.rs"]
 mod vel;
 
+/// 1.9.0 edit: lane heights sent to a track (`EditView::lanes_wait`).
+pub(super) type LanesWait = (u32, u16, Vec<(u8, u16)>, u64);
+
 /// The velocity lane's number in `EditView::lanes` (controller lanes use
 /// the `CcLane` numbers: 0..127, 128 pitch bend, 129 pressure).
 pub const LANE_VEL: u8 = 255;
@@ -368,6 +371,9 @@ pub(super) enum Drag {
         kit: bool,
         /// The readout: the change ("+12" or "x1.25") and the range.
         shown: Option<(String, u8, u8)>,
+        /// 1.9.0 edit: a double-click started it: every grabbed note
+        /// takes the one velocity the pointer is at ("VEL 96").
+        same: bool,
     },
     /// Ctrl+drag in the velocity lane: select the notes in a time span
     /// across every key (Ctrl+Shift adds).
@@ -386,11 +392,16 @@ pub(super) enum Drag {
         last: (f64, f32),
         line: bool,
     },
-    /// The line between the roll and the lanes dragged: the lanes' height.
+    /// The line between the roll and the lanes dragged: the lanes' height
+    /// (1.9.0 edit: `lane`, one lane's top edge: that lane alone, at most
+    /// `max`). `moved`: a click without a move keeps everything.
     LaneSplit {
         y0: f32,
         h0: f32,
         track: u32,
+        lane: Option<u8>,
+        max: f32,
+        moved: bool,
     },
     /// HITS: Ctrl+drag selects the hits in the rows and cells it covers
     /// (Ctrl+Shift adds); a Ctrl+click on a hit toggles it.
@@ -598,10 +609,21 @@ pub struct EditView {
     /// The lanes' height while (and after) the line over them is dragged,
     /// until the track has it: (track, pixels).
     pub(super) lanes_live: Option<(u32, f32)>,
+    // 1.9.0 edit
+    /// One lane's height while its top edge is dragged: (track, lane,
+    /// pixels).
+    pub(super) lane_live: Option<(u32, u8, f32)>,
+    /// The lanes' heights sent to the track, drawn until the track has
+    /// them: (track, `lanes_h`, `lane_hs`, the project version then).
+    pub(super) lanes_wait: Option<LanesWait>,
     /// The lanes were set to the velocity lane alone for a drum track.
     lanes_drum: bool,
     /// The note menu (a right click in the roll).
     pub(super) note_menu: Option<super::menu::Menu<notemenu::NoteAct>>,
+    // 1.9.0 edit
+    /// VELOCITY > SET...: the number typed for the selected notes and
+    /// where its box is.
+    pub(super) vel_entry: Option<(niruaudio::gui::textfield::TextEdit, R)>,
     /// The controller lane menu (a right click on a lane's name): the
     /// lane and the menu.
     pub(super) lane_menu: Option<(usize, super::menu::Menu<cclanes::LaneAct>)>,
@@ -685,8 +707,11 @@ impl EditView {
             drum_rename: None,
             hit_vel: super::drum::HIT_VEL,
             lanes_live: None,
+            lane_live: None,
+            lanes_wait: None,
             lanes_drum: false,
             note_menu: None,
+            vel_entry: None,
             lane_menu: None,
             rclick: None,
             au: Default::default(),
@@ -750,13 +775,19 @@ impl EditView {
         }
         self.drum_sync(ctx);
         self.sync_rows(ctx);
-        // 1.7.0 edit: the dragged lane height, until the track has it.
-        if let Some((id, h)) = self.lanes_live {
-            let saved = ctx.project.track(id).map(|t| t.x.lanes_h);
-            if !matches!(self.drag, Some(Drag::LaneSplit { .. }))
-                && (saved.is_none() || saved == Some(h.round() as u16))
-            {
-                self.lanes_live = None;
+        // 1.7.0 edit: the dragged lane height, until the track has it
+        // (1.9.0: the heights sent wait for the track in `lanes_wait`).
+        if !matches!(self.drag, Some(Drag::LaneSplit { .. })) {
+            self.lanes_live = None;
+            self.lane_live = None;
+        }
+        if let Some((id, h, hs, version)) = &self.lanes_wait {
+            let done = ctx
+                .project
+                .track(*id)
+                .is_none_or(|t| t.x.lanes_h == *h && t.x.lane_hs == *hs);
+            if done || ctx.version > version + 90 {
+                self.lanes_wait = None;
             }
         }
         self.geo = self.layout(r, ctx);
@@ -884,18 +915,30 @@ impl EditView {
         // 1.7.0 edit: the height the line over the lanes was dragged to
         // (kept per track), else the default.
         let chosen = self.lanes_h_chosen(ctx);
+        let default = if drum_vel {
+            let rows = self.drum_rows(ctx).len() as f32;
+            (rest - rows * super::drum::ROW_MAX_FEW)
+                .clamp(LANE_H, DRUM_LANE_MAX)
+                .min(rest * 0.42)
+        } else {
+            (n as f32 * LANE_H).min(rest * 0.42)
+        };
         let lanes_h = match chosen {
             _ if n == 0 => 0.0,
             Some(h) => fit_lanes(h, n, rest),
-            None if drum_vel => {
-                let rows = self.drum_rows(ctx).len() as f32;
-                (rest - rows * super::drum::ROW_MAX_FEW)
-                    .clamp(LANE_H, DRUM_LANE_MAX)
-                    .min(rest * 0.42)
-            }
-            None => (n as f32 * LANE_H).min(rest * 0.42),
+            None => default,
         };
-        let lane_h = if n > 0 { lanes_h / n as f32 } else { 0.0 };
+        // 1.9.0 edit: the piano roll's lanes sized one by one.
+        let hs = if audio || hits {
+            Vec::new()
+        } else {
+            self.lane_heights(ctx, lanes_h, default, rest)
+        };
+        let lanes_h = if hs.is_empty() {
+            lanes_h
+        } else {
+            hs.iter().sum()
+        };
         let roll = R::new(r.x + kw, y, r.w - kw, rest - lanes_h);
         let keys = R::new(r.x, y, kw, roll.h);
         let mut lanes = Vec::new();
@@ -908,13 +951,14 @@ impl EditView {
             ));
         }
         if !audio && !hits {
-            for (i, &cc) in self.lanes.iter().enumerate() {
-                let ly = roll.bottom() + i as f32 * lane_h;
+            let mut ly = roll.bottom();
+            for (&cc, &lane_h) in self.lanes.iter().zip(&hs) {
                 lanes.push((
                     cc,
                     R::new(r.x, ly, kw, lane_h),
                     R::new(r.x + kw, ly, r.w - kw, lane_h),
                 ));
+                ly += lane_h;
             }
         }
         let mut g = Geo {
@@ -942,8 +986,67 @@ impl EditView {
         let t = self.track(ctx)?;
         match self.lanes_live {
             Some((id, h)) if id == t.id => Some(h),
-            _ => (t.x.lanes_h > 0).then_some(t.x.lanes_h as f32),
+            _ => {
+                let s = self.lanes_saved(t).0;
+                (s > 0).then_some(s as f32)
+            }
         }
+    }
+
+    // 1.9.0 edit
+    /// The track's lane heights (`lanes_h`, `lane_hs`), or the ones just
+    /// sent to it while it does not have them yet.
+    pub(super) fn lanes_saved<'a>(&'a self, t: &'a Track) -> (u16, &'a [(u8, u16)]) {
+        match &self.lanes_wait {
+            Some((id, h, hs, _)) if *id == t.id => (*h, hs),
+            _ => (t.x.lanes_h, &t.x.lane_hs),
+        }
+    }
+
+    /// The piano roll's lanes' heights in `self.lanes` order: the shared
+    /// height (`total` over them, as before) unless some lane has its
+    /// own; then a lane is its own height or the shared one's share
+    /// (`default` when none was chosen), all scaled to the line over
+    /// them while it is dragged, and never so tall the roll goes.
+    fn lane_heights(&self, ctx: &Ctx, total: f32, default: f32, rest: f32) -> Vec<f32> {
+        let n = self.lanes.len();
+        if n == 0 {
+            return Vec::new();
+        }
+        let Some(t) = self.track(ctx) else {
+            return vec![total / n as f32; n];
+        };
+        let (shared, saved) = self.lanes_saved(t);
+        let own = |cc: u8| -> Option<f32> {
+            match self.lane_live {
+                Some((id, c, h)) if id == t.id && c == cc => Some(h),
+                _ => saved
+                    .iter()
+                    .find(|l| l.0 == cc)
+                    .map(|l| l.1 as f32)
+                    .filter(|h| *h > 0.0),
+            }
+        };
+        if self.lanes.iter().all(|&cc| own(cc).is_none()) {
+            return vec![total / n as f32; n];
+        }
+        let base = if shared > 0 { shared as f32 } else { default };
+        let def = base / n as f32;
+        let mut hs: Vec<f32> = self
+            .lanes
+            .iter()
+            .map(|&cc| own(cc).unwrap_or(def).max(LANE_MIN))
+            .collect();
+        let sum: f32 = hs.iter().sum();
+        let target = match self.lanes_live {
+            Some((id, h)) if id == t.id => fit_lanes(h, n, rest),
+            _ => sum.min(rest * 0.75),
+        };
+        if sum > 0.0 && (target - sum).abs() > 0.01 {
+            let f = target / sum;
+            hs.iter_mut().for_each(|h| *h *= f);
+        }
+        hs
     }
 
     /// The pointer is over the velocity lane (no gesture on).
@@ -965,6 +1068,27 @@ impl EditView {
             && x >= g.r.x
             && x <= g.r.right()
             && (y - g.roll.bottom()).abs() <= SPLIT_GRAB
+    }
+
+    // 1.9.0 edit
+    /// The top edge of a lane below the first is at `y`: its index in
+    /// `geo.lanes` (not over the lane name's close mark).
+    pub(super) fn on_edge(&self, x: f32, y: f32) -> Option<usize> {
+        let g = &self.geo;
+        if g.audio || g.hits || x < g.r.x || x > g.r.right() {
+            return None;
+        }
+        g.lanes
+            .iter()
+            .enumerate()
+            .skip(1)
+            .find_map(|(i, (_, label, _))| {
+                let close = R::new(label.right() - 18.0, label.y + 2.0, 16.0, 16.0);
+                // Mostly below the edge: the lane above keeps its lowest
+                // stems (velocity 1) to grab.
+                (y >= label.y - 1.0 && y <= label.y + SPLIT_GRAB && !close.contains(x, y))
+                    .then_some(i)
+            })
     }
 
     /// The header's controls (fixed widths, so events and drawing agree
@@ -1805,6 +1929,7 @@ impl View for EditView {
         if let Some((_, m)) = &self.lane_menu {
             m.draw(c, ctx.pal);
         }
+        self.draw_vel_entry(c, ctx);
     }
 
     fn overlay(&mut self, c: &mut Canvas, r: R, ctx: &Ctx) -> Vec<R> {
@@ -1854,6 +1979,17 @@ impl View for EditView {
         if self.clip(ctx).is_none() {
             return false;
         }
+        // 1.9.0 edit: a press while the velocity is typed: inside the
+        // box nothing, elsewhere it closes without a change.
+        if let Some((_, box_r)) = &self.vel_entry {
+            if matches!(m.ev, MouseEv::Down { .. }) {
+                if !box_r.contains(m.x, m.y) {
+                    self.vel_entry = None;
+                }
+                out.push(Action::Redraw);
+                return true;
+            }
+        }
         if let Some((i, mut lm)) = self.lane_menu.take() {
             match m.ev {
                 MouseEv::Down { .. } => {
@@ -1891,14 +2027,24 @@ impl View for EditView {
         if self.geo.audio {
             return self.audio_mouse(m, ctx, out);
         }
-        // 1.7.0 edit: the line over the lanes sizes them.
+        // 1.7.0 edit: the line over the lanes sizes them (1.9.0: a
+        // lane's top edge sizes that lane alone; a double-click resets).
         if matches!(m.ev, MouseEv::Down { button: 1, .. })
             && !self.geo.items.iter().any(|(_, r)| r.contains(m.x, m.y))
-            && self.on_split(m.x, m.y)
-            && self.split_down(m.y, ctx)
         {
-            out.push(Action::Redraw);
-            return true;
+            let double = matches!(m.ev, MouseEv::Down { double: true, .. });
+            let edge = self.on_edge(m.x, m.y);
+            let taken = if let Some(i) = edge {
+                self.edge_down(i, m.y, double, ctx, out)
+            } else if self.on_split(m.x, m.y) {
+                self.split_down(m.y, m.mods.alt, double, ctx, out)
+            } else {
+                false
+            };
+            if taken {
+                out.push(Action::Redraw);
+                return true;
+            }
         }
         if self.geo.hits {
             if let Some(t) = super::drum::drum_mouse(self, m, ctx, out) {
@@ -1927,7 +2073,9 @@ impl View for EditView {
             return true;
         }
         let gk = k.ch().map(|c| c.to_ascii_lowercase()) == Some('g') && !k.ctrl;
-        let taken = if self.drum_rename.is_some() {
+        let taken = if self.vel_entry.is_some() {
+            self.vel_entry_key(k, ctx, out)
+        } else if self.drum_rename.is_some() {
             self.drum_rename_key(k, ctx, out)
         } else if self.ityping.is_some() {
             self.inspector_key(k, ctx, out)
@@ -1963,11 +2111,17 @@ impl View for EditView {
         }
         // 1.7.0 edit: the hint follows the mode and where the pointer is.
         if self.on_vel_lane() {
-            return "Drag a stem: the selected velocities move together (Alt spreads, Shift fine)  ·  Ctrl+drag selects  ·  drag elsewhere paints  ·  Shift+drag a line"
+            return "Drag a stem: the selected velocities move together (Alt spreads, Shift fine)  ·  double-click a stem and drag: one velocity for all  ·  Ctrl+drag selects  ·  drag elsewhere paints (Shift: a line)  ·  right click: VELOCITY, SET..."
                 .into();
         }
+        if self
+            .hover
+            .is_some_and(|(x, y)| self.on_edge(x, y).is_some())
+        {
+            return "Drag the edge to size this lane on its own  ·  double-click: back to the shared height".into();
+        }
         if self.hover.is_some_and(|(x, y)| self.on_split(x, y)) {
-            return "Drag the line to size the lanes (the track keeps it)".into();
+            return "Drag the line to size the lanes (the track keeps it)  ·  Alt+drag: the first lane alone  ·  double-click: the default heights".into();
         }
         if self.geo.hits {
             return "Click a hit on or off  ·  Ctrl+drag selects (Ctrl+click one)  ·  drag selected hits to move (Alt copies)  ·  Alt+click accent  ·  Shift+D notes"
@@ -1987,7 +2141,7 @@ impl View for EditView {
     }
 
     fn typing(&self) -> bool {
-        self.drum_rename.is_some() || self.ityping.is_some()
+        self.drum_rename.is_some() || self.ityping.is_some() || self.vel_entry.is_some()
     }
 
     fn keys(&self, ctx: &Ctx) -> Vec<(&'static str, &'static str)> {
@@ -2040,6 +2194,14 @@ impl View for EditView {
                     "The selected velocities together (Alt spreads, Shift fine)",
                 ),
                 ("Ctrl+drag in the velocity lane", "Select by time"),
+                (
+                    "Double-click a velocity stem and drag",
+                    "The selected notes all to the one velocity (VEL 96)",
+                ),
+                (
+                    "Right click in the velocity lane",
+                    "VELOCITY: set (SET... types a value), scale, spread, ramps",
+                ),
                 ("Arrows", "Move the selection by the grid and keys"),
                 (
                     "Alt+Left / Right",
@@ -2048,7 +2210,10 @@ impl View for EditView {
                 ("Ctrl+Up / Down", "Velocity"),
                 ("Ctrl+A / Tab", "Select all / the next hit"),
                 ("Ctrl+D, C, X, V", "Duplicate, copy, cut, paste"),
-                ("Drag the line over the lanes", "The lanes' height"),
+                (
+                    "Drag the line over the lanes",
+                    "The lanes' height (double-click: the default)",
+                ),
                 ("Shift+D", "Notes instead of hits"),
             ];
         }
@@ -2071,7 +2236,19 @@ impl View for EditView {
                 "The selected velocities together (Alt spreads, Shift fine)",
             ),
             ("Ctrl+drag in the velocity lane", "Select by time"),
+            (
+                "Double-click a velocity stem and drag",
+                "The selected notes all to the one velocity (VEL 96)",
+            ),
+            (
+                "Right click in the velocity lane",
+                "VELOCITY: set (SET... types a value), scale, spread, ramps",
+            ),
             ("Drag the line over the lanes", "The lanes' height"),
+            (
+                "Drag a lane's top edge",
+                "That lane alone (Alt on the line: the first; double-click resets)",
+            ),
             (
                 "Right click",
                 "The note menu (copy, quantize, velocity, chords, insert bar)",
@@ -2332,6 +2509,12 @@ impl EditView {
             if area.contains(x, y) && *cc == LANE_VEL && button == 1 && self.vel_down(*area, m, ctx)
             {
                 out.push(Action::Redraw);
+                return true;
+            }
+            // 1.9.0 edit: a right click in the velocity lane: the
+            // VELOCITY menu (set, SET..., scale, spread, ramps).
+            if area.contains(x, y) && *cc == LANE_VEL && button == 3 {
+                self.open_vel_menu(x, y, out);
                 return true;
             }
             if area.contains(x, y) {
@@ -2959,7 +3142,7 @@ impl EditView {
             Some(d @ (Drag::VelRel { .. } | Drag::VelBand { .. } | Drag::KitVel { .. })) => {
                 self.vel_up(d, preview, ctx, out)
             }
-            Some(Drag::LaneSplit { .. }) => self.split_up(ctx, out),
+            Some(d @ Drag::LaneSplit { .. }) => self.split_up(d, ctx, out),
             Some(Drag::Erase { .. }) if self.rclick.is_some() => {
                 if let Some((x, y)) = self.rclick.take() {
                     self.open_note_menu(x, y, ctx, out);

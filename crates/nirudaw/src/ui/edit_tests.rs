@@ -3444,3 +3444,7 @@ fn chance_ratchet_and_range_menus_fit() {
 // 1.7.0 edit (after the macros it uses)
 #[path = "edit_mouse_tests.rs"]
 mod mouse17;
+
+// 1.9.0 edit
+#[path = "edit19_tests.rs"]
+mod edit19;

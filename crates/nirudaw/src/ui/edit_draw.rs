@@ -1420,10 +1420,29 @@ impl EditView {
             fast_rect(c, R::new(l.right() - 1.0, l.y, 1.0, h), pal.edge, 1.0);
             // 1.7.0 edit: the line over the lanes lights under the pointer
             // (and while dragged), with a grip in the middle.
-            let hot = matches!(self.drag, Some(Drag::LaneSplit { .. }))
-                || (self.drag.is_none() && self.hover.is_some_and(|(x, y)| self.on_split(x, y)));
+            let dragged = match &self.drag {
+                Some(Drag::LaneSplit { lane, .. }) => Some(*lane),
+                _ => None,
+            };
+            let first = g.lanes.first().map(|l| l.0);
+            let edge = self
+                .hover
+                .filter(|_| self.drag.is_none())
+                .and_then(|(x, y)| self.on_edge(x, y));
+            let hot = matches!(dragged, Some(None))
+                || (dragged == Some(first) && first.is_some())
+                || (self.drag.is_none()
+                    && edge.is_none()
+                    && self.hover.is_some_and(|(x, y)| self.on_split(x, y)));
             if hot {
                 fast_rect(c, R::new(g.r.x, l.y - 1.0, g.r.w, 2.0), pal.accent, 0.9);
+            }
+            // 1.9.0 edit: a lane's top edge lights the same way when it
+            // sizes that lane alone.
+            for (i, (cc, lr, _)) in g.lanes.iter().enumerate().skip(1) {
+                if edge == Some(i) || dragged == Some(Some(*cc)) {
+                    fast_rect(c, R::new(g.r.x, lr.y - 1.0, g.r.w, 2.0), pal.accent, 0.9);
+                }
             }
             let cx = g.roll.cx();
             for k in [-6.0, 0.0, 6.0] {

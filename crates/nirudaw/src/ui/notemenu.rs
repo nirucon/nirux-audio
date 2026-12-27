@@ -90,6 +90,8 @@ pub enum NoteAct {
     Transpose(i32),
     SnapScale,
     VelSet(u8),
+    /// 1.9.0 edit: VELOCITY > SET...: type the velocity.
+    VelAsk,
     VelScale(f32),
     VelRamp(bool),
     Split,
@@ -103,6 +105,50 @@ pub enum NoteAct {
     Tool(super::tools::ToolAct),
 }
 
+/// The VELOCITY rows (the note menu's submenu, and the menu a right
+/// click in the velocity lane opens).
+fn vel_rows() -> Vec<Row<NoteAct>> {
+    vec![
+        Row::chips(
+            "SET",
+            [32u8, 64, 96, 127]
+                .iter()
+                .map(|v| (v.to_string(), NoteAct::VelSet(*v)))
+                .collect(),
+            None,
+        ),
+        Row::item("SET...", NoteAct::VelAsk),
+        Row::chips(
+            "SCALE",
+            [0.5f32, 0.8, 1.2, 1.5]
+                .iter()
+                .map(|v| (format!("{:.0}%", v * 100.0), NoteAct::VelScale(*v)))
+                .collect(),
+            None,
+        ),
+        Row::chips(
+            "SPREAD",
+            [
+                ("COMPRESS", 0.5f32),
+                ("LESS", 0.75),
+                ("MORE", 1.25),
+                ("EXPAND", 1.5),
+            ]
+            .iter()
+            .map(|(n, f)| {
+                (
+                    n.to_string(),
+                    NoteAct::Tool(super::tools::ToolAct::VelSpread(*f)),
+                )
+            })
+            .collect(),
+            None,
+        ),
+        Row::item("RAMP UP", NoteAct::VelRamp(true)),
+        Row::item("RAMP DOWN", NoteAct::VelRamp(false)),
+    ]
+}
+
 fn key(ctx: &Ctx, id: &str) -> String {
     let l = ctx.ui.keys.label(id);
     if l == "no key" {
@@ -114,7 +160,13 @@ fn key(ctx: &Ctx, id: &str) -> String {
 
 impl EditView {
     /// The note menu for a right click at (x, y) in the roll.
-    pub(super) fn open_note_menu(&mut self, x: f32, y: f32, ctx: &Ctx, out: &mut Vec<Action>) {
+    pub(in crate::ui) fn open_note_menu(
+        &mut self,
+        x: f32,
+        y: f32,
+        ctx: &Ctx,
+        out: &mut Vec<Action>,
+    ) {
         let Some(clip) = self.clip(ctx).cloned() else {
             return;
         };
@@ -218,47 +270,7 @@ impl EditView {
             None,
         ));
         rows.push(Row::when("SNAP TO SCALE", scale, NoteAct::SnapScale));
-        rows.push(Row::sub(
-            "VELOCITY",
-            vec![
-                Row::chips(
-                    "SET",
-                    [32u8, 64, 96, 127]
-                        .iter()
-                        .map(|v| (v.to_string(), NoteAct::VelSet(*v)))
-                        .collect(),
-                    None,
-                ),
-                Row::chips(
-                    "SCALE",
-                    [0.5f32, 0.8, 1.2, 1.5]
-                        .iter()
-                        .map(|v| (format!("{:.0}%", v * 100.0), NoteAct::VelScale(*v)))
-                        .collect(),
-                    None,
-                ),
-                Row::chips(
-                    "SPREAD",
-                    [
-                        ("COMPRESS", 0.5f32),
-                        ("LESS", 0.75),
-                        ("MORE", 1.25),
-                        ("EXPAND", 1.5),
-                    ]
-                    .iter()
-                    .map(|(n, f)| {
-                        (
-                            n.to_string(),
-                            NoteAct::Tool(super::tools::ToolAct::VelSpread(*f)),
-                        )
-                    })
-                    .collect(),
-                    None,
-                ),
-                Row::item("RAMP UP", NoteAct::VelRamp(true)),
-                Row::item("RAMP DOWN", NoteAct::VelRamp(false)),
-            ],
-        ));
+        rows.push(Row::sub("VELOCITY", vel_rows()));
         rows.extend(tools.filter(|r| !matches!(r, Row::Sep)));
         rows.push(Row::Sep);
         rows.push(Row::item("VARY", NoteAct::Vary));
@@ -266,6 +278,26 @@ impl EditView {
         rows.push(Row::sub("CHORD FROM NOTE", chords));
         rows.push(Row::sub("VIEW", view));
         rows
+    }
+
+    // 1.9.0 edit
+    /// A right click in the velocity lane (the piano roll, HITS and ALL
+    /// DRUMS): the VELOCITY rows for the selected notes.
+    pub(super) fn open_vel_menu(&mut self, x: f32, y: f32, out: &mut Vec<Action>) {
+        if self.sel.is_empty() {
+            out.push(Action::Say(
+                "Select notes first (Ctrl+drag in the velocity lane selects by time)".into(),
+            ));
+            return;
+        }
+        self.note_menu = Some(Menu::titled(
+            "VELOCITY",
+            vel_rows(),
+            x + 2.0,
+            y + 2.0,
+            self.geo.r,
+        ));
+        out.push(Action::Redraw);
     }
 
     /// The note menu's rectangles while it is open.
@@ -277,13 +309,22 @@ impl EditView {
     }
 
     /// What a click or key on the note menu did.
-    pub(super) fn note_menu_out(&mut self, o: Out<NoteAct>, ctx: &Ctx, out: &mut Vec<Action>) {
+    pub(in crate::ui) fn note_menu_out(
+        &mut self,
+        o: Out<NoteAct>,
+        ctx: &Ctx,
+        out: &mut Vec<Action>,
+    ) {
         out.push(Action::Redraw);
         match o {
             Out::Keep => {}
             Out::Close => self.note_menu = None,
             Out::Pick(a) => {
-                self.note_menu = None;
+                let at = self.note_menu.take().map(|m| m.rects()[0]);
+                if a == NoteAct::VelAsk {
+                    self.open_vel_entry(at, ctx, out);
+                    return;
+                }
                 self.note_act(a, ctx, out);
             }
         }
@@ -391,6 +432,8 @@ impl EditView {
                     false,
                 );
             }
+            // Opened by `note_menu_out` (it needs the menu's place).
+            NoteAct::VelAsk => {}
             NoteAct::VelScale(f) => {
                 self.edit_take(
                     ctx,
