@@ -165,6 +165,9 @@ pub fn editor_spec() -> EditorSpec {
 pub struct NiruMix {
     chain: dsp::Chain,
     reg: Option<Registration>,
+    // 1.9.0 determinism
+    /// Samples rendered offline: the clock Unmask keys by in a bounce.
+    rendered: u64,
 }
 
 impl NiruMix {
@@ -173,6 +176,7 @@ impl NiruMix {
         NiruMix {
             chain: dsp::Chain::new(sample_rate),
             reg: None,
+            rendered: 0,
         }
     }
 
@@ -218,6 +222,7 @@ impl Plugin for NiruMix {
         NiruMix {
             chain: dsp::Chain::new(sample_rate),
             reg: registry::register(&shared, sample_rate, true),
+            rendered: 0,
         }
     }
 
@@ -225,13 +230,18 @@ impl Plugin for NiruMix {
         self.chain.reset();
     }
 
-    fn process(&mut self, values: &[f32], _ctx: &Context, l: &mut [f32], r: &mut [f32]) {
+    fn process(&mut self, values: &[f32], ctx: &Context, l: &mut [f32], r: &mut [f32]) {
         let now = registry::now_ms();
         let prio = values[PRIORITY].round() as u32 + 1;
         let on = values[FIXES] >= 0.5;
+        let offline = ctx.transport.offline;
+        if !offline {
+            self.rendered = 0;
+        }
+        let at = offline.then_some(self.rendered);
         let (key, key_slot) = match &self.reg {
             Some(reg) if on && values[UNMASK] > 0.05 => {
-                registry::key_level(reg.slot, prio, values[UNMASK_FREQ], now)
+                registry::key_level(reg.slot, prio, values[UNMASK_FREQ], now, at)
             }
             _ => (FLOOR_DB, u32::MAX),
         };
@@ -246,6 +256,16 @@ impl Plugin for NiruMix {
         s.heartbeat.store(now, Ordering::Relaxed);
         s.role.store(values[ROLE].round() as u32, Ordering::Relaxed);
         s.priority.store(prio, Ordering::Relaxed);
+        s.offline.store(offline, Ordering::Relaxed);
+        if offline {
+            self.rendered += l.len() as u64;
+            s.stamp(
+                self.rendered,
+                prio,
+                values[ROLE].round() as u32,
+                &self.chain.fast_db,
+            );
+        }
         s.genre
             .store(values[GENRE].round() as u32, Ordering::Relaxed);
         for k in 0..FAST {

@@ -7,6 +7,14 @@
 //! thread reads each instance's sample ring and writes the measurements.
 //! Editors read everything into a `TrackView` list. Names are the only text
 //! and sit behind a mutex that the audio thread never touches.
+//!
+//! Rendering offline (1.9.0) Unmask keys by the render's own clock, not
+//! the wall clock: each instance stamps the band levels it publishes with
+//! the samples it has rendered, and a key is the other track's levels at
+//! the start of this block (`Stamped`). So a bounce is the same bit for
+//! bit whatever order the tracks run in, however fast the machine is, and
+//! whatever else plays in the process (live instances and offline ones
+//! never key each other).
 use crate::analysis::{Analyser, Stats, BANDS, FLOOR_DB};
 use crate::params::*;
 use niruaudio::shared::Shared;
@@ -55,6 +63,28 @@ impl Af {
     }
 }
 
+/// Band levels as an offline render published them (1.9.0): taken when
+/// the instance had rendered `end` samples (0: none yet), with the
+/// track's priority and role then.
+#[derive(Debug)]
+pub struct Stamped {
+    pub end: AtomicU64,
+    pub priority: AtomicU32,
+    pub role: AtomicU32,
+    pub fast: [Af; FAST],
+}
+
+impl Stamped {
+    const fn new() -> Stamped {
+        Stamped {
+            end: AtomicU64::new(0),
+            priority: AtomicU32::new(3),
+            role: AtomicU32::new(role::OTHER as u32),
+            fast: [const { Af::new(FLOOR_DB) }; FAST],
+        }
+    }
+}
+
 pub struct Slot {
     /// The owning registration's id, 0 when free.
     pub owner: AtomicU64,
@@ -89,6 +119,13 @@ pub struct Slot {
     /// Analyses published.
     pub analyses: AtomicU64,
     pub name: Mutex<String>,
+    // 1.9.0 determinism
+    /// The instance renders offline now.
+    pub offline: AtomicBool,
+    /// The last two stamped band levels of an offline render, written in
+    /// turn (`stamps` counts them).
+    pub stamped: [Stamped; 2],
+    pub stamps: AtomicU64,
 }
 
 /// `Slot::fix` entries.
@@ -132,6 +169,9 @@ impl Slot {
             spec_long: [const { Af::new(FLOOR_DB) }; BANDS],
             analyses: AtomicU64::new(0),
             name: Mutex::new(String::new()),
+            offline: AtomicBool::new(false),
+            stamped: [const { Stamped::new() }; 2],
+            stamps: AtomicU64::new(0),
         }
     }
 
@@ -147,9 +187,53 @@ impl Slot {
         self.pinned.store(false, Ordering::Relaxed);
         self.role.store(role::OTHER as u32, Ordering::Relaxed);
         self.priority.store(3, Ordering::Relaxed);
+        self.offline.store(false, Ordering::Relaxed);
+        for b in &self.stamped {
+            b.end.store(0, Ordering::Release);
+        }
+        self.stamps.store(0, Ordering::Relaxed);
         if let Ok(mut n) = self.name.lock() {
             n.clear();
         }
+    }
+
+    /// Offline: publish the band levels taken after `end` rendered
+    /// samples, with the priority and role then (the owner's audio
+    /// thread only). The older of the two entries is rewritten, its `end`
+    /// cleared meanwhile, so a reader never takes half of one.
+    pub fn stamp(&self, end: u64, priority: u32, role: u32, fast: &[f32; FAST]) {
+        let n = self.stamps.load(Ordering::Relaxed);
+        let b = &self.stamped[(n & 1) as usize];
+        b.end.store(0, Ordering::Release);
+        b.priority.store(priority, Ordering::Relaxed);
+        b.role.store(role, Ordering::Relaxed);
+        for (a, v) in b.fast.iter().zip(fast) {
+            a.set(*v);
+        }
+        b.end.store(end.max(1), Ordering::Release);
+        self.stamps.store(n + 1, Ordering::Release);
+    }
+
+    /// Offline: the newest stamped levels taken at or before `at`
+    /// rendered samples: (priority, role, level at `f`), if any.
+    pub fn stamped_at(&self, at: u64, f: f32) -> Option<(u32, u32, f32)> {
+        let mut best: Option<(u64, (u32, u32, f32))> = None;
+        for b in &self.stamped {
+            let e = b.end.load(Ordering::Acquire);
+            if e == 0 || e > at || best.is_some_and(|x| x.0 >= e) {
+                continue;
+            }
+            let v = (
+                b.priority.load(Ordering::Relaxed),
+                b.role.load(Ordering::Relaxed),
+                fast_interp(|k| b.fast[k].get(), f),
+            );
+            // Rewritten while read: not this one.
+            if b.end.load(Ordering::Acquire) == e {
+                best = Some((e, v));
+            }
+        }
+        best.map(|b| b.1)
     }
 
     pub fn publish(&self, s: &Stats) {
@@ -428,22 +512,47 @@ fn analysis_thread() {
 /// The loudest fast band level at `f` among the tracks with a higher
 /// priority than `priority` that are processing audio now (not the
 /// master, not `me`), and the slot it comes from. Audio thread safe.
-pub fn key_level(me: usize, priority: u32, f: f32, now: u64) -> (f32, u32) {
+///
+/// `at`: None in real time (the others' latest levels, live instances
+/// only); offline the samples this instance has rendered before this
+/// block, and only offline instances' levels stamped at or before it
+/// count (1.9.0: a bounce never depends on the wall clock, the order the
+/// tracks run in or what plays live meanwhile).
+pub fn key_level(me: usize, priority: u32, f: f32, now: u64, at: Option<u64>) -> (f32, u32) {
     let mut best = (FLOOR_DB, u32::MAX);
     for (i, s) in SLOTS.iter().enumerate() {
         if i == me || s.owner.load(Ordering::Relaxed) == 0 {
             continue;
         }
-        if s.priority.load(Ordering::Relaxed) <= priority
-            || s.role.load(Ordering::Relaxed) as usize == role::MASTER
-        {
+        let offline = s.offline.load(Ordering::Relaxed);
+        let (prio, role, v) = match at {
+            Some(at) => {
+                if !offline {
+                    continue;
+                }
+                match s.stamped_at(at, f) {
+                    Some(x) => x,
+                    None => continue,
+                }
+            }
+            None => {
+                if offline {
+                    continue;
+                }
+                let hb = s.heartbeat.load(Ordering::Relaxed);
+                if now.saturating_sub(hb) > KEY_MS && !s.pinned.load(Ordering::Relaxed) {
+                    continue;
+                }
+                (
+                    s.priority.load(Ordering::Relaxed),
+                    s.role.load(Ordering::Relaxed),
+                    s.fast_at(f),
+                )
+            }
+        };
+        if prio <= priority || role as usize == role::MASTER {
             continue;
         }
-        let hb = s.heartbeat.load(Ordering::Relaxed);
-        if now.saturating_sub(hb) > KEY_MS && !s.pinned.load(Ordering::Relaxed) {
-            continue;
-        }
-        let v = s.fast_at(f);
         if v > best.0 {
             best = (v, i as u32);
         }

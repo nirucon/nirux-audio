@@ -118,6 +118,14 @@ quieter than -60 dB; attack 10 ms, release 150 ms. The meter under the
 Unmask knobs shows the dip and whom it ducks for. The key level is at most
 one block old.
 
+Offline (a bounce, 1.9.0) Unmask keys by the render's own clock: every
+instance stamps the levels it publishes with the samples it has rendered,
+keeps the last two, and a key is the other track's levels from the end of
+the previous block. Live instances and offline ones never key each other,
+and the wall clock (the 500 ms a key may be old live) plays no part, so
+a bounce is the same bit for bit whatever order the tracks run in, how
+fast the machine is or what plays live meanwhile.
+
 ## Optional AI advice
 
 Nothing is sent until you press ASK AI and then SEND. ASK AI first shows,

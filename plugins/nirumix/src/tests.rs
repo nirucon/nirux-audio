@@ -469,6 +469,106 @@ fn unmask_ducks_only_while_the_higher_priority_track_plays() {
     assert_eq!(mine.duck_key, ks);
 }
 
+fn offline_ctx(shared: &Shared) -> Context<'_> {
+    let mut c = ctx(shared);
+    c.transport.offline = true;
+    c
+}
+
+/// One offline bounce of a ducked track against a vocal key, fresh
+/// instances: the ducked track's output. `key_first`: the order the two
+/// run in every block; `nap`: a wall-clock pause in the middle (longer
+/// than `KEY_MS`); `live`: a loud live instance plays meanwhile.
+fn bounce(key_first: bool, nap: bool, live: bool, block: usize) -> (Vec<f32>, f32) {
+    let sr = 48000.0;
+    let key_sh = niruaudio::plugin::new_shared::<NiruMix>();
+    let me_sh = niruaudio::plugin::new_shared::<NiruMix>();
+    let live_sh = niruaudio::plugin::new_shared::<NiruMix>();
+    let mut key = NiruMix::new(sr, 4096, key_sh.clone());
+    let mut me = NiruMix::new(sr, 4096, me_sh.clone());
+    let mut other = NiruMix::new(sr, 4096, live_sh.clone());
+    let kv = values_with(&[(PRIORITY, 3.0), (ROLE, role::VOCAL as f32)]);
+    let lv = values_with(&[(PRIORITY, 4.0), (ROLE, role::VOCAL as f32)]);
+    let mv = values_with(&[
+        (PRIORITY, 1.0),
+        (UNMASK, 6.0),
+        (UNMASK_FREQ, 500.0),
+        (UNMASK_Q, 1.0),
+    ]);
+    let total = 24_000;
+    let my_sig = band_noise(sr, 500.0, total, 3);
+    // The vocal comes in after a quarter of a second.
+    let key_sig: Vec<f32> = band_noise(sr, 500.0, total, 9)
+        .into_iter()
+        .enumerate()
+        .map(|(i, x)| if i < 12_000 { 0.0 } else { x })
+        .collect();
+    let loud = band_noise(sr, 500.0, block, 21);
+    let mut out = Vec::new();
+    let mut duck = 0.0f32;
+    for (b, chunk) in my_sig.chunks(block).enumerate() {
+        let src = &key_sig[b * block..b * block + chunk.len()];
+        let (mut kl, mut kr) = (src.to_vec(), src.to_vec());
+        let (mut l, mut r) = (chunk.to_vec(), chunk.to_vec());
+        if live {
+            let (mut a, mut c) = (loud[..chunk.len()].to_vec(), loud[..chunk.len()].to_vec());
+            other.process(&lv, &ctx(&live_sh), &mut a, &mut c);
+        }
+        if key_first {
+            key.process(&kv, &offline_ctx(&key_sh), &mut kl, &mut kr);
+            me.process(&mv, &offline_ctx(&me_sh), &mut l, &mut r);
+        } else {
+            me.process(&mv, &offline_ctx(&me_sh), &mut l, &mut r);
+            key.process(&kv, &offline_ctx(&key_sh), &mut kl, &mut kr);
+        }
+        if nap && b == total / block / 2 {
+            std::thread::sleep(std::time::Duration::from_millis(registry::KEY_MS + 100));
+        }
+        duck = duck.max(me.chain().duck_db);
+        out.extend_from_slice(&l);
+        out.extend_from_slice(&r);
+    }
+    (out, duck)
+}
+
+// 1.9.0 determinism
+#[test]
+fn offline_unmask_is_the_same_bit_for_bit_whatever_the_order_clock_or_live_tracks() {
+    let _g = lock();
+    for block in [256, 333] {
+        let (a, duck) = bounce(true, false, false, block);
+        assert!(duck > 3.0, "the key ducks offline too: {duck}");
+        let (b, _) = bounce(false, false, false, block);
+        assert!(a == b, "the order the tracks run in changed the bounce");
+        let (c, _) = bounce(true, true, false, block);
+        assert!(a == c, "a slow moment (wall clock) changed the bounce");
+        let (d, _) = bounce(false, false, true, block);
+        assert!(a == d, "a live instance keyed the bounce");
+    }
+}
+
+#[test]
+fn live_tracks_never_key_from_an_offline_render() {
+    let _g = lock();
+    let sr = 48000.0;
+    let key_sh = niruaudio::plugin::new_shared::<NiruMix>();
+    let me_sh = niruaudio::plugin::new_shared::<NiruMix>();
+    let mut key = NiruMix::new(sr, 256, key_sh.clone());
+    let mut me = NiruMix::new(sr, 256, me_sh.clone());
+    let kv = values_with(&[(PRIORITY, 4.0), (ROLE, role::VOCAL as f32)]);
+    let mv = values_with(&[(PRIORITY, 1.0), (UNMASK, 6.0), (UNMASK_FREQ, 500.0)]);
+    let sig = band_noise(sr, 500.0, 24_000, 5);
+    let mut duck = 0.0f32;
+    for chunk in sig.chunks(256) {
+        let (mut kl, mut kr) = (chunk.to_vec(), chunk.to_vec());
+        key.process(&kv, &offline_ctx(&key_sh), &mut kl, &mut kr);
+        let (mut l, mut r) = (chunk.to_vec(), chunk.to_vec());
+        me.process(&mv, &ctx(&me_sh), &mut l, &mut r);
+        duck = duck.max(me.chain().duck_db);
+    }
+    assert!(duck < 0.05, "a live track ducked for a bounce: {duck}");
+}
+
 // ---------------------------------------------------------------- the sound
 
 #[test]
