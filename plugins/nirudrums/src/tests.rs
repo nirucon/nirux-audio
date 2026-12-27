@@ -1578,3 +1578,80 @@ fn sfz_kits_from_nirux_audio_kits_load_and_are_listed() {
     assert_eq!(found[0].name, "Vintage Goth and Coldwave / Box 00");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// 1.7.0 audit: an offline render from a fresh instance with its loader
+/// and streamer (a project just opened, its kit named after the plugin
+/// was made) is the same every time, streamed or preloaded, however the
+/// loader's timing falls between the blocks.
+#[test]
+fn offline_renders_from_a_fresh_instance_are_identical() {
+    use niruaudio::plugin::{new_shared, Context, Plugin};
+    let dir = tmp("offline");
+    let kit = dg_fixture(&dir, 1.6).to_string_lossy().into_owned();
+    let sr = 48000.0;
+    let notes: Vec<(usize, NoteKind)> = (0..16)
+        .map(|k| {
+            (
+                k * 2900 + 11,
+                on([36u8, 38, 46, 38][k % 4], 0.5 + 0.03 * k as f32),
+            )
+        })
+        .collect();
+    for stream in [0.0, 1.0, 2.0] {
+        let render = |pause_ms: u64| {
+            let shared = new_shared::<NiruDrums>();
+            shared.set(STREAM, stream);
+            let mut p = <NiruDrums as Plugin>::new(sr, 512, shared.clone());
+            // The project's kit arrives after the plugin was made.
+            shared.set_string(0, &kit);
+            let values = shared.snapshot();
+            let mut out = Vec::new();
+            let mut evs: Vec<Note> = Vec::with_capacity(16);
+            let block = 256;
+            for at in (0..48000 * 3).step_by(block) {
+                evs.clear();
+                for (t, k) in &notes {
+                    if *t >= at && *t < at + block {
+                        evs.push(Note {
+                            offset: (*t - at) as u32,
+                            kind: *k,
+                            channel: 9,
+                        });
+                    }
+                }
+                let ctx = Context {
+                    transport: Transport {
+                        offline: true,
+                        playing: true,
+                        tempo: 120.0,
+                        beats: Some(at as f64 / sr as f64 * 2.0),
+                        ..Default::default()
+                    },
+                    shared: &shared,
+                    sample_rate: sr,
+                    notes: &evs,
+                    block_offset: 0,
+                    sidechain: None,
+                };
+                let (mut l, mut r) = (vec![0.0; block], vec![0.0; block]);
+                p.process(&values, &ctx, &mut l, &mut r);
+                out.extend_from_slice(&l);
+                out.extend_from_slice(&r);
+                if pause_ms > 0 && at % (block * 16) == 0 {
+                    std::thread::sleep(Duration::from_millis(pause_ms));
+                }
+            }
+            out
+        };
+        let a = render(0);
+        assert!(a.iter().any(|x| x.abs() > 1e-3), "stream {stream}: silent");
+        for pause in [0, 3, 0, 15] {
+            let b = render(pause);
+            assert!(
+                a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()),
+                "stream {stream}: two offline renders differ (pause {pause} ms)"
+            );
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
