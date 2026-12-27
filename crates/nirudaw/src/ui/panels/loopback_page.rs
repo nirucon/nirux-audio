@@ -20,7 +20,7 @@ fn frames_ms(f: u32, rate: u32) -> String {
 }
 
 /// The device's (outputs, inputs) as the panel knows them.
-fn channels(st: &EngineState) -> (u32, u32) {
+pub(super) fn channels(st: &EngineState) -> (u32, u32) {
     let d = st.devices.as_ref().and_then(|d| d.1.as_ref());
     (
         d.map(|d| d.outputs).unwrap_or(2).max(1),

@@ -99,6 +99,11 @@ pub enum PanelKind {
     },
     /// MASTER PRESETS: a target and characters on the master.
     MasterPresets,
+    // 1.9.0 hw
+    /// A HARDWARE INSERT's settings, PING, PRINT and CAPTURE.
+    Hw {
+        slot: u32,
+    },
 }
 
 /// What a view of this package asks the frame for (beyond `Action`).
@@ -1889,6 +1894,20 @@ impl App {
                 return;
             }
         }
+        // 1.9.0 hw: Escape cancels a real-time render (PRINT, an export
+        // through the hardware) or a CAPTURE, wherever the focus is.
+        if is_main
+            && k.key == Some(Key::Escape)
+            && !k.ctrl
+            && (self.conn.st.hw.live.is_some() || self.conn.st.hw.capture.is_some())
+        {
+            self.conn.send(&ToEngine::Hw {
+                cmd: crate::ipc::HwCmd::Cancel,
+            });
+            self.say("Cancelling the real-time render ...", false);
+            self.all_full();
+            return;
+        }
         let fkey = (F1..F1 + 4).contains(&k.sym);
         // A panel takes the keys first (except the views' F keys and panic).
         if is_main && self.panels.is_open() && !fkey && !(k.ctrl && k.key == Some(Key::Escape)) {
@@ -2374,7 +2393,7 @@ impl App {
             return self.say("select a track first", false);
         };
         match super::presets::track_slot(&t) {
-            Some(s) => self.conn.send(&ToEngine::OpenEditor {
+            Some(s) => self.send_engine(ToEngine::OpenEditor {
                 slot: s.id,
                 toggle: true,
             }),
@@ -3014,11 +3033,38 @@ impl App {
 
     // ------------------------------------------------------------ actions
 
+    // 1.9.0 hw
+    /// Send `m` to the engine; OPEN on a hardware insert opens its panel
+    /// here (it has no plugin window).
+    fn send_engine(&mut self, m: ToEngine) {
+        if let ToEngine::OpenEditor { slot, toggle } = &m {
+            if self
+                .conn
+                .st
+                .project
+                .slot(*slot)
+                .is_some_and(|s| s.plugin == crate::hwinsert::SLUG)
+            {
+                let kind = PanelKind::Hw { slot: *slot };
+                if *toggle && self.panels.kind() == Some(&kind) {
+                    self.panels.close();
+                } else {
+                    self.open_panel(kind);
+                    self.conn.send(&ToEngine::Hw {
+                        cmd: crate::ipc::HwCmd::Get,
+                    });
+                }
+                return;
+            }
+        }
+        self.conn.send(&m);
+    }
+
     fn act(&mut self, out: Vec<Action>) {
         for a in out {
             match a {
                 Action::Op(op) => self.op(op),
-                Action::Send(m) => self.conn.send(&m),
+                Action::Send(m) => self.send_engine(m),
                 Action::SelectTrack(t) => {
                     // 1.6.5 tracks: a track outside the picked ones drops
                     // them; one of them (a right click) keeps them.
@@ -3174,7 +3220,7 @@ impl App {
     fn panel_out(&mut self, out: Vec<PanelOut>) {
         for o in out {
             match o {
-                PanelOut::Send(m) => self.conn.send(&m),
+                PanelOut::Send(m) => self.send_engine(m),
                 PanelOut::Op(op) => self.op(op),
                 PanelOut::Say(s, e) => self.say(&s, e),
                 PanelOut::Select(t) => self.act(vec![Action::SelectTrack(Some(t))]),

@@ -1674,11 +1674,8 @@ impl Console {
                             c.rrect_stroke(*r, 2.0, ink_hi, 0.8, 1.0);
                         }
                         // 1.6.6 mix: what kind of effect it is.
-                        super::inserts::draw_mark(c, *r, &sl.plugin, !sl.bypass);
-                        let full = crate::plugins::find(&sl.plugin)
-                            .map(|e| e.name.to_string())
-                            .unwrap_or_else(|| sl.plugin.clone())
-                            .to_uppercase();
+                        super::inserts::draw_slot_mark(c, *r, sl);
+                        let full = crate::plugins::slot_name(sl).to_uppercase();
                         // A normal channel shows the short name (RIG,
                         // COMP); the wide one the whole of it.
                         let name = if g.wide {

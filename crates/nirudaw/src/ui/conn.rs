@@ -78,6 +78,9 @@ pub struct EngineState {
     // 1.5.0 loop
     /// The loopback test (None: not asked yet).
     pub loopback: Option<crate::loopback::LoopbackState>,
+    // 1.9.0 hw
+    /// The hardware inserts on the device, and a real-time render.
+    pub hw: crate::ipc::HwState,
     // 1.5.1 di
     /// SOUNDCHECK's last state (None: none asked).
     pub soundcheck: Option<crate::soundcheck::State>,
@@ -126,6 +129,7 @@ impl Default for EngineState {
             setlist: SetlistInfo::default(),
             disk: None,
             loopback: None,
+            hw: Default::default(),
             soundcheck: None,
             outputs: None,
         }
@@ -295,6 +299,11 @@ impl EngineState {
             }
             FromEngine::Loopback { state } => {
                 self.loopback = Some(state);
+                ch.other = true;
+            }
+            FromEngine::Hw { state } => {
+                super::inserts::set_hw_state(&state);
+                self.hw = state;
                 ch.other = true;
             }
             FromEngine::Soundcheck { state } => {

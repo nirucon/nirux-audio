@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 
 // 1.5.0 loop
 mod loopback_page;
+// 1.9.0 hw
+mod hw_page;
 // 1.6.1 outs
 mod outs_page;
 mod soundcheck_page;
@@ -28,10 +30,12 @@ mod mod_page;
 mod tracks_page;
 // 1.6.0 ui
 mod assist_page;
+#[cfg(test)]
+mod hw_shots;
 mod io_page; // 1.6.5 io
 mod strips_page; // 1.8.0 strips
 #[cfg(test)]
-mod strips_shots; // 1.8.0 strips
+mod strips_shots; // 1.8.0 strips // 1.9.0 hw
 pub use assist_page::{assist_outs, AHit};
 pub use strips_page::SHit;
 
@@ -72,6 +76,9 @@ enum Field {
     // 1.8.0 strips
     /// STRIPS: the name SAVE AS keeps the channel under.
     StripName,
+    // 1.9.0 hw
+    /// HARDWARE INSERT: its name.
+    HwName,
 }
 
 /// Export REGION's range index of song 0 (parts count from 0).
@@ -105,6 +112,8 @@ enum Hit {
     Mod(mod_page::MHit),
     // 1.8.0 strips
     Strip(SHit),
+    // 1.9.0 hw
+    HwI(hw_page::HHit),
     Field(Field),
     Save,
     SaveAs,
@@ -281,6 +290,11 @@ pub struct Panels {
     /// The STRIPS picker and MASTER presets (and their A/B).
     pub strips: super::stripsui::StripsUi,
     strip_name: TextEdit,
+    // 1.9.0 hw
+    /// HARDWARE INSERT: the name typed, and to take the insert's when
+    /// the panel opens.
+    hw_name: TextEdit,
+    hw_prefill: bool,
     ask: TextEdit,
     open: Option<PanelKind>,
     /// A panel just closed, sliding out (drawn only, never hit).
@@ -559,6 +573,8 @@ impl Panels {
             mods_ui: Default::default(),
             strips: Default::default(),
             strip_name: TextEdit::new("").with_max_len(40),
+            hw_name: TextEdit::new("").with_max_len(24),
+            hw_prefill: false,
             ask: TextEdit::new("").with_max_len(400),
             open: None,
             leaving: None,
@@ -777,6 +793,10 @@ impl Panels {
                 }
             }
             PanelKind::MasterPresets => None,
+            PanelKind::Hw { .. } => {
+                self.hw_prefill = true;
+                None
+            }
             _ => None,
         };
         if let PanelKind::Presets { plugin, .. } = &kind {
@@ -893,6 +913,7 @@ impl Panels {
             Field::Ask => &self.ask,
             Field::IoName => &self.io_name,
             Field::StripName => &self.strip_name,
+            Field::HwName => &self.hw_name,
         };
         draw_text_field(
             c,
@@ -918,6 +939,7 @@ impl Panels {
             Field::Ask => &mut self.ask,
             Field::IoName => &mut self.io_name,
             Field::StripName => &mut self.strip_name,
+            Field::HwName => &mut self.hw_name,
         }
     }
 
@@ -969,6 +991,7 @@ impl Panels {
             PanelKind::Tracks => "TRACKS",
             PanelKind::Strips { .. } => "STRIPS",
             PanelKind::MasterPresets => "MASTER PRESETS",
+            PanelKind::Hw { .. } => "HARDWARE INSERT",
         };
         c.retro_dots(r.x + 16.0, r.y + 14.0, 1.6, 1.0, pal.text, None, title);
         if matches!(kind, PanelKind::Settings) {
@@ -1020,6 +1043,7 @@ impl Panels {
             PanelKind::Tracks => self.draw_tracks(c, body, ctx),
             PanelKind::Strips { track, .. } => self.draw_strips(c, body, track, ctx),
             PanelKind::MasterPresets => self.draw_master_presets(c, body, ctx),
+            PanelKind::Hw { slot } => self.draw_hw(c, body, slot, st, ctx),
         }
     }
 
@@ -3427,7 +3451,32 @@ impl Panels {
                 Hit::Gap,
             );
         }
-        y += 44.0;
+        y += 36.0;
+        // 1.9.0 hw: a hardware insert that plays makes it real time.
+        let gear: Vec<String> = st
+            .hw
+            .inserts
+            .iter()
+            .filter(|i| i.on && ctx.project.slot(i.slot).is_some_and(|s| !s.bypass))
+            .filter_map(|i| ctx.project.slot(i.slot).map(crate::plugins::slot_name))
+            .collect();
+        if !gear.is_empty() {
+            w::text_in(
+                c,
+                R::new(b.x, y, b.w, 14.0),
+                Face::Sans,
+                9.5,
+                Align::Left,
+                pal.accent,
+                1.0,
+                &format!(
+                    "REAL TIME: {} on, so it plays through the hardware as long as the song \
+                     (Escape cancels). Bypass it for a fast export.",
+                    gear.join(", ")
+                ),
+            );
+        }
+        y += 8.0;
         let busy = st.progress.as_ref().is_some_and(|p| p.1 < 1.0);
         self.btn(
             c,
@@ -4398,7 +4447,10 @@ impl Panels {
         let all: Vec<&'static crate::plugins::Entry> = if instrument {
             crate::plugins::instruments().collect()
         } else {
-            crate::plugins::effects().collect()
+            // 1.9.0 hw: your own gear as an insert, last.
+            crate::plugins::effects()
+                .chain(std::iter::once(crate::plugins::hw_entry()))
+                .collect()
         };
         all.into_iter()
             .filter(|e| {
@@ -4786,6 +4838,12 @@ impl Panels {
         {
             return true;
         }
+        // 1.9.0 hw
+        if let PanelKind::Hw { slot } = kind {
+            if self.hw_key(k, slot, st, ctx, out) {
+                return true;
+            }
+        }
         if k.key == Some(Key::Escape) {
             if self.focus.is_some()
                 && !matches!(
@@ -5083,6 +5141,11 @@ impl Panels {
             Hit::Assist(h) => self.assist_hit(h, st, ctx, out),
             Hit::Mod(h) => self.mods_hit(h, ctx, out),
             Hit::Strip(h) => self.strips_hit(h, st, ctx, out),
+            Hit::HwI(h) => {
+                if let Some(PanelKind::Hw { slot }) = self.open.clone() {
+                    self.hw_hit(h, slot, st, ctx, out);
+                }
+            }
             Hit::Save => send(out, ToEngine::Save),
             Hit::SaveAs => {
                 let name = self.save_as.text().trim().to_string();

@@ -1246,10 +1246,11 @@ impl MixView {
                 }
                 // 1.6.6 mix: what kind of effect it is.
                 if !instrument {
-                    super::inserts::draw_mark(c, r, &s.plugin, !s.bypass);
+                    super::inserts::draw_slot_mark(c, r, s);
                 }
                 w::lamp(c, r.x + 7.5, r.cy(), 3.0, pal, !s.bypass);
-                let name = e.map(|e| e.name).unwrap_or(s.plugin.as_str()).to_string();
+                let _ = e;
+                let name = crate::plugins::slot_name(s);
                 let tw = r.w
                     - 18.0
                     - if self.hover_slot == Some(s.id) {
@@ -1490,11 +1491,9 @@ impl MixView {
                 if sel {
                     c.rrect_stroke(cr, 2.5, pal.accent, 1.0, 1.0);
                 }
-                super::inserts::draw_mark(c, cr, &sl.plugin, !sl.bypass);
+                super::inserts::draw_slot_mark(c, cr, sl);
                 w::lamp(c, cr.x + 7.5, cr.cy(), 2.5, pal, !sl.bypass);
-                let full = crate::plugins::find(&sl.plugin)
-                    .map(|e| e.name.to_string())
-                    .unwrap_or_else(|| sl.plugin.to_uppercase());
+                let full = crate::plugins::slot_name(sl);
                 w::text_in(
                     c,
                     R::new(cr.x + 14.0, cr.y, cr.w - 15.0, cr.h),
@@ -2441,7 +2440,19 @@ impl MixView {
         }
     }
 
-    fn body_hint(&self, _ctx: &Ctx) -> String {
+    fn body_hint(&self, ctx: &Ctx) -> String {
+        // 1.9.0 hw: a hardware insert under the mouse says how it is.
+        if let Some(s) = self.hover_slot.and_then(|id| ctx.project.slot(id)) {
+            if s.plugin == crate::hwinsert::SLUG {
+                let name = crate::plugins::slot_name(s);
+                return match super::inserts::hw_note(s) {
+                    Some(n) => format!("{name}: {n}  ·  click: its panel (PING, PRINT, CAPTURE)"),
+                    None => format!(
+                        "{name}: your gear, out and back in  ·  click: its panel  ·  right-click: PING, REARM, PRINT"
+                    ),
+                };
+            }
+        }
         "Drag faders and knobs (Shift fine)  ·  click a plugin to open it, right-click for its menu  ·  ? all keys"
             .into()
     }
@@ -2470,6 +2481,12 @@ impl MixView {
             ),
             ("Ctrl+Alt+D", "Duplicate the selected track"),
             ("Delete", "Remove the selected plugin"),
+            // 1.9.0 hw
+            (
+                "Click a HARDWARE INSERT",
+                "Its panel: OUT, IN, SEND, RETURN, MIX, PHASE, PING (P), PRINT, CAPTURE",
+            ),
+            ("Escape (a real-time render)", "Cancel it"),
         ]
     }
 }

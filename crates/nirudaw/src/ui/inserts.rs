@@ -55,6 +55,8 @@ impl FxKind {
 /// The kind of the plugin `slug` is (by what it does).
 pub fn kind_of(slug: &str) -> FxKind {
     match slug {
+        // 1.9.0 hw: outboard is mostly colour and dynamics.
+        crate::hwinsert::SLUG => FxKind::Amp,
         "nirurig" | "nirunam" | "nirudist" | "nirutape" => FxKind::Amp,
         "nirueq" | "nirustrip" => FxKind::Eq,
         "nirucomp" | "nirugate" | "nirumaster" | "nirumasterlab" => FxKind::Dynamics,
@@ -73,6 +75,62 @@ pub fn draw_mark(c: &mut niruaudio::gui::canvas::Canvas, r: R, slug: &str, on: b
         1.2,
         col,
         if on { 0.95 } else { 0.4 },
+    );
+}
+
+// 1.9.0 hw
+thread_local! {
+    /// The hardware inserts as the engine runs them (`FromEngine::Hw`).
+    static HW: std::cell::RefCell<crate::ipc::HwState> = Default::default();
+}
+
+/// The engine's hardware insert state (kept for the chips).
+pub fn set_hw_state(s: &crate::ipc::HwState) {
+    HW.with(|h| *h.borrow_mut() = s.clone());
+}
+
+/// Hardware insert `slot` as the engine runs it.
+pub fn hw_info(slot: u32) -> Option<crate::ipc::HwInfo> {
+    HW.with(|h| h.borrow().inserts.iter().find(|i| i.slot == slot).cloned())
+}
+
+/// What a hardware insert's chip says when it is not simply on: "OFF:
+/// this device has no OUT 5", "MUTED: ...", "NOT PINGED", "PING AGAIN".
+pub fn hw_note(s: &Slot) -> Option<String> {
+    if s.plugin != crate::hwinsert::SLUG || s.bypass {
+        return None;
+    }
+    let i = hw_info(s.id)?;
+    if !i.muted.is_empty() {
+        Some(format!("MUTED: {}", i.muted))
+    } else if !i.why.is_empty() {
+        Some(format!("OFF: {}", i.why))
+    } else if i.stale {
+        Some("PING AGAIN: the device, rate or buffer changed".into())
+    } else if !i.pinged {
+        Some("NOT PINGED: the device's round trip is used".into())
+    } else {
+        None
+    }
+}
+
+/// The mark of slot `s`; a hardware insert's is red while it is off or
+/// muted, amber while it is not pinged here.
+pub fn draw_slot_mark(c: &mut niruaudio::gui::canvas::Canvas, r: R, s: &Slot) {
+    if s.plugin != crate::hwinsert::SLUG || s.bypass {
+        return draw_mark(c, r, &s.plugin, !s.bypass);
+    }
+    let col = match hw_info(s.id) {
+        Some(i) if !i.muted.is_empty() || !i.why.is_empty() => Rgb(222, 64, 52),
+        Some(i) if i.stale || !i.pinged => Rgb(226, 170, 60),
+        Some(_) => Rgb(120, 200, 110),
+        None => Rgb(150, 150, 146),
+    };
+    c.rrect(
+        R::new(r.x + 1.0, r.y + 2.0, 2.5, (r.h - 4.0).max(2.0)),
+        1.2,
+        col,
+        0.95,
     );
 }
 
@@ -150,6 +208,9 @@ pub enum MixAct {
         track: u32,
     },
     MasterPresets,
+    // 1.9.0 hw
+    /// A hardware insert: PING, REARM, PRINT.
+    Hw(crate::ipc::HwCmd),
 }
 
 /// The tracks COPY TO SELECTED CHANNELS copies an insert of `from` to:
@@ -172,9 +233,7 @@ pub fn chip_menu(
     (x, y): (f32, f32),
     bounds: R,
 ) -> Menu<MixAct> {
-    let name = crate::plugins::find(&s.plugin)
-        .map(|e| e.name.to_string())
-        .unwrap_or_else(|| s.plugin.to_uppercase());
+    let name = crate::plugins::slot_name(s);
     let index = if track == 0 {
         p.master.fx.iter().position(|x| x.id == s.id)
     } else {
@@ -201,6 +260,30 @@ pub fn chip_menu(
         )
         .ticked(s.bypass),
     ];
+    // 1.9.0 hw: the gear's own items.
+    if s.plugin == crate::hwinsert::SLUG {
+        use crate::ipc::HwCmd;
+        let info = hw_info(s.id);
+        let on = info.as_ref().is_some_and(|i| i.on) && !s.bypass;
+        let muted = info.as_ref().is_some_and(|i| !i.muted.is_empty());
+        rows.push(Row::when(
+            "PING",
+            on && !muted,
+            MixAct::Hw(HwCmd::Ping { slot: s.id }),
+        ));
+        rows.push(Row::when(
+            "REARM",
+            muted,
+            MixAct::Hw(HwCmd::Rearm { slot: s.id }),
+        ));
+        if track != 0 {
+            rows.push(Row::when(
+                "PRINT TO A NEW TRACK",
+                on && !muted,
+                MixAct::Hw(HwCmd::Print { slot: s.id }),
+            ));
+        }
+    }
     match index {
         Some(index) if !instrument => rows.push(Row::item(
             "REPLACE...",
@@ -436,6 +519,7 @@ pub fn act(a: &MixAct, p: &Project, reqs: &super::app::Reqs, out: &mut Vec<Actio
             save: false,
         })),
         MixAct::MasterPresets => reqs.borrow_mut().push(Req::Open(PanelKind::MasterPresets)),
+        MixAct::Hw(cmd) => out.push(Action::Send(ToEngine::Hw { cmd: cmd.clone() })),
     }
     out.push(Action::Redraw);
 }
