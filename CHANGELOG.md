@@ -44,6 +44,26 @@
   categories, search and favourites, level matched A/B against dry
   (Ctrl+B), 25 factory chains (a missing unit loads as an empty slot that
   names its pack), the CPU per slot. In NIRUDAW's plugin list.
+- NIRUDAW 1.9.0, outboard strips and master characters:
+  - 12 new factory strips with NIRURACK in front of the suite's effects:
+    VOCAL VINTAGE, VOCAL TUBE, GUITAR 610, BASS MOTOWN, BASS 4-710, KICK
+    FATSO, DRUM BUS FATSO, KEYS SHELFORD, DRONE IRON, LO-FI CASSETTE, MIX
+    BUS SSL and MIX BUS NEVE. The 22 strips of 1.8.0 are unchanged.
+  - 5 new master characters playing a captured master unit with AMOUNT
+    (the rack's MIX and DRIVE, level kept): REAL TAPE, NEVE BUSS, PULTEC
+    AIR, BIG SIX and MANLEY. The 1.8.0 characters and old projects are
+    unchanged.
+  - Without the pack `nirurack-outboard` they load and the rack passes
+    dry; the STRIPS and MASTER PRESETS panels say NEEDS PACK
+    nirurack-outboard.
+- NIRURIG 1.4.1: a RELIC pedal (and the NAM Capture amp) can play a
+  NIRURACK unit, from the installed rack packs or the rack's user folder:
+  they follow the pack captures when stepping through captures (a Neve
+  1073 or the Tascam 424 in front of the amp). Saved as
+  `rack:<unit>/<setting>`; a unit that is not installed passes dry and
+  says which pack it needs. Presets without one play as before.
+- NIRURACK: its catalog of units is now shared code
+  (`niruaudio::outboard`), read by NIRURACK and NIRURIG.
 - niruaudio: `packs` reads pack folders and `captures.toml` (shared XDG
   paths).
 - NIRUDAW 1.9.0, edit:

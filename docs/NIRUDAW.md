@@ -2820,10 +2820,41 @@ The factory strips are built from the plugins' own presets:
 | DELAY RETURN | A tape delay return (100% wet) |
 | MIX BUS | The mix bus: gentle glue, a little tape and air |
 
+**Outboard strips** (1.9.0) start with NIRURACK, the rack of captured
+analog units, in front of the suite's own effects. They use units from
+the pack `nirurack-outboard` (synced to NIRUX machines, never in the
+repo), each level calibrated, so a strip changes the colour and not the
+loudness:
+
+| Strip | Rack | What it is for |
+| --- | --- | --- |
+| VOCAL VINTAGE | Neve 1073 (line +10) into an LA-2A | The classic vocal colour, then presence and an even level, hall and echo |
+| VOCAL TUBE | UA 610 into a Tube-Tech CL 1B | A warm, round valve vocal and a hall |
+| GUITAR 610 | UA 610 pushed into a silver face 1176 | After NIRURIG: bite and body, mud tidied |
+| BASS MOTOWN | Motown DI into an 1176 | Round, forward bass, an even level |
+| BASS 4-710 | UA 4-710D, P bass voice | Weight and growl, the low end held |
+| KICK FATSO | Fatso, kick setting | A gated kick, fat lows, a softened click |
+| DRUM BUS FATSO | Fatso, bus focus | The drum bus, then a parallel crush |
+| KEYS SHELFORD | Shelford, red silk | Keys and pads: an open top, fuller lows, a hall |
+| DRONE IRON | EISEN iron tape, LOMO UP-27 mixed in | Drones and dark beds: weight and iron, darkened |
+| LO-FI CASSETTE | Tascam 424 preamp into an Onkyo deck | Worn, dusty, narrow: textures and lo-fi parts |
+| MIX BUS SSL | GSSL bus compressor's colour | A mix bus: SSL colour, then gentle bus glue |
+| MIX BUS NEVE | Neve bus transformer and the 5059's silk | A mix bus: Neve iron and a kiss of tape |
+
+On a machine without the pack an outboard strip still loads in full: its
+NIRURACK passes the signal dry (and names the pack in its slots) while
+the other effects work as usual, and it plays the units as soon as the
+pack is synced in. The STRIPS panel says **NEEDS PACK
+nirurack-outboard** in the strip's row and under the list instead of
+its chain. A NAM capture keeps a compressor's tone, not its dynamics, so
+those strips keep NIRUCOMP or NIRUSTRIP for the levelling.
+
 Every factory strip is checked by a test that renders a test signal for
 its job through it (a voice, a guitar, a bass, a kick, a snare, a drum
 loop, a pad, a mix): none clips, none is silent, and the level stays
 within about 3 dB of what goes in (the returns are quieter by design).
+The outboard strips are checked with the real pack and without it, and
+render the same bits every time.
 
 ### Master presets
 
@@ -2845,6 +2876,19 @@ click menu of the master's inserts) opens **MASTER PRESETS** (1.8.0):
   is one plugin (NIRUMASTER, NIRUTAPE, NIRUEQ or NIRUSTRIP) on the master
   with an **AMOUNT** from 0 to 100% (it starts at 50%). Enter (or a click
   on its name) puts it on or takes it off.
+- **Outboard characters** (1.9.0), NIRURACK playing one captured master
+  unit from the pack `nirurack-outboard`: REAL TAPE (a Studer A807 tape
+  machine, a stereo pair), NEVE BUSS (the Neve master bus processor's red
+  silk), PULTEC AIR (a Pultec EQP-1 lifting 10 kHz), BIG SIX (an SSL Big
+  Six and Fusion chain) and MANLEY (a Massive Passive, gentle weight).
+  AMOUNT blends the unit in (the rack's MIX, 0 to 100%, the dry sound
+  lined up with it) and pushes it a little harder (DRIVE up to 3 to 6 dB,
+  taken back after the unit by its Auto gain, with a small output trim on
+  the units that lose level when pushed), so the level stays within a dB
+  or two and A/B still compares like for like. At 0% the master is
+  untouched. They stack with the others like any character. Without the
+  pack the rack passes the signal dry, and the panel says NEEDS PACK
+  nirurack-outboard on the row and in the description.
 - **AMOUNT** moves the character's settings together, from barely there
   to fully on. Set it on the panel's bar (click or drag it, the wheel,
   `Left` and `Right` in steps of 5%, `Shift` for 1%) or on the master
