@@ -11,6 +11,9 @@
 //!   [`AUX_PAIRS`] more output pairs (`cue2_l` ... `spk_c_r`: more cue
 //!   mixes and other speakers) are registered only once a pair is given
 //!   a place ([`MultiOutput::set_aux`]); unused they cost nothing.
+//!   Hardware insert sends (`hw_out_1` ... , NIRUDAW 1.9.0) are mono
+//!   ports, one per device playback channel, registered the same way
+//!   ([`MultiOutput::set_hw`]).
 //! * Without JACK: the stereo duplex [`Output`] (ALSA, else the null
 //!   device), two inputs, main only (the cue outputs are rendered and
 //!   dropped).
@@ -36,6 +39,15 @@ pub const AUX_PAIRS: usize = 5;
 /// The JACK port names of the aux pairs (left; the right ends in `_r`).
 pub const AUX_NAMES: [&str; AUX_PAIRS] = ["cue2", "cue3", "cue4", "spk_b", "spk_c"];
 
+/// Mono hardware insert sends (JACK only): send `k` plays on device
+/// playback channel `k` (NIRUDAW 1.9.0 hardware inserts).
+pub const HW_SENDS: usize = 32;
+
+/// The hardware sends one block renders into, by device playback
+/// channel: Some for a channel a send is connected to (JACK), None
+/// otherwise.
+pub type Hw<'a> = [Option<&'a mut [f32]>; HW_SENDS];
+
 /// The aux pairs one block renders into: Some for a pair that is
 /// connected to the device (JACK), None otherwise.
 pub type Aux<'a> = [Option<(&'a mut [f32], &'a mut [f32])>; AUX_PAIRS];
@@ -55,6 +67,19 @@ pub trait MultiSource: Send + 'static {
     fn render_aux(&mut self, inputs: &[&[f32]], outputs: [&mut [f32]; 4], aux: &mut Aux) {
         let _ = aux;
         self.render(inputs, outputs);
+    }
+
+    /// As `render_aux`, with the connected hardware sends (zeroed before
+    /// the call). The default renders main, cue and aux only.
+    fn render_hw(
+        &mut self,
+        inputs: &[&[f32]],
+        outputs: [&mut [f32]; 4],
+        aux: &mut Aux,
+        hw: &mut Hw,
+    ) {
+        let _ = hw;
+        self.render_aux(inputs, outputs, aux);
     }
 }
 
@@ -358,6 +383,10 @@ struct MShared {
     aux: [AtomicPtr<JackPort>; 2 * AUX_PAIRS],
     /// Bit k: aux pair k is connected (rendered).
     aux_on: AtomicU32,
+    /// The hardware send ports by playback channel (null until used).
+    hw: [AtomicPtr<JackPort>; HW_SENDS],
+    /// Bit k: hardware send k is connected (rendered).
+    hw_on: AtomicU32,
     get: unsafe extern "C" fn(*mut JackPort, u32) -> *mut c_void,
 }
 
@@ -394,6 +423,20 @@ extern "C" fn multi_process(nframes: u32, arg: *mut c_void) -> c_int {
                 }
             }
         }
+        let hon = sh.hw_on.load(Ordering::Acquire);
+        let mut hw: [*mut f32; HW_SENDS] = [null_mut(); HW_SENDS];
+        if hon != 0 {
+            for (k, h) in hw.iter_mut().enumerate() {
+                let port = sh.hw[k].load(Ordering::Acquire);
+                if hon & (1 << k) != 0 && !port.is_null() {
+                    let p = (sh.get)(port, nframes) as *mut f32;
+                    if !p.is_null() {
+                        std::slice::from_raw_parts_mut(p, n).fill(0.0);
+                        *h = p;
+                    }
+                }
+            }
+        }
         if sh.stats.poisoned.load(Ordering::Relaxed) {
             for o in outs {
                 std::slice::from_raw_parts_mut(o, n).fill(0.0);
@@ -420,7 +463,24 @@ extern "C" fn multi_process(nframes: u32, arg: *mut c_void) -> c_int {
             });
             let o: [&mut [f32]; 4] =
                 std::array::from_fn(|k| std::slice::from_raw_parts_mut(outs[k].add(at), len));
-            let ok = if on == 0 {
+            let ok = if hon != 0 {
+                let mut a: Aux = std::array::from_fn(|k| {
+                    let (l, r) = (aux[2 * k], aux[2 * k + 1]);
+                    (!l.is_null() && !r.is_null()).then(|| {
+                        (
+                            std::slice::from_raw_parts_mut(l.add(at), len),
+                            std::slice::from_raw_parts_mut(r.add(at), len),
+                        )
+                    })
+                });
+                let mut h: Hw = std::array::from_fn(|k| {
+                    (!hw[k].is_null()).then(|| std::slice::from_raw_parts_mut(hw[k].add(at), len))
+                });
+                catch_unwind(AssertUnwindSafe(|| {
+                    src.render_hw(&slices[..nin], o, &mut a, &mut h)
+                }))
+                .is_ok()
+            } else if on == 0 {
                 catch_unwind(AssertUnwindSafe(|| src.render(&slices[..nin], o))).is_ok()
             } else {
                 let mut a: Aux = std::array::from_fn(|k| {
@@ -605,6 +665,70 @@ impl MultiJack {
         ok
     }
 
+    /// Hardware send `ch` to device playback channel `ch` (on) or
+    /// unconnected and no longer rendered (off). Its port is registered
+    /// the first time.
+    fn set_hw(&self, ch: usize, on: bool) -> bool {
+        if ch >= HW_SENDS {
+            return false;
+        }
+        // SAFETY: shared lives until Drop.
+        let sh = unsafe { &*self.shared };
+        let port = &sh.hw[ch];
+        if let Some(f) = self.disconnect {
+            let p = port.load(Ordering::Acquire);
+            if !p.is_null() {
+                // SAFETY: an open client and our own port.
+                unsafe { f(self.client, p) };
+            }
+        }
+        sh.hw_on.fetch_and(!(1 << ch), Ordering::AcqRel);
+        if !on {
+            return true;
+        }
+        let Some(dst) = self.playback.get(ch) else {
+            return false;
+        };
+        if port.load(Ordering::Acquire).is_null() {
+            let name = CString::new(format!("hw_out_{}", ch + 1)).unwrap_or_default();
+            // SAFETY: an open client; registering a port while active is
+            // allowed (not on the process thread).
+            let p = unsafe {
+                (self.api.port_register)(
+                    self.client,
+                    name.as_ptr(),
+                    JACK_DEFAULT_AUDIO_TYPE.as_ptr(),
+                    JACK_PORT_IS_OUTPUT,
+                    0,
+                )
+            };
+            if p.is_null() {
+                return false;
+            }
+            port.store(p, Ordering::Release);
+        }
+        let ok = self.connect(&self.port_name(port.load(Ordering::Acquire)), dst);
+        if ok {
+            sh.hw_on.fetch_or(1 << ch, Ordering::AcqRel);
+        }
+        ok
+    }
+
+    /// Connect our own hardware send `ch` to our own input `input` as
+    /// well (a software cable through the JACK graph: tests).
+    fn hw_loop(&self, ch: usize, input: usize) -> bool {
+        // SAFETY: shared lives until Drop.
+        let sh = unsafe { &*self.shared };
+        let (Some(port), Some(inp)) = (sh.hw.get(ch), sh.ins.get(input)) else {
+            return false;
+        };
+        let p = port.load(Ordering::Acquire);
+        if p.is_null() {
+            return false;
+        }
+        self.connect(&self.port_name(p), &self.port_name(*inp))
+    }
+
     fn latency(&self, input: bool) -> u32 {
         // SAFETY: shared lives until Drop; ports are ours.
         unsafe {
@@ -707,6 +831,8 @@ fn open_jack_multi(
             outs,
             aux: std::array::from_fn(|_| AtomicPtr::new(null_mut())),
             aux_on: AtomicU32::new(0),
+            hw: std::array::from_fn(|_| AtomicPtr::new(null_mut())),
+            hw_on: AtomicU32::new(0),
             get: api.port_get_buffer,
         }));
         let arg = shared as *mut c_void;
@@ -1025,6 +1151,25 @@ impl MultiOutput {
     pub fn has_aux(&self) -> bool {
         matches!(self.inner, MInner::Jack(_))
     }
+
+    /// Connect hardware send `ch` (`HW_SENDS`) to device playback channel
+    /// `ch` (on) or disconnect it (off). False when the device has no such
+    /// channel or the backend has no hardware sends (ALSA, null).
+    pub fn set_hw(&self, ch: usize, on: bool) -> bool {
+        match &self.inner {
+            MInner::Jack(j) => j.set_hw(ch, on),
+            MInner::Stereo(_) => !on,
+        }
+    }
+
+    /// Tests: hardware send `ch` also into this stream's own input
+    /// `input` (a cable through the JACK graph, one period late).
+    pub fn hw_loopback(&self, ch: usize, input: usize) -> bool {
+        match &self.inner {
+            MInner::Jack(j) => j.hw_loop(ch, input),
+            MInner::Stereo(_) => false,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1287,6 +1432,13 @@ mod tests {
             assert!(out.set_aux(0, None));
             assert!(!out.set_aux(1, Some((7, 8))));
             assert!(!out.set_aux(AUX_PAIRS, Some((0, 1))));
+            // 1.9.0 hardware sends: one mono port per playback channel.
+            assert!(out.set_hw(2, true));
+            assert!(out.set_hw(3, true));
+            assert!(out.set_hw(3, false));
+            assert!(!out.set_hw(7, true));
+            assert!(!out.set_hw(HW_SENDS, true));
+            assert!(out.hw_loopback(2, 0));
             let c0 = calls.load(Ordering::Relaxed);
             let t = Instant::now();
             while calls.load(Ordering::Relaxed) < c0 + 20 && t.elapsed() < Duration::from_secs(5) {
