@@ -1985,8 +1985,9 @@ fn draw_pedal(c: &mut Canvas, r: R, shared: &Shared, s: usize, pal: &Palette) {
             sr.cx(),
             sr.y + 3.0,
             Align::Center,
-            ink,
-            if si > 0 { 1.0 } else { 0.55 },
+            // On the dark chip: light ink on every pedal.
+            Rgb(236, 232, 224),
+            if si > 0 { 1.0 } else { 0.6 },
             if si > 0 { DLY_SYNCS[si] } else { "SYNC" },
         );
     }
