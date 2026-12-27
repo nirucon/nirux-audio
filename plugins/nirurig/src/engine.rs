@@ -742,6 +742,12 @@ pub struct Engine {
     /// or failed), and whether it should (applied under the switch fade).
     nam_fallback: bool,
     fallback_want: bool,
+    // 1.7.0 timing
+    /// A capture was named when the instance was made and none has been
+    /// delivered (or tried) yet: the latency reported meanwhile is the
+    /// nominal one (a 48 kHz model at this rate, as NIRUNAM reports), so
+    /// the host compensates from the start.
+    nam_coming: bool,
     /// Offline: the amp capture last loaded or tried.
     nam_tried: String,
     cab: Option<Box<CabIr>>,
@@ -857,6 +863,7 @@ impl Engine {
         let strings = |i: usize| shared.string(i);
         let key = CabKey::from(&get, cab_strings(&strings));
         let cab = build_cab(&key, sr, &strings).map(Box::new);
+        let nam_coming = !amp_capture_ref(&strings).trim().is_empty();
         let mail = Arc::new(Mail::default());
         let _loader = loader.then(|| spawn(shared.clone(), sr, mail.clone(), key));
         let max = sr * 4.0;
@@ -899,6 +906,7 @@ impl Engine {
             },
             nam_fallback: false,
             fallback_want: false,
+            nam_coming,
             nam_tried: String::new(),
             cab,
             cab_old: None,
@@ -1026,6 +1034,19 @@ impl Engine {
                 && values.get(AMP_B).is_some_and(|a| *a as usize == AMP_NAM));
         let amp = match (&self.nam, uses_nam) {
             (Some(n), true) => n.eng.latency as u32,
+            // 1.7.0 timing: a capture on its way reports the nominal
+            // latency (what most captures, at 48 kHz, will have).
+            (None, true) if self.nam_coming && self.nam_next.is_none() => {
+                niruaudio::engines::nam::resample::pair_latency(
+                    self.sr.round() as u32,
+                    niruaudio::engines::nam::engine::NOMINAL_RATE,
+                ) as u32
+            }
+            (None, true) => self
+                .nam_next
+                .as_ref()
+                .map(|n| n.eng.latency as u32)
+                .unwrap_or(0),
             _ => 0,
         };
         // A NAM pedal's model in the chain adds its own.
@@ -1147,6 +1168,7 @@ impl Engine {
             let mut tmp: Option<Box<NamBox>> = None;
             if self.mail.nam.take(&mut tmp) {
                 self.nam_next = tmp;
+                self.nam_coming = false;
             }
         }
         if self.pack_next.is_none() {
@@ -1265,6 +1287,7 @@ impl Engine {
                 self.nam_fallback = false;
             } else if path != self.nam_tried {
                 self.nam_tried = path.clone();
+                self.nam_coming = false;
                 match load_nam(&path, self.sr) {
                     Ok(m) => {
                         self.nam = Some(m);

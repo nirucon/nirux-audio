@@ -91,11 +91,13 @@ impl NiruRig {
     /// block needs it (offline rendering and tests).
     pub fn new_offline(sample_rate: f32, shared: Arc<Shared>) -> NiruRig {
         let sr = sample_rate.max(8000.0);
+        let engine = engine::Engine::new(sr, shared.clone(), false);
+        let latency = engine.latency(&shared.snapshot());
         NiruRig {
-            engine: engine::Engine::new(sr, shared.clone(), false),
+            engine,
             shared,
             tail: 0,
-            latency: 0,
+            latency,
             sr,
         }
     }
@@ -139,11 +141,16 @@ impl Plugin for NiruRig {
 
     fn new(sample_rate: f32, _max_block: usize, shared: Arc<Shared>) -> Self {
         let sr = sample_rate.max(8000.0);
+        let engine = engine::Engine::new(sr, shared.clone(), true);
+        // 1.7.0 timing: the latency is known before the first block (the
+        // nominal one while a capture loads), so the host compensates it
+        // from the start.
+        let latency = engine.latency(&shared.snapshot());
         NiruRig {
-            engine: engine::Engine::new(sr, shared.clone(), true),
+            engine,
             shared,
             tail: 0,
-            latency: 0,
+            latency,
             sr,
         }
     }
@@ -155,6 +162,9 @@ impl Plugin for NiruRig {
     fn process(&mut self, values: &[f32], ctx: &Context, l: &mut [f32], r: &mut [f32]) {
         self.engine.process(values, ctx, l, r);
         self.tail = self.engine.tail(values);
+        // 1.7.0 timing: a change (a capture loaded at another rate than
+        // the nominal one) is seen by the host after this block and
+        // compensated from then on.
         self.latency = self.engine.latency(values);
         self.shared.scope[engine::SC_LATENCY].set(self.latency as f32);
     }
