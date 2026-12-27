@@ -731,6 +731,8 @@ fn a_capture_through_the_engine_is_lined_up_and_written() {
     let (o, _) = niruaudio::audiofile::decode(&files[1]).unwrap();
     assert_eq!(i[0].len(), o[0].len());
     // 24-bit: the pair still lines up to the frame.
-    let k = (0..sig.len()).max_by(|a, b| sig[*a].abs().total_cmp(&sig[*b].abs())).unwrap();
+    let k = (0..sig.len())
+        .max_by(|a, b| sig[*a].abs().total_cmp(&sig[*b].abs()))
+        .unwrap();
     assert!((o[0][k] - 0.5 * i[0][k]).abs() < 1e-4);
 }
