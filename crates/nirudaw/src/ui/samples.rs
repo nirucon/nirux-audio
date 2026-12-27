@@ -2,6 +2,8 @@
 //! Drum-machines folder and NIRUSAMPLE's library. A click hears a file;
 //! a drag onto an audio track imports it there, onto an instrument track
 //! or the empty space below makes a NIRUSAMPLE track that plays it.
+//! 1.7.0 kit: NEW KIT (the folder shown) or a right click on a folder
+//! makes a NIRUDRUMS track with the folder's samples as its kit.
 use super::view::*;
 use super::widgets as w;
 use crate::ipc::ToEngine;
@@ -118,6 +120,16 @@ impl Samples {
         R::new(r.x + 6.0, r.y + HEAD, r.w - 12.0, r.h - HEAD - 6.0)
     }
 
+    // 1.7.0 kit
+    /// NEW KIT: the folder shown as a NIRUDRUMS kit (when it has sounds).
+    fn kit_r(r: R) -> R {
+        R::new(r.right() - 74.0, r.y + 31.0, 68.0, 20.0)
+    }
+
+    fn has_sounds(&self) -> bool {
+        self.list.iter().any(|e| !e.dir)
+    }
+
     fn tabs(r: R) -> [R; 3] {
         let bw = (r.w - 24.0) / 3.0;
         [0, 1, 2].map(|i| R::new(r.x + 6.0 + i as f32 * (bw + 6.0), r.y + 6.0, bw, 20.0))
@@ -137,9 +149,18 @@ impl Samples {
             .ok()
             .map(|p| p.display().to_string())
             .unwrap_or_default();
+        let kit = self.has_sounds();
+        if kit {
+            w::button(c, Self::kit_r(r), pal, "NEW KIT", false, false);
+        }
         w::text_in(
             c,
-            R::new(r.x + 8.0, r.y + 32.0, r.w - 16.0, 18.0),
+            R::new(
+                r.x + 8.0,
+                r.y + 32.0,
+                r.w - 16.0 - if kit { 76.0 } else { 0.0 },
+                18.0,
+            ),
             Face::Sans,
             9.0,
             Align::Left,
@@ -259,6 +280,20 @@ impl Samples {
                         return true;
                     }
                 }
+                // 1.7.0 kit: NEW KIT for the folder shown, a right click
+                // for a folder in the list.
+                if button == 1 && self.has_sounds() && Self::kit_r(r).contains(m.x, m.y) {
+                    self.kit(self.dir.clone(), out);
+                    return true;
+                }
+                if button == 3 && lr.contains(m.x, m.y) {
+                    if let Some(e) = at(m.y, self).map(|i| self.rows()[i].clone()) {
+                        if e.dir && e.name != ".." {
+                            self.kit(e.path, out);
+                        }
+                    }
+                    return true;
+                }
                 if !lr.contains(m.x, m.y) || button != 1 {
                     return r.contains(m.x, m.y);
                 }
@@ -321,6 +356,21 @@ impl Samples {
             }
             MouseEv::Leave => false,
         }
+    }
+
+    // 1.7.0 kit
+    /// NEW KIT FROM FOLDER for `dir`.
+    fn kit(&self, dir: PathBuf, out: &mut Vec<Action>) {
+        let name = dir
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        out.push(Action::Send(ToEngine::KitFromFolder {
+            path: dir,
+            index: None,
+        }));
+        out.push(Action::Say(format!("A NIRUDRUMS kit from {name} ...")));
+        out.push(Action::Redraw);
     }
 
     /// Up and Down move through the files (each one heard), Enter opens
@@ -417,6 +467,94 @@ mod tests {
         let l = list(&d);
         let names: Vec<&str> = l.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, ["Kits", "A snare.flac", "b kick.wav"]);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    // 1.7.0 kit
+    /// NEW KIT for the folder shown, a right click on a folder for that
+    /// one; a picture with `NIRUDAW_SHOTS=<dir>`.
+    #[test]
+    fn new_kit_sends_the_folder_and_a_right_click_a_sub_folder() {
+        use crate::ipc::Status;
+        use crate::model::Project;
+        use niruaudio::gui::canvas::Fonts;
+        use niruaudio::gui::theme::{builtin, Palette};
+        let d = std::env::temp_dir().join(format!("nirudaw-samples-kit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("Toms")).unwrap();
+        for f in ["Kick.wav", "Snare.wav", "HiHat Closed.wav"] {
+            std::fs::write(d.join(f), b"x").unwrap();
+        }
+        let mut s = Samples::new();
+        s.open = true;
+        s.root = 1;
+        s.dir = d.clone();
+        let r = R::new(1096.0, 41.0, W, 600.0);
+        let p = Project::new("K");
+        let tm = crate::tempo::TempoMap::new(&p.time, p.sample_rate);
+        let st = Status::default();
+        let pal = Palette::from_theme(&builtin("niru-noir").expect("noir").theme());
+        let ui = UiState::default();
+        let rec = Default::default();
+        let setlist = Default::default();
+        let ctx = Ctx {
+            project: &p,
+            dir: &d,
+            tm: &tm,
+            status: &st,
+            pal: &pal,
+            ui: &ui,
+            version: 1,
+            rec: &rec,
+            editors: &[],
+            setlist: &setlist,
+        };
+        let mut pm = tiny_skia::Pixmap::new(1366, 700).unwrap();
+        let mut fonts = Fonts::new();
+        {
+            let mut c = Canvas::new(&mut pm, 1.0, &mut fonts);
+            c.rect(R::new(0.0, 0.0, 1366.0, 700.0), pal.chassis, 1.0);
+            s.draw(&mut c, r, &ctx);
+        }
+        if let Some(out) = std::env::var_os("NIRUDAW_SHOTS") {
+            let out = PathBuf::from(out);
+            std::fs::create_dir_all(&out).unwrap();
+            pm.save_png(out.join("kit-sample-panel.png")).unwrap();
+        }
+        let click = |s: &mut Samples, x: f32, y: f32, button: u8| {
+            let mut out = Vec::new();
+            s.mouse(
+                &Mouse {
+                    ev: MouseEv::Down {
+                        button,
+                        double: false,
+                    },
+                    x,
+                    y,
+                    mods: Default::default(),
+                },
+                r,
+                &mut out,
+            );
+            out
+        };
+        let kit = |out: &[Action]| {
+            out.iter().find_map(|a| match a {
+                Action::Send(ToEngine::KitFromFolder { path, index: None }) => Some(path.clone()),
+                _ => None,
+            })
+        };
+        let k = Samples::kit_r(r);
+        assert_eq!(kit(&click(&mut s, k.cx(), k.cy(), 1)), Some(d.clone()));
+        // The first row is the folder Toms: a right click on it.
+        let lr = Samples::list_r(r);
+        let y = lr.y + 2.0 + ROW * 0.5;
+        assert_eq!(kit(&click(&mut s, lr.cx(), y, 3)), Some(d.join("Toms")));
+        // A folder without sounds has no NEW KIT.
+        s.dir = d.join("Toms");
+        s.refresh();
+        assert!(!s.has_sounds());
+        assert_eq!(kit(&click(&mut s, k.cx(), k.cy(), 1)), None);
         let _ = std::fs::remove_dir_all(d);
     }
 }

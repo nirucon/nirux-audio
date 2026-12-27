@@ -112,6 +112,10 @@ pub enum Item {
     OffsetStep(i8),
     /// Back to 0 ms.
     OffsetZero,
+    // 1.7.0 kit
+    /// MAKE KIT FROM N TRACKS: the picked NIRUSAMPLE tracks become one
+    /// NIRUDRUMS track (`drumkit`).
+    MakeKit,
 }
 
 // 1.7.0 timing
@@ -279,6 +283,7 @@ impl Item {
             Item::OffsetStep(10) => "1 MS LATER",
             Item::OffsetStep(_) => "STEP",
             Item::OffsetZero => "NO OFFSET (0 MS)",
+            Item::MakeKit => "MAKE KIT FROM TRACKS",
         }
     }
 
@@ -712,6 +717,24 @@ impl TrackMenu {
             .push((Item::NewFolder, format!("NEW FOLDER FROM {n} TRACKS")));
         self.labels
             .push((Item::MoveToFolder, format!("MOVE {n} TRACKS TO FOLDER  >")));
+        // 1.7.0 kit: NIRUSAMPLE tracks among them make one drum kit.
+        let pieces = picked
+            .iter()
+            .filter(|id| {
+                p.track(**id)
+                    .is_some_and(|t| crate::drumkit::piece_sample(t).is_some())
+            })
+            .count();
+        if pieces >= 2 && !self.items.contains(&Item::MakeKit) {
+            let at = self
+                .items
+                .iter()
+                .position(|i| *i == Item::NewFolder)
+                .unwrap_or(self.items.len());
+            self.items.insert(at, Item::MakeKit);
+            self.labels
+                .push((Item::MakeKit, format!("MAKE KIT FROM {pieces} TRACKS")));
+        }
         let can_move = !self.folders.is_empty() || self.in_folder;
         let has = self.items.contains(&Item::MoveToFolder);
         if can_move && !has {
@@ -1174,6 +1197,8 @@ pub fn act(
         ) => {}
         // 1.6.2 sizes: the Record view's own (it knows the selection).
         Pick::Item(Item::Sizes | Item::SizeTo(_)) => {}
+        // 1.7.0 kit: only with picked tracks (above).
+        Pick::Item(Item::MakeKit) => {}
         Pick::Item(Item::Freeze) => out.push(Action::Send(ToEngine::Render {
             track: id,
             freeze: true,
@@ -1371,6 +1396,14 @@ pub fn act(
 fn many_act(p: &crate::model::Project, ids: &[u32], pick: Pick, out: &mut Vec<Action>) -> bool {
     use super::folders_ui as fu;
     let n = fu::roots(p, ids).len();
+    // 1.7.0 kit
+    if pick == Pick::Item(Item::MakeKit) {
+        out.push(Action::Send(ToEngine::MakeKit {
+            tracks: ids.to_vec(),
+        }));
+        out.push(Action::Say("Making a drum kit from the tracks ...".into()));
+        return true;
+    }
     let (op, say) = match pick {
         Pick::Color(ci) => (fu::color_many(p, ids, ci), None),
         Pick::Item(Item::Delete) => (
@@ -1946,6 +1979,73 @@ mod tests {
         }
         assert!(picked.iter().all(|id| p.track(*id).is_none()));
         assert!(p.track(ids[0]).is_some());
+    }
+
+    // 1.7.0 kit
+    #[test]
+    fn picked_nirusample_tracks_offer_make_kit() {
+        use crate::ops::apply;
+        let bounds = R::new(0.0, 0.0, 1920.0, 1080.0);
+        let mut p = crate::model::Project::new("K");
+        for (n, plugin) in [
+            ("KICK", "nirusample"),
+            ("SNARE", "nirusample"),
+            ("PAD", "nirusynth"),
+        ] {
+            apply(
+                &mut p,
+                &Op::AddTrack {
+                    kind: TrackKind::Instrument,
+                    name: n.into(),
+                    plugin: Some(plugin.into()),
+                    index: None,
+                },
+            )
+            .unwrap();
+        }
+        for t in p.tracks.iter_mut().take(2) {
+            let t = std::sync::Arc::make_mut(t);
+            let s = t.instrument.as_mut().unwrap();
+            s.state = format!("string.sample = \"/s/{}.wav\"\n[params]\n", t.name);
+        }
+        let ids: Vec<u32> = p.tracks.iter().map(|t| t.id).collect();
+        let t = p.track(ids[0]).unwrap().clone();
+        let menu = |picked: &[u32]| {
+            TrackMenu::open(&t, 100.0, 100.0, bounds)
+                .with_folders(&p, false)
+                .with_picked(&p, picked)
+        };
+        let m = menu(&ids);
+        let at = m.items.iter().position(|i| *i == Item::MakeKit).unwrap();
+        assert_eq!(m.items[at + 1], Item::NewFolder);
+        assert_eq!(m.label_of(Item::MakeKit), "MAKE KIT FROM 2 TRACKS");
+        if let Some(out) = std::env::var_os("NIRUDAW_SHOTS") {
+            use niruaudio::gui::theme::builtin;
+            let out = std::path::PathBuf::from(out);
+            std::fs::create_dir_all(&out).unwrap();
+            let pal = Palette::from_theme(&builtin("niru-noir").expect("noir").theme());
+            let mut pm = tiny_skia::Pixmap::new(600, 900).unwrap();
+            let mut fonts = niruaudio::gui::canvas::Fonts::new();
+            {
+                let mut c = Canvas::new(&mut pm, 1.0, &mut fonts);
+                c.rect(R::new(0.0, 0.0, 600.0, 900.0), pal.chassis, 1.0);
+                m.draw(&mut c, &pal);
+            }
+            pm.save_png(out.join("kit-track-menu.png")).unwrap();
+        }
+        // One NIRUSAMPLE track among the picked: no kit.
+        assert!(!menu(&[ids[0], ids[2]]).items.contains(&Item::MakeKit));
+        // Alone: no kit either.
+        assert!(!TrackMenu::open(&t, 100.0, 100.0, bounds)
+            .with_folders(&p, false)
+            .items
+            .contains(&Item::MakeKit));
+        let mut out = Vec::new();
+        act(&t, &p, &ids, Pick::Item(Item::MakeKit), &mut out);
+        assert!(out.iter().any(|a| matches!(
+            a,
+            Action::Send(ToEngine::MakeKit { tracks }) if *tracks == ids
+        )));
     }
 
     #[test]
