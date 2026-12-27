@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.55.0 (2026-12-27)
 
 - NIRURIG 1.3.0 (`RIG_VERSION`; packs can `requires = "nirurig >= 1.3"`).
   Older presets and sessions load as before and render to the same
