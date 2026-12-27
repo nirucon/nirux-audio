@@ -908,6 +908,14 @@ click volume (CC 28) still works on top of the level. The click is never
 in an export, a render or a bounce, whatever these settings are; old
 projects keep the click they had.
 
+The click comes out with the mix (1.7.0): the mix reaches the outputs late
+by its own delay (the slowest track's plugin latency, the master effects'
+and the limiter's look-ahead, 1.5 ms at least), and the click, the count-in
+and the voice cues are delayed by the same, so a hit on the grid and its
+click sound together, and a take played tight to the click lands on the
+grid (recordings are moved back by that delay, see [Recording](#recording)).
+Before 1.7.0 the click was 1.5 ms (or more, with plugin latency) ahead.
+
 ### Record modes: from the cursor, a punch range or the selected clips
 
 The **REC MODE** chip sits against the REC button, so the pair reads
@@ -1028,6 +1036,34 @@ moved back by the mix's own delay (the master limiter's look-ahead of 1.5
 ms, and the latency of the slowest track's plugins): you play along to a
 mix that reaches the outputs that much late. Recordings before 1.5.0
 stay where they are.
+
+Plugin delay compensation follows a latency that changes after a plugin
+was made (1.7.0): NIRURIG reports its NAM capture's latency from the start
+(the latency of a 48 kHz capture at the project's rate, as NIRUNAM does),
+and a capture at another rate (a 44.1 kHz capture in a 48 kHz project)
+changes it once it has loaded; NIRUDAW then lines the tracks up again as
+soon as the transport stands still (never while playing, where the jump
+would click). Exports and renders start again with the new latency, so
+they are exact from the first sample, and they drop the whole mix delay
+(plugin latency included), so a track with a latency plugin is on the
+grid in an export too.
+
+### Time offset
+
+**TIME OFFSET** in the track menu (audio and instrument tracks) moves the
+track's notes and audio clips later (positive) or earlier (negative),
+-100 to +100 ms in 0.1 ms steps, sample accurate, in playback and in every
+export, render and bounce alike. Use it for a sample with a slow attack,
+a player who drags, or an instrument whose latency is not reported.
+TIME OFFSET  +0.0 MS  > opens its page: 1 MS EARLIER, 0.1 MS EARLIER,
+0.1 MS LATER, 1 MS LATER and NO OFFSET (the menu stays open; `Left` and
+`Right` step 1 ms, with `Alt` 0.1 ms). The wheel on the row steps it too
+(1 ms, `Alt`: 0.1 ms). A track with an offset shows it on its header
+("+1.5 MS"); `Alt+wheel` on that mark steps it by 0.1 ms (`Alt+Shift`:
+1 ms). A run of steps is one undo step. Earlier reads ahead: a clip that
+starts the song plays from inside it. The clips stay where they are drawn
+(the offset is the track's, not an edit), live input and automation are
+not moved, and projects from before 1.7.0 have no offset.
 
 MIDI from every keyboard goes to the armed instrument tracks, or to the
 selected instrument track. When another track is armed, the status line
@@ -1525,6 +1561,19 @@ between notes and hits; the choice is saved with the track.
   shaded by velocity; accents have a ring.
 - Hits are ordinary notes one grid step long, so export and the REAPER
   project see notes.
+- NIRUSAMPLE with one sample on the KEYS trigger (1.7.0): a key other
+  than the root plays the hit pitched, and a hit pitched down plays
+  slower, so it sounds late (17 semitones down, a kick's peak comes 17 ms
+  after the grid). The grid offers the root row (the sample's name, its
+  own pitch; rows of keys already played stay, with their semitones), and
+  a hit in an empty clip goes on the root. A short sample (under 2 s) on
+  the trigger as it was by default (never chosen in the plugin) turns to
+  the DRUM trigger when HITS is chosen or at the first click in its grid:
+  the sample then plays at its own pitch on every row, and the notes stay
+  as they are. Otherwise the chip **PITCHED ON KEYS: CLICK FOR DRUM (OWN
+  PITCH)** at the top of the grid does it with one click. NIRUSAMPLE
+  itself does the same when a short sample is loaded into it (see its
+  notes); TRIM in its screen trims the start to where the sound starts.
 - ALL DRUMS shows every drum track in one grid, a row per track (for one
   NIRUSAMPLE per drum, as in REAPER). A hit goes in that track's clip at
   the row's key (C4 when the clip is empty); a track with no clip there

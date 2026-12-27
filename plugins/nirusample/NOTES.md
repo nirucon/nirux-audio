@@ -69,6 +69,17 @@ one of three modes: Classic, Granular or Slice.
 * Normalize (on by default) brings the sample's peak to -1 dBFS (at most
   +30 dB), so recordings at very different levels play alike.
 * The LCD shows "7.0 s, 44.1 kHz stereo loaded" or the reason it failed.
+* Short hits play as drums (NIRUDAW 1.7.0): a sample under 2 s loaded
+  into a running instance (the file browser, a drop, a new path from the
+  host) whose trigger is still the default KEYS and was never chosen by
+  hand gets TRIGGER DRUM and Start 0 (`sample::auto_drum`): it plays at
+  its own pitch on every key, so a hit on any key sounds at once (a kick
+  on a key 17 semitones under the root played 0.37 times as fast, its
+  peak 17 ms late). The sample an instance is made with (a project's, a
+  preset's) keeps its trigger, so saved projects play as they did. A
+  trigger changed while the instance runs counts as chosen: text slot
+  `trigger_set` ("1", saved with the state; older states have none) keeps
+  KEYS for people who pitch their hits on purpose.
 
 ## Play modes
 
@@ -185,6 +196,17 @@ with a small triangle for each sounding voice. Drag a flag to move it
 Granular a click away from the flags moves Position there. The markers
 are parameters, so they are automatable, saved and undoable, and the host
 records the drag as one gesture.
+
+1.7.0 (NIRUDAW timing): a drag begun with `Shift` moves the marker at 1/8
+speed from where it is (one pixel of an 816 pixel wide screen is 0.3 ms of
+a 258 ms kick; fine, it is 0.04 ms), and while S is dragged a readout
+next to it says where it is in ms ("S 3.2 MS"). **TRIM** (top left, next
+to the hint) puts Start where the sound starts: the first frame over
+-30 dB of the peak, less 0.2 ms so the transient stays (`sample::trim_point`,
+worked out on load into scope slot `S_TRIM`); the drum one-shot hint does
+the same as part of its settings. The hint "SHORT HIT: CLICK FOR DRUM
+ONE-SHOT" now shows for any short sample on the KEYS trigger (Classic),
+unless KEYS was chosen by hand.
 
 The still part of the screen is kept as pixels (keyed by everything it
 shows); while only the playheads move, a frame pastes it back and draws

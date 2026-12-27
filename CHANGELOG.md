@@ -1,5 +1,36 @@
 # Changelog
 
+## Unreleased
+
+- NIRUDAW 1.7.0, timing:
+  - The click comes out with the mix: it, the count-in and the voice cues
+    are delayed by the mix delay (plugin latency, master effects, the
+    limiter's 1.5 ms look-ahead), so a hit on the grid and its click
+    coincide at the outputs and a take tight to the click lands on the
+    grid. It was 1.5 ms (or more) early.
+  - Plugin delay compensation follows latencies that change after a
+    plugin was made (`Back::Latency`): resynced while stopped; offline
+    renders and exports start again with the latency known. Renders and
+    exports drop the whole mix delay, so tracks with latency plugins are
+    on the grid in them (they were late by the plugin latency).
+  - NIRURIG reports the NAM capture latency from the start (the nominal
+    48 kHz one while the capture loads) and the capture's own once
+    loaded: a capture at another rate than the project is compensated.
+  - TIME OFFSET per track (-100 to +100 ms, 0.1 ms steps): the track
+    menu's page, the wheel on its row, a mark on the header with
+    Alt+wheel. Notes and audio clips move sample accurately in playback
+    and renders alike; `TrackX::time_offset_ms` (old projects: 0).
+  - Drum grid: a one-sample NIRUSAMPLE on KEYS offers its root row (its
+    own pitch) and puts new hits there; a short sample on the default
+    trigger switches to DRUM when HITS is chosen or at the first click,
+    otherwise a chip switches it with one click.
+- NIRUSAMPLE: a sample under 2 s loaded into an instance on the default
+  trigger becomes a drum one-shot (DRUM, Start 0) unless the trigger was
+  chosen by hand (`trigger_set`, saved). The SHORT HIT hint shows for any
+  short sample on KEYS. TRIM sets Start where the sound starts (-30 dB of
+  the peak, 0.2 ms before); the drum hint trims too. Shift+drag moves a
+  marker at 1/8 speed; S shows its time in ms while dragged.
+
 ## 0.55.0 (2026-12-27)
 
 - NIRURIG 1.3.0 (`RIG_VERSION`; packs can `requires = "nirurig >= 1.3"`).
