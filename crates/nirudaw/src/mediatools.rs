@@ -250,6 +250,19 @@ fn collected_copy(dir: &Path, name: &str) -> Option<PathBuf> {
     c.is_file().then_some(c)
 }
 
+// 1.7.0 kit
+/// A kit (`.../media/kits/NAME/...`, a file or a folder) that is not
+/// there, whose copy is in this project's `media/kits`.
+fn kit_copy(dir: &Path, path: &Path) -> Option<PathBuf> {
+    if path.exists() {
+        return None;
+    }
+    let s = path.to_string_lossy();
+    let at = s.rfind(&format!("/{}/", crate::drumkit::KITS))?;
+    let c = dir.join(&s[at + 1..]);
+    c.exists().then_some(c)
+}
+
 /// The files outside the project folder its plugins name.
 pub fn outside_files(dir: &Path, p: &Project) -> Vec<Outside> {
     let mut v: Vec<Outside> = Vec::new();
@@ -264,7 +277,9 @@ pub fn outside_files(dir: &Path, p: &Project) -> Vec<Outside> {
                 // A name of a file that is gone: only what COLLECT can do
                 // something about (a copy here) is listed.
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
-                if !name.is_some_and(|n| collected_copy(dir, &n).is_some()) {
+                if !name.is_some_and(|n| collected_copy(dir, &n).is_some())
+                    && kit_copy(dir, &path).is_none()
+                {
                     continue;
                 }
             }
@@ -471,6 +486,11 @@ pub fn collect(dir: &Path, p: &Project) -> Result<Collected, String> {
                     copies.insert(path.clone(), dst.clone());
                     dst
                 }
+            } else if let Some(k) = kit_copy(dir, &path) {
+                // 1.7.0 kit: a kit of this project's media/kits named
+                // where the project was before it moved.
+                done.relinked += 1;
+                k
             } else {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
                 match name.and_then(|n| collected_copy(dir, &n)) {

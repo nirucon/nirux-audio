@@ -134,9 +134,27 @@ fn clip_uses(c: &Clip, file: &str) -> bool {
 /// Whether project `p` uses `file`: a take of any clip of any track (so
 /// any song), or a plugin state that names it.
 pub fn project_uses(p: &Project, file: &str) -> bool {
-    p.tracks.iter().any(|t| {
-        t.clips.iter().any(|c| clip_uses(c, file)) || t.slots().any(|s| s.state.contains(file))
-    }) || p.master.fx.iter().any(|s| s.state.contains(file))
+    // 1.7.0 kit: a file of a kit folder (`media/kits/NAME/...`) is used
+    // while a plugin names the folder or a file in it.
+    let kit = kit_folder(file);
+    let named = |state: &str| {
+        state.contains(file)
+            || kit.as_ref().is_some_and(|k| {
+                state.contains(&format!("{k}/")) || state.contains(&format!("{k}\""))
+            })
+    };
+    p.tracks
+        .iter()
+        .any(|t| t.clips.iter().any(|c| clip_uses(c, file)) || t.slots().any(|s| named(&s.state)))
+        || p.master.fx.iter().any(|s| named(&s.state))
+}
+
+// 1.7.0 kit
+/// The kit folder (`media/kits/NAME`) a project file is in, if any.
+pub fn kit_folder(file: &str) -> Option<String> {
+    let rest = file.strip_prefix(crate::drumkit::KITS)?.strip_prefix('/')?;
+    let name = rest.split('/').next().filter(|n| !n.is_empty())?;
+    (rest.len() > name.len()).then(|| format!("{}/{name}", crate::drumkit::KITS))
 }
 
 /// The answer to "may these files go" (`FromEngine::MediaUnused`): files
