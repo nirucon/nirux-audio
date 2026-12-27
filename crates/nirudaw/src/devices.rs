@@ -513,13 +513,13 @@ pub fn io_line(input: Option<&str>, output: &str) -> String {
 /// Clicks in the train.
 const CLICKS: usize = 8;
 /// Frames of one click.
-const CLICK_LEN: usize = 16;
+pub(crate) const CLICK_LEN: usize = 16;
 /// The longest round trip looked for (seconds).
-const MAX_ROUND_TRIP: f64 = 0.5;
+pub(crate) const MAX_ROUND_TRIP: f64 = 0.5;
 
 /// Where the clicks start (frames from the start of the train): uneven
 /// gaps so no two lags line up more than one click.
-fn click_positions(rate: u32) -> Vec<usize> {
+pub(crate) fn click_positions(rate: u32) -> Vec<usize> {
     let r = rate as f64;
     let gaps = [0.05, 0.13, 0.11, 0.17, 0.09, 0.15, 0.12, 0.19];
     let mut at = 0.0;
@@ -534,7 +534,7 @@ fn click_positions(rate: u32) -> Vec<usize> {
 
 /// The shape of one click: a short Hann-windowed alternating pulse
 /// (broad band, one sharp correlation peak).
-fn click_shape() -> [f32; CLICK_LEN] {
+pub(crate) fn click_shape() -> [f32; CLICK_LEN] {
     std::array::from_fn(|i| {
         let w = 0.5 - 0.5 * (std::f32::consts::TAU * (i as f32 + 0.5) / CLICK_LEN as f32).cos();
         let s = if i % 2 == 0 { 1.0 } else { -1.0 };

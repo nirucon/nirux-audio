@@ -109,6 +109,14 @@ impl TickFit {
 /// Plugin latency compensated at most (frames).
 pub const MAX_DELAY: usize = 8192;
 
+// 1.9.0 hw
+/// A track's delay compensation that changes while it plays (a hardware
+/// insert pinged, a capture swapped) crossfades from the old delay to the
+/// new one over this many frames, at a block boundary, every track in the
+/// same block: no click, and the tracks stay lined up. Offline renders
+/// jump (they start again with the latency known).
+pub const PDC_XF: usize = 512;
+
 /// A float in an atomic.
 #[derive(Default)]
 pub struct AF(AtomicU32);
@@ -299,6 +307,13 @@ pub struct TrackRt {
     dl: Vec<f32>,
     dr: Vec<f32>,
     dpos: usize,
+    // 1.9.0 hw
+    /// The delay now, the one a change crossfades from and frames left
+    /// of that crossfade (`PDC_XF`); `dset`: a program set it already.
+    dcur: usize,
+    dfrom: usize,
+    dleft: usize,
+    dset: bool,
     /// Fader and pan gains reached (for ramps).
     gl: f32,
     gr: f32,
@@ -343,6 +358,10 @@ impl TrackRt {
             dl: vec![0.0; MAX_DELAY],
             dr: vec![0.0; MAX_DELAY],
             dpos: 0,
+            dcur: 0,
+            dfrom: 0,
+            dleft: 0,
+            dset: false,
             gl: -1.0,
             gr: -1.0,
             flush: false,
@@ -667,6 +686,76 @@ pub enum Cmd {
     /// SOUNDCHECK's input rings (None: off); the old ones come back as
     /// `Back::Tuner`.
     Soundcheck(Option<std::sync::Arc<super::tuner::TunerTap>>),
+    // 1.9.0 hw
+    /// A real-time render: the master (as an export hears it) into these
+    /// buffers while the transport rolls (None: stop it); it comes back
+    /// full, or the old one at once (`Back::Capture`).
+    Capture(Option<Box<Capture>>),
+}
+
+// 1.9.0 hw
+/// A real-time render's buffers (`Cmd::Capture`): what the master plays,
+/// from the first rolling frame, `main` frames and then (with `tail`) on
+/// until a second below `floor` or the buffers are full.
+pub struct Capture {
+    pub l: Vec<f32>,
+    pub r: Vec<f32>,
+    pub at: usize,
+    pub main: usize,
+    pub tail: bool,
+    pub floor: f32,
+    pub quiet: usize,
+    pub quiet_max: usize,
+    /// Frames written (read by the control thread for the progress).
+    pub progress: Arc<std::sync::atomic::AtomicUsize>,
+    /// Filled (else given back early: cancelled).
+    pub full: bool,
+}
+
+impl Capture {
+    /// Buffers for `main` frames and a tail of at most `tail_max` (made
+    /// off the audio thread).
+    pub fn new(main: usize, tail: bool, tail_max: usize, rate: f32, floor: f32) -> Box<Capture> {
+        let n = main + if tail { tail_max } else { 0 };
+        Box::new(Capture {
+            l: vec![0.0; n],
+            r: vec![0.0; n],
+            at: 0,
+            main,
+            tail,
+            floor,
+            quiet: 0,
+            quiet_max: rate as usize,
+            progress: Default::default(),
+            full: false,
+        })
+    }
+
+    /// One slice of the master; true when it is done.
+    pub fn push(&mut self, l: &[f32], r: &[f32]) -> bool {
+        let n = l.len().min(r.len()).min(self.l.len() - self.at);
+        for k in 0..n {
+            let (a, b) = (l[k], r[k]);
+            let i = self.at + k;
+            self.l[i] = a;
+            self.r[i] = b;
+            if i >= self.main {
+                if a.abs() < self.floor && b.abs() < self.floor {
+                    self.quiet += 1;
+                } else {
+                    self.quiet = 0;
+                }
+            }
+        }
+        self.at += n;
+        self.progress.store(self.at, Ordering::Relaxed);
+        let done = self.at >= self.l.len()
+            || (self.at >= self.main && (!self.tail || self.quiet >= self.quiet_max));
+        if done {
+            self.full = true;
+        }
+        done
+    }
 }
 
 /// A reference song at the engine's rate, played at the song position
@@ -691,6 +780,9 @@ pub enum Back {
     /// The last value is the plugin's `Shared` (its address), so a report
     /// from a slot replaced meanwhile is not taken for the new one.
     Latency(usize, u32, usize),
+    // 1.9.0 hw
+    /// A real-time render's buffers, full or cancelled.
+    Capture(Box<Capture>),
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -865,6 +957,9 @@ pub struct Rt {
     // 1.6.1 mod
     /// The modulators' values in this slice.
     mrows: Box<super::modrt::ModRows>,
+    // 1.9.0 hw
+    /// A real-time render taking the master.
+    capture: Option<Box<Capture>>,
 }
 
 /// The worker-thread switch: on while one thread would need more than
@@ -1029,6 +1124,7 @@ impl Rt {
             switch: ParSwitch::default(),
             studio: super::monitor::Studio::new(rate),
             mrows: super::modrt::ModRows::new(),
+            capture: None,
         }
     }
 
@@ -1201,6 +1297,12 @@ impl Rt {
                 }
                 Cmd::StopRecord => self.stop_record(),
                 Cmd::Routes(r) => self.routes = r,
+                // 1.9.0 hw
+                Cmd::Capture(c) => {
+                    if let Some(old) = std::mem::replace(&mut self.capture, c) {
+                        self.give_back(Back::Capture(old));
+                    }
+                }
                 Cmd::Monitor(m) => self.studio.cmd = m,
                 Cmd::FlyPunch => {
                     let pm = &mut self.punch_mon;
@@ -1458,7 +1560,22 @@ impl Rt {
 
     /// `process` with the device's aux pairs (1.6.1 outs: CUE 2 to 4,
     /// speakers B and C; None where not connected).
-    pub fn process_aux(&mut self, inputs: &[&[f32]], mut outs: Outs, aux: &mut niruio::multi::Aux) {
+    pub fn process_aux(&mut self, inputs: &[&[f32]], outs: Outs, aux: &mut niruio::multi::Aux) {
+        let mut hw: niruio::multi::Hw = Default::default();
+        self.process_io(inputs, outs, aux, &mut hw);
+    }
+
+    // 1.9.0 hw
+    /// `process_aux` with the device's hardware sends (by playback
+    /// channel; None where not connected): the hardware inserts' sends go
+    /// out there.
+    pub fn process_io(
+        &mut self,
+        inputs: &[&[f32]],
+        mut outs: Outs,
+        aux: &mut niruio::multi::Aux,
+        hw: &mut niruio::multi::Hw,
+    ) {
         let t0 = mono_ns();
         let _guard = niruaudio::dsp::DenormalGuard::new();
         if let Some(m) = self.pin.take() {
@@ -1507,6 +1624,19 @@ impl Rt {
                 &mut o2[done..done + len],
                 &mut o3[done..done + len],
             );
+            // 1.9.0 hw: the hardware inserts' sends of this slice.
+            if let Some(prog) = self.prog.as_deref() {
+                for &i in &prog.hw {
+                    if let Some(h) = self
+                        .slots
+                        .get_mut(i)
+                        .and_then(|s| s.as_deref_mut())
+                        .and_then(|s| s.hw())
+                    {
+                        h.write_sends(hw, done);
+                    }
+                }
+            }
             self.live.clear();
             self.live_to.clear();
             done += len;
@@ -2124,7 +2254,11 @@ impl Rt {
                     }
                 }
                 niruaudio::plugin::sort_events(events, |e| e.0);
-                s.process(mlb, mrb, &[], transport, events);
+                // 1.9.0 hw: a hardware insert on the master.
+                match s.hw() {
+                    Some(h) => h.run(mlb, mrb, ins, transport),
+                    None => s.process(mlb, mrb, &[], transport, events),
+                }
             }
         }
         let mv = if rolling {
@@ -2190,6 +2324,16 @@ impl Rt {
         }
         ml.copy_from_slice(mlb);
         mr.copy_from_slice(mrb);
+        // 1.9.0 hw: a real-time render hears the master as an export does.
+        if rolling {
+            if let Some(cap) = self.capture.as_mut() {
+                if cap.push(mlb, mrb) {
+                    if let Some(c) = self.capture.take() {
+                        self.give_back(Back::Capture(c));
+                    }
+                }
+            }
+        }
         // Mix A/B: the reference at the song position instead of the mix
         // (after the meters and the Live recording, never offline).
         if !self.offline && (self.ref_on || self.ref_x > 0.0) {
@@ -3220,6 +3364,12 @@ unsafe fn process_track_timed(c: &Ctx, i: usize) {
             }
             mod_events(c, t, f, events);
             // 1.6.1 route: a keyed effect hears its key track.
+            // 1.9.0 hw: a hardware insert hears the device inputs.
+            if let Some(h) = s.hw() {
+                h.run(l, r, c.ins, transport);
+                t1 = slot_time(c, f, t1);
+                continue;
+            }
             match t.keys.iter().find(|k| k.fx == j) {
                 Some(k) => {
                     let key = key_of(c, k.src, len);
@@ -3241,18 +3391,60 @@ unsafe fn process_track_timed(c: &Ctx, i: usize) {
     } else {
         trt.quiet = 0;
     }
-    // Plugin delay compensation.
-    if t.delay > 0 {
-        let d = t.delay.min(MAX_DELAY - 1);
+    // Plugin delay compensation. 1.9.0 hw: the line is always written, so
+    // a delay that changes while playing crossfades from the old one.
+    let d = t.delay.min(MAX_DELAY - 1);
+    if d != trt.dcur {
+        if trt.dset && !c.transport.offline {
+            trt.dfrom = trt.dcur;
+            trt.dleft = PDC_XF;
+        } else {
+            trt.dleft = 0;
+        }
+        trt.dcur = d;
+    }
+    trt.dset = true;
+    let mask = MAX_DELAY - 1;
+    if trt.dleft > 0 {
+        let df = trt.dfrom;
         for k in 0..len {
             let w = trt.dpos;
-            let rd = (w + MAX_DELAY - d) % MAX_DELAY;
+            trt.dl[w] = l[k];
+            trt.dr[w] = r[k];
+            let (rd, ro) = ((w + MAX_DELAY - d) & mask, (w + MAX_DELAY - df) & mask);
+            if trt.dleft > 0 {
+                let f = trt.dleft as f32 / PDC_XF as f32;
+                l[k] = trt.dl[rd] * (1.0 - f) + trt.dl[ro] * f;
+                r[k] = trt.dr[rd] * (1.0 - f) + trt.dr[ro] * f;
+                trt.dleft -= 1;
+            } else {
+                l[k] = trt.dl[rd];
+                r[k] = trt.dr[rd];
+            }
+            trt.dpos = (w + 1) & mask;
+        }
+    } else if d > 0 {
+        for k in 0..len {
+            let w = trt.dpos;
+            let rd = (w + MAX_DELAY - d) & mask;
             trt.dl[w] = l[k];
             trt.dr[w] = r[k];
             l[k] = trt.dl[rd];
             r[k] = trt.dr[rd];
-            trt.dpos = (w + 1) % MAX_DELAY;
+            trt.dpos = (w + 1) & mask;
         }
+    } else {
+        // No delay: only the line is kept (for a later change).
+        let w = trt.dpos;
+        let first = (MAX_DELAY - w).min(len);
+        trt.dl[w..w + first].copy_from_slice(&l[..first]);
+        trt.dr[w..w + first].copy_from_slice(&r[..first]);
+        if first < len {
+            let rest = (len - first).min(MAX_DELAY);
+            trt.dl[..rest].copy_from_slice(&l[first..first + rest]);
+            trt.dr[..rest].copy_from_slice(&r[first..first + rest]);
+        }
+        trt.dpos = (w + len) & mask;
     }
     // 1.6.1 mod: the followers this track drives hear it here (after its
     // effects, before its fader: a muted track still drives them).

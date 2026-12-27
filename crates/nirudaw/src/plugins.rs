@@ -59,6 +59,16 @@ pub trait Slot: Send {
         let _ = (key, delay);
         self.process(l, r, notes, transport, events);
     }
+    // 1.9.0 hw
+    /// A hardware insert (`crate::hwinsert`): the audio thread gives it
+    /// the device inputs and copies its sends out. None for plugins.
+    fn hw(&mut self) -> Option<&mut crate::hwinsert::HwSlot> {
+        None
+    }
+    /// A hardware insert's link to the control thread.
+    fn hw_ctl(&self) -> Option<Arc<crate::hwinsert::HwCtl>> {
+        None
+    }
 }
 
 // 1.6.1 route
@@ -649,7 +659,57 @@ pub fn all() -> &'static [Entry] {
 }
 
 pub fn find(slug: &str) -> Option<&'static Entry> {
-    all().iter().find(|e| e.slug == slug)
+    all()
+        .iter()
+        .find(|e| e.slug == slug)
+        .or_else(|| (slug == crate::hwinsert::SLUG).then(hw_entry))
+}
+
+// 1.9.0 hw
+/// The name a slot shows: the plugin's ("NIRUCOMP"), a hardware insert's
+/// own ("1176", "HW 3/4").
+pub fn slot_name(s: &crate::model::Slot) -> String {
+    if s.plugin == crate::hwinsert::SLUG {
+        return crate::hwinsert::HwInsert::parse(&s.state).chip();
+    }
+    find(&s.plugin)
+        .map(|e| e.name.to_string())
+        .unwrap_or_else(|| s.plugin.to_uppercase())
+}
+
+/// The hardware insert (`crate::hwinsert`): not a plugin of the kit, so
+/// it is not in `all()` (renders, the gate and the catalog leave it out);
+/// `find` knows it, and the effect picker offers it last.
+pub fn hw_entry() -> &'static Entry {
+    static HW: OnceLock<Entry> = OnceLock::new();
+    HW.get_or_init(|| Entry {
+        slug: crate::hwinsert::SLUG,
+        name: crate::hwinsert::NAME,
+        kind: PluginKind::Effect,
+        note_output: false,
+        note_input: false,
+        live_midi: false,
+        sidechain: false,
+        params: &[],
+        description: "Your own outboard or pedals: out of the interface and back in, \
+                      lined up by PING",
+        clap_id: "",
+        note_names: &[],
+        hw_knobs: &[],
+        factory: &[],
+        preset_strings: Vec::new,
+        presets_load_data: false,
+        new_shared: || Arc::new(Shared::with_extras(&[], 1, 0)),
+        make: |entry, shared, rate, max_block| {
+            Box::new(crate::hwinsert::HwSlot::new(entry, shared, rate, max_block))
+        },
+        save: |s| s.string(0),
+        load: |s, t| {
+            s.set_string(0, t);
+            true
+        },
+        editor: |_, _, _, _| Err("a hardware insert opens in its own panel".into()),
+    })
 }
 
 pub fn instruments() -> impl Iterator<Item = &'static Entry> {

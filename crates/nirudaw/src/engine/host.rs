@@ -22,6 +22,9 @@ pub struct SlotInfo {
     pub state: String,
     /// The track (id, 0 for the master).
     pub track: u32,
+    // 1.9.0 hw
+    /// A hardware insert's link to the audio thread.
+    pub hw: Option<Arc<crate::hwinsert::HwCtl>>,
 }
 
 pub struct Host {
@@ -75,6 +78,13 @@ pub struct Host {
     /// what a new instance reports before its first block (an offline
     /// render that started again once they were known).
     pub known_latency: HashMap<u32, u32>,
+    // 1.9.0 hw
+    /// What the control thread found for each hardware insert (by slot
+    /// id) on the device: on or off, the latency it reports. Applied at
+    /// the next `sync`; an insert not here is off.
+    pub hw_env: HashMap<u32, crate::hwinsert::HwRun>,
+    /// A real-time render's buffers the audio thread gave back.
+    pub captured: Option<Box<super::rt::Capture>>,
 }
 
 pub fn pair(rate: f32, midi: Option<niruio::midi::MidiReader>) -> (Host, Rt) {
@@ -108,6 +118,8 @@ pub fn pair(rate: f32, midi: Option<niruio::midi::MidiReader>) -> (Host, Rt) {
             ll_bypassed: Vec::new(),
             latency_moved: false,
             known_latency: HashMap::new(),
+            hw_env: HashMap::new(),
+            captured: None,
         },
         rt,
     )
@@ -129,6 +141,9 @@ impl Resolve for Resolver<'_> {
     }
     fn latency(&mut self, slot: u32) -> u32 {
         self.host.slots.get(&slot).map(|s| s.latency).unwrap_or(0)
+    }
+    fn only(&self) -> Option<u32> {
+        self.host.only
     }
     fn media(&mut self, file: &str) -> Option<Arc<Media>> {
         if let Some(m) = self.host.media.get(file) {
@@ -180,6 +195,8 @@ impl Host {
                         }
                     }
                 }
+                // 1.9.0 hw
+                Back::Capture(c) => self.captured = Some(c),
                 other => drop(other),
             }
         }
@@ -330,6 +347,7 @@ impl Host {
                         .or_else(|| self.free_slots.pop()),
                 ) {
                     let shared = st.slot.shared().clone();
+                    let hw = st.slot.hw_ctl();
                     let latency = self
                         .known_latency
                         .get(id)
@@ -350,6 +368,7 @@ impl Host {
                             latency,
                             state,
                             track: *track,
+                            hw,
                         },
                     );
                     continue;
@@ -377,6 +396,7 @@ impl Host {
                     };
                     let slot = entry.instantiate(&s.state, self.rate, BLOCK);
                     let shared = slot.shared().clone();
+                    let hw = slot.hw_ctl();
                     let latency = self
                         .known_latency
                         .get(id)
@@ -397,8 +417,24 @@ impl Host {
                             latency,
                             state,
                             track: *track,
+                            hw,
                         },
                     );
+                }
+            }
+        }
+        // 1.9.0 hw: the hardware inserts' settings, on or off and their
+        // latency (before the compile, which counts it).
+        for (_, id, s) in &want {
+            if s.plugin != crate::hwinsert::SLUG {
+                continue;
+            }
+            let run = self.hw_env.get(id).copied().unwrap_or_default();
+            if let Some(info) = self.slots.get_mut(id) {
+                if let Some(ctl) = info.hw.as_ref() {
+                    let h = crate::hwinsert::HwInsert::parse(&s.state);
+                    ctl.apply(&h, run.enabled, run.latency);
+                    info.latency = if run.enabled { run.latency } else { 0 };
                 }
             }
         }

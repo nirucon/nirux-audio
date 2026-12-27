@@ -6,6 +6,7 @@ pub mod assist; // 1.6.0 assist
 pub mod audioedit;
 pub mod audiotools;
 pub mod autowrite;
+pub mod capture; // 1.9.0 hw
 pub mod ccshape;
 pub mod clipfx;
 // 1.5.2 toms
@@ -25,6 +26,7 @@ pub mod generate;
 pub mod glue; // 1.6.2 snap
 pub mod groove;
 pub mod groups;
+pub mod hwinsert; // 1.9.0 hw
 pub mod iomap; // 1.6.5 io
 pub mod ipc;
 pub mod keepdi;

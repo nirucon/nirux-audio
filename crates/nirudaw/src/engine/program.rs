@@ -350,6 +350,10 @@ pub struct Program {
     // 1.6.1 mod
     /// The modulators (empty: none, nothing of them runs).
     pub mods: Vec<super::modrt::PMod>,
+    // 1.9.0 hw
+    /// The hardware inserts that play (engine slots): their sends go to
+    /// the device after each slice.
+    pub hw: Vec<usize>,
 }
 
 /// A cue mix in the program (`Program::cues`).
@@ -416,6 +420,11 @@ pub trait Resolve {
     fn param(&mut self, slot: u32, key: &str) -> Option<usize>;
     fn latency(&mut self, slot: u32) -> u32;
     fn media(&mut self, file: &str) -> Option<Arc<Media>>;
+    // 1.9.0 hw
+    /// A stem render's only track (it plays straight into the master).
+    fn only(&self) -> Option<u32> {
+        None
+    }
 }
 
 fn lane_points(l: &Lane, tm: &TempoMap) -> Vec<(i64, f32)> {
@@ -774,6 +783,32 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
         });
         key_before.push(pkeys.iter().map(|(_, b)| *b).collect());
     }
+    // 1.9.0 hw: a bus's own latency (a hardware insert on a drum bus)
+    // counts for the tracks that play through it: their path to the
+    // master is lined up, not only their own chains. Without latency on
+    // any bus this is what it always was.
+    let only = r.only();
+    if chain_lat
+        .iter()
+        .zip(tracks.iter())
+        .any(|(l, t)| *l > 0 && t.bus.is_some())
+    {
+        let ids: Vec<u32> = tracks.iter().map(|t| t.id).collect();
+        for i in 0..tracks.len() {
+            if tracks[i].bus.is_some() || only == Some(tracks[i].id) {
+                continue;
+            }
+            let mut out = p.track(tracks[i].id).and_then(|t| t.output);
+            let mut hops = 0;
+            while let (Some(b), true) = (out, hops < 64) {
+                if let Some(j) = ids.iter().position(|x| *x == b) {
+                    lat[i] += chain_lat[j];
+                }
+                out = p.track(b).and_then(|t| t.output);
+                hops += 1;
+            }
+        }
+    }
     let most = lat.iter().copied().max().unwrap_or(0);
     for (t, l) in tracks.iter_mut().zip(lat) {
         if t.kind != TrackKind::Bus {
@@ -902,7 +937,18 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
         mix_delay,
         cues,
         mods,
+        hw: hw_slots(p, r),
     }
+}
+
+// 1.9.0 hw
+/// The engine slots of `p`'s hardware inserts that play (not bypassed).
+fn hw_slots(p: &Project, r: &mut dyn Resolve) -> Vec<usize> {
+    crate::hwinsert::inserts(p)
+        .into_iter()
+        .filter(|(_, s)| !s.bypass)
+        .filter_map(|(_, s)| r.slot_rt(s.id))
+        .collect()
 }
 
 /// 1.6.1 mod: the modulators that are on, with their targets put on the
