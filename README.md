@@ -6,7 +6,7 @@ your desktop theme. Made for dark, heavy music (doom, death, dark ambient,
 death industrial, ritual percussion) and just as much at home on ordinary
 tracks and mixes.
 
-**Status: 0.57.0 (NIRUDAW 1.8.0 and NIRURIG 1.4.0), thirty-eight plugins, the NIRUDAW app and the NIRUMASTERLAB, NIRUDAMB, NIRU 4T DARKNESS, NIRUPULSE, NIRUDRONE and NIRUSVARTSYNTH apps** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
+**Status: 0.57.0 (NIRUDAW 1.8.0 and NIRURIG 1.4.0), thirty-nine plugins, the NIRUDAW app and the NIRUMASTERLAB, NIRUDAMB, NIRU 4T DARKNESS, NIRUPULSE, NIRUDRONE and NIRUSVARTSYNTH apps** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
 
 ![NIRUVERB in Niru Noir](docs/screenshots/niruverb.png)
 
@@ -20,6 +20,7 @@ tracks and mixes.
 | [NIRUVOC](#niruvoc) | Vocal chain: resonance suppressor, de-esser, consonant tamer, leveller | CLAP, VST3, LV2 |
 | [NIRUNAM](#nirunam) | Neural Amp Modeler (NAM) player with cabinet IRs and a TONE3000 library | CLAP, VST3 |
 | [NIRURIG](#nirurig) | Guitar rig: pedals, modelled tube amps, cabinets with placed mics, post effects and preset packs | CLAP, VST3 |
+| [NIRURACK](#nirurack) | A rack of captured analog outboard gear (preamps, compressors' colour, tape, bus and master), level matched | CLAP, VST3 |
 | [NIRUMASTER](#nirumaster) | Mastering chain with loudness metering and a true-peak limiter | CLAP, VST3, LV2 |
 | [NIRUDARK](#nirudark) | Obscure dark ambient and death industrial effects for anything | CLAP, VST3, LV2 |
 | [NIRUSYNTH](#nirusynth) | Synthesizer for dark ambient, death industrial, pagan ambient and noir | CLAP, VST3 (instrument) |
@@ -186,6 +187,31 @@ expression pedal and a stage view readable from two metres. DUAL lines its
 two sides up so they keep their body in mono. No
 latency (a NAM capture reports its own). CLAP and VST3 only.
 [Notes](plugins/nirurig/NOTES.md)
+
+## NIRURACK
+
+![NIRURACK](docs/screenshots/nirurack.png)
+
+A rack of captured analog outboard gear for mixing single instruments,
+folder and bus tracks and the master: four slots in series, each a unit
+(preamps and channel strips such as the Neve 1073, API 512c and UA 610, the
+colour of compressors such as the LA-2A and 1176, tape machines, bus and
+master processors such as the Fatso, GSSL and Pultec) played from its Neural
+Amp Modeler captures, with the unit's settings a click or a wheel turn away.
+Input, Drive (pushes the unit harder at the same level), Output, a latency
+aligned Mix and bypass per slot, COLOUR ONLY on compressors (a capture keeps
+the tone, not the movement). Every capture is measured once at -18 dBFS and
+played at that level, so switching units changes the colour and not the
+loudness, and A/B against the dry signal (Ctrl+B) is level matched. Stereo
+pairs play as true stereo, everything else as linked dual mono. The plugin
+ships without captures: the units come from rack packs (on NIRUX machines
+the 40 unit `nirurack-outboard` pack), your own `.nam` files in
+`~/.local/share/nirux-audio/rack/user/`, and ADD FROM TONE3000, which
+searches TONE3000's outboard captures and adds the one you pick (for your
+own use, credited). A unit browser with categories, search and favourites,
+25 chains from Vocal Vintage to Drum Bus Fatso, Mix Bus SSL and Master
+Tape, the cost per slot on screen, a standalone app. CLAP and VST3 only.
+[Notes](plugins/nirurack/NOTES.md)
 
 ## NIRUMASTER
 

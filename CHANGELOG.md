@@ -25,6 +25,27 @@
     and level checked, into `~/Music/NIRUDAW/captures/<name>/`;
     `tools/nam-train.sh` trains a `.nam` locally into NIRURACK's user
     folder.
+- NIRURACK 1.0.0, a new plugin and app: a rack of captured analog outboard
+  gear for mixing (instruments, buses, the master). Four slots in series,
+  each a unit played from its NAM captures with the unit's settings on
+  arrows and the wheel, Input, Drive (compensated), Output, a latency
+  aligned Mix and bypass; COLOUR ONLY on compressors; the creator, licence
+  and TONE3000 link of every capture on screen. Every capture is measured
+  once (pink noise at -18 dBFS, K-weighted, cached by file hash in
+  `~/.cache/nirux-audio/nirurack/`) and played at that level; an optional
+  reference feeds captures that state their input level at +4 dBu =
+  -18 dBFS. Stereo pairs play as true stereo, the rest as linked dual mono.
+  Models load on one loader thread per process and are shared between
+  slots and instances; nothing allocates or locks on the audio thread. Units
+  come from rack packs (`nirurack-outboard`, 40 units and 211 captures on
+  NIRUX machines, never in the repo), `~/.local/share/nirux-audio/rack/user/`
+  and ADD FROM TONE3000 (search and add one tone through the depot host,
+  `nirurack-fetch` in a terminal); NIRU WIRE is built in. A browser with
+  categories, search and favourites, level matched A/B against dry
+  (Ctrl+B), 25 factory chains (a missing unit loads as an empty slot that
+  names its pack), the CPU per slot. In NIRUDAW's plugin list.
+- niruaudio: `packs` reads pack folders and `captures.toml` (shared XDG
+  paths).
 
 ## 0.57.0 (2026-12-27)
 
