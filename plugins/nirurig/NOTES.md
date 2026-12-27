@@ -674,7 +674,18 @@ at once, and a NAM capture may turn the polarity over (INDUSTRIAL's JMP-1
 capture does). The aligner listens to both sides (below 5 kHz, decimated
 by 2, cross-correlated over +-128 samples with a 0.4 s memory); when a
 better alignment wins three looks in a row (50 ms apart) it delays the
-earlier side and turns side B over, under a 20 ms crossfade. DUAL off
+earlier side and turns side B over, under a 20 ms crossfade. It moves
+only on clear evidence: the best lag within 16 samples (at 48 kHz, scaled
+with the rate; where IR starts sit) that is a peak of its own, not the
+flank of one further out; a lag beyond that, or a turn of B's polarity,
+only when the sides match strongly there (0.6) and the low band's mono
+sum rises by 3 dB or more over the alignment in use. Two amps that hardly
+match (Drone Wall: two different fuzzes) show weak peaks anywhere, and
+the first aligner followed them to lags of 50 to 120 samples and back
+with B turned over, on the gate's program; that render changed by 1.3 dB
+against the reference and the choice hung on the last bits of the
+arithmetic (a weakly matching pair in the unit tests ended elsewhere with
+other noise). DUAL off
 fades back before it stops; a rig that is not DUAL never runs it (every
 non-DUAL preset renders bit for bit as in 1.3). The LIVE page shows the
 alignment in use.
@@ -701,6 +712,16 @@ The sides are within 1 dB of each other in mono everywhere now; what is
 left above 1 dB as saved is the presets' own width above 100 and their
 stereo effects, which are meant to be wide. On a riff an octave down
 (bass) the sides only are within 0.91 dB (Bench Bass) at worst.
+
+The clear-evidence rules change none of these: every preset renders bit
+for bit as with the first 1.4 aligner on the riff (as saved, width 100,
+sides only and the bass riff; the riff gives a near lag of 2 to 7 samples
+to the five that need one, B turned over only for Conveyor Wall). On the
+gate's program (noise, a sweep, bursts, a tone) Drone Wall now keeps the
+sides as they are (its golden fingerprint matches the committed reference
+again), and every DUAL preset makes the same choices, in the same order,
+with its input changed by random gains of 1e-7 to 3e-2 or built for
+x86-64-v3.
 
 ## Packs
 

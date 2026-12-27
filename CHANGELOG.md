@@ -60,7 +60,12 @@
   - DUAL: the two sides are lined up in time and polarity after the cabs,
     so a mono sum no longer cancels (INDUSTRIAL 03 Conveyor Wall lost
     8.9 dB, now 1.5 dB as saved and 0.8 dB at width 100); presets without
-    DUAL render bit for bit as before.
+    DUAL render bit for bit as before. It moves only on clear evidence:
+    near lags (up to 16 samples at 48 kHz) as a cab IR's late start makes
+    them, and a far lag or a polarity turn only when the sides match
+    strongly and the mono sum rises by 3 dB or more, so two amps that
+    hardly match (Drone Wall) keep the sides as they are and a render does
+    not hang on the last bits of the arithmetic.
   - The standalone app passes its MIDI input to the rig.
 - NIRUDAW: the live MIDI of an armed or monitored audio track reaches the
   effects that ask for it (NIRURIG), for foot controllers.
