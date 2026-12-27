@@ -2,7 +2,7 @@
 //! one) and the MASTER presets panel, drawn from `stripsui::StripsUi`.
 use super::*;
 use crate::masters;
-use crate::strips::Mode;
+use crate::strips::{self, Mode};
 use crate::ui::stripsui::{MRow, Row, Source, StripsUi};
 
 /// A control of the two panels.
@@ -180,14 +180,20 @@ impl Panels {
                         1.0,
                         &s.name,
                     );
-                    let chain = w::fit(c, Face::Sans, 8.5, rr.w * 0.58 - 8.0, &s.chain());
+                    // 1.9.0: a strip whose rack units are not installed
+                    // says which pack instead of its chain.
+                    let (line, col) = match strips::needs_note(&s.needs_packs()) {
+                        Some(n) => (n, pal.accent),
+                        None => (s.chain(), pal.label),
+                    };
+                    let chain = w::fit(c, Face::Sans, 8.5, rr.w * 0.58 - 8.0, &line);
                     w::text_in(
                         c,
                         R::new(rr.x + rr.w * 0.42, rr.y + 4.0, rr.w * 0.58 - 8.0, 13.0),
                         Face::Sans,
                         8.5,
                         Align::Right,
-                        pal.label,
+                        col,
                         1.0,
                         &chain,
                     );
@@ -238,7 +244,13 @@ impl Panels {
                 } else {
                     s.description.clone()
                 },
-                s.chain(),
+                match strips::needs_note(&s.needs_packs()) {
+                    Some(n) => format!(
+                        "{n}: its rack passes the signal dry until the pack is synced in. {}",
+                        s.chain()
+                    ),
+                    None => s.chain(),
+                },
             ),
             None => (
                 "Enter or Right opens a category, Left folds it.".to_string(),
@@ -393,6 +405,9 @@ impl Panels {
         y += 24.0;
         let rows = StripsUi::master_rows();
         self.sel = self.sel.min(rows.len() - 1);
+        // 1.9.0: fourteen characters: the rows give way a little so the
+        // description, A/B and the hint keep their room.
+        let rh = ((b.h - 140.0) / rows.len() as f32).clamp(16.0, RH);
         let mut drawn_head = (false, false);
         for (k, row) in rows.iter().enumerate() {
             match row {
@@ -415,7 +430,7 @@ impl Panels {
                 }
                 _ => {}
             }
-            let rr = R::new(b.x, y, b.w, RH - 2.0);
+            let rr = R::new(b.x, y, b.w, rh - 2.0);
             if k == self.sel {
                 c.rrect(rr, 3.0, pal.accent, 0.2);
             }
@@ -479,12 +494,27 @@ impl Panels {
                     Hit::Strip(SHit::Amount(*i)),
                 );
             } else {
+                if let MRow::Character(i) = row {
+                    if let Some(n) = strips::needs_note(&masters::CHARACTERS[*i].needs_packs()) {
+                        let n = w::fit(c, Face::Sans, 8.5, rr.w * 0.5 - 8.0, &n);
+                        w::text_in(
+                            c,
+                            R::new(rr.x + rr.w * 0.5, rr.y + 4.0, rr.w * 0.5 - 4.0, 13.0),
+                            Face::Sans,
+                            8.5,
+                            Align::Right,
+                            pal.accent,
+                            1.0,
+                            &n,
+                        );
+                    }
+                }
                 self.hit(
                     R::new(rr.x + rr.w * 0.5, rr.y, rr.w * 0.5, rr.h),
                     Hit::Strip(SHit::MRow(k)),
                 );
             }
-            y += RH;
+            y += rh;
         }
         y += 6.0;
         let desc = match rows.get(self.sel) {
@@ -493,7 +523,16 @@ impl Panels {
             Some(MRow::Character(i)) => masters::CHARACTERS[*i].description,
             None => "",
         };
-        let desc = w::fit(c, Face::Sans, 9.5, b.w, desc);
+        let desc = match rows.get(self.sel) {
+            Some(MRow::Character(i)) => {
+                match strips::needs_note(&masters::CHARACTERS[*i].needs_packs()) {
+                    Some(n) => format!("{desc} ({n}: dry until it is synced in)"),
+                    None => desc.to_string(),
+                }
+            }
+            _ => desc.to_string(),
+        };
+        let desc = w::fit(c, Face::Sans, 9.5, b.w, &desc);
         w::text_in(
             c,
             R::new(b.x, y, b.w, 14.0),

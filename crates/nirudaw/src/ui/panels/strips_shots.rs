@@ -2,7 +2,7 @@
 //! points, with offscreen pictures (`NIRUDAW_SHOTS=<dir> cargo test
 //! strips_shots`): the picker over Mix, the master presets panel, and Mix
 //! after a strip and two master presets (the MASTER... button, a
-//! character's AMOUNT row).
+//! character's AMOUNT row); 1.9.0 the outboard strips and characters.
 use super::*;
 use crate::masters;
 use crate::strips::{self, Mode};
@@ -163,6 +163,57 @@ fn strips_shots() {
     match st.as_slice() {
         [PanelOut::Op(Op::SetAmount { amount, .. })] => assert!((amount - 0.55).abs() < 1e-4),
         o => panic!("{o:?}"),
+    }
+    // 1.9.0 outboard: the strips and characters with NIRURACK, without
+    // the pack (as CI has it: NEEDS PACK) and, with NIRURACK_TEST_PACKS,
+    // with it.
+    let mut runs = vec![(None, "no-pack")];
+    let real = crate::presetcheck::real_packs();
+    if let Some(r) = real.as_deref() {
+        runs.push((Some(r), "pack"));
+    }
+    for (packs, tag) in runs {
+        let _rack = crate::presetcheck::rack_roots(packs);
+        let mut sp = Panels::new();
+        sp.show(
+            PanelKind::Strips {
+                track: Some(tid),
+                save: false,
+            },
+            false,
+        );
+        sp.strips.set_list(strips::factory().clone());
+        sp.strips.mode = Mode::Replace;
+        select(&mut sp, "VOCAL VINTAGE");
+        picture(
+            &fx,
+            MixMode::Default,
+            Some(&mut sp),
+            &to(&format!("strips-outboard-{tag}.png")),
+        );
+        let saved = fx.p.clone();
+        let (op, _) = masters::character_op(&fx.p, "REAL TAPE", true).unwrap();
+        apply(&mut fx, &op);
+        let mut mp2 = Panels::new();
+        mp2.show(PanelKind::MasterPresets, false);
+        mp2.sel = rows
+            .iter()
+            .position(|r| {
+                *r == crate::ui::stripsui::MRow::Character(
+                    masters::CHARACTERS
+                        .iter()
+                        .position(|c| c.name == "PULTEC AIR")
+                        .unwrap(),
+                )
+            })
+            .unwrap();
+        picture(
+            &fx,
+            MixMode::Default,
+            Some(&mut mp2),
+            &to(&format!("strips-master-outboard-{tag}.png")),
+        );
+        fx.p = saved;
     }
     picture(&fx, MixMode::Default, None, &to("strips-mix-after.png"));
     picture(
