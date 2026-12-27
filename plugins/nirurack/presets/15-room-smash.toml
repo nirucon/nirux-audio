@@ -1,0 +1,13 @@
+# Room mics: the Fatso's room setting and the Dictator's bus colour in parallel. Needs the pack nirurack-outboard.
+name = "Room Smash"
+category = "Drums"
+
+[params]
+s2_drive = 6
+s2_mix = 40
+
+[strings]
+s1_unit = "fatso"
+s1_set = "fatso--room-2-n64p"
+s2_unit = "gainlab-dictator"
+s2_set = "gainlab-dictator--buscomp-fast-att-autorel-01-48"

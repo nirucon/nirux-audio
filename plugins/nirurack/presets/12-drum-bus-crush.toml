@@ -1,0 +1,11 @@
+# The Dictator's hard setting mixed in under the drums (parallel). Needs the pack nirurack-outboard.
+name = "Drum Bus Crush"
+category = "Drums"
+
+[params]
+s1_drive = 4
+s1_mix = 45
+
+[strings]
+s1_unit = "gainlab-dictator"
+s1_set = "gainlab-dictator--charisma-hard-01-48"

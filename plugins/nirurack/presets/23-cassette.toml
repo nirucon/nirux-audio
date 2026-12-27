@@ -1,0 +1,7 @@
+# A 1987 Onkyo cassette deck, saturated. Needs the pack nirurack-outboard.
+name = "Cassette"
+category = "Tape"
+
+[strings]
+s1_unit = "onkyo-cassette"
+s1_set = "onkyo-cassette--onkyotapesat-100-loudness-3-9db"

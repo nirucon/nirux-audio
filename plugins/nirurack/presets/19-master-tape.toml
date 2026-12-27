@@ -1,0 +1,9 @@
+# A Studer A807 pair, then the Neve master bus processor's red silk. Needs the pack nirurack-outboard.
+name = "Master Tape"
+category = "Master"
+
+[strings]
+s1_unit = "studer-a807"
+s1_set = "studer-a807--studer-a807-l"
+s2_unit = "neve-mb-processor"
+s2_set = "neve-mb-processor--drive-silk-red-l"

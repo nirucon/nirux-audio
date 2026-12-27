@@ -1,0 +1,9 @@
+# A Neve bus transformer and the 5059's silk at half. Needs the pack nirurack-outboard.
+name = "Mix Bus Neve"
+category = "Bus"
+
+[strings]
+s1_unit = "neve-mb-transformer"
+s1_set = "neve-mb-transformer--neve-master-buss-transformer-t3k-sweep-v"
+s2_unit = "rnd-5059-red"
+s2_set = "rnd-5059-red--rupert-neve-designs-5059-silk-red-at-50"

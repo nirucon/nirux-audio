@@ -1,0 +1,3 @@
+# Four empty slots: the rack passes the signal as it is. Click a slot's unit to choose one.
+name = "Init"
+category = "Init"

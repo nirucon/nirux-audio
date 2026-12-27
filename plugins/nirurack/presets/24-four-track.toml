@@ -1,0 +1,7 @@
+# A Tascam 424 portastudio's preamp, dirty. Needs the pack nirurack-outboard.
+name = "Four Track"
+category = "Tape"
+
+[strings]
+s1_unit = "tascam-424"
+s1_set = "tascam-424--tascam-424-dirty-preamp"

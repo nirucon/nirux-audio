@@ -1,0 +1,7 @@
+# The Fatso's snare setting. Needs the pack nirurack-outboard.
+name = "Snare Fatso"
+category = "Drums"
+
+[strings]
+s1_unit = "fatso"
+s1_set = "fatso--snare-1-n64p"

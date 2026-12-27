@@ -1,0 +1,4 @@
+# Captures (TONE3000 or any other) are never committed here: only NIRU WIRE,
+# our own synthetic model.
+*.nam
+!/data/niru-wire.nam

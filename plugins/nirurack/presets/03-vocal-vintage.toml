@@ -1,0 +1,12 @@
+# A Neve 1073 at line level into an LA-2A: the classic vocal colour. Needs the pack nirurack-outboard.
+name = "Vocal Vintage"
+category = "Vocal"
+
+[params]
+s1_drive = 3
+
+[strings]
+s1_unit = "neve-1073lb"
+s1_set = "neve-1073lb--neve-1073-line-10"
+s2_unit = "la2a"
+s2_set = "la2a--la-2a-classic-medium"

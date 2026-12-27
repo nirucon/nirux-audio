@@ -423,6 +423,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nirurack"
+version = "0.57.0"
+dependencies = [
+ "niruapp",
+ "niruaudio",
+]
+
+[[package]]
 name = "niruref"
 version = "0.57.0"
 dependencies = [

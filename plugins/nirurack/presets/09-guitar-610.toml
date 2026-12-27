@@ -1,0 +1,12 @@
+# A UA 610 pushed, then the silver face 1176: for DI and amped guitars. Needs the pack nirurack-outboard.
+name = "Guitar 610"
+category = "Guitar"
+
+[params]
+s1_drive = 2
+
+[strings]
+s1_unit = "ua-610b"
+s1_set = "ua-610b--610b-gain-5-b"
+s2_unit = "1176-silver"
+s2_set = "1176-silver--urei-1176-sf-fast-control"

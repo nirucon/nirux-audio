@@ -1,0 +1,7 @@
+# One capture of a Neve 1073 and an 1176 together, a sweet vocal chain. Needs the pack nirurack-outboard.
+name = "Vocal Chain"
+category = "Vocal"
+
+[strings]
+s1_unit = "vocal-1073-1176"
+s1_set = "vocal-1073-1176--neve-1073-1176-rev-f-sweet-vocalchain"

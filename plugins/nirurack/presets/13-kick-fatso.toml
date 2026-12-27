@@ -1,0 +1,7 @@
+# The Fatso's kick setting. Needs the pack nirurack-outboard.
+name = "Kick Fatso"
+category = "Drums"
+
+[strings]
+s1_unit = "fatso"
+s1_set = "fatso--kick-1-n64p"

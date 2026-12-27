@@ -1,0 +1,7 @@
+# The Fatso's bus focus setting on the drum bus. Needs the pack nirurack-outboard.
+name = "Drum Bus Fatso"
+category = "Drums"
+
+[strings]
+s1_unit = "fatso"
+s1_set = "fatso--bus-focus-n64p"

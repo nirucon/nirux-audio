@@ -1,0 +1,9 @@
+# A Motown DI into an 1176: round, forward bass. Needs the pack nirurack-outboard.
+name = "Bass Motown"
+category = "Bass"
+
+[strings]
+s1_unit = "acme-motown-di"
+s1_set = "acme-motown-di--level-7"
+s2_unit = "1176-cal"
+s2_set = "1176-cal--1176-l"

@@ -1,0 +1,7 @@
+# One capture of an SSL Big Six, Fusion and Warm Audio chain. Needs the pack nirurack-outboard.
+name = "Master Big Six"
+category = "Master"
+
+[strings]
+s1_unit = "ssl-bigsix-fusion"
+s1_set = "ssl-bigsix-fusion--ssl-big-six-fusion-warm-audio-analog-stu"

@@ -1,0 +1,9 @@
+# A UA 610 tube preamp into the Tube-Tech CL 1B's voice. Needs the pack nirurack-outboard.
+name = "Vocal Tube"
+category = "Vocal"
+
+[strings]
+s1_unit = "ua-610b"
+s1_set = "ua-610b--610b-gain-0"
+s2_unit = "cl1b"
+s2_set = "cl1b--tube-tech-cl1b-voice-trained-compression"

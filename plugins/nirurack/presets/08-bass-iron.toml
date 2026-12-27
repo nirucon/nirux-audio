@@ -1,0 +1,12 @@
+# The UA 4-710D's P bass setting, the LOMO UP-27 mixed in for weight. Needs the pack nirurack-outboard.
+name = "Bass Iron"
+category = "Bass"
+
+[params]
+s2_mix = 60
+
+[strings]
+s1_unit = "ua-4710d"
+s1_set = "ua-4710d--4-710d-p-bass"
+s2_unit = "lomo-up27"
+s2_set = "lomo-up27--30-gain"

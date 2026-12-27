@@ -1,0 +1,7 @@
+# The Shelford's red silk: open top and a fuller low end for keys and pads. Needs the pack nirurack-outboard.
+name = "Keys Shelford"
+category = "Keys"
+
+[strings]
+s1_unit = "rnd-shelford"
+s1_set = "rnd-shelford--rupert-in-red-6-flat"

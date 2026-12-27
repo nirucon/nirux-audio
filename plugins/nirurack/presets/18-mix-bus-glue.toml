@@ -1,0 +1,12 @@
+# Summed through a D-Box, then the GSSL at ratio 4 mixed in. Needs the pack nirurack-outboard.
+name = "Mix Bus Glue"
+category = "Bus"
+
+[params]
+s2_mix = 50
+
+[strings]
+s1_unit = "dangerous-dbox"
+s1_set = "dangerous-dbox--01-d-box-sum-med-ch-1"
+s2_unit = "gssl-gold"
+s2_set = "gssl-gold--gssl-bus-gold-a-10-r-auto-ratio-4-l"

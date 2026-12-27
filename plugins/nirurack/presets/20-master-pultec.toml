@@ -1,0 +1,9 @@
+# A Pultec EQP-1 pair with a little low boost, then the Massive Passive. Needs the pack nirurack-outboard.
+name = "Master Pultec"
+category = "Master"
+
+[strings]
+s1_unit = "pultec-eqp1"
+s1_set = "pultec-eqp1--cps-60-lowboost-3-atten-2-kcs-12-highboo-b"
+s2_unit = "manley-mp"
+s2_set = "manley-mp--massive-passive-gentle-weight-ch1"

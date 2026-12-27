@@ -1,0 +1,11 @@
+# NIRU WIRE, the built-in line amp warmth (no pack needed), pushed a little.
+name = "Wire Warmth"
+category = "Channel"
+
+[params]
+s1_drive = 6
+s1_mix = 100
+
+[strings]
+s1_unit = "niru-wire"
+s1_set = "niru-wire"

@@ -1,0 +1,7 @@
+# The GSSL bus compressor's colour at ratio 2, a stereo pair. Needs the pack nirurack-outboard.
+name = "Mix Bus SSL"
+category = "Bus"
+
+[strings]
+s1_unit = "gssl-gold"
+s1_set = "gssl-gold--gssl-bus-gold-a-10-r-auto-ratio-2-l"

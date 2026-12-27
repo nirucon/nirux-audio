@@ -1,0 +1,7 @@
+# The Neve master bus processor's blue silk, a stereo pair. Needs the pack nirurack-outboard.
+name = "Master Neve"
+category = "Master"
+
+[strings]
+s1_unit = "neve-mb-processor"
+s1_set = "neve-mb-processor--drive-silk-blue-l"

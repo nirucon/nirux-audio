@@ -1,0 +1,12 @@
+# The Avalon's clean tube preamp, then the LA-2A at half mix. Needs the pack nirurack-outboard.
+name = "Vocal Air"
+category = "Vocal"
+
+[params]
+s2_mix = 50
+
+[strings]
+s1_unit = "avalon-ad2022"
+s1_set = "avalon-ad2022--avalon-30-db-chan-1"
+s2_unit = "la2a"
+s2_set = "la2a--la-2a-classic-medium"

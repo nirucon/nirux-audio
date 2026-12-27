@@ -1,0 +1,12 @@
+# An API 512c, then the Culture Vulture mixed in: grit for synths. Needs the pack nirurack-outboard.
+name = "Synth Iron"
+category = "Keys"
+
+[params]
+s2_mix = 40
+
+[strings]
+s1_unit = "api-512c"
+s1_set = "api-512c--api-512c-left-mic-gain-5"
+s2_unit = "culture-vulture"
+s2_set = "culture-vulture--culture-vulture-high-od-bias-3-drive-7-t"
