@@ -57,6 +57,7 @@ const PLUGINS: &[&str] = &[
     "nirupulse",
     "nirusvartsynth",
     "nirurig",
+    "nirurack",
 ];
 
 fn root() -> PathBuf {
@@ -212,9 +213,10 @@ fn bundle(out: &Path) {
 }
 
 /// Helper programs an app starts, installed next to the apps in
-/// ~/.local/bin (NIRUMASTERLAB's plugin host, from crates/niruhost; and
-/// nirudaw-v3, NIRUDAW's x86-64-v3 build, copied in `bundle`).
-const HELPERS: &[&str] = &["nirumasterlab-host"];
+/// ~/.local/bin (NIRUMASTERLAB's plugin host, from crates/niruhost;
+/// NIRURACK's ADD FROM TONE3000 helper; and nirudaw-v3, NIRUDAW's
+/// x86-64-v3 build, copied in `bundle`).
+const HELPERS: &[&str] = &["nirumasterlab-host", "nirurack-fetch"];
 
 /// Command-line tools built with the plugins (bin targets of plugin
 /// crates), installed to ~/.local/lib/nirux-audio/.
@@ -230,6 +232,7 @@ const APPS: &[&str] = &[
     "nirudrone",
     "nirusvartsynth",
     "nirurig",
+    "nirurack",
     "nirudaw",
 ];
 

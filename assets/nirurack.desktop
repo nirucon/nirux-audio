@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=NIRURACK
+GenericName=Outboard Rack
+Comment=Play your audio through captured analog outboard gear: preamps, compressors' colour, tape, bus and master processors
+Exec=@BIN@/nirurack
+Icon=nirurack
+Terminal=false
+Categories=AudioVideo;Audio;Music;
+Keywords=outboard;preamp;tape;compressor;console;bus;mastering;analog;nam;rack;
+StartupWMClass=nirurack
