@@ -1705,10 +1705,7 @@ fn amp_name(shared: &Shared, a: usize) -> String {
         builtin_amps()[a].name.clone()
     } else if a == AMP_NAM {
         let p = engine::amp_capture_ref(&|i| shared.string(i));
-        let f = std::path::Path::new(&p)
-            .file_stem()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_default();
+        let f = crate::packs::nam_label(&p);
         if f.is_empty() {
             "NAM (none)".into()
         } else {
@@ -1951,12 +1948,10 @@ fn slot_capture(shared: &Shared, s: usize, kind: Kind) -> (String, u32) {
     (capture_label(&r), if r.is_empty() { 0 } else { st })
 }
 
-/// A capture reference's short name: the file's stem.
+/// A capture reference's short name: the file's stem, or (1.4.1) a
+/// NIRURACK unit's name and setting.
 fn capture_label(r: &str) -> String {
-    std::path::Path::new(r)
-        .file_stem()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_default()
+    crate::packs::nam_label(r)
 }
 
 /// Step text slot `slot` through the pack captures of `kind` (`d` = +-1);

@@ -422,6 +422,9 @@ pub fn capture_path_in(
     if is_file_ref(r, kind) {
         return Ok(PathBuf::from(r));
     }
+    if kind == CaptureKind::Nam && niruaudio::outboard::is_ref(r) {
+        return rack_capture(r);
+    }
     let (p, stem) =
         split_ref(r).ok_or_else(|| CaptureError::Bad(format!("not a pack capture: {r}")))?;
     let pack = usable(root, p, version).map_err(CaptureError::Bad)?;
@@ -437,6 +440,46 @@ pub fn capture_path_in(
             pack.name
         )))
     }
+}
+
+/// 1.4.1: the capture a NIRURACK unit reference (`rack:<unit>/<setting>`)
+/// plays, from the rack packs and the rack's user folder (the catalog
+/// NIRURACK reads): the left capture of a stereo pair. A unit that is not
+/// installed is missing (the loader looks again), not broken.
+pub fn rack_capture(r: &str) -> Result<PathBuf, CaptureError> {
+    let (cat, _) = niruaudio::outboard::catalog();
+    let f = niruaudio::outboard::ref_file(&cat, r).map_err(CaptureError::Missing)?;
+    if f.is_file() {
+        Ok(f)
+    } else {
+        Err(CaptureError::Missing(format!(
+            "{}: capture missing",
+            niruaudio::outboard::ref_label(&cat, r)
+        )))
+    }
+}
+
+/// The name a NAM reference shows: a rack unit's name and setting
+/// ("NEVE 1073LB Line +10"), else the file's stem.
+pub fn nam_label(r: &str) -> String {
+    if niruaudio::outboard::is_ref(r) {
+        let (cat, _) = niruaudio::outboard::catalog();
+        return niruaudio::outboard::ref_label(&cat, r);
+    }
+    std::path::Path::new(r)
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default()
+}
+
+/// 1.4.1: the NIRURACK units a NAM slot can play, after the pack
+/// captures: ("rack:<unit>/<setting>", "UNIT setting").
+pub fn rack_catalog() -> Refs {
+    let (cat, _) = niruaudio::outboard::catalog();
+    niruaudio::outboard::refs(&cat)
+        .into_iter()
+        .map(|(r, unit, setting, _)| (r, format!("{unit} {setting}")))
+        .collect()
 }
 
 pub fn capture_path(r: &str, kind: CaptureKind) -> Result<PathBuf, CaptureError> {
@@ -534,10 +577,16 @@ pub fn capture_catalog_in(root: &Path, kind: CaptureKind, version: &str) -> Refs
     out
 }
 
+/// Every capture of kind `kind` a slot can step through: the packs'
+/// captures, then (NAM, 1.4.1) the NIRURACK units.
 pub fn capture_catalog(kind: CaptureKind) -> Refs {
-    packs_root()
+    let mut v = packs_root()
         .map(|r| capture_catalog_in(&r, kind, RIG_VERSION))
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if kind == CaptureKind::Nam {
+        v.extend(rack_catalog());
+    }
+    v
 }
 
 /// The capture references in a preset's text slots that do not play

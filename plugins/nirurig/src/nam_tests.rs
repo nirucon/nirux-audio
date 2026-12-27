@@ -564,3 +564,107 @@ fn nam_cost() {
         );
     }
 }
+
+/// 1.4.1: a RELIC (and the NAM amp) plays a NIRURACK unit from a rack pack
+/// (`category` and `unit` in its captures.toml, no pack.toml: the shared
+/// outboard catalog reads it, as NIRURACK does) or from the rack's user
+/// folder; a unit that is not installed passes the dry signal and says
+/// which pack it needs.
+#[test]
+fn a_relic_pedal_plays_a_nirurack_unit_and_a_missing_one_bypasses() {
+    use niruaudio::outboard::{self, Roots};
+    let _tp = TestPack::new("rack");
+    let data = std::env::temp_dir().join(format!("nirurig-rack-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data);
+    let pack = data.join("packs").join("nirurack-outboard");
+    std::fs::create_dir_all(pack.join("nam")).unwrap();
+    std::fs::write(pack.join("nam/test-pre--gain-2.nam"), gain_model(2.0)).unwrap();
+    std::fs::write(
+        pack.join("captures.toml"),
+        "[[capture]]\nfile = \"test-pre--gain-2.nam\"\nkind = \"nam\"\n\
+         title = \"Test Pre: Gain 2\"\ncreator = \"x\"\nlicense = \"t3k\"\n\
+         category = \"channel\"\nunit = \"test-pre\"\n",
+    )
+    .unwrap();
+    let user = data.join("rack").join("user");
+    std::fs::create_dir_all(user.join("My Pre")).unwrap();
+    std::fs::write(user.join("My Pre/hot.nam"), gain_model(4.0)).unwrap();
+    outboard::set_roots(Roots {
+        packs: Some(data.join("packs")),
+        user: Some(user.clone()),
+    });
+    let r = outboard::unit_ref("test-pre", "test-pre--gain-2");
+    assert_eq!(r, "rack:test-pre/test-pre--gain-2");
+    assert_eq!(
+        packs::capture_path(&r, CaptureKind::Nam).unwrap(),
+        pack.join("nam/test-pre--gain-2.nam")
+    );
+    // Joined to a preset's folder by a preset menu, it still resolves.
+    let joined = format!("/home/x/presets/{r}");
+    assert_eq!(
+        packs::capture_path(&joined, CaptureKind::Nam).unwrap(),
+        pack.join("nam/test-pre--gain-2.nam")
+    );
+    assert!(
+        packs::nam_label(&r).starts_with("TEST PRE"),
+        "{}",
+        packs::nam_label(&r)
+    );
+    // In the capture list after the pack captures; the user's unit too.
+    let list = packs::capture_catalog(CaptureKind::Nam);
+    let i_pack = list.iter().position(|(x, _)| x == "tp/gain2").unwrap();
+    let i_rack = list.iter().position(|(x, _)| *x == r).unwrap();
+    assert!(i_pack < i_rack);
+    let mine = outboard::unit_ref("user:My Pre", "hot");
+    assert!(list.iter().any(|(x, _)| *x == mine), "{list:?}");
+    assert!(
+        !list.iter().any(|(x, _)| x.contains("niru-wire")),
+        "NIRU WIRE is the rack's"
+    );
+    // An IR slot never sees rack units.
+    assert!(packs::capture_catalog(CaptureKind::Ir)
+        .iter()
+        .all(|(x, _)| !outboard::is_ref(x)));
+    // A unit of the outboard pack that is not here: missing, with the pack.
+    let gone = "rack:neve-1073lb/neve-1073lb--neve-1073-line-10";
+    match packs::capture_path(gone, CaptureKind::Nam) {
+        Err(CaptureError::Missing(m)) => assert!(m.contains("nirurack-outboard"), "{m}"),
+        o => panic!("{o:?}"),
+    }
+    assert_eq!(packs::nam_label(gone), "NEVE 1073LB");
+    // Played in a RELIC: +6 dB from the gain of 2, +12 from the user's 4;
+    // the missing one is the same samples as an empty slot.
+    let (el, er) = render(&init_with(CLEAN, ""));
+    let empty = rms(&mono(&el, &er));
+    let s = 0;
+    let line = type_line(s, Kind::NamPedal);
+    let knobs = "p1_a = 50\np1_b = 50\np1_c = 50\np1_d = 100";
+    for (rf, want) in [(r.as_str(), 6.02), (mine.as_str(), 12.04)] {
+        let text = init_with(
+            &format!("{CLEAN}\n{line}\n{knobs}"),
+            &format!("{} = \"{rf}\"", slot_key(s)),
+        );
+        let (l, rr) = render(&text);
+        let gain = db(rms(&mono(&l, &rr)) / empty);
+        assert!((gain - want).abs() < 0.3, "{rf}: {gain:.2} dB");
+    }
+    let text = init_with(
+        &format!("{CLEAN}\n{line}\n{knobs}"),
+        &format!("{} = \"{gone}\"", slot_key(s)),
+    );
+    let (ml, mr) = render(&text);
+    assert!(
+        ml == el && mr == er,
+        "a missing rack unit changes the sound"
+    );
+    // The NAM amp plays one too.
+    let text = init_with(CLEAN, &format!("pack_nam = \"{r}\""));
+    let (al, ar) = render(&text);
+    let gain = db(rms(&mono(&al, &ar)) / empty);
+    assert!((gain - 6.02).abs() < 0.5, "the NAM amp: {gain:.2} dB");
+    outboard::set_roots(Roots {
+        packs: None,
+        user: None,
+    });
+    let _ = std::fs::remove_dir_all(&data);
+}

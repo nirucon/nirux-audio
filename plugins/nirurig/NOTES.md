@@ -790,6 +790,22 @@ preset without one clears it):
 | `p1_ir` .. `p4_ir`, `l1_ir`, `l2_ir` (1.3) | a GROTTO pedal in that slot | `<pack>/irs/<stem>.wav`, or a `.wav` file |
 | `rev_ir` (1.3) | the post reverb's IR space | `<pack>/irs/<stem>.wav`, or a `.wav` file |
 
+**NIRURACK units (1.4.1)**: the NAM slots (a RELIC pedal's capture and the
+NAM Capture amp's `pack_nam`) can also play a unit of NIRURACK, the
+outboard rack: from the rack packs (`nirurack-outboard`, `nirurack-user`)
+and the rack's user folder (`~/.local/share/nirux-audio/rack/user/`), read
+through the same catalog NIRURACK uses (`niruaudio::outboard`). Stepping
+through the captures (a click on the capture line, a right click or the
+wheel back) goes through the pack captures first, then every setting of
+every rack unit ("NEVE 1073LB Line +10", "TASCAM 424 Dirty Preamp"): a
+preamp, a console channel or a cassette deck in front of the amp. The text
+slot keeps `rack:<unit id>/<setting id>`, so presets work on every machine
+that has the pack. NIRURIG plays the setting's (left) capture at the level
+it was captured at (NIRURACK's level calibration is the rack's own: use
+INPUT and LEVEL); NIRU WIRE stays NIRURACK's own. A unit that is not
+installed is a missing capture (below), and its status says which pack it
+needs.
+
 **A missing capture** (listed but not fetched, or named by a preset and
 not there) never makes the rig crash or go silent: the NAM Capture amp
 plays THAMES in its place, a RELIC passes the dry signal (as if bypassed),
