@@ -3440,3 +3440,7 @@ fn chance_ratchet_and_range_menus_fit() {
     }
     let _ = std::fs::remove_dir_all(d);
 }
+
+// 1.7.0 edit (after the macros it uses)
+#[path = "edit_mouse_tests.rs"]
+mod mouse17;

@@ -400,7 +400,8 @@ fn a_few_drum_rows_grow_and_a_velocity_lane_sits_under_them() {
     for (a, b) in before.iter().zip(&after) {
         assert_eq!((a.0, a.1, a.2), (b.0, b.1, b.2));
     }
-    // Its close mark hides it, VELOCITY brings it back; ALL DRUMS has none.
+    // Its close mark hides it, VELOCITY brings it back; ALL DRUMS has
+    // one too (1.7.0 edit: over its clips).
     let (_, label, _) = v.geo.lanes[0];
     let mut out = Vec::new();
     v.mouse(
@@ -418,7 +419,7 @@ fn a_few_drum_rows_grow_and_a_velocity_lane_sits_under_them() {
     v.drum_vel = true;
     v.kit = true;
     v.draw(&mut c, SCR, &fx.ctx());
-    assert!(v.geo.lanes.is_empty(), "ALL DRUMS");
+    assert_eq!(v.geo.lanes.len(), 1, "ALL DRUMS");
     let _ = std::fs::remove_dir_all(d);
 }
 
