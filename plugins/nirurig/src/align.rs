@@ -14,15 +14,23 @@
 //! Which way a capture turns the signal cannot be told from the capture
 //! alone (its tone stack and coupling filters shift the low end's phase
 //! as much as a polarity flip would), so the aligner listens to the two
-//! sides as they leave the cabs: their low bands (below about 1.2 kHz,
-//! where a mono sum cancels), decimated to a quarter of the rate, are
-//! cross-correlated over lags of up to `MAX_LAG` samples either way with
-//! a 0.4 s memory. Every 50 ms the best lag and its sign are looked at;
-//! one that beats the alignment in use (by a margin) three times in a row
-//! is taken, under a 20 ms crossfade: the earlier side is delayed and
+//! sides as they leave the cabs: their bands below 5 kHz, decimated by 2,
+//! are cross-correlated over lags of up to `MAX_LAG` samples either way
+//! with a 0.4 s memory. Every 50 ms the best lag and its sign are looked
+//! at; one that beats the alignment in use (by a margin) three times in a
+//! row is taken, under a 20 ms crossfade: the earlier side is delayed and
 //! side B is turned over if it was inverted. It keeps what it found while
 //! the sides are quiet or match too weakly to say. A rig that is not DUAL
 //! never runs it, so it plays exactly as before.
+//!
+//! It only moves on clear evidence: two amps that hardly match (two
+//! different fuzzes, say) show weak peaks anywhere, and following them
+//! made a render hang on the last bits of the arithmetic. Lags up to
+//! `NEAR_48K` (where IR starts sit) are looked at first, and only a peak
+//! of their own counts (not the flank of one further out); a lag further
+//! out, or a turn of B's polarity, is taken only when the sides match
+//! strongly there (`FAR_TRUST`) and the low band's mono sum rises by
+//! `FAR_GAIN_DB` or more: a clear cancellation rescued, never a guess.
 
 /// The furthest the sides are put in line, samples at the host rate.
 pub const MAX_LAG: usize = 128;
@@ -43,6 +51,14 @@ pub const TRUST: f64 = 0.3;
 const MARGIN: f64 = 0.05;
 /// How many looks in a row a new alignment must win.
 const AGREE: u32 = 3;
+/// Lags up to this far (samples at 48 kHz, scaled with the rate) are
+/// where the sides of a DUAL rig really sit apart.
+const NEAR_48K: f64 = 16.0;
+/// A far lag or a polarity turn must match at least this well ...
+const FAR_TRUST: f64 = 0.6;
+/// ... and lift the low band's mono sum by this much (dB) over the
+/// alignment in use.
+const FAR_GAIN_DB: f64 = 3.0;
 
 /// An alignment: side B's lag against side A (positive: B is later, so A
 /// is delayed), and B's polarity.
@@ -89,6 +105,7 @@ pub struct Aligner {
     floor: f64,
     look: usize,
     look_every: usize,
+    near_dec: usize,
     cand: Align,
     cand_n: u32,
     cur: Align,
@@ -121,6 +138,9 @@ impl Aligner {
             floor: 2.5e-7 / (1.0 - (-1.0 / (0.4 * dsr)).exp()),
             look: 0,
             look_every: (0.05 * dsr) as usize,
+            near_dec: (NEAR_48K * sr as f64 / 48000.0 / DEC as f64)
+                .round()
+                .max(1.0) as usize,
             cand: Align::default(),
             cand_n: 0,
             cur: Align::default(),
@@ -245,20 +265,55 @@ impl Aligner {
         }
     }
 
+    /// The decimated lag in `lo..=hi` (indices into `c`) that matches
+    /// best either way, and its normalised correlation.
+    fn peak(&self, lo: usize, hi: usize, norm: f64) -> (usize, f64) {
+        let mut best = LAGS.clamp(lo, hi);
+        for i in lo..=hi {
+            if self.c[i].abs() > self.c[best].abs() {
+                best = i;
+            }
+        }
+        (best, self.c[best] / norm)
+    }
+
+    /// The low band's mono-sum level (twice its mean square, in the sums'
+    /// units) with side B at decimated lag index `i` and polarity `sign`.
+    fn mono(&self, i: usize, sign: f64) -> f64 {
+        (self.ea + self.eb + 2.0 * sign * self.c[i]).max(1e-30)
+    }
+
     fn decide(&mut self) {
         if self.ea < self.floor || self.eb < self.floor {
             self.cand_n = 0;
             return;
         }
         let norm = (self.ea * self.eb).sqrt().max(1e-30);
-        let mut best = LAGS;
-        for i in 0..NL {
-            if self.c[i].abs() > self.c[best].abs() {
-                best = i;
-            }
+        // How well the alignment in use matches now, and its mono level.
+        let ci = (LAGS as i32 + (self.cur.lag as f64 / DEC as f64).round() as i32)
+            .clamp(0, NL as i32 - 1) as usize;
+        let now = self.c[ci] * self.cur.sign as f64 / norm;
+        let now_mono = self.mono(ci, self.cur.sign as f64);
+        let gain_db = |i: usize, cb: f64| 10.0 * (self.mono(i, cb.signum()) / now_mono).log10();
+        // Near lags first (what a cab IR's late start or the sides' own
+        // filters make); far ones, and a turn of B's polarity, only when
+        // they rescue a clear loss.
+        let near = self.near_dec.min(LAGS);
+        let (nb, ncb) = self.peak(LAGS - near, LAGS + near, norm);
+        let (fb, fcb) = self.peak(0, NL - 1, norm);
+        let sure = |i: usize, cb: f64| cb.abs() >= FAR_TRUST && gain_db(i, cb) >= FAR_GAIN_DB;
+        let far_ok = fb.abs_diff(LAGS) > near && sure(fb, fcb);
+        // A near best at the window's edge that still rises outwards is
+        // the flank of a match further out, not a lag of its own.
+        let flank = (nb == LAGS - near && nb > 0 && self.c[nb - 1].abs() > self.c[nb].abs())
+            || (nb == LAGS + near && nb + 1 < NL && self.c[nb + 1].abs() > self.c[nb].abs());
+        if !far_ok && flank {
+            self.cand_n = 0;
+            return;
         }
-        let cb = self.c[best] / norm;
-        if cb.abs() < TRUST {
+        let (best, cb) = if far_ok { (fb, fcb) } else { (nb, ncb) };
+        let turns = (cb < 0.0) != (self.cur.sign < 0.0);
+        if cb.abs() < TRUST || cb.abs() < now + MARGIN || (turns && !sure(best, cb)) {
             self.cand_n = 0;
             return;
         }
@@ -283,14 +338,6 @@ impl Aligner {
             sign: if cb < 0.0 { -1.0 } else { 1.0 },
         };
         if new.near(&self.cur) {
-            self.cand_n = 0;
-            return;
-        }
-        // How well the alignment in use matches now.
-        let ci = (LAGS as i32 + (self.cur.lag as f64 / DEC as f64).round() as i32)
-            .clamp(0, NL as i32 - 1) as usize;
-        let now = self.c[ci] * self.cur.sign as f64 / norm;
-        if cb.abs() < now + MARGIN {
             self.cand_n = 0;
             return;
         }
@@ -330,6 +377,89 @@ mod tests {
                     + 0.5 * lp)
             })
             .collect()
+    }
+
+    /// Low-passed noise of its own (`seed`): nothing in common with
+    /// `signal`.
+    fn noise(n: usize, seed: u32) -> Vec<f32> {
+        let mut seed = seed;
+        let mut lp = 0.0f32;
+        (0..n)
+            .map(|_| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let w = (seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5;
+                lp += 0.1 * (w - lp);
+                lp
+            })
+            .collect()
+    }
+
+    /// Side B mostly its own sound, with a weak trace of side A in it at
+    /// `delay` samples and polarity `sign` (two different amps that hardly
+    /// match, as DUAL's Drone Wall), side A scaled by `scale`; the
+    /// alignment the aligner ends on.
+    fn weak(delay: usize, sign: f32, share: f32, scale: f32, seed: u32) -> Align {
+        let sr = 48000.0;
+        let n = 48000 * 3;
+        let x = signal(n, sr);
+        let own = noise(n, seed);
+        let px = (x.iter().map(|v| v * v).sum::<f32>() / n as f32).sqrt();
+        let po = (own.iter().map(|v| v * v).sum::<f32>() / n as f32).sqrt();
+        let mut a: Vec<f32> = x.iter().map(|v| v * scale).collect();
+        let mut b: Vec<f32> = (0..n)
+            .map(|i| {
+                let t = if i >= delay { sign * x[i - delay] } else { 0.0 };
+                share * t + (1.0 - share) * own[i] * px / po
+            })
+            .collect();
+        let mut al = Aligner::new(sr);
+        for (ca, cb) in a.chunks_mut(64).zip(b.chunks_mut(64)) {
+            al.run(ca, cb, true);
+        }
+        al.current()
+    }
+
+    #[test]
+    fn weakly_matching_sides_keep_the_default() {
+        // A trace far out, inverted, and one near, inverted: both match
+        // well past TRUST, neither is clear evidence.
+        for (delay, sign) in [(90, -1.0), (60, 1.0), (3, -1.0)] {
+            let al = weak(delay, sign, 0.3, 1.0, 777);
+            assert_eq!(al, Align::default(), "delay {delay} sign {sign}: {al:?}");
+        }
+    }
+
+    #[test]
+    fn a_weak_match_does_not_hang_on_the_last_bits() {
+        // The knife edge: the same weak sides, scaled by a few parts in a
+        // million or with other noise, end on the same alignment.
+        for (delay, sign) in [(90, -1.0), (3, -1.0), (5, 1.0)] {
+            let first = weak(delay, sign, 0.3, 1.0, 777);
+            for (k, scale) in [1.0 + 1e-7, 1.0 - 1e-6, 1.0 + 1e-5, 0.999]
+                .iter()
+                .enumerate()
+            {
+                assert_eq!(weak(delay, sign, 0.3, *scale, 777), first, "{delay} {k}");
+            }
+            for seed in [778, 779, 780] {
+                assert_eq!(
+                    weak(delay, sign, 0.3, 1.0, seed),
+                    first,
+                    "{delay} seed {seed}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_clear_far_lag_is_still_lined_up() {
+        // A side really late by 70 samples (a capture's resampler) and
+        // cancelling: taken, as before.
+        let (al, before, after) = run(70, -1.0);
+        assert_eq!(al.sign, -1.0);
+        assert!((al.lag - 70).abs() <= 1, "{al:?}");
+        assert!(before < -3.0, "{before}");
+        assert!(after > -0.5, "{after}");
     }
 
     fn mono_loss_db(a: &[f32], b: &[f32]) -> f32 {
