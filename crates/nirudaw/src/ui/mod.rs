@@ -18,6 +18,7 @@ pub mod conn;
 pub mod console;
 pub mod diskpanel;
 mod drum;
+mod drumhint; // 1.7.0 timing
 pub mod edit;
 mod edit_audio;
 mod edit_comp;

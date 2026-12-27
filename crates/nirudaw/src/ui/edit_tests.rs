@@ -2575,7 +2575,12 @@ fn a_sample_drum_opens_on_its_used_row_named_after_the_sample() {
     assert!(v.geo.hits);
     let rows = v.drum_rows(&fx.ctx());
     let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
-    assert_eq!(names, ["SNAR TIGHT -4"], "one used row, the sample's name");
+    // 1.7.0 timing: with the root (its own pitch) kept above it.
+    assert_eq!(
+        names,
+        ["SNAR TIGHT", "SNAR TIGHT -4"],
+        "the used row and the root, the sample's name"
+    );
     // USED ROWS is lit; a click shows every row (the root as the name).
     let used = v.geo.items.iter().find(|i| i.0 == Hw::Used).unwrap().1;
     let mut out = Vec::new();
@@ -2583,11 +2588,11 @@ fn a_sample_drum_opens_on_its_used_row_named_after_the_sample() {
     fx.apply(&out);
     let v = view(&fx);
     let rows = v.drum_rows(&fx.ctx());
-    assert!(rows.len() > 4, "{rows:?}");
     assert!(fx.p.track(5).unwrap().drum.all_rows);
-    assert!(rows
-        .iter()
-        .any(|r| r.key == 56 && r.name == "SNAR TIGHT -4"));
+    // 1.7.0 timing: on the Keys trigger every row is the root (its own
+    // pitch), first, and the rows of keys already played (pitched).
+    let names: Vec<(u8, &str)> = rows.iter().map(|r| (r.key, r.name.as_str())).collect();
+    assert_eq!(names, [(60, "SNAR TIGHT"), (56, "SNAR TIGHT -4")]);
     // An empty clip of a one-sound drum shows every row, and the first
     // hit keeps them (the default is taken as the clip is first shown).
     let mut fx2 = demo(&d);

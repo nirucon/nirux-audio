@@ -155,13 +155,38 @@ fn candidate_keys(t: &Track) -> Vec<u8> {
     if let Some(n) = slices(t) {
         return (0..n).map(|i| SLICE_KEY + i).collect();
     }
+    // 1.7.0 timing: one sample on the Keys trigger: its root, where it
+    // plays at its own pitch (on other keys it would be pitched and
+    // slower: late). Rows of keys already played stay.
+    if let Some((_, Some(root))) = sample_name(t) {
+        return vec![root];
+    }
     (36..=51).collect()
 }
 
+// 1.7.0 timing
+/// USED ROWS of a one-sample NIRUSAMPLE on the Keys trigger keep its root
+/// row (where it plays at its own pitch).
+fn with_root(t: &Track, mut used: Vec<u8>) -> Vec<u8> {
+    if let Some(root) = sample_root(t) {
+        used.push(root);
+    }
+    used
+}
+
+/// NIRUSAMPLE with one sample on the Keys trigger: the key it plays at its
+/// own pitch (`super::drumhint`).
+pub(super) fn sample_root(t: &Track) -> Option<u8> {
+    sample_name(t).and_then(|(_, r)| r)
+}
+
 /// The key a hit of a one-sound track goes to with no notes yet: a drum
-/// machine's first pad, else C4 (NIRUSAMPLE's Drum trigger plays its own
-/// pitch on any key).
+/// machine's first pad, NIRUSAMPLE's root on the Keys trigger (1.7.0),
+/// else C4 (NIRUSAMPLE's Drum trigger plays its own pitch on any key).
 fn default_key(t: &Track) -> u8 {
+    if let Some(root) = sample_root(t) {
+        return root;
+    }
     if t.auto_hits() && slices(t).is_none() {
         let k = candidate_keys(t);
         if t.instrument
@@ -220,6 +245,9 @@ impl EditView {
             HitsMode::Notes
         };
         self.set_drum(t.id, d, ctx, out);
+        if on && super::drumhint::to_drum(t, out) {
+            return;
+        }
         out.push(Action::Say(
             if on {
                 "Drum hits (Shift+D: notes)"
@@ -331,7 +359,7 @@ impl EditView {
             let c = self.row_clip(ctx, me.id, Some(shown.id));
             let used = used_keys(c.as_ref());
             let mut keys = if self.drum_used_rows(ctx) && !used.is_empty() {
-                used
+                with_root(me, used)
             } else {
                 let mut k = candidate_keys(me);
                 k.extend(used);
@@ -952,6 +980,7 @@ impl EditView {
             );
         }
         c.clip = keep;
+        super::drumhint::draw(self, c, ctx);
     }
 }
 
@@ -966,6 +995,9 @@ pub(super) fn drum_mouse(
         MouseEv::Down { button, double } => {
             if v.geo.items.iter().any(|(_, r)| r.contains(m.x, m.y)) {
                 return None;
+            }
+            if let Some(t) = super::drumhint::down(v, m, ctx, out) {
+                return Some(t);
             }
             v.drum_down(button, double, m, ctx, out)
         }
