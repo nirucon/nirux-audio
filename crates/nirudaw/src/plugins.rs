@@ -612,6 +612,7 @@ registry!(
     niruvoc::NiruVoc,
     nirunam::NiruNam,
     nirurig::NiruRig,
+    nirurack::NiruRack,
     nirutune::NiruTune,
     nirutuner::NiruTuner,
     nirurepair::NiruRepair,
@@ -640,6 +641,7 @@ pub const LOADS_IN_BACKGROUND: &[&str] = &[
     "nirumix",
     "nirunam",
     "nirupulse",
+    "nirurack",
     "niruref",
     "nirurig",
     "nirusample",
@@ -769,11 +771,11 @@ mod tests {
     #[test]
     fn every_plugin_is_there_once() {
         let all = all();
-        assert_eq!(all.len(), 38);
+        assert_eq!(all.len(), 39);
         let mut slugs: Vec<&str> = all.iter().map(|e| e.slug).collect();
         slugs.sort();
         slugs.dedup();
-        assert_eq!(slugs.len(), 38);
+        assert_eq!(slugs.len(), 39);
         assert!(instruments().count() >= 12);
         assert!(find("niruomen").unwrap().note_output);
     }
@@ -804,6 +806,22 @@ mod tests {
         // The same preset again gives the same state.
         assert_eq!(e.preset_state(&st, &items[2].name).unwrap(), st);
         assert!(e.preset_state(&base, "no such preset").is_none());
+    }
+
+    #[test]
+    fn nirurack_loads_and_passes_audio_without_a_pack() {
+        let e = find("nirurack").unwrap();
+        assert!(!e.instrument());
+        assert!(loads_in_background("nirurack"));
+        assert!(e.preset_items().len() >= 25);
+        let mut s = e.instantiate("", 48000.0, 512);
+        // Four empty slots: a wire.
+        let x: Vec<f32> = (0..512)
+            .map(|i| (i as f32 * 2.0 * std::f32::consts::PI * 220.0 / 48000.0).sin() * 0.3)
+            .collect();
+        let (mut l, mut r) = (x.clone(), x.clone());
+        s.process(&mut l, &mut r, &[], Transport::default(), &[]);
+        assert!(l.iter().zip(&x).all(|(a, b)| (a - b).abs() < 1e-5));
     }
 
     #[test]

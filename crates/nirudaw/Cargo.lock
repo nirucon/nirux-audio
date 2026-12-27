@@ -305,6 +305,7 @@ dependencies = [
  "nirunam",
  "niruomen",
  "nirupulse",
+ "nirurack",
  "niruref",
  "nirurepair",
  "nirurig",
@@ -478,6 +479,14 @@ dependencies = [
 
 [[package]]
 name = "nirupulse"
+version = "0.57.0"
+dependencies = [
+ "niruapp",
+ "niruaudio",
+]
+
+[[package]]
+name = "nirurack"
 version = "0.57.0"
 dependencies = [
  "niruapp",

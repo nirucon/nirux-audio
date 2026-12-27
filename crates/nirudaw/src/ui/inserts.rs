@@ -57,7 +57,7 @@ pub fn kind_of(slug: &str) -> FxKind {
     match slug {
         // 1.9.0 hw: outboard is mostly colour and dynamics.
         crate::hwinsert::SLUG => FxKind::Amp,
-        "nirurig" | "nirunam" | "nirudist" | "nirutape" => FxKind::Amp,
+        "nirurig" | "nirunam" | "nirurack" | "nirudist" | "nirutape" => FxKind::Amp,
         "nirueq" | "nirustrip" => FxKind::Eq,
         "nirucomp" | "nirugate" | "nirumaster" | "nirumasterlab" => FxKind::Dynamics,
         "niruverb" | "niruspace" | "nirudelay" | "nirudecay" | "nirufx" | "nirushape" => {
