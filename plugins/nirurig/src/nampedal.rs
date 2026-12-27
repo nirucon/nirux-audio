@@ -46,6 +46,8 @@ pub struct NamSlot {
     k: f32,
     tilt: f32,
     shelf: [[Biquad; 2]; 2],
+    /// A DC blocker on the model's output, per side (1.3).
+    dc: [crate::amp::Hp1; 2],
     down: Oversampler,
     up: Oversampler,
 }
@@ -75,6 +77,11 @@ impl NamSlot {
             k: 1.0 - (-1.0 / (0.01 * sr)).exp(),
             tilt: f32::NAN,
             shelf: [[Biquad::default(); 2]; 2],
+            dc: {
+                let mut h = crate::amp::Hp1::default();
+                h.set(sr, crate::engine::NAM_DC_HZ);
+                [h; 2]
+            },
             down: Oversampler::new(),
             up: Oversampler::new(),
         };
@@ -98,6 +105,9 @@ impl NamSlot {
             for b in c {
                 b.reset();
             }
+        }
+        for d in &mut self.dc {
+            d.reset();
         }
         self.down.reset();
         self.up.reset();
@@ -231,8 +241,9 @@ impl NamSlot {
         }
         e.eng.process(c, &mut y[..n]);
         let [lo, hi] = &mut self.shelf[c];
+        let dc = &mut self.dc[c];
         for i in 0..n {
-            let m = hi.tick(lo.tick(y[i])) * level;
+            let m = hi.tick(lo.tick(dc.tick(y[i]))) * level;
             h[i] += g[i][1] * (m - h[i]);
         }
     }

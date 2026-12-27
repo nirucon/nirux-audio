@@ -33,6 +33,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+/// The DC blocker on every NAM capture's output (the NAM Capture amp and
+/// RELIC), a one pole high pass, Hz.
+pub const NAM_DC_HZ: f32 = 4.0;
+
 /// Samples per inner block.
 pub const CH: usize = 256;
 
@@ -732,6 +736,8 @@ pub struct Engine {
     nam_old: Option<Box<NamBox>>,
     /// The GAIN knob's input drive into a NAM capture, per side.
     nam_drive: [f32; 2],
+    /// A DC blocker on the capture's output, per side (1.3).
+    nam_dc: [crate::amp::Hp1; 2],
     /// The NAM Capture amp plays the stand-in amp (its capture is missing
     /// or failed), and whether it should (applied under the switch fade).
     nam_fallback: bool,
@@ -886,6 +892,11 @@ impl Engine {
             nam: None,
             nam_old: None,
             nam_drive: [1.0; 2],
+            nam_dc: {
+                let mut h = crate::amp::Hp1::default();
+                h.set(sr, NAM_DC_HZ);
+                [h; 2]
+            },
             nam_fallback: false,
             fallback_want: false,
             nam_tried: String::new(),
@@ -986,6 +997,9 @@ impl Engine {
         }
         for a in &mut self.amps {
             a.reset();
+        }
+        for d in &mut self.nam_dc {
+            d.reset();
         }
         if let Some(c) = &mut self.cab {
             c.conv.reset();
@@ -1720,6 +1734,12 @@ impl Engine {
                     }
                     self.nam_drive[side] = to;
                     nam.eng.process(side, &mut buf[..n]);
+                    // Captures can have a steady DC offset: blocked here,
+                    // well under the lowest note (1.3).
+                    let dc = &mut self.nam_dc[side];
+                    for v in buf.iter_mut().take(n) {
+                        *v = dc.tick(*v);
+                    }
                     let g = level * db_to_gain(nam.eng.norm_db);
                     for v in buf.iter_mut().take(n) {
                         *v *= g;

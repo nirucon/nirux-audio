@@ -191,6 +191,39 @@ fn halo_after_a_nam_capture_does_not_ring_its_dc_into_a_tone() {
 }
 
 #[test]
+fn a_nam_captures_dc_offset_is_blocked_with_the_cab_off() {
+    let _tp = TestPack::new("dc");
+    let x = with_silence(&riff(SR, 1.0), 1.5);
+    let tail = |l: &[f32], r: &[f32]| {
+        let m = mono(l, r);
+        db(rms(&m[m.len() - (0.5 * SR) as usize..]))
+    };
+    // The NAM Capture amp, cab Off: the offset (-54 dBFS) is gone.
+    let (l, r) = Rig::preset(SR, &init_with(CLEAN, "pack_nam = \"tp/dc\"")).render(&x);
+    let t = tail(&l, &r);
+    assert!(t < -100.0, "the NAM amp: {t:.1} dBFS of DC");
+    // RELIC in the loop and before the amp.
+    for s in [0, PRE_SLOTS] {
+        let relic = format!(
+            "{}\n{}",
+            type_line(s, Kind::NamPedal),
+            knobs(s, [50.0, 50.0, 50.0, 100.0])
+        );
+        let key = format!("{}_nam = \"tp/dc\"", slot_prefix(s));
+        let (l, r) = Rig::preset(SR, &init_with(&format!("{CLEAN}\n{relic}"), &key)).render(&x);
+        let t = tail(&l, &r);
+        assert!(t < -100.0, "RELIC in slot {s}: {t:.1} dBFS of DC");
+    }
+    // The playing is untouched: the unity capture with and without an
+    // offset differ only below a few Hz.
+    let (a, _) = Rig::preset(SR, &init_with(CLEAN, "pack_nam = \"tp/gain1\"")).render(&x);
+    let (b, _) = Rig::preset(SR, &init_with(CLEAN, "pack_nam = \"tp/dc\"")).render(&x);
+    let d: Vec<f32> = a.iter().zip(&b).map(|(p, q)| p - q).collect();
+    let peak = d.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    assert!(peak <= 0.002 + 1e-6, "{peak}");
+}
+
+#[test]
 fn halo_blocks_dc_only_after_a_capture() {
     use crate::synth::Synth;
     let k = [0.45, 0.0, 1.0, 1.0];
