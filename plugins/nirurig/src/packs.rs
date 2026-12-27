@@ -20,7 +20,7 @@
 //!
 //! The files are fetched to each machine and are not part of the pack's
 //! release; a preset names one as "pack/stem" (`pack_nam`, `pack_ir`,
-//! `p1_nam` and so on). A capture that is not there is counted on POST
+//! `p1_nam`, `p1_ir`, `rev_ir` and so on). A capture that is not there is counted on POST
 //! and the rig plays without it (`engine.rs`).
 //!
 //! A pack whose `requires` this NIRURIG does not meet is listed with the
@@ -31,7 +31,7 @@ use crate::voicing::{amp_from_text, cab_from_text, AmpVoicing, CabVoicing};
 use std::path::{Path, PathBuf};
 
 /// This plugin's version, which packs require.
-pub const RIG_VERSION: &str = "1.2.0";
+pub const RIG_VERSION: &str = "1.3.0";
 
 /// A pack on disk.
 #[derive(Clone, Debug)]
@@ -543,13 +543,13 @@ pub fn capture_catalog(kind: CaptureKind) -> Refs {
 /// The capture references in a preset's text slots that do not play
 /// here (missing or unusable), for the browser's mark.
 pub fn preset_missing(p: &niruaudio::preset::Preset) -> usize {
-    use crate::params::{STRINGS, STR_PACK_IR, STR_SLOT_NAM0};
+    use crate::params::{string_is_ir, STRINGS, STR_SLOT_NAM0};
     let Some(root) = packs_root() else {
         return 0;
     };
     let mut n = 0;
     for (slot, key) in STRINGS.iter().enumerate().skip(STR_SLOT_NAM0) {
-        let kind = if slot == STR_PACK_IR {
+        let kind = if string_is_ir(slot) {
             CaptureKind::Ir
         } else {
             CaptureKind::Nam

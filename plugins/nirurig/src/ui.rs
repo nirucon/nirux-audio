@@ -26,6 +26,8 @@ pub const D_CAB: u32 = 5;
 pub const D_PACKS: u32 = 6;
 /// The post delay's Time knob (drawn here: it shows the time with Long).
 pub const D_DLY_TIME: u32 = 7;
+/// The post reverb's IR (the IR space, 1.3).
+pub const D_REV_IR: u32 = 8;
 /// A selector for a choice parameter: `SEL0 + param`.
 pub const SEL0: u32 = 1000;
 
@@ -49,6 +51,7 @@ pub const R_CAB: R = R::new(680.0, 310.0, 404.0, 214.0);
 pub const R_PACKS: R = R::new(588.0, 520.0, 496.0, 192.0);
 /// Around the post delay's Time knob (centre 420, 440; 44 across).
 pub const R_DLY_TIME: R = R::new(384.0, 392.0, 72.0, 96.0);
+pub const R_REV_IR: R = R::new(756.0, 340.0, 310.0, 24.0);
 const DLY_KNOB: (f32, f32, f32) = (420.0, 440.0, 44.0);
 
 fn rgb(c: (u8, u8, u8)) -> Rgb {
@@ -205,6 +208,10 @@ pub fn editor_spec() -> EditorSpec {
             sel(REV_SPACE, 860.0, 244.0, 206.0),
             sel(REV_SHIMMER, 860.0, 290.0, 206.0),
             tg(REV_FREEZE, 756.0, 296.0, 90.0, "Freeze"),
+            Widget::Display {
+                rect: R_REV_IR,
+                id: D_REV_IR,
+            },
             knob(REV_DECAY, 820.0, 420.0, 52.0, "Decay"),
             knob(REV_MIX, 1000.0, 420.0, 52.0, "Mix"),
             group(16.0, 516.0, 560.0, 196.0, "OUTPUT"),
@@ -1691,11 +1698,30 @@ fn capture_rect(r: R) -> R {
     R::new(r.x + 8.0, r.y + 19.0, r.w - 16.0, 15.0)
 }
 
-/// The capture of slot `s`'s NAM pedal as shown: its name and status
+/// The text slot and kind of capture a pedal of `kind` in slot `s` plays
+/// (RELIC a NAM capture, GROTTO an IR), if any.
+fn capture_of(kind: Kind, s: usize) -> Option<(usize, crate::packs::CaptureKind)> {
+    match kind {
+        Kind::NamPedal => Some((slot_nam(s), crate::packs::CaptureKind::Nam)),
+        Kind::IrVerb => Some((slot_ir(s), crate::packs::CaptureKind::Ir)),
+        _ => None,
+    }
+}
+
+/// The capture of slot `s`'s RELIC or GROTTO as shown: its name and status
 /// (0 none, 1 playing, 2 failed, 3 missing).
-fn slot_capture(shared: &Shared, s: usize) -> (String, u32) {
-    let r = shared.string(slot_nam(s));
-    let st = shared.scope[engine::SC_SLOT_NAM0 + s].get() as u32;
+fn slot_capture(shared: &Shared, s: usize, kind: Kind) -> (String, u32) {
+    let (r, st) = if kind == Kind::IrVerb {
+        (
+            shared.string(slot_ir(s)),
+            shared.scope[engine::SC_SLOT_IR0 + s].get() as u32,
+        )
+    } else {
+        (
+            shared.string(slot_nam(s)),
+            shared.scope[engine::SC_SLOT_NAM0 + s].get() as u32,
+        )
+    };
     (capture_label(&r), if r.is_empty() { 0 } else { st })
 }
 
@@ -1724,6 +1750,20 @@ fn step_capture(shared: &Shared, slot: usize, kind: crate::packs::CaptureKind, d
     let n = list.len() as i32;
     shared.set_string(slot, &list[((i + d).rem_euclid(n)) as usize].0);
     true
+}
+
+/// The text under a pedal's knob `k`: GROTTO's LENGTH in seconds of the
+/// IR it plays, else `knob_text` or the percentage.
+fn pedal_knob_text(shared: &Shared, s: usize, kind: Kind, k: usize) -> String {
+    let p = slot_base(s) + S_A + k;
+    let v = shared.get(p);
+    if kind == Kind::IrVerb && k == 0 {
+        let full = shared.scope[engine::SC_SLOT_IR_SECS0 + s].get();
+        if full > 0.0 {
+            return fmt_ms(full * crate::irverb::length_share(v) * 1000.0);
+        }
+    }
+    knob_text(kind, k, v).unwrap_or_else(|| PARAMS[p].format(v))
 }
 
 fn pedal_switch(r: R) -> (f32, f32) {
@@ -1856,7 +1896,7 @@ fn draw_pedal(c: &mut Canvas, r: R, shared: &Shared, s: usize, pal: &Palette) {
         1.0,
         info.name,
     );
-    if kind != Kind::NamPedal {
+    if capture_of(kind, s).is_none() {
         c.text(
             Face::Sans,
             8.0,
@@ -1869,10 +1909,15 @@ fn draw_pedal(c: &mut Canvas, r: R, shared: &Shared, s: usize, pal: &Palette) {
         );
     } else {
         let cr = capture_rect(r);
-        let (name, st) = slot_capture(shared, s);
+        let (name, st) = slot_capture(shared, s, kind);
         c.rrect(cr, 4.0, Rgb::BLACK, 0.45);
+        let choose = if kind == Kind::IrVerb {
+            "CHOOSE AN IR"
+        } else {
+            "CHOOSE A CAPTURE"
+        };
         let (text, col) = match st {
-            _ if name.is_empty() => ("CHOOSE A CAPTURE".to_string(), ink),
+            _ if name.is_empty() => (choose.to_string(), ink),
             3 => (format!("{} MISSING", name.to_uppercase()), pal.warn),
             2 => (format!("{} FAILED", name.to_uppercase()), pal.warn),
             _ => (name.to_uppercase(), ink),
@@ -1904,7 +1949,7 @@ fn draw_pedal(c: &mut Canvas, r: R, shared: &Shared, s: usize, pal: &Palette) {
             info.knobs[k],
             norm(shared, p),
             false,
-            &knob_text(kind, k, shared.get(p)).unwrap_or_else(|| PARAMS[p].format(shared.get(p))),
+            &pedal_knob_text(shared, s, kind, k),
             &kp,
             hot,
         );
@@ -1984,6 +2029,7 @@ const PICK_GROUPS: [(&str, &[Kind]); 7] = [
             Kind::DarkPlate,
             Kind::Cloud,
             Kind::ReverseVerb,
+            Kind::IrVerb,
         ],
     ),
     (
@@ -2288,11 +2334,13 @@ pub fn swap_slots(shared: &Shared, a: usize, b: usize) {
             set(shared, bb + k, va);
         }
     }
-    // A NAM pedal takes its capture along.
-    let (sa, sb) = (shared.string(slot_nam(a)), shared.string(slot_nam(b)));
-    if sa != sb {
-        shared.set_string(slot_nam(a), &sb);
-        shared.set_string(slot_nam(b), &sa);
+    // A NAM pedal takes its capture along, GROTTO its IR.
+    for (ia, ib) in [(slot_nam(a), slot_nam(b)), (slot_ir(a), slot_ir(b))] {
+        let (sa, sb) = (shared.string(ia), shared.string(ib));
+        if sa != sb {
+            shared.set_string(ia, &sb);
+            shared.set_string(ib, &sa);
+        }
     }
 }
 
@@ -2337,12 +2385,12 @@ fn pedals_mouse(ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) -> boo
                 return knob_mouse(ev, y, shared, hit_knob);
             }
             for s in 0..SLOTS {
-                if kind_of(shared, s) == Kind::NamPedal
-                    && capture_rect(pedal_rect(rect, s)).contains(x, y)
-                {
-                    let d = if dy > 0.0 { -1 } else { 1 };
-                    step_capture(shared, slot_nam(s), crate::packs::CaptureKind::Nam, d);
-                    return true;
+                if let Some((slot, ck)) = capture_of(kind_of(shared, s), s) {
+                    if capture_rect(pedal_rect(rect, s)).contains(x, y) {
+                        let d = if dy > 0.0 { -1 } else { 1 };
+                        step_capture(shared, slot, ck, d);
+                        return true;
+                    }
                 }
             }
             for s in 0..SLOTS {
@@ -2370,10 +2418,12 @@ fn pedals_mouse(ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) -> boo
                 let b = slot_base(s);
                 let n = slot_kinds(s).len();
                 let empty = kind_of(shared, s) == Kind::Empty;
-                if kind_of(shared, s) == Kind::NamPedal && capture_rect(r).contains(x, y) {
-                    let d = if button == 3 { -1 } else { 1 };
-                    step_capture(shared, slot_nam(s), crate::packs::CaptureKind::Nam, d);
-                    return true;
+                if let Some((slot, ck)) = capture_of(kind_of(shared, s), s) {
+                    if capture_rect(r).contains(x, y) {
+                        let d = if button == 3 { -1 } else { 1 };
+                        step_capture(shared, slot, ck, d);
+                        return true;
+                    }
                 }
                 if empty || pedal_name_rect(r).contains(x, y) {
                     if button == 1 {
@@ -3216,6 +3266,7 @@ pub fn draw(id: u32, c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
         D_CAB => draw_cab(c, rect, shared, pal),
         D_PACKS => draw_packs(c, rect, shared, pal),
         D_DLY_TIME => draw_dly_time(c, shared, pal),
+        D_REV_IR => draw_rev_ir(c, rect, shared, pal),
         id if id >= SEL0 && ((id - SEL0) as usize) < COUNT => {
             draw_sel((id - SEL0) as usize, c, rect, shared, pal)
         }
@@ -3304,6 +3355,7 @@ pub fn mouse(id: u32, ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) 
             let hit = ((x - kx).powi(2) + (y - ky).powi(2) < r * r).then_some(DLY_TIME);
             knob_mouse(ev, y, shared, hit)
         }
+        D_REV_IR => rev_ir_mouse(ev, shared),
         id if id >= SEL0 && ((id - SEL0) as usize) < COUNT => {
             sel_mouse((id - SEL0) as usize, ev, x, rect, shared)
         }
@@ -3324,6 +3376,12 @@ pub fn help(id: u32, x: f32, y: f32, rect: R, shared: &Shared) -> Option<String>
                     if k.kind == Kind::NamPedal && capture_rect(r).contains(x, y) {
                         return Some(
                             "The pedal's capture: click for the next pack capture, right click or the wheel to go back"
+                                .into(),
+                        );
+                    }
+                    if k.kind == Kind::IrVerb && capture_rect(r).contains(x, y) {
+                        return Some(
+                            "The pedal's IR: click for the next pack IR, right click or the wheel to go back"
                                 .into(),
                         );
                     }
@@ -3352,12 +3410,96 @@ pub fn help(id: u32, x: f32, y: f32, rect: R, shared: &Shared) -> Option<String>
         D_TUNER => Some("Play an open string; Tuner mute silences the output".into()),
         D_PACKS => Some("Preset packs and whether this NIRURIG can use them".into()),
         D_DLY_TIME => Some("Time between echoes; Long makes it x5 (10 s)".into()),
+        D_REV_IR => Some(
+            "The IR space's impulse response: click for the next pack IR (and the IR space), right click or the wheel to go back; Decay trims it"
+                .into(),
+        ),
         id if id >= SEL0 && ((id - SEL0) as usize) < COUNT => Some(format!(
             "{}: click or scroll to change",
             PARAMS[(id - SEL0) as usize].help
         )),
         _ => None,
     }
+}
+
+/// The post reverb's IR line: the pack IR the IR space plays.
+fn draw_rev_ir(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
+    let live = shared.get(REV_SPACE).max(0.0) as usize == REV_IR;
+    let a = if live { 1.0 } else { 0.5 };
+    c.rrect(rect, 5.0, pal.inset, 1.0);
+    c.text(
+        Face::Sans,
+        9.0,
+        rect.x + 8.0,
+        rect.y + 7.0,
+        Align::Left,
+        pal.label,
+        a,
+        "IR",
+    );
+    let r = shared.string(STR_REV_IR);
+    let st = shared.scope[engine::SC_REV_IR].get() as u32;
+    let name = capture_label(&r);
+    let (text, col) = if name.is_empty() {
+        ("click to choose a pack IR".to_string(), pal.label)
+    } else if !live {
+        (name.to_uppercase(), pal.label)
+    } else {
+        match st {
+            3 => (format!("{} MISSING", name.to_uppercase()), pal.warn),
+            2 => (format!("{} FAILED", name.to_uppercase()), pal.warn),
+            _ => {
+                let full = shared.scope[engine::SC_REV_IR_SECS].get();
+                let plays = full.min(shared.get(REV_DECAY) / 1000.0);
+                if full > 0.0 {
+                    (
+                        format!("{}  {}", name.to_uppercase(), fmt_ms(plays * 1000.0)),
+                        pal.text,
+                    )
+                } else {
+                    (name.to_uppercase(), pal.text)
+                }
+            }
+        }
+    };
+    let t = fit(c, Face::Sans, 10.0, &text, rect.w - 40.0);
+    c.text(
+        Face::Sans,
+        10.0,
+        rect.x + 30.0,
+        rect.y + 6.0,
+        Align::Left,
+        col,
+        a,
+        &t,
+    );
+}
+
+/// A click on the IR line steps through the pack IRs and picks the IR
+/// space.
+fn rev_ir_mouse(ev: MouseEvent, shared: &Shared) -> bool {
+    let d = match ev {
+        MouseEvent::Down { button: 3, .. } => -1,
+        MouseEvent::Down { button: 1, .. } => 1,
+        MouseEvent::Wheel { dy, .. } => {
+            if dy > 0.0 {
+                -1
+            } else {
+                1
+            }
+        }
+        _ => return false,
+    };
+    let live = shared.get(REV_SPACE).max(0.0) as usize == REV_IR;
+    let has = !shared.string(STR_REV_IR).is_empty();
+    // The first click on a chosen IR only picks the IR space.
+    if !(has && !live && matches!(ev, MouseEvent::Down { .. })) {
+        step_capture(shared, STR_REV_IR, crate::packs::CaptureKind::Ir, d);
+    }
+    if !live && !shared.string(STR_REV_IR).is_empty() {
+        set(shared, REV_SPACE, REV_IR as f32);
+    }
+    true
 }
 
 /// The post delay's Time knob: its value as played (x5 with Long).

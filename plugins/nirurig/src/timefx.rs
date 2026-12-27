@@ -32,6 +32,7 @@ pub fn is_time(k: Kind) -> bool {
             | Kind::DarkPlate
             | Kind::Cloud
             | Kind::ReverseVerb
+            | Kind::IrVerb
     )
 }
 
@@ -262,6 +263,8 @@ pub struct TimeSlot {
     spring: Spring,
     verb: Box<verb::reverb::Reverb>,
     verb_vals: Vec<f32>,
+    /// GROTTO's IR (1.3; its tail is `engine.rs`'s to report).
+    pub ir: crate::irverb::IrVerb,
     /// What enters the effect (bypass fades it out: trails).
     inp: f32,
     inp_k: f32,
@@ -290,6 +293,7 @@ impl TimeSlot {
             spring: Spring::new(sr, chans),
             verb: Box::new(verb::reverb::Reverb::new(sr)),
             verb_vals: verb::params::defaults(),
+            ir: crate::irverb::IrVerb::new(sr, chans),
             inp: 0.0,
             inp_k: time_coef(sr, 10.0),
             dry: 1.0,
@@ -311,6 +315,7 @@ impl TimeSlot {
         self.delay.reset();
         self.spring.reset();
         self.verb.reset();
+        self.ir.reset();
         self.down.reset();
         self.up.reset();
         self.quiet = usize::MAX;
@@ -328,13 +333,15 @@ impl TimeSlot {
         let kind = if is_time(kind) { kind } else { Kind::Empty };
         let first = !self.started;
         self.started = true;
-        self.on = on && kind != Kind::Empty;
+        // GROTTO without an IR passes the dry signal (as if bypassed).
+        self.on = on && kind != Kind::Empty && (kind != Kind::IrVerb || self.ir.has_ir());
         if kind != self.kind {
             self.kind = kind;
             self.knobs = [-1.0; 4];
             self.delay.reset();
             self.spring.reset();
             self.verb.reset();
+            self.ir.reset();
             self.quiet = usize::MAX;
             self.inp = 0.0;
         }
@@ -351,6 +358,8 @@ impl TimeSlot {
         // engine's wet is scaled for a send, quieter than a pedal's).
         let makeup = match kind {
             Kind::Spring => 0.63,
+            // The IR is normalised when it is built (`irverb.rs`).
+            Kind::IrVerb => 1.0,
             Kind::DarkPlate => 2.8,
             Kind::Cloud => 2.5,
             Kind::ReverseVerb => 4.2,
@@ -377,6 +386,7 @@ impl TimeSlot {
             Kind::AmbientDelay => self.set = delay(Voice::Ambient, b),
             Kind::ModernDelay => self.set = delay(Voice::Modern, b),
             Kind::Spring => self.spring.set(params::spring_rt(k[0]), b, d),
+            Kind::IrVerb => self.ir.set(b, crate::irverb::pre_ms(k[3]), first),
             Kind::DarkPlate => {
                 v[p::SPACE] = 2.0; // Plate
                 v[p::DECAY] = params::plate_ms(k[0]);
@@ -440,6 +450,7 @@ impl TimeSlot {
             Kind::TapeDelay | Kind::DigitalDelay | Kind::AmbientDelay | Kind::ModernDelay => {
                 self.delay.process(&self.set, in_gain, l, r);
             }
+            Kind::IrVerb => self.ir.wet(l, r),
             Kind::Spring => {
                 for v in l.iter_mut() {
                     *v *= in_gain;

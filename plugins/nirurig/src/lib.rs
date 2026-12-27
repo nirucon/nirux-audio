@@ -9,6 +9,7 @@ pub mod cabgen;
 pub mod delays;
 pub mod engine;
 pub mod fx;
+pub mod irverb;
 pub mod nampedal;
 pub mod packs;
 pub mod params;

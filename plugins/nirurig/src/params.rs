@@ -148,6 +148,8 @@ pub enum Kind {
     StepFilter,
     RingMod,
     SquareSynth,
+    // Appended in 1.3: the convolution reverb (`irverb.rs`).
+    IrVerb,
 }
 
 pub struct KindInfo {
@@ -389,6 +391,14 @@ pub const KINDS: &[KindInfo] = &[
         help: "Your notes as a square wave synth with a sub octave and an envelope filter",
         color: (44, 76, 150),
     },
+    KindInfo {
+        kind: Kind::IrVerb,
+        name: "GROTTO",
+        what: "IR REVERB",
+        knobs: ["LENGTH", "TONE", "MIX", "PRE"],
+        help: "A convolution reverb playing a pack IR (up to 30 s); click the IR to change it",
+        color: (70, 82, 78),
+    },
 ];
 
 pub fn kind_info(k: Kind) -> &'static KindInfo {
@@ -421,6 +431,7 @@ pub const PRE_KINDS: &[Kind] = &[
     Kind::StepFilter,
     Kind::RingMod,
     Kind::SquareSynth,
+    Kind::IrVerb,
 ];
 pub const PRE_NAMES: &[&str] = &[
     "Empty",
@@ -447,6 +458,7 @@ pub const PRE_NAMES: &[&str] = &[
     "Lattice (step filter)",
     "Halo (ring mod)",
     "Pulsar (square synth)",
+    "Grotto (IR reverb)",
 ];
 /// The types a loop slot offers.
 pub const LOOP_KINDS: &[Kind] = &[
@@ -472,6 +484,7 @@ pub const LOOP_KINDS: &[Kind] = &[
     Kind::StepFilter,
     Kind::RingMod,
     Kind::SquareSynth,
+    Kind::IrVerb,
 ];
 pub const LOOP_NAMES: &[&str] = &[
     "Empty",
@@ -496,6 +509,7 @@ pub const LOOP_NAMES: &[&str] = &[
     "Lattice (step filter)",
     "Halo (ring mod)",
     "Pulsar (square synth)",
+    "Grotto (IR reverb)",
 ];
 
 pub fn slot_kinds(s: usize) -> &'static [Kind] {
@@ -578,7 +592,11 @@ pub const REV_SPACES: &[&str] = &[
     "Cathedral",
     "Cave",
     "Abyss",
+    "IR",
 ];
+/// The reverb space (1.3) that plays a pack IR (`rev_ir`) instead of the
+/// reverb engine.
+pub const REV_IR: usize = 7;
 pub const SHIMMERS: &[&str] = &["Off", "-1 Oct", "+1 Oct", "+5th"];
 
 // ---- Strings saved with the project -------------------------------------------------
@@ -600,9 +618,16 @@ pub const STR_PACK_NAM: usize = 10;
 /// A pack impulse response ("pack/stem", `<pack>/irs/<stem>.wav`) for the
 /// User IR cab. When set it plays instead of the `ir` file.
 pub const STR_PACK_IR: usize = 11;
+/// Appended in 1.3: the IR of a GROTTO pedal in slot `s` is
+/// `STR_SLOT_IR0 + s` (`p1_ir` .. `p4_ir`, `l1_ir`, `l2_ir`): a pack IR
+/// "pack/stem" (`<pack>/irs/<stem>.wav`) or a `.wav` file.
+pub const STR_SLOT_IR0: usize = 12;
+/// The post reverb's IR (space IR), the same kind of reference.
+pub const STR_REV_IR: usize = 18;
 pub const STRINGS: &[&str] = &[
     "nam", "ir", "pack_amp", "pack_cab", "p1_nam", "p2_nam", "p3_nam", "p4_nam", "l1_nam",
-    "l2_nam", "pack_nam", "pack_ir",
+    "l2_nam", "pack_nam", "pack_ir", "p1_ir", "p2_ir", "p3_ir", "p4_ir", "l1_ir", "l2_ir",
+    "rev_ir",
 ];
 /// The text slots a preset carries (and clears when it has none).
 pub const PRESET_STRINGS: &[usize] = &[
@@ -616,11 +641,28 @@ pub const PRESET_STRINGS: &[usize] = &[
     STR_SLOT_NAM0 + 5,
     STR_PACK_NAM,
     STR_PACK_IR,
+    STR_SLOT_IR0,
+    STR_SLOT_IR0 + 1,
+    STR_SLOT_IR0 + 2,
+    STR_SLOT_IR0 + 3,
+    STR_SLOT_IR0 + 4,
+    STR_SLOT_IR0 + 5,
+    STR_REV_IR,
 ];
 
 /// The text slot of slot `s`'s NAM pedal capture.
 pub const fn slot_nam(s: usize) -> usize {
     STR_SLOT_NAM0 + s
+}
+
+/// The text slot of slot `s`'s GROTTO IR.
+pub const fn slot_ir(s: usize) -> usize {
+    STR_SLOT_IR0 + s
+}
+
+/// Whether text slot `i` names an impulse response (else a NAM capture).
+pub fn string_is_ir(i: usize) -> bool {
+    i == STR_IR || i == STR_PACK_IR || (STR_SLOT_IR0..=STR_REV_IR).contains(&i)
 }
 
 macro_rules! slot {
@@ -976,7 +1018,8 @@ pub static PARAMS: [ParamInfo; COUNT] = [
     )
     .help("Level of the echoes"),
     ParamInfo::toggle("rev_on", "Reverb On", "Reverb", false).help("The reverb after the cab"),
-    ParamInfo::choice("rev_space", "Reverb Space", "Space", REV_SPACES, 3).help("Room to abyss"),
+    ParamInfo::choice("rev_space", "Reverb Space", "Space", REV_SPACES, 3)
+        .help("Room to abyss, or IR: a pack impulse response"),
     ParamInfo::float(
         "rev_decay",
         "Reverb Decay",
@@ -1042,7 +1085,9 @@ pub fn defaults() -> Vec<f32> {
 const _: () = assert!(PRE_KINDS.len() == PRE_NAMES.len());
 const _: () = assert!(LOOP_KINDS.len() == LOOP_NAMES.len());
 const _: () = assert!(COUNT == 94);
-const _: () = assert!(STRINGS.len() == STR_PACK_IR + 1);
+const _: () = assert!(STRINGS.len() == STR_REV_IR + 1);
+const _: () = assert!(STR_SLOT_IR0 + SLOTS == STR_REV_IR);
+const _: () = assert!(REV_SPACES.len() == REV_IR + 1);
 const _: () = assert!(STR_SLOT_NAM0 + SLOTS == STR_PACK_NAM);
 
 /// The post delay's free time in ms (Delay Time, x5 with Long).
@@ -1126,6 +1171,8 @@ pub fn knob_text(kind: Kind, k: usize, v: f32) -> Option<String> {
         (Kind::StepFilter, 3) => Some(step_shape(v).name().into()),
         (Kind::RingMod, 0) => Some(fmt_hz(ring_hz(v))),
         (Kind::SquareSynth, 1) => Some(fmt_hz(square_filter_hz(v))),
+        (Kind::IrVerb, 1) => Some(ir_tone_text(v)),
+        (Kind::IrVerb, 3) => Some(fmt_ms(crate::irverb::pre_ms(v))),
         _ => None,
     }
 }
@@ -1212,6 +1259,18 @@ pub fn square_filter_hz(knob: f32) -> f32 {
     150.0 * 40f32.powf((knob / 100.0).clamp(0.0, 1.0))
 }
 
+/// GROTTO's TONE as shown: DARK left of noon, THIN right of it.
+fn ir_tone_text(knob: f32) -> String {
+    let t = (knob / 100.0).clamp(0.0, 1.0) - 0.5;
+    if t.abs() < 0.01 {
+        "FLAT".into()
+    } else if t < 0.0 {
+        format!("DARK {}", (-t * 200.0).round())
+    } else {
+        format!("THIN {}", (t * 200.0).round())
+    }
+}
+
 pub fn fmt_hz(hz: f32) -> String {
     if hz < 1.0 {
         format!("{hz:.2} Hz")
@@ -1241,6 +1300,7 @@ pub fn kind_defaults(kind: Kind) -> Option<[f32; 4]> {
         Kind::StepFilter => Some([45.0, 60.0, 55.0, 85.0]),
         Kind::RingMod => Some([45.0, 20.0, 60.0, 60.0]),
         Kind::SquareSynth => Some([40.0, 35.0, 60.0, 50.0]),
+        Kind::IrVerb => Some([100.0, 50.0, 40.0, 0.0]),
         _ => None,
     }
 }

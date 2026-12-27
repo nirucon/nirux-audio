@@ -15,6 +15,7 @@
 use crate::amp::{AmpDsp, Knobs};
 use crate::cabgen::{self, MicPlace};
 use crate::delays::{Delay, Settings, Voice};
+use crate::irverb::{length_key, length_share, IrBox, IrData, IrVerb};
 use crate::nampedal::NamSlot;
 use crate::packs::{capture_path, CaptureError, CaptureKind};
 use crate::params::*;
@@ -56,7 +57,14 @@ pub const SC_SLOT_NAM0: usize = TUNE0 + TUNE_LEN;
 /// 1 while the NAM Capture amp plays the stand-in amp (its capture is
 /// missing or failed).
 pub const SC_NAM_FALLBACK: usize = SC_SLOT_NAM0 + SLOTS;
-pub const SCOPE_LEN: usize = SC_NAM_FALLBACK + 1;
+/// Appended in 1.3: each slot's GROTTO IR (0 none, 1 loaded, 2 failed, 3
+/// the pack IR is missing) and the whole IR's length in seconds.
+pub const SC_SLOT_IR0: usize = SC_NAM_FALLBACK + 1;
+pub const SC_SLOT_IR_SECS0: usize = SC_SLOT_IR0 + SLOTS;
+/// The post reverb's IR (space IR): its status and length.
+pub const SC_REV_IR: usize = SC_SLOT_IR_SECS0 + SLOTS;
+pub const SC_REV_IR_SECS: usize = SC_REV_IR + 1;
+pub const SCOPE_LEN: usize = SC_REV_IR_SECS + 1;
 /// The built-in amp the NAM Capture amp plays while its capture is
 /// missing or does not load (THAMES, on the preset's channel and knobs).
 pub const NAM_STAND_IN: usize = 0;
@@ -108,6 +116,49 @@ pub fn load_nam(r: &str, sr: f32) -> Result<Box<NamBox>, CaptureError> {
             })
         })
         .map_err(|e| CaptureError::Bad(format!("NAM: {e}")))
+}
+
+/// The IR a reference names, read through `cache` (the last one read):
+/// a pack IR ("pack/stem") or a `.wav` file.
+pub fn load_ir<'a>(
+    cache: &'a mut Option<(String, IrData)>,
+    r: &str,
+    sr: f32,
+) -> Result<&'a IrData, CaptureError> {
+    if cache.as_ref().is_some_and(|(c, _)| c == r) {
+        return Ok(&cache.as_ref().unwrap().1);
+    }
+    *cache = None;
+    let f = capture_path(r, CaptureKind::Ir)?;
+    let data = IrData::read(&f.to_string_lossy(), sr)
+        .map_err(|e| CaptureError::Bad(format!("IR: {e}")))?;
+    *cache = Some((r.to_string(), data));
+    Ok(&cache.as_ref().unwrap().1)
+}
+
+/// The post reverb's IR key: Decay in 10 ms steps.
+pub fn rev_ir_key(values: &[f32]) -> i32 {
+    (values[REV_DECAY] / 10.0).round() as i32
+}
+
+/// The share of an IR of `full` seconds the post reverb plays: Decay
+/// trims it (all of it when Decay is as long or longer).
+pub fn rev_ir_share(key: i32, full: f32) -> f32 {
+    let ms = key as f32 * 10.0;
+    if full <= 0.0 || ms >= full * 1000.0 {
+        1.0
+    } else {
+        ms / (full * 1000.0)
+    }
+}
+
+/// The sides a slot's pedals play (two in the loop, for DUAL).
+pub fn slot_sides(s: usize) -> usize {
+    if s < PRE_SLOTS {
+        1
+    } else {
+        2
+    }
 }
 
 /// What the cab's text slots hold, as a number the cab key compares (a
@@ -310,6 +361,9 @@ pub struct Mail {
     pub pack_amp: Mailbox<PackAmp>,
     /// Each slot's NAM pedal (1.2).
     pub slot_nam: [Mailbox<NamBox>; SLOTS],
+    /// Each slot's GROTTO IR and the post reverb's IR (1.3).
+    pub slot_ir: [Mailbox<IrBox>; SLOTS],
+    pub post_ir: Mailbox<IrBox>,
 }
 
 pub struct Loader {
@@ -337,6 +391,10 @@ pub fn spawn(shared: Arc<Shared>, sr: f32, mail: Arc<Mail>, first: CabKey) -> Lo
         let mut nam_path = String::new();
         let mut pack_amp = String::new();
         let mut slot_refs: [String; SLOTS] = Default::default();
+        let mut ir_refs: [(String, i32); SLOTS] = Default::default();
+        let mut ir_cache: [Option<(String, IrData)>; SLOTS] = Default::default();
+        let mut rev_ref: (String, i32) = Default::default();
+        let mut rev_cache: Option<(String, IrData)> = None;
         // A missing capture is looked for again now and then (it may be
         // fetched while the rig plays).
         let mut recheck = 0u32;
@@ -395,6 +453,82 @@ pub fn spawn(shared: Arc<Shared>, sr: f32, mail: Arc<Mail>, first: CabKey) -> Lo
                 }
                 bump(&shared);
             }
+            // The GROTTO pedals and the post reverb's IR space: an IR is
+            // built for its LENGTH (or Decay) while the slot holds one.
+            for s in 0..=SLOTS {
+                let post = s == SLOTS;
+                let (r, key, share_of): (String, i32, Box<dyn Fn(f32) -> f32>) =
+                    if vals.len() != COUNT {
+                        (String::new(), 0, Box::new(|_| 1.0))
+                    } else if post {
+                        if vals[REV_SPACE].max(0.0) as usize == REV_IR {
+                            let key = rev_ir_key(&vals);
+                            (
+                                shared.string(STR_REV_IR),
+                                key,
+                                Box::new(move |full| rev_ir_share(key, full)),
+                            )
+                        } else {
+                            (String::new(), 0, Box::new(|_| 1.0))
+                        }
+                    } else if slot_kind(&vals, s) == Kind::IrVerb {
+                        let k = vals[slot_base(s) + S_A];
+                        (
+                            shared.string(slot_ir(s)),
+                            length_key(k),
+                            Box::new(move |_| length_share(k)),
+                        )
+                    } else {
+                        (String::new(), 0, Box::new(|_| 1.0))
+                    };
+                let (st, secs, have, cache, mbox, sides) = if post {
+                    (
+                        &shared.scope[SC_REV_IR],
+                        &shared.scope[SC_REV_IR_SECS],
+                        &mut rev_ref,
+                        &mut rev_cache,
+                        &mail.post_ir,
+                        2,
+                    )
+                } else {
+                    (
+                        &shared.scope[SC_SLOT_IR0 + s],
+                        &shared.scope[SC_SLOT_IR_SECS0 + s],
+                        &mut ir_refs[s],
+                        &mut ir_cache[s],
+                        &mail.slot_ir[s],
+                        slot_sides(s),
+                    )
+                };
+                if have.0 == r && have.1 == key && !(again && st.get() >= 3.0) {
+                    continue;
+                }
+                *have = (r.clone(), key);
+                if r.trim().is_empty() {
+                    st.set(0.0);
+                    secs.set(0.0);
+                    *cache = None;
+                    mbox.post(None);
+                } else {
+                    match load_ir(cache, &r, sr) {
+                        Ok(data) => {
+                            let b = IrBox::build(data, share_of(data.secs()), sides, &r, key);
+                            st.set(1.0);
+                            secs.set(data.secs());
+                            mbox.post(Some(b));
+                        }
+                        Err(e) => {
+                            if st.get() != status_of(&e) {
+                                shared.set_status(&e.text());
+                            }
+                            st.set(status_of(&e));
+                            secs.set(0.0);
+                            mbox.post(None);
+                        }
+                    }
+                }
+                bump(&shared);
+            }
             let nam_missing = shared.scope[SC_NAM].get() >= 3.0;
             if g != seen_gen || (again && nam_missing) {
                 seen_gen = g;
@@ -446,6 +580,10 @@ pub fn spawn(shared: Arc<Shared>, sr: f32, mail: Arc<Mail>, first: CabKey) -> Lo
             for m in &mail.slot_nam {
                 m.collect();
             }
+            for m in &mail.slot_ir {
+                m.collect();
+            }
+            mail.post_ir.collect();
             std::thread::sleep(Duration::from_millis(15));
         }
     };
@@ -573,6 +711,17 @@ pub struct Engine {
     verb_vals: Vec<f32>,
     rev_send: Sm,
     rev_quiet: usize,
+    /// The reverb engine's space while the IR space plays (its tail rings
+    /// out in the space it had).
+    verb_space: f32,
+    /// The post reverb's IR space (1.3).
+    post_ir: IrVerb,
+    ir_send: Sm,
+    ir_quiet: usize,
+    /// Offline: what each GROTTO (and, last, the post IR) last built or
+    /// tried, and the IR it read.
+    ir_tried: [(String, i32); SLOTS + 1],
+    ir_cache: [Option<(String, IrData)>; SLOTS + 1],
     input: Sm,
     out: Sm,
     width: Sm,
@@ -708,6 +857,12 @@ impl Engine {
             verb_vals: values_of(&verb::params::PARAMS),
             rev_send: Sm::new(sr, 10.0, 0.0),
             rev_quiet: usize::MAX,
+            verb_space: PARAMS[REV_SPACE].default,
+            post_ir: IrVerb::new(sr, 2),
+            ir_send: Sm::new(sr, 10.0, 0.0),
+            ir_quiet: usize::MAX,
+            ir_tried: Default::default(),
+            ir_cache: Default::default(),
             input: Sm::new(sr, 15.0, 1.0),
             out: Sm::new(sr, 15.0, 1.0),
             width: Sm::new(sr, 20.0, 1.0),
@@ -789,6 +944,7 @@ impl Engine {
         self.modfx.reset();
         self.echo.reset();
         self.verb.reset();
+        self.post_ir.reset();
     }
 
     /// The latency the host must compensate (a NAM capture at a rate
@@ -827,6 +983,33 @@ impl Engine {
         self.mail.clone()
     }
 
+    /// The time pedals by slot.
+    fn time_slot(&mut self, s: usize) -> &mut TimeSlot {
+        if s < PRE_SLOTS {
+            &mut self.tpre[s]
+        } else {
+            &mut self.tloop[s - PRE_SLOTS]
+        }
+    }
+
+    /// A GROTTO's IR player by slot, or (`SLOTS`) the post reverb's.
+    fn ir_player(&mut self, s: usize) -> &mut IrVerb {
+        if s == SLOTS {
+            &mut self.post_ir
+        } else {
+            &mut self.time_slot(s).ir
+        }
+    }
+
+    /// The mailbox of `ir_player(s)`.
+    fn ir_mail(mail: &Mail, s: usize) -> &Mailbox<IrBox> {
+        if s == SLOTS {
+            &mail.post_ir
+        } else {
+            &mail.slot_ir[s]
+        }
+    }
+
     /// The NAM pedals by slot.
     fn nam_slot(&mut self, s: usize) -> &mut NamSlot {
         if s < PRE_SLOTS {
@@ -851,6 +1034,17 @@ impl Engine {
             let n = self.nam_slot(s);
             if n.old.is_some() {
                 mail.slot_nam[s].give_back(&mut n.old);
+            }
+        }
+        for s in 0..=SLOTS {
+            let mail = self.mail.clone();
+            let p = self.ir_player(s);
+            if p.spent.is_some() {
+                if offline {
+                    p.drop_spent();
+                } else {
+                    Engine::ir_mail(&mail, s).give_back(&mut p.spent);
+                }
             }
         }
         if offline {
@@ -900,6 +1094,16 @@ impl Engine {
                 }
             }
         }
+        for s in 0..=SLOTS {
+            let mail = self.mail.clone();
+            let p = self.ir_player(s);
+            if !p.pending {
+                let mut tmp: Option<Box<IrBox>> = None;
+                if Engine::ir_mail(&mail, s).take(&mut tmp) {
+                    p.offer(tmp);
+                }
+            }
+        }
         // A new capture or pack amp the path does not play goes in at
         // once; one it plays waits for the switch fade to close.
         let plays = |a: usize| {
@@ -944,6 +1148,12 @@ impl Engine {
         }
         for m in &self.mail.slot_nam {
             let mut n: Option<Box<NamBox>> = None;
+            if m.take_wait(&mut n) {
+                m.give_back_wait(&mut n);
+            }
+        }
+        for m in self.mail.slot_ir.iter().chain([&self.mail.post_ir]) {
+            let mut n: Option<Box<IrBox>> = None;
             if m.take_wait(&mut n) {
                 m.give_back_wait(&mut n);
             }
@@ -1014,6 +1224,43 @@ impl Engine {
                 load_nam(&r, self.sr).ok()
             };
             self.nam_slot(s).set_now(m);
+        }
+        // The GROTTO pedals and the post IR space: built here, at the block
+        // that needs them (an IR that turns up crossfades in, as live).
+        for s in 0..=SLOTS {
+            let want = if s == SLOTS {
+                (values[REV_SPACE].max(0.0) as usize == REV_IR)
+                    .then(|| (shared.string(STR_REV_IR), rev_ir_key(values)))
+            } else {
+                (slot_kind(values, s) == Kind::IrVerb).then(|| {
+                    (
+                        shared.string(slot_ir(s)),
+                        length_key(values[slot_base(s) + S_A]),
+                    )
+                })
+            };
+            let Some((r, key)) = want else {
+                continue;
+            };
+            if self.ir_tried[s].0 == r && self.ir_tried[s].1 == key {
+                continue;
+            }
+            self.ir_tried[s] = (r.clone(), key);
+            let sr = self.sr;
+            let built = if r.trim().is_empty() {
+                None
+            } else {
+                load_ir(&mut self.ir_cache[s], &r, sr).ok().map(|d| {
+                    let share = if s == SLOTS {
+                        rev_ir_share(key, d.secs())
+                    } else {
+                        length_share(values[slot_base(s) + S_A])
+                    };
+                    let sides = if s == SLOTS { 2 } else { slot_sides(s) };
+                    IrBox::build(d, share, sides, &r, key)
+                })
+            };
+            self.ir_player(s).offer(built);
         }
         let wants_pack = uses(values[AMP]) == AMP_PACK
             || (values[DUAL] > 0.5 && uses(values[AMP_B]) == AMP_PACK);
@@ -1252,11 +1499,16 @@ impl Engine {
         }
         {
             use verb::params as p;
+            if (values[REV_SPACE].max(0.0) as usize) < REV_IR {
+                self.verb_space = values[REV_SPACE];
+            }
             let v = &mut self.verb_vals;
-            v[p::SPACE] = values[REV_SPACE];
+            v[p::SPACE] = self.verb_space;
             v[p::DECAY] = values[REV_DECAY];
             v[p::PITCH] = values[REV_SHIMMER];
-            v[p::FREEZE] = if values[REV_ON] > 0.5 {
+            // Freeze holds the reverb engine only (the IR space has none).
+            let engine_space = (values[REV_SPACE].max(0.0) as usize) < REV_IR;
+            v[p::FREEZE] = if values[REV_ON] > 0.5 && engine_space {
                 values[REV_FREEZE]
             } else {
                 0.0
@@ -1614,7 +1866,34 @@ impl Engine {
                 self.post_quiet.saturating_add(n)
             };
         }
-        let rev_on = values[REV_ON] > 0.5;
+        // The IR space plays the post IR; the reverb engine the others (a
+        // change lets the other's tail ring out).
+        let ir_space = values[REV_SPACE].max(0.0) as usize == REV_IR;
+        let ir_on = values[REV_ON] > 0.5 && ir_space;
+        if ir_on || self.ir_quiet < (self.sr as usize) * 4 || self.ir_send.v > 1e-4 {
+            let send_t = if ir_on { 1.0 } else { 0.0 };
+            let mut wa = [0.0f32; CH];
+            let mut wb = [0.0f32; CH];
+            for k in 0..n {
+                let s = self.ir_send.next(send_t);
+                wa[k] = l[k] * s;
+                wb[k] = r[k] * s;
+            }
+            self.post_ir.wet(&mut wa[..n], Some(&mut wb[..n]));
+            let g = values[REV_MIX] / 100.0 * fx;
+            let mut e = 0.0f32;
+            for k in 0..n {
+                l[k] += g * wa[k];
+                r[k] += g * wb[k];
+                e = e.max(wa[k].abs() + wb[k].abs());
+            }
+            self.ir_quiet = if ir_on || e > 1e-5 {
+                0
+            } else {
+                self.ir_quiet.saturating_add(n)
+            };
+        }
+        let rev_on = values[REV_ON] > 0.5 && !ir_space;
         if rev_on || self.rev_quiet < (self.sr as usize) * 4 || self.rev_send.v > 1e-4 {
             let send_t = if rev_on { 1.0 } else { 0.0 };
             let mut wa = [0.0f32; CH];
@@ -1737,7 +2016,11 @@ impl Engine {
     pub fn tail(&self, values: &[f32]) -> u32 {
         let mut t = 0.5f32;
         if values[REV_ON] > 0.5 {
-            t = t.max(values[REV_DECAY] / 1000.0 * 1.5 + 0.5);
+            if values[REV_SPACE].max(0.0) as usize == REV_IR {
+                t = t.max(self.post_ir.secs() + 0.5);
+            } else {
+                t = t.max(values[REV_DECAY] / 1000.0 * 1.5 + 0.5);
+            }
         }
         if values[DLY_ON] > 0.5 {
             let fb = (values[DLY_FB] / 100.0).clamp(0.0, 0.99);
@@ -1759,6 +2042,14 @@ impl Engine {
                     values[b + S_D],
                 ];
                 t = t.max(crate::timefx::tail_secs(kind, k));
+                if kind == Kind::IrVerb {
+                    let ts = if s < PRE_SLOTS {
+                        &self.tpre[s]
+                    } else {
+                        &self.tloop[s - PRE_SLOTS]
+                    };
+                    t = t.max(ts.ir.secs() + crate::irverb::pre_ms(k[3]) / 1000.0 + 0.5);
+                }
             }
         }
         (t * self.sr) as u32
