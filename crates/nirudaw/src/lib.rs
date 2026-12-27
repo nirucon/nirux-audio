@@ -15,6 +15,7 @@ pub mod control;
 pub mod controllers;
 pub mod cues; // 1.6.1 outs
 pub mod devices;
+pub mod drumkit; // 1.7.0 kit
 pub mod drumsmidi; // 1.5.2 drums
 pub mod engine;
 pub mod export;

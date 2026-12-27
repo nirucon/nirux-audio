@@ -556,6 +556,8 @@ pub fn show_blocks(m: &ToEngine) -> Option<&'static str> {
         ToEngine::Import { .. } | ToEngine::PasteSection { .. } => "importing",
         ToEngine::AddFromTemplate { .. }
         | ToEngine::SampleTrack { .. }
+        | ToEngine::MakeKit { .. }
+        | ToEngine::KitFromFolder { .. }
         | ToEngine::MakeInstrument { .. } => "a new track",
         ToEngine::Render { .. } | ToEngine::Unfreeze { .. } | ToEngine::RenderInPlace { .. } => {
             "rendering"
@@ -5440,6 +5442,8 @@ impl Engine {
             }
             ToEngine::Audition { path } => self.audition(path),
             ToEngine::SampleTrack { path, index } => self.sample_track(&path, index),
+            ToEngine::MakeKit { tracks } => self.make_kit(&tracks),
+            ToEngine::KitFromFolder { path, index } => self.kit_from_folder(&path, index),
             ToEngine::Note {
                 key,
                 vel,
@@ -6299,6 +6303,118 @@ impl Engine {
             return true;
         }
         false
+    }
+
+    // 1.7.0 kit
+    /// MAKE KIT FROM TRACKS (`drumkit`): the NIRUSAMPLE tracks among
+    /// `ids` played once each into a kit folder, then one Batch.
+    fn make_kit(&mut self, ids: &[u32]) {
+        use crate::drumkit;
+        self.flush_states();
+        let picked: Vec<&std::sync::Arc<Track>> = self
+            .project
+            .tracks
+            .iter()
+            .filter(|t| ids.contains(&t.id))
+            .collect();
+        let sources: Vec<drumkit::Source> = picked
+            .iter()
+            .filter_map(|t| drumkit::Source::of(t))
+            .collect();
+        if sources.is_empty() {
+            return self.message(
+                "Make kit: pick NIRUSAMPLE tracks (Classic mode, one sample each)",
+                true,
+            );
+        }
+        let left_out: Vec<String> = picked
+            .iter()
+            .filter(|t| !sources.iter().any(|s| s.track == t.id))
+            .map(|t| t.name.clone())
+            .collect();
+        let with_fx: Vec<String> = sources
+            .iter()
+            .filter_map(|s| self.project.track(s.track))
+            .filter(|t| !t.fx.is_empty() || !t.automation.is_empty() || !t.sends.is_empty())
+            .map(|t| t.name.clone())
+            .collect();
+        let w = match drumkit::write_kit(&self.dir, &sources, self.host.rate) {
+            Ok(w) => w,
+            Err(e) => return self.message(&format!("Make kit: {e}"), true),
+        };
+        let op = match drumkit::kit_ops(&self.project, &w) {
+            Ok(op) => op,
+            Err(e) => return self.message(&format!("Make kit: {e}"), true),
+        };
+        if !self.apply(op, None) {
+            return self.message("Make kit: the tracks changed, nothing was made", true);
+        }
+        self.need_sync = true;
+        let keys: Vec<String> = w
+            .pieces
+            .iter()
+            .map(|p| format!("{} {}", p.label, p.key))
+            .collect();
+        let mut text = format!(
+            "A NIRUDRUMS kit ({}): {}. The {} old tracks are muted in {} (Ctrl+Z undoes it all)",
+            w.rel,
+            keys.join(", "),
+            w.parts.len(),
+            drumkit::PARTS_FOLDER
+        );
+        if !with_fx.is_empty() {
+            text.push_str(&format!(
+                ". Their effects, sends and automation stay on the old tracks: {}",
+                with_fx.join(", ")
+            ));
+        }
+        let skipped: Vec<String> = left_out
+            .into_iter()
+            .chain(w.failed.iter().map(|(n, e)| format!("{n} ({e})")))
+            .collect();
+        if !skipped.is_empty() {
+            text.push_str(&format!(". Not in the kit: {}", skipped.join(", ")));
+        }
+        self.message(&text, false);
+    }
+
+    /// NEW KIT FROM FOLDER (`drumkit`): a NIRUDRUMS track with `path` as
+    /// its kit (a small folder copied into the project first).
+    fn kit_from_folder(&mut self, path: &std::path::Path, index: Option<usize>) {
+        use crate::drumkit;
+        let (kit, copied) = match drumkit::folder_kit(&self.dir, path) {
+            Ok(k) => k,
+            Err(e) => return self.message(&format!("New kit: {e}"), true),
+        };
+        let op = match drumkit::folder_ops(&self.project, &kit, path, index) {
+            Ok(op) => op,
+            Err(e) => return self.message(&format!("New kit: {e}"), true),
+        };
+        if !self.apply(op, None) {
+            return self.message("New kit: nothing was made", true);
+        }
+        self.need_sync = true;
+        let rows = drumkit::folder_rows(&kit).len();
+        let shown = kit
+            .strip_prefix(&self.dir)
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|_| kit.display().to_string());
+        self.message(
+            &format!(
+                "A NIRUDRUMS kit from {shown}{}{}",
+                if copied {
+                    " (copied into the project)"
+                } else {
+                    ""
+                },
+                if rows > 0 {
+                    format!(": {rows} pieces")
+                } else {
+                    String::new()
+                }
+            ),
+            false,
+        );
     }
 
     /// MAKE AN INSTRUMENT from frames `from..to` of clip `id` (worker).

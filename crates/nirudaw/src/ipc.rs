@@ -487,6 +487,21 @@ pub enum ToEngine {
         path: PathBuf,
         index: Option<usize>,
     },
+    // 1.7.0 kit
+    /// MAKE KIT FROM TRACKS: the NIRUSAMPLE tracks among `tracks` become
+    /// one NIRUDRUMS track (a kit folder in the project, the clips merged
+    /// on GM keys, the old tracks muted in a folder): one undo step
+    /// (`drumkit`).
+    MakeKit {
+        tracks: Vec<u32>,
+    },
+    /// NEW KIT FROM FOLDER: a NIRUDRUMS track playing the drum samples in
+    /// `path` (copied into the project when small), at `index` (None:
+    /// after the last track before the busses): one undo step.
+    KitFromFolder {
+        path: PathBuf,
+        index: Option<usize>,
+    },
     /// Render a clip effect into a new take of clip `clip` (audio on a
     /// worker thread, MIDI at once): one undo step.
     ClipFx {

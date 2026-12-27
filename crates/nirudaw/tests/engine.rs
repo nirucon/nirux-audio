@@ -2281,6 +2281,153 @@ fn three_nirusample_drum_tracks_with_hits_all_sound() {
     assert_eq!(e.wait_exit(10), Some(0));
 }
 
+// 1.7.0 kit
+/// The newest WAV in the project's export folder, as floats per channel.
+fn newest_export(dir: &Path) -> Vec<Vec<f32>> {
+    let f = std::fs::read_dir(dir.join("export"))
+        .unwrap()
+        .flatten()
+        .map(|d| d.path())
+        .filter(|f| f.extension().is_some_and(|x| x == "wav"))
+        .max_by_key(|f| std::fs::metadata(f).and_then(|m| m.modified()).ok())
+        .expect("an exported wav");
+    let m = Media::open(&f).unwrap();
+    let out = (0..m.channels)
+        .map(|ch| (0..m.frames).map(|i| m.sample(i, ch)).collect())
+        .collect();
+    std::fs::remove_file(&f).unwrap();
+    out
+}
+
+/// MAKE KIT FROM TRACKS over IPC: three NIRUSAMPLE drum tracks (Drum
+/// trigger, hits at full velocity) become one NIRUDRUMS track whose mix
+/// is the same as theirs; the old tracks are muted in a folder; one undo
+/// brings everything back.
+#[test]
+fn three_nirusample_tracks_make_one_kit_that_sounds_the_same() {
+    let mut e = Engine::start("make-kit", &[("NIRUIO_TEST_INPUT", "silence")]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "KIT".into(),
+        template: Template::Empty,
+    });
+    let (mut p, dir) = c.project();
+    let mut ids = Vec::new();
+    for (name, hits) in [
+        ("KICK", vec![0.0, 1.0, 2.0, 3.0]),
+        ("SNARE", vec![1.0, 3.0]),
+        ("HAT", vec![0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5]),
+    ] {
+        let wav = e.root.join(format!("{name}.wav"));
+        match name {
+            "KICK" => write_kick(&wav, 0.25),
+            "SNARE" => write_noise(&wav, 0.25, 0.06, false),
+            _ => write_noise(&wav, 0.08, 0.02, true),
+        }
+        c.send(ToEngine::SampleTrack {
+            path: wav.clone(),
+            index: None,
+        });
+        let op = c.applied();
+        follow(&mut p, &op);
+        let id = track(&p, name);
+        let notes: Vec<Note> = (0..2)
+            .flat_map(|bar| {
+                hits.iter()
+                    .map(move |b| Note(bar as f64 * 4.0 + b, 0.25, 60, 127, 0))
+            })
+            .collect();
+        let op = c.op(Op::AddClip {
+            track: id,
+            clip: Clip {
+                color: None,
+                comp: Vec::new(),
+                x: Default::default(),
+                id: 0,
+                start: 0.0,
+                name: String::new(),
+                mute: false,
+                take: 0,
+                data: ClipData::Midi {
+                    looped: None,
+                    len: 8.0,
+                    takes: vec![MidiTake { notes, cc: vec![] }],
+                },
+            },
+        });
+        follow(&mut p, &op);
+        ids.push(id);
+    }
+    let op = c.op(Op::SetMaster {
+        field: nirudaw::ops::MasterField::Limiter(false),
+    });
+    follow(&mut p, &op);
+    let spec = ExportSpec {
+        what: ExportWhat::Mix,
+        format: ExportFormat::Wav32f,
+        range: Some((0.0, 10.0)),
+        normalize: None,
+        tail: false,
+        dir: None,
+        artist: None,
+        gap: 0.0,
+    };
+    c.send(ToEngine::Export { spec: spec.clone() });
+    exported(&mut c);
+    let tracks = newest_export(&dir);
+    let before = p.clone();
+    c.send(ToEngine::MakeKit {
+        tracks: ids.clone(),
+    });
+    let op = c.applied();
+    follow(&mut p, &op);
+    let names: Vec<&str> = p.tracks.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["DRUM KIT", "KIT PARTS", "KICK", "SNARE", "HAT"]);
+    for id in &ids {
+        assert!(p.track(*id).unwrap().mute);
+    }
+    let kit = &p.tracks[0];
+    assert_eq!(kit.clips.len(), 1);
+    let keys: std::collections::BTreeSet<u8> = kit.clips[0]
+        .midi()
+        .unwrap()
+        .notes
+        .iter()
+        .map(|n| n.2)
+        .collect();
+    assert_eq!(keys.into_iter().collect::<Vec<_>>(), [36, 38, 42]);
+    assert!(dir.join("media/kits/drum-kit/drum-kit.sfz").is_file());
+    c.send(ToEngine::Export { spec });
+    exported(&mut c);
+    let made = newest_export(&dir);
+    assert_eq!(made.len(), tracks.len());
+    let (mut err, mut all) = (0.0f64, 0.0f64);
+    for (a, b) in tracks.iter().zip(&made) {
+        assert_eq!(a.len(), b.len());
+        for (x, y) in a.iter().zip(b) {
+            err += ((x - y) as f64).powi(2);
+            all += (*x as f64).powi(2);
+        }
+    }
+    assert!(all > 1.0, "the tracks are heard: {all}");
+    let db = 10.0 * (err / all).log10();
+    eprintln!("the kit against the tracks: {db:.1} dB");
+    assert!(db < -50.0, "{db} dB");
+    // One undo step for all of it.
+    c.send(ToEngine::Undo);
+    let (u, _) = c.project();
+    let look = |p: &Project| -> Vec<(u32, String, bool, Option<u32>, usize)> {
+        p.tracks
+            .iter()
+            .map(|t| (t.id, t.name.clone(), t.mute, t.x.parent, t.clips.len()))
+            .collect()
+    };
+    assert_eq!(look(&u), look(&before));
+    c.send(ToEngine::Bye { quit: true });
+    assert_eq!(e.wait_exit(10), Some(0));
+}
+
 /// The stress test (not in the normal run): `NIRUDAW_STRESS_TRACKS`
 /// tracks (64), a quarter of them instruments playing notes and the rest
 /// audio clips through NIRUSTRIP, HEAT on, looping, recorded live (every
