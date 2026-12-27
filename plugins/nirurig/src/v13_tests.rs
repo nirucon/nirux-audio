@@ -842,3 +842,85 @@ fn sync_off_and_sync_on_a_pedal_that_does_not_sync_change_nothing() {
     let b = Rig::preset(SR, &init_with(&format!("{d}\n{}", sync_line(0, "Off")), "")).render(&x);
     assert!(a == b);
 }
+
+// ---- Repeatable offline renders ---------------------------------------------------------
+
+/// 1.7.0 audit: an offline render from a fresh instance with its loader
+/// (a project just opened, its state set after the plugin was made) is
+/// the same every time with a NAM pedal, a GROTTO and the IR space, however
+/// the loader's deliveries fall between the blocks.
+#[test]
+fn offline_renders_with_grotto_nam_pedal_and_ir_space_are_identical() {
+    use niruaudio::plugin::{new_shared, Context, Plugin, Transport};
+    use niruaudio::preset::parse_preset;
+    let dir = std::env::temp_dir().join(format!("nirurig-v13-offline-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let model = dir.join("pedal.nam");
+    std::fs::write(&model, offset_model(0.8, 0.0)).unwrap();
+    let cave = dir.join("cave.wav");
+    niruaudio::rack::write_wav(&cave, 44100.0, noise_ir(0.6, 5, 0), noise_ir(0.6, 9, 0));
+    let hall = dir.join("hall.wav");
+    niruaudio::rack::write_wav(&hall, SR, noise_ir(0.4, 11, 0), noise_ir(0.4, 13, 0));
+    let (model, cave, hall) = (
+        model.to_string_lossy().into_owned(),
+        cave.to_string_lossy().into_owned(),
+        hall.to_string_lossy().into_owned(),
+    );
+    let text = init_with(
+        &format!(
+            "{CLEAN}\n{}\n{}\nrev_on = \"On\"\nrev_space = \"IR\"\nrev_mix = 60\nrev_decay = 30000",
+            type_line(0, Kind::NamPedal),
+            grotto(1, [100.0, 50.0, 60.0, 10.0]),
+        ),
+        &format!("p1_nam = {model:?}\np2_ir = {cave:?}\nrev_ir = {hall:?}"),
+    );
+    let pre = parse_preset(&PARAMS, &text, true);
+    let x = riff(SR, 1.0);
+    let render = |pause_ms: u64, with_state: bool| {
+        let shared = new_shared::<NiruRig>();
+        let mut p = <NiruRig as Plugin>::new(SR, 512, shared.clone());
+        if with_state {
+            // The project's state arrives after the plugin was made.
+            shared.apply(&pre.values, &pre.name, false);
+            for &slot in PRESET_STRINGS {
+                shared.set_string(slot, pre.string(STRINGS[slot]).unwrap_or(""));
+            }
+        }
+        let ctx_shared = shared.clone();
+        let ctx = Context {
+            transport: Transport {
+                offline: true,
+                ..Transport::default()
+            },
+            shared: &ctx_shared,
+            sample_rate: SR,
+            notes: &[],
+            block_offset: 0,
+            sidechain: None,
+        };
+        let mut out = Vec::new();
+        for c in x.chunks(256).take(60) {
+            let mut l = c.to_vec();
+            let mut r = c.to_vec();
+            let values = shared.snapshot();
+            p.process(&values, &ctx, &mut l, &mut r);
+            out.extend_from_slice(&l);
+            out.extend_from_slice(&r);
+            std::thread::sleep(std::time::Duration::from_millis(pause_ms));
+        }
+        out
+    };
+    let a = render(0, true);
+    // The pedals play from the first block (not the dry rig).
+    let dry = render(0, false);
+    assert!(a[..512] != dry[..512], "the first block is dry");
+    for pause in [0, 5, 0, 20] {
+        let b = render(pause, true);
+        assert!(
+            a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()),
+            "two offline renders differ (pause {pause} ms)"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
