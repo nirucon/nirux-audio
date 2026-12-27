@@ -1306,4 +1306,4 @@ pub fn find(name: &str) -> Option<StripPreset> {
 
 #[cfg(test)]
 #[path = "strips_tests.rs"]
-mod tests;
+pub(crate) mod tests;

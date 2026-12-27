@@ -257,7 +257,7 @@ fn characters_and_targets_measure_sane() {
 /// The characters of 1.8.0 come first and stay as they were (their
 /// states at 0, 50 and 100 %, fingerprinted before NIRURACK came in).
 const OLD_CHARACTERS: usize = 9;
-const OLD_CHARACTERS_FNV: u64 = 0x735f_5a26_80dc_aa88;
+const OLD_CHARACTERS_FNV: u64 = 0x9df9_532c_4034_6feb;
 
 const RACK_CHARACTERS: &[&str] = &["REAL TAPE", "NEVE BUSS", "PULTEC AIR", "BIG SIX", "MANLEY"];
 
@@ -269,7 +269,7 @@ fn old_characters_fnv() -> u64 {
             text.push_str(&format!("{}\n{st}\n{maps:?}\n", c.name));
         }
     }
-    pc::fnv(&text)
+    pc::fnv(&crate::strips::tests::without_versions(&text))
 }
 
 #[test]

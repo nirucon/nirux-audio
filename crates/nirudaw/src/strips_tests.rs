@@ -332,7 +332,7 @@ fn factory_strips_keep_their_level_and_never_clip() {
 /// The strips 1.8.0 shipped, as they were then (a fingerprint of each,
 /// taken before NIRURACK came in): a new strip never changes an old one.
 const OLD_STRIPS: usize = 22;
-const OLD_STRIPS_FNV: u64 = 0x7f20_275d_9d6b_4a87;
+const OLD_STRIPS_FNV: u64 = 0x9134_42a9_ef6d_4e69;
 
 /// The outboard strips and the NIRURACK units they name.
 const RACK_STRIPS: &[&str] = &[
@@ -350,6 +350,43 @@ const RACK_STRIPS: &[&str] = &[
     "MIX BUS NEVE",
 ];
 
+/// The text without release numbers (x.y.z): plugin states carry the
+/// nirux-audio version, which changes with every release, not the sound.
+pub(crate) fn without_versions(text: &str) -> String {
+    let b = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < b.len() {
+        let start = i;
+        let mut parts = 0;
+        let mut j = i;
+        loop {
+            let d = j;
+            while j < b.len() && b[j].is_ascii_digit() {
+                j += 1;
+            }
+            if j == d {
+                break;
+            }
+            parts += 1;
+            if parts < 3 && j + 1 < b.len() && b[j] == b'.' && b[j + 1].is_ascii_digit() {
+                j += 1;
+            } else {
+                break;
+            }
+        }
+        if parts == 3 && (start == 0 || !b[start - 1].is_ascii_digit() && b[start - 1] != b'.') {
+            out.push_str("x.y.z");
+            i = j;
+        } else {
+            let c = text[i..].chars().next().unwrap();
+            out.push(c);
+            i += c.len_utf8();
+        }
+    }
+    out
+}
+
 fn old_strips_fnv() -> u64 {
     let text: String = factory()
         .iter()
@@ -357,7 +394,7 @@ fn old_strips_fnv() -> u64 {
         .map(|s| serde_json::to_string(s).unwrap())
         .collect::<Vec<_>>()
         .join("\n");
-    pc::fnv(&text)
+    pc::fnv(&without_versions(&text))
 }
 
 #[test]
