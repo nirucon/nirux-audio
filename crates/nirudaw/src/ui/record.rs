@@ -527,6 +527,9 @@ pub struct RecordView {
     menu: Option<Menu>,
     /// The track menu (a right click on a header).
     track_menu: Option<super::trackmenu::TrackMenu>,
+    // 1.7.0 timing
+    /// Where each header shows its TIME OFFSET mark (Alt+wheel there).
+    offset_marks: HashMap<u32, R>,
     /// The clip menu (a right click on a clip) and the clip clicked.
     clip_menu: Option<(u32, super::menu::Menu<super::clipmenu::ClipAct>)>,
     rename: Option<(Rename, TextEdit, R)>,
@@ -1142,6 +1145,7 @@ impl RecordView {
             lanes_open: HashSet::new(),
             menu: None,
             track_menu: None,
+            offset_marks: HashMap::new(),
             clip_menu: None,
             rename: None,
             meters: RefCell::new(HashMap::new()),
@@ -3407,7 +3411,9 @@ impl RecordView {
                     26.0
                 } else {
                     0.0
-                };
+                }
+                // 1.7.0 timing
+                - if t.x.time_offset_ms != 0.0 { 48.0 } else { 0.0 };
             let shown = w::fit(c, Face::Sans, 11.5, room, &name);
             w::text_in(
                 c,
@@ -3431,7 +3437,18 @@ impl RecordView {
                 tx += w::group_tag(c, tx, name_r.cy(), gid, ctx.status.groups_off, pal) + 3.0;
             }
             if let Some(v) = vtag {
-                w::vca_tag(c, tx, name_r.cy(), &v, pal);
+                tx += w::vca_tag(c, tx, name_r.cy(), &v, pal) + 3.0;
+            }
+            // 1.7.0 timing: the TIME OFFSET, when it has one.
+            match super::trackmenu::offset_mark(t) {
+                Some(m) => {
+                    let tw = w::vca_tag(c, tx, name_r.cy(), &m, pal);
+                    self.offset_marks
+                        .insert(t.id, R::new(tx, (name_r.cy() - 6.0).round(), tw, 12.0));
+                }
+                None => {
+                    self.offset_marks.remove(&t.id);
+                }
             }
         }
         let b = self.header_buttons(g, row);
@@ -5304,11 +5321,10 @@ impl RecordView {
                     }
                     return true;
                 }
-                if self
-                    .track_menu
-                    .as_ref()
-                    .is_some_and(|tm| tm.at.contains(m.x, m.y))
-                {
+                if let Some(mut tm) = self.track_menu.take_if(|tm| tm.at.contains(m.x, m.y)) {
+                    // 1.7.0 timing: the wheel on TIME OFFSET.
+                    let o = tm.wheel(m.x, m.y, dy, m.mods.alt);
+                    self.track_menu_out(tm, o, ctx, out);
                     return true;
                 }
                 if let Some(menu) = &mut self.menu {
@@ -5338,6 +5354,29 @@ impl RecordView {
                         });
                     if let Some((row, ti)) = hit {
                         let t = &ctx.project.tracks[ti];
+                        // 1.7.0 timing: Alt+wheel on the TIME OFFSET mark
+                        // steps it by 0.1 ms (Alt+Shift: 1 ms).
+                        let on_mark = self
+                            .offset_marks
+                            .get(&t.id)
+                            .is_some_and(|r| r.grow(2.0).contains(m.x, m.y));
+                        if m.mods.alt && on_mark {
+                            let step = if m.mods.shift { 1.0 } else { 0.1 };
+                            let v = clamp_time_offset(
+                                t.x.time_offset_ms + if dy > 0.0 { step } else { -step },
+                            );
+                            out.push(Action::Op(Op::SetTrack {
+                                id: t.id,
+                                field: TrackField::TimeOffset(v),
+                            }));
+                            out.push(Action::Say(format!(
+                                "{}: {}",
+                                w::track_name(t),
+                                super::trackmenu::offset_say(v)
+                            )));
+                            out.push(Action::Redraw);
+                            return true;
+                        }
                         let on = self
                             .chip_rects(&g, &row, t)
                             .and_then(|c| c.preset)
@@ -6564,6 +6603,13 @@ impl RecordView {
         match o {
             Out::Keep => self.track_menu = Some(tm),
             Out::Close => {}
+            // 1.7.0 timing: done, and the menu stays.
+            Out::Apply(p) => {
+                if let Some(t) = ctx.project.track(tm.track) {
+                    super::trackmenu::act(t, ctx.project, &[], p, out);
+                }
+                self.track_menu = Some(tm);
+            }
             // 1.6.2 sizes: the track, or the selection it is in.
             Out::Pick(super::trackmenu::Pick::Item(super::trackmenu::Item::SizeTo(k))) => {
                 let sz = crate::views::SIZES[(k as usize).min(3)];
@@ -12557,3 +12603,8 @@ mod sizes_tests {
 #[cfg(test)]
 #[path = "record_shots.rs"]
 mod record_shots;
+
+// 1.7.0 timing
+#[cfg(test)]
+#[path = "timing_shots.rs"]
+mod timing_shots;

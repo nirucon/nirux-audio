@@ -624,6 +624,13 @@ impl MixView {
         match o {
             Out::Keep => self.track_menu = Some(tm),
             Out::Close => {}
+            // 1.7.0 timing: done, and the menu stays.
+            Out::Apply(p) => {
+                if let Some(t) = ctx.project.track(tm.track) {
+                    super::trackmenu::act(t, ctx.project, &[], p, out);
+                }
+                self.track_menu = Some(tm);
+            }
             Out::Pick(p) => {
                 if let Some(t) = ctx.project.track(tm.track) {
                     if self.console.strip_pick(t, p, ctx, out) {
@@ -948,6 +955,11 @@ impl MixView {
                     }
                     self.track_menu = Some(tm);
                     return false;
+                }
+                // 1.7.0 timing: the wheel on TIME OFFSET.
+                MouseEv::Wheel { dy, .. } => {
+                    let o = tm.wheel(m.x, m.y, dy, m.mods.alt);
+                    self.track_menu_out(tm, o, ctx, out);
                 }
                 _ => self.track_menu = Some(tm),
             }

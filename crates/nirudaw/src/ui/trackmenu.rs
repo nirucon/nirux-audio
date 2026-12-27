@@ -104,6 +104,37 @@ pub enum Item {
     /// RENDER / EXPORT  >: RENDER IN PLACE, DRY and EXPORT TRACK... on
     /// their own page (BACK returns).
     RenderMenu,
+    // 1.7.0 timing
+    /// TIME OFFSET  +1.5 MS  >: its page of steps (BACK returns); the
+    /// wheel on the row changes it (1 ms, Alt: 0.1 ms).
+    TimeOffset,
+    /// A step on that page, in 0.1 ms (-10: 1 ms earlier).
+    OffsetStep(i8),
+    /// Back to 0 ms.
+    OffsetZero,
+}
+
+// 1.7.0 timing
+/// The TIME OFFSET row's label (`v` in 0.1 ms).
+pub fn offset_label(v: i16) -> String {
+    format!("TIME OFFSET  {:+.1} MS  >", v as f32 / 10.0)
+}
+
+/// What a TIME OFFSET of `ms` does, for the status line.
+pub fn offset_say(ms: f32) -> String {
+    if ms == 0.0 {
+        "no time offset".into()
+    } else if ms > 0.0 {
+        format!("plays {ms:.1} ms later (TIME OFFSET)")
+    } else {
+        format!("plays {:.1} ms earlier (TIME OFFSET)", -ms)
+    }
+}
+
+/// The track header's mark for a TIME OFFSET (None at 0): "+1.5 MS".
+pub fn offset_mark(t: &Track) -> Option<String> {
+    let v = t.x.time_offset_ms;
+    (v != 0.0).then(|| format!("{v:+.1} MS"))
 }
 
 // 1.6.2 folders
@@ -240,6 +271,14 @@ impl Item {
             Item::Arm(false) => "ARM FOR RECORDING",
             Item::Arm(true) => "DISARM",
             Item::RenderMenu => "RENDER / EXPORT  >",
+            // The value is in the menu's own label.
+            Item::TimeOffset => "TIME OFFSET  >",
+            Item::OffsetStep(-10) => "1 MS EARLIER",
+            Item::OffsetStep(-1) => "0.1 MS EARLIER",
+            Item::OffsetStep(1) => "0.1 MS LATER",
+            Item::OffsetStep(10) => "1 MS LATER",
+            Item::OffsetStep(_) => "STEP",
+            Item::OffsetZero => "NO OFFSET (0 MS)",
         }
     }
 
@@ -267,6 +306,9 @@ pub enum Pick {
     Color(u8),
     /// EXPORT TRACK... chosen and confirmed (`trackexport::take_ready`).
     Export,
+    // 1.7.0 timing
+    /// TIME OFFSET set to this many 0.1 ms (the menu stays open).
+    Offset(i16),
 }
 
 /// What an event did to the menu.
@@ -278,6 +320,9 @@ pub enum Out {
     Close,
     /// Closed with a choice.
     Pick(Pick),
+    // 1.7.0 timing
+    /// A choice made with the menu still open (a TIME OFFSET step).
+    Apply(Pick),
 }
 
 /// Where the highlight is.
@@ -325,6 +370,9 @@ pub struct TrackMenu {
     // 1.6.6 tracks
     /// The first row after the quick rows (a line above it).
     after_quick: Option<Item>,
+    // 1.7.0 timing
+    /// The track's TIME OFFSET in 0.1 ms, as this menu set it last.
+    offset: i16,
 }
 
 fn swatches() -> usize {
@@ -363,6 +411,7 @@ impl TrackMenu {
                 in_folder: false,
                 picked: Vec::new(),
                 after_quick: None,
+                offset: 0,
             };
         }
         let mut items = vec![Item::Duplicate, Item::DuplicateEmpty, Item::Rename];
@@ -396,6 +445,13 @@ impl TrackMenu {
         if t.kind != TrackKind::Bus && t.frozen.is_none() {
             items.push(Item::RenderMenu);
         }
+        // 1.7.0 timing
+        let offset = (t.x.time_offset_ms * 10.0).round() as i16;
+        let mut labels = Vec::new();
+        if matches!(t.kind, TrackKind::Audio | TrackKind::Instrument) {
+            items.push(Item::TimeOffset);
+            labels.push((Item::TimeOffset, offset_label(offset)));
+        }
         items.push(Item::Modulate);
         items.push(Item::SaveTemplate);
         items.push(Item::Delete);
@@ -414,12 +470,43 @@ impl TrackMenu {
             bounds,
             main: Vec::new(),
             first_group: None,
-            labels: Vec::new(),
+            labels,
             folders: Vec::new(),
             in_folder: false,
             picked: Vec::new(),
             after_quick: None,
+            offset,
         }
+    }
+
+    // 1.7.0 timing
+    /// TIME OFFSET to `v` (0.1 ms, kept in range): the label follows,
+    /// the menu stays open.
+    fn set_offset(&mut self, v: i16) -> Out {
+        let max = (crate::model::TIME_OFFSET_MAX_MS * 10.0) as i16;
+        let v = v.clamp(-max, max);
+        self.offset = v;
+        self.labels.retain(|(i, _)| *i != Item::TimeOffset);
+        self.labels.push((Item::TimeOffset, offset_label(v)));
+        Out::Apply(Pick::Offset(v))
+    }
+
+    /// The wheel over the menu (`fine`: Alt, 0.1 ms steps): over the TIME
+    /// OFFSET row or its page it steps the offset.
+    pub fn wheel(&mut self, x: f32, y: f32, dy: f32, fine: bool) -> Out {
+        let on = match self.pos_at(x, y) {
+            Some(Pos::Item(i)) => matches!(
+                self.items[i],
+                Item::TimeOffset | Item::OffsetStep(_) | Item::OffsetZero
+            ),
+            _ => false,
+        };
+        if !on || dy == 0.0 {
+            return Out::Keep;
+        }
+        let step = if fine { 1 } else { 10 };
+        let v = self.offset + if dy > 0.0 { step } else { -step };
+        self.set_offset(v)
     }
 
     /// EXPORT CLIP...: the export choices for `clips` of `t` alone.
@@ -811,6 +898,25 @@ impl TrackMenu {
                     self.fit();
                     Out::Keep
                 }
+                // 1.7.0 timing
+                Item::TimeOffset if self.main.is_empty() => {
+                    self.main = std::mem::take(&mut self.items);
+                    self.items = vec![
+                        Item::TimeOffset,
+                        Item::OffsetStep(-10),
+                        Item::OffsetStep(-1),
+                        Item::OffsetStep(1),
+                        Item::OffsetStep(10),
+                        Item::OffsetZero,
+                        Item::Back,
+                    ];
+                    self.hover = Some(Pos::Item(0));
+                    self.fit();
+                    Out::Keep
+                }
+                Item::TimeOffset => Out::Keep,
+                Item::OffsetStep(k) => self.set_offset(self.offset + k as i16),
+                Item::OffsetZero => self.set_offset(0),
                 // 1.6.6 tracks
                 Item::RenderMenu => {
                     self.main = std::mem::take(&mut self.items);
@@ -861,6 +967,15 @@ impl TrackMenu {
         let s = swatches();
         // 1.6.5 tracks: a page without colours steps through its rows.
         if !self.colors() {
+            // 1.7.0 timing: Left/Right step the offset on its page.
+            if self.items.first() == Some(&Item::TimeOffset) {
+                let step = if k.alt { 1 } else { 10 };
+                match k.key {
+                    Some(Key::Left) => return self.set_offset(self.offset - step),
+                    Some(Key::Right) => return self.set_offset(self.offset + step),
+                    _ => {}
+                }
+            }
             let next = match (k.key, self.hover) {
                 (Some(Key::Escape), _) => return Out::Close,
                 (Some(Key::Enter), Some(p)) => return self.choose(p),
@@ -1214,6 +1329,19 @@ pub fn act(
                 )
             }));
         }
+        // 1.7.0 timing
+        Pick::Offset(v) => {
+            out.push(Action::Op(Op::SetTrack {
+                id,
+                field: TrackField::TimeOffset(v as f32 / 10.0),
+            }));
+            out.push(Action::Say(format!(
+                "{}: {}",
+                super::widgets::track_name(track),
+                offset_say(v as f32 / 10.0)
+            )));
+        }
+        Pick::Item(Item::TimeOffset | Item::OffsetStep(_) | Item::OffsetZero) => {}
         Pick::Export => {
             if let Some(m) = super::trackexport::take_ready() {
                 out.push(Action::Send(m));
@@ -1425,6 +1553,7 @@ mod tests {
                 Item::Freeze,
                 Item::RecSafe(false),
                 Item::RenderMenu,
+                Item::TimeOffset,
                 Item::Modulate,
                 Item::SaveTemplate,
                 Item::Delete
@@ -1909,5 +2038,80 @@ mod tests {
         }
         assert!(!p.has_folders());
         assert_eq!(p.folder_of(a), None);
+    }
+
+    // 1.7.0 timing
+    #[test]
+    fn time_offset_steps_on_its_page_and_with_the_wheel() {
+        let bounds = R::new(0.0, 0.0, 1280.0, 720.0);
+        let mut t = track(true);
+        t.x.time_offset_ms = 1.5;
+        let p = crate::model::Project::new("x");
+        let mut m = TrackMenu::open(&t, 100.0, 100.0, bounds);
+        let k = m.items.iter().position(|i| *i == Item::TimeOffset).unwrap();
+        assert_eq!(m.label_of(Item::TimeOffset), "TIME OFFSET  +1.5 MS  >");
+        // The wheel on the row: 1 ms, Alt 0.1 ms; the menu stays.
+        let r = m.item_rect(k);
+        assert_eq!(
+            m.wheel(r.cx(), r.cy(), 1.0, false),
+            Out::Apply(Pick::Offset(25))
+        );
+        assert_eq!(
+            m.wheel(r.cx(), r.cy(), -1.0, true),
+            Out::Apply(Pick::Offset(24))
+        );
+        assert_eq!(m.label_of(Item::TimeOffset), "TIME OFFSET  +2.4 MS  >");
+        // Elsewhere the wheel does nothing.
+        let r0 = m.item_rect(0);
+        assert_eq!(m.wheel(r0.cx(), r0.cy(), 1.0, false), Out::Keep);
+        // Its page: the steps, NO OFFSET and BACK.
+        m.click(r.cx(), r.cy());
+        assert_eq!(
+            m.items,
+            vec![
+                Item::TimeOffset,
+                Item::OffsetStep(-10),
+                Item::OffsetStep(-1),
+                Item::OffsetStep(1),
+                Item::OffsetStep(10),
+                Item::OffsetZero,
+                Item::Back
+            ]
+        );
+        assert!(!m.colors());
+        let at =
+            |m: &TrackMenu, it: Item| m.item_rect(m.items.iter().position(|i| *i == it).unwrap());
+        let r = at(&m, Item::OffsetStep(-10));
+        assert_eq!(m.click(r.cx(), r.cy()), Out::Apply(Pick::Offset(14)));
+        let r = at(&m, Item::OffsetZero);
+        assert_eq!(m.click(r.cx(), r.cy()), Out::Apply(Pick::Offset(0)));
+        assert_eq!(m.key(&key(Key::Right)), Out::Apply(Pick::Offset(10)));
+        let mut alt = key(Key::Left);
+        alt.alt = true;
+        assert_eq!(m.key(&alt), Out::Apply(Pick::Offset(9)));
+        // Kept in range.
+        for _ in 0..200 {
+            m.key(&key(Key::Right));
+        }
+        assert_eq!(m.offset, 1000);
+        // What it does: one op, said on the status line.
+        let mut out = Vec::new();
+        act(&t, &p, &[], Pick::Offset(-12), &mut out);
+        assert!(out.contains(&Action::Op(Op::SetTrack {
+            id: 7,
+            field: TrackField::TimeOffset(-1.2)
+        })));
+        assert!(out
+            .iter()
+            .any(|a| matches!(a, Action::Say(s) if s.contains("1.2 ms earlier"))));
+        // The header's mark.
+        assert_eq!(offset_mark(&t).as_deref(), Some("+1.5 MS"));
+        t.x.time_offset_ms = 0.0;
+        assert_eq!(offset_mark(&t), None);
+        // A bus has no TIME OFFSET row.
+        let bus = Track::new(8, "BUS", TrackKind::Bus);
+        assert!(!TrackMenu::open(&bus, 10.0, 10.0, bounds)
+            .items
+            .contains(&Item::TimeOffset));
     }
 }
