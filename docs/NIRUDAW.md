@@ -439,6 +439,10 @@ Drag a sound out of the panel:
   seconds plays as a drum hit, longer ones play as notes).
 
 Each is one undo step.
+
+**NEW KIT** (at the top right, when the folder shown has sounds) or a
+right click on a folder in the list makes a NIRUDRUMS track with that
+folder's drum samples as its kit (see Drum kits from tracks and folders).
 ### The track menu and duplicating a track
 
 Right click a track's header in Record (or anywhere on a channel in Mix,
@@ -515,7 +519,9 @@ Picked headers light up with a bar along their right edge; in Mix the
 picked channels light up. With several tracks picked, the track menu of
 any of them works on all of them: MOVE n TRACKS TO FOLDER > (INTO ...,
 OUT OF ITS FOLDER), NEW FOLDER FROM n TRACKS (also `Ctrl+Shift+G`), a
-colour, TRACK SIZE and DELETE n TRACKS. Drag one of the picked headers
+colour, TRACK SIZE and DELETE n TRACKS. With two or more NIRUSAMPLE
+tracks among them, MAKE KIT FROM n TRACKS makes one NIRUDRUMS kit of them
+(see Drum kits from tracks and folders). Drag one of the picked headers
 and they all go: onto a folder's header they go in at its end, onto a
 line between tracks they land there together, in their order. Each is
 one undo step. A picked folder takes its tracks along, and a folder never
@@ -1635,6 +1641,69 @@ between notes and hits; the choice is saved with the track.
   in the grid, in its track's colour; a stroke or a line over several
   tracks is one undo step. Hits can be selected in the shown track's
   rows.
+
+### Drum kits from tracks and folders
+
+Drums programmed as one NIRUSAMPLE per drum (a KICK, a SNARE and a HAT
+track, each with its own clips) can become one NIRUDRUMS track; separate
+NIRUSAMPLE tracks keep working as before.
+
+**MAKE KIT FROM n TRACKS**: pick the drum tracks (`Ctrl` + click or
+`Shift` + click their headers), right click one of them and choose MAKE
+KIT FROM n TRACKS. NIRUSAMPLE tracks in Classic mode count; other picked
+tracks are left as they are. In one undo step:
+
+- A **DRUM KIT** track (NIRUDRUMS) comes where the first of them was.
+- Each drum gets a General MIDI key from its track name, else its
+  sample's name: kick 36, snare 38, rim or side stick 37, rimshot 40,
+  clap 39, closed hat 42, pedal hat 44, open hat 46, crash 49, ride 51,
+  china 52, ride bell 53, tambourine 54, splash 55, cowbell 56, crash 2
+  57, shaker 70, conga 63 and the other GM percussion names, toms high to
+  low on 48, 45, 43 and 41 (with five or six toms 50 and 47 too, a floor
+  tom last). A second kick goes to 35, a second snare to 40, a second
+  crash to 57; a sound with no drum name gets a free key from 60 up.
+- Every drum is played once by its own NIRUSAMPLE as the track has it
+  (start, end, reverse, envelope, filter, effects, output) at full
+  velocity and its own pitch, and kept as a WAV in a kit folder of the
+  project, `media/kits/drum-kit/` with `drum-kit.sfz`, which NIRUDRUMS
+  loads (the project stays whole: nothing outside it is used). The
+  track's fader and gain become the drum's level in the kit, its pan the
+  drum's pan, a phase flip goes into the file. Velocity follows the
+  NIRUSAMPLE's Velocity amount (exact at 0 % and 100 %, within about 3 dB
+  in between).
+- NIRUDRUMS plays the kit's own keys (Mapping: Kit) and adds nothing:
+  Humanize, Variation and the room are at 0, every channel is in the
+  middle and there is no look-ahead, so the kit sounds as the tracks did,
+  hit for hit. Turn Humanize or the room up in NIRUDRUMS when you want
+  them. A closed hat stops a ringing open hat, as on a real kit.
+- The clips are merged onto the kit's keys: every note that played (loops
+  written out, muted clips left out) at the same time, length and
+  velocity, one clip for each stretch where the tracks' clips overlap.
+  The rows are named after the samples.
+- The old tracks are muted and put in a closed folder, KIT PARTS, so they
+  can be heard again or deleted (DELETE TRACK on the folder). Their
+  effects, sends and automation are not in the kit; the message says
+  which tracks had some.
+
+Each drum lands on NIRUDRUMS' own mixer channel (KICK, SNARE, TOM 1 to 4,
+HI-HAT, RIDE, CYMBALS, PERC), whose faders are in its window. NIRUDAW does
+not route an instrument's extra outputs to separate tracks yet: keep the
+separate NIRUSAMPLE tracks (unmute them, mute the kit) when a drum needs
+its own effects.
+
+**NEW KIT FROM FOLDER**: in the sample panel (`B`), NEW KIT for the
+folder shown, or a right click on a folder. The folder becomes a
+NIRUDRUMS track named after it with the folder as its kit, as NIRUDRUMS
+reads a WAV or FLAC folder: drums by their file names (or a folder per
+drum), velocity layers and round robins from names like `kick_v3_rr2`.
+The rows are named after the files. A folder of up to 64 MB is copied
+into the project (`media/kits/NAME`) so the project keeps it; a bigger
+one, or an SFZ, Hydrogen or DrumGizmo kit, is used where it is. One undo
+step.
+
+Kit folders count as used audio while a track plays them (DISK does not
+offer them for cleanup, ARCHIVE takes them along), and after the project
+folder was moved, COLLECT points the kit at the project's own copy again.
 
 ## Clip effects
 

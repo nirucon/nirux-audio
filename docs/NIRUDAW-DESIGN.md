@@ -2213,3 +2213,53 @@ it is off.
   armed track missed the first block and the take landed one buffer
   early. That was the occasional RECORD ALIGNMENT -480 frames failure of
   the loopback test in CI.
+
+## 32. Drum kits from tracks and folders (1.7.0)
+
+- `src/drumkit.rs` (tested in `drumkit/tests.rs`): the GM keys
+  (`guess`, `assign_keys`: toms ordered by NIRUDRUMS' `tom_rank`, keys
+  never given twice, free keys from 60), the merge (`merge_clips`:
+  `Clip::played_midi` of every unmuted clip, notes clipped to their clip,
+  one clip per run of overlapping spans), the kit file (`sfz_text`) and
+  the two Batches (`kit_ops`, `folder_ops`). The ids the Batch's AddTrack
+  and NewFolder give out are found by applying it to a copy of the
+  project first, so the Batch is one undo step and every mirror makes
+  the same tracks.
+- The pieces are rendered by NIRUSAMPLE itself (`render_hit`: the
+  plugin instantiated in the engine process from the track's state after
+  `flush_states`, a quarter second of silence so its smoothed level
+  settles, one note at velocity 1 on the root key or C4 with the Drum
+  trigger, until 0.25 s below -120 dB, at most 30 s; a held Keys note is
+  let go after 10 s) at the engine's rate, so NIRUDRUMS reads them
+  without resampling. They are written as 32-bit float WAVs with an SFZ
+  in `media/kits/NAME/` (`write_kit`), synchronously in the engine like
+  SampleTrack's decode (a few one-shots take milliseconds).
+- NIRUDRUMS reads the SFZ with its own key map (`key_map`), so Mapping
+  is set to Kit: a key plays its region's instrument directly, also on
+  keys GM does not name. `region_label` names the instrument (and its
+  piece and mixer channel through `art_from_name`, else the GM key).
+  `volume` is the track's fader plus gain, `pan` its pan (both are a
+  balance on stereo), `amp_veltrack` comes from NIRUSAMPLE's Velocity:
+  NIRUSAMPLE plays `1 - s + s v^2`, NIRUDRUMS' ranged layers `v^(2 t)` at
+  Dynamics 60 %; `veltrack_for` fits `t` in dB (exact at s = 0 and 1).
+  `made_kit_state` sets Humanize, Variation, Look-ahead and every piece's
+  Room to 0 and every channel's pan to the middle: with those, the kit's
+  render equals the sum of the tracks' renders within -60 dB in the unit
+  test and -50 dB through the engine's export.
+- NIRUDAW has no routing of an instrument's aux outputs to tracks, so the
+  kit plays on its main output; its fifteen channels are NIRUDRUMS' own.
+- NEW KIT FROM FOLDER: `folder_kit` copies a WAV folder outside the
+  project of at most 64 MB (its audio files, two levels deep, as
+  NIRUDRUMS reads them) into `media/kits/`; `folder_rows` loads the
+  folder's description with `nirudrums::formats::folder`, orders the toms
+  and takes the first GM key of each articulation (`art_key`) for the
+  row names.
+- Media: `taketools::project_uses` counts a file under
+  `media/kits/NAME/` as used when a plugin state names the folder or a
+  file in it (DISK, CLEAN UP UNUSED AUDIO, ARCHIVE), and COLLECT
+  (`mediatools::kit_copy`) points a missing `.../media/kits/...` path at
+  the project's own copy after the folder moved.
+- UI: `trackmenu::Item::MakeKit` (with two or more picked NIRUSAMPLE
+  tracks, before NEW FOLDER FROM n TRACKS) sends `ToEngine::MakeKit`;
+  the sample panel's NEW KIT button and a right click on a folder send
+  `ToEngine::KitFromFolder`.

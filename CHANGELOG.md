@@ -84,6 +84,38 @@
   - The hint line and the keys card follow the mode (DRAW, select, HITS,
     the velocity lane) and list the mouse gestures.
 
+- NIRUDAW 1.7.0, drum kits:
+  - MAKE KIT FROM n TRACKS (the track menu of two or more picked
+    NIRUSAMPLE tracks): one NIRUDRUMS track instead of a NIRUSAMPLE per
+    drum. Each drum gets a General MIDI key from its track or sample name
+    (kick 36, snare 38, rim 37, clap 39, closed hat 42, open hat 46, toms
+    48/45/43/41 high to low, crash 49, ride 51, other sounds free keys
+    from 60), is played once by its NIRUSAMPLE (start, end, envelope,
+    effects, output, at full velocity and its own pitch) into a kit
+    folder in the project (`media/kits/drum-kit/drum-kit.sfz` and its
+    WAVs), with the track's fader, gain and pan, and NIRUSAMPLE's
+    velocity amount as `amp_veltrack`. NIRUDRUMS plays the kit's own keys
+    with nothing added (no humanize, variation, room or look-ahead), so
+    the kit renders as the tracks did. The clips are merged onto the keys
+    (same times, lengths and velocities), the rows named after the
+    samples, and the old tracks are muted in a closed KIT PARTS folder:
+    one undo step.
+  - NEW KIT in the sample panel (or a right click on a folder): a
+    NIRUDRUMS track with the folder's drum samples as its kit, the rows
+    named after the files; a folder up to 64 MB is copied into
+    `media/kits/` first.
+  - Kit folders in `media/kits/` count as used while a plugin names them
+    (DISK, cleanup and ARCHIVE), and COLLECT points a moved project's kit
+    at its own copy.
+  - Fix: NIRUDRUMS faded a hit in the first block after it was loaded in
+    over 10 ms (its channel faders started at silence), so an export or a
+    bounce that starts on a hit lost a little of the first attack without
+    look-ahead.
+  - Fix: drum row names (a name given to a row in the drum grid, and the
+    rows of a kit) did not parse in the messages between the window and
+    the engine (JSON writes the keys as strings), so a message with them
+    dropped the connection. They cross the socket now.
+
 ## 0.55.0 (2026-12-27)
 
 - NIRURIG 1.3.0 (`RIG_VERSION`; packs can `requires = "nirurig >= 1.3"`).
