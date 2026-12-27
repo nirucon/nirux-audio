@@ -2835,6 +2835,87 @@ The HEAT character is not the master's HEAT knob: the knob is the desk
 summed over every channel (see above), the character a tube stage on the
 master bus. They can be used together.
 
+### Hardware inserts: your own outboard in the chain
+
+A **HARDWARE INSERT** puts a real unit (a compressor, an EQ, a pedal, a
+tape machine) in a chain like any other insert: the sound goes out on
+interface outputs, through the unit, and back in on inputs, lined up with
+the rest of the mix. Add it from the plugin picker (Shift+F, or + on an
+insert row), on a track, a bus or the master. It needs a JACK (PipeWire)
+device with free outputs beyond OUT 1/2 (the main outputs).
+
+Click its chip (or OPEN in its menu) for its panel:
+
+- **OUT** and **IN**: the output and input channels (- and +), **MONO**
+  or **STEREO** (a pair: OUT 3/4, IN 3/4). A mono insert sends the sum of
+  left and right and returns the input to both sides. Outputs used by a
+  CUE mix or the monitor section are refused with the reason.
+- **SEND** (-60 to +12 dB) and **RETURN** (-60 to +24 dB): the level out
+  to the unit and back from it.
+- **MIX**: dry and wet (5 % steps). The dry sound is delayed by the round
+  trip, so a parallel blend never combs.
+- **PHASE**: flips the return (for units that invert).
+- **NAME**: what the chip shows ("1176", "TAPE"); empty: "HW 3/4".
+- **PING (P)**: plays eight clicks out and finds the round trip to the
+  sample. Every click must agree, or nothing is stored and it says why
+  (nothing came back, unclear, the clicks disagree, the input clipped).
+  The latency is kept with the insert in the project and reported to the
+  delay compensation, so every other track waits for it. Without a PING
+  the device's own round trip is used. After a change of device, rate or
+  buffer the chip turns amber and the panel says PING AGAIN.
+- **SENT** and **BACK** meters, and a line with what the insert does now.
+- **REARM**, **PRINT** and **CAPTURE** (below).
+
+The chip's mark: green (on, pinged here), amber (not pinged here), red
+(off or muted). The hint line says why when the mouse is over it.
+
+**When the device lacks the channels** (another computer, a laptop), the
+insert stays in the project but is off: the dry sound plays undelayed,
+nothing is sent, and the chip and panel say "OFF: this device has no OUT
+5". Plug the interface in again and it plays, with its PING.
+
+**The safety**: if the return stays above +6 dBFS, keeps rising on its
+own (feedback: a cable from the unit's output back to its input, or a
+monitor loop), or the input clips for 50 ms, the insert mutes, nothing is
+sent, and it says why. Fix the cause and REARM (the panel or the chip's
+menu).
+
+**Latency while playing**: a PING, a new route or a bypass changes the
+delay compensation while the song plays. The change is applied at a block
+boundary with a short crossfade (about 10 ms), so there is no click and
+the tracks stay lined up. During a recording the change waits until it
+stops. Offline renders are unchanged.
+
+**PRINT TO A NEW TRACK** (the chip's menu, or PRINT in the panel): the
+track plays through the unit in real time and is recorded to a new audio
+track under it (as RENDER IN PLACE), then the insert is bypassed, in one
+undo step. A progress bar shows; Escape or Stop cancels.
+
+**Real-time renders**: export (mix, region, stems, album), RENDER,
+FREEZE and PRINT of anything with a hardware insert on run in real time
+through the unit, as long as the song plays. The export panel says so
+("REAL TIME: 1176 on ...") and Escape cancels. Bypass the insert for a
+fast offline export (the dry sound). The device must run at the
+project's rate.
+
+**CAPTURE: your unit as a NAM model** (in the panel): plays the NAM
+training signal through the unit and records what comes back, lined up by
+the PING (the click train plays first and must agree with it). The device
+must run at 48 kHz and the insert must be pinged there. Levels are
+checked: the return must not clip and must reach -30 dBFS. The files go to
+`~/Music/NIRUDAW/captures/<name>/`: `input.wav` and `output.wav` (48 kHz
+mono 24-bit, the same length, frame for frame) and `capture.json` (the
+settings, the latency, the levels). The signal is the NAM project's
+standard `input.wav` when it is in `~/.local/share/nirudaw/nam/` (fetch it
+with `crates/nirudaw/tools/nam-input.sh`; NIRUDAW does not ship it), else
+NIRUDAW's own signal (tones, sweeps and noise at stepped levels, about 3
+minutes). Train the model on the computer with
+`crates/nirudaw/tools/nam-train.sh <capture folder>`: it makes a Python
+venv with the open source NAM trainer and writes
+`~/.local/share/nirux-audio/rack/user/<name>/<name>.nam`, where NIRURACK
+and NIRUNAM find user models. TONE3000 has no training API, so this is
+done locally (on the CPU; a GPU is used when there is one).
+
 ## Export
 
 `Ctrl+E` opens Export:
@@ -2877,6 +2958,9 @@ master bus. They can be used together.
   loads in the background" (or the plugin it found).
 - **Loudness**: as it is, or normalized to an integrated loudness (for
   example -14 LUFS), never above -1 dB true peak.
+- **Real time (1.9.0)**: with a hardware insert on, the export plays
+  through the unit in real time (see Hardware inserts) and the panel says
+  so above EXPORT. Escape cancels.
 
 Files go to the project's `export/` folder. MP3 uses the system's LAME
 library (`libmp3lame.so.0`, LGPL), loaded when it is needed: NIRUDAW does

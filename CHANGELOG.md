@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+- NIRUDAW 1.9.0, hardware inserts:
+  - HARDWARE INSERT in the plugin picker for tracks, busses and the
+    master: OUT and IN channels (mono or a stereo pair), SEND, RETURN,
+    MIX with the dry sound lined up, PHASE and a NAME, in its own panel
+    (click the chip). Saved in the project; on a device without the
+    channels it is kept but off, with the reason on the chip.
+  - PING measures the round trip to the sample with a click train (every
+    click must agree), stores it with the insert and reports it to the
+    delay compensation. Amber chip and PING AGAIN after a device, rate or
+    buffer change.
+  - Safety: mutes the insert when the return stays above +6 dBFS, keeps
+    rising on its own or clips, with the reason; REARM plays it again.
+  - Delay compensation changes while playing crossfade at a block
+    boundary (no click, the tracks stay together). Busses with latency
+    are now compensated along the tracks' paths.
+  - PRINT TO A NEW TRACK records a track through its hardware insert in
+    real time, then bypasses the insert. Exports, stems, album, RENDER
+    and FREEZE with a hardware insert on run in real time (the export
+    panel says so); Escape cancels.
+  - CAPTURE records the NAM training signal through the unit, lined up
+    and level checked, into `~/Music/NIRUDAW/captures/<name>/`;
+    `tools/nam-train.sh` trains a `.nam` locally into NIRURACK's user
+    folder.
+
 ## 0.57.0 (2026-12-27)
 
 - NIRUDAW 1.8.0, strip and master presets:
