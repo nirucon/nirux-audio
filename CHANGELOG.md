@@ -66,13 +66,17 @@
     the end of the previous block, stamped with the samples rendered),
     not the wall clock, whatever order the tracks run in, and never from
     a live instance (nor live from a bounce). Playback is unchanged.
-  - The audio gate renders presets and its state check offline, as a
-    bounce: NIRUSPACE's response raced the preset renders, so its
-    references held the dry signal only and a busy machine failed it
-    now and then ("Small Chamber"). The NIRUSPACE references now hold the
-    reverb (its sound did not change); NIRUREF, which passes the mix
-    through when bouncing, is rendered in real time (`realtime` in
-    gate/config.txt).
+  - The audio gate renders the block size matrix, the preset
+    fingerprints and its state check offline, as a bounce: NIRUSPACE's
+    response raced the preset renders, so its references held the dry
+    signal only and a busy machine failed it now and then ("Small
+    Chamber"). The NIRUSPACE references now hold the reverb (its sound
+    did not change); NIRUREF, which passes the mix through when
+    bouncing, is rendered in real time (`realtime` in gate/config.txt).
+    The real-time check counts real-time renders only, and every preset
+    is rendered in real time too for it and the CPU cost. The gate
+    writes a bit-exact hash of every matrix and preset render
+    (OUT/SLUG.hashes.txt) to compare runs and builds.
   - NIRUHOST tells hosted plugins about offline renders: `render_offline`
     sets CLAP `render` (VST3: set up again with `kOffline`) for the
     render and back to real time after (`Remote::set_offline`), so
