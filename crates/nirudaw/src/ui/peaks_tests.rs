@@ -188,6 +188,12 @@ fn edit_draws_a_placeholder_then_the_same_wave_as_before() {
     assert!(pc.borrow().cached(file).is_some());
     let ready = picture(&mut v, &fx);
     assert!(first.data() != ready.data(), "the wave did not show");
+    if let Some(out) = std::env::var_os("NIRUDAW_SHOTS") {
+        let out = std::path::PathBuf::from(out);
+        std::fs::create_dir_all(&out).unwrap();
+        first.save_png(out.join("edit-wave-loading.png")).unwrap();
+        ready.save_png(out.join("edit-wave-ready.png")).unwrap();
+    }
     // What is finally drawn is what a view that had the overview before
     // its first frame draws, pixel for pixel.
     let mut had = EditView::new();
