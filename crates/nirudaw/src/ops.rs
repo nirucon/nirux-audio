@@ -58,6 +58,10 @@ pub enum TrackField {
     // 1.7.0 edit
     /// The Edit view's lane height (`TrackX::lanes_h`; not an undo step).
     LanesH(u16),
+    // 1.9.0 edit
+    /// One Edit lane's own height (`TrackX::lane_hs`; 0 takes it back to
+    /// the shared height; not an undo step).
+    LaneH(u8, u16),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -443,7 +447,8 @@ impl Op {
                     | TrackField::Height(_)
                     | TrackField::Collapsed(_)
                     | TrackField::MixCollapsed(_)
-                    | TrackField::LanesH(_),
+                    | TrackField::LanesH(_)
+                    | TrackField::LaneH(..),
                 ..
             } | Op::FollowTempo { .. }
                 | Op::SetHeights { .. }
@@ -1126,6 +1131,7 @@ fn apply_op(p: &mut Project, op: &Op) -> Result<(), String> {
                 TrackField::Hide(v) => t.x.hide = v & (HIDE_RECORD | HIDE_MIX),
                 TrackField::TimeOffset(v) => t.x.time_offset_ms = clamp_time_offset(v),
                 TrackField::LanesH(v) => t.x.lanes_h = v.min(2000),
+                TrackField::LaneH(cc, v) => t.x.set_lane_h(cc, v),
             }
             if matches!(field, TrackField::Output(_)) && has_cycle(p) {
                 return Err("that would make a loop of busses".into());

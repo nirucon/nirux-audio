@@ -1040,6 +1040,32 @@ pub struct TrackX {
     /// dragged.
     #[serde(default, skip_serializing_if = "is_zero_u16")]
     pub lanes_h: u16,
+    // 1.9.0 edit
+    /// Edit lanes sized one by one (their top edge dragged): (lane,
+    /// logical pixels) sorted by lane, the velocity lane as 255. The
+    /// others share `lanes_h`. Empty in projects from before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lane_hs: Vec<(u8, u16)>,
+}
+
+impl TrackX {
+    /// The height lane `cc` was sized to on its own (0: shared).
+    pub fn lane_h(&self, cc: u8) -> u16 {
+        self.lane_hs
+            .iter()
+            .find(|l| l.0 == cc)
+            .map(|l| l.1)
+            .unwrap_or(0)
+    }
+
+    /// Size lane `cc` on its own (0: back to the shared height).
+    pub fn set_lane_h(&mut self, cc: u8, h: u16) {
+        self.lane_hs.retain(|l| l.0 != cc);
+        if h > 0 {
+            self.lane_hs.push((cc, h.min(2000)));
+            self.lane_hs.sort_unstable();
+        }
+    }
 }
 
 // 1.7.0 timing
