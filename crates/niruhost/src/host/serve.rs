@@ -365,6 +365,15 @@ fn handle(msg: Msg, shm: &Shm, gate: &Gate, plugin: &mut dyn Plugin) -> Msg {
             shm.header().bypass.store(on as u32, Ordering::Relaxed);
             Ok(Msg::Done)
         }
+        Msg::Offline(on) => {
+            // A plugin that cannot be told renders as before: not an error.
+            let _ = gate.hold(shm);
+            plugin.set_offline(on);
+            gate.release();
+            // VST3 sets up again: the latency may change.
+            publish_latency(shm, plugin);
+            Ok(Msg::Done)
+        }
         Msg::Ping | Msg::Shutdown => Ok(Msg::Done),
         other => Err(format!("unexpected request {other:?}")),
     };

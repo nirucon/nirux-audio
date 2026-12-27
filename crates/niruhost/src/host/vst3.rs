@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use vst3::Steinberg::Linux::*;
 use vst3::Steinberg::Vst::*;
@@ -566,6 +566,9 @@ pub struct Vst3Plugin {
     max_block: u32,
     active: bool,
     taken: bool,
+    /// Set up for offline processing (`kOffline`), shared with the
+    /// processor for its `ProcessData`.
+    offline: Arc<AtomicBool>,
     view: Option<ComPtr<IPlugView>>,
     frame: Option<ComWrapper<Frame>>,
     editor: Rc<RefCell<Option<EditorWindow>>>,
@@ -732,6 +735,7 @@ impl Vst3Plugin {
             max_block: 1024,
             active: false,
             taken: false,
+            offline: Arc::new(AtomicBool::new(false)),
             view: None,
             frame: None,
             editor: Rc::new(RefCell::new(None)),
@@ -810,7 +814,7 @@ impl Vst3Plugin {
 
     unsafe fn activate(&mut self) -> Result<(), String> {
         let mut setup = ProcessSetup {
-            processMode: ProcessModes_::kRealtime as int32,
+            processMode: mode(self.offline.load(Ordering::Relaxed)),
             symbolicSampleSize: SymbolicSampleSizes_::kSample32 as int32,
             maxSamplesPerBlock: self.max_block as int32,
             sampleRate: self.rate,
@@ -945,6 +949,7 @@ impl Plugin for Vst3Plugin {
             self.max_block as usize,
             self.rate,
             self.edits.clone(),
+            self.offline.clone(),
         )))
     }
 
@@ -1039,6 +1044,15 @@ impl Plugin for Vst3Plugin {
             }
         }
         self.flags.restart.swap(false, Ordering::AcqRel)
+    }
+
+    fn set_offline(&mut self, on: bool) -> bool {
+        if self.offline.swap(on, Ordering::Relaxed) == on {
+            return true;
+        }
+        // The mode is part of the setup: set up again.
+        self.restart();
+        self.active
     }
 
     fn restart(&mut self) {
@@ -1178,6 +1192,16 @@ pub struct Vst3Proc {
     edits: Arc<EditQueue>,
     ctx: Box<ProcessContext>,
     started: bool,
+    offline: Arc<AtomicBool>,
+}
+
+/// The VST3 process mode for a render.
+fn mode(offline: bool) -> int32 {
+    if offline {
+        ProcessModes_::kOffline as int32
+    } else {
+        ProcessModes_::kRealtime as int32
+    }
 }
 
 unsafe impl Send for Vst3Proc {}
@@ -1190,6 +1214,7 @@ impl Vst3Proc {
         max: usize,
         rate: f64,
         edits: Arc<EditQueue>,
+        offline: Arc<AtomicBool>,
     ) -> Vst3Proc {
         let mut scratch: Vec<Vec<f32>> = Vec::new();
         let mut aux_in = Vec::new();
@@ -1273,6 +1298,7 @@ impl Vst3Proc {
             edits,
             ctx,
             started: false,
+            offline,
         }
     }
 
@@ -1360,7 +1386,7 @@ impl Processor for Vst3Proc {
             }
             self.gather_edits();
             let mut data = ProcessData {
-                processMode: ProcessModes_::kRealtime as int32,
+                processMode: mode(self.offline.load(Ordering::Relaxed)),
                 symbolicSampleSize: SymbolicSampleSizes_::kSample32 as int32,
                 numSamples: n as int32,
                 numInputs: self.in_bufs.len() as int32,

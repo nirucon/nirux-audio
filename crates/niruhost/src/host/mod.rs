@@ -191,6 +191,10 @@ pub trait Plugin {
     fn idle(&mut self) -> bool;
     /// Deactivate and activate again (the audio is held and suspended).
     fn restart(&mut self);
+    /// Tell the plugin it renders offline or in real time (CLAP `render`,
+    /// VST3 `kOffline` set up again; the audio is held and suspended).
+    /// False when the plugin cannot be told.
+    fn set_offline(&mut self, on: bool) -> bool;
 }
 
 /// Load a plugin on the calling (main) thread, activated.
@@ -263,6 +267,14 @@ impl InProcess {
 
     pub fn latency(&mut self) -> u32 {
         self.plugin.latency()
+    }
+
+    /// Render offline or in real time, as the helper does it.
+    pub fn set_offline(&mut self, on: bool) -> bool {
+        self.proc_.suspend();
+        let ok = self.plugin.set_offline(on);
+        self.proc_.resume();
+        ok
     }
 
     pub fn process(&mut self, l: &mut [f32], r: &mut [f32]) {

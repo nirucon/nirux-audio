@@ -219,6 +219,8 @@ pub struct Remote {
     has_gui: bool,
     rate: f64,
     timeout: Duration,
+    /// Told to render offline (`set_offline`).
+    offline: bool,
 }
 
 /// How long the helper may take to load a plugin.
@@ -289,6 +291,7 @@ impl Remote {
             has_gui: false,
             rate,
             timeout: Duration::from_secs(10),
+            offline: false,
         };
         let load = Msg::Load {
             format: desc.format,
@@ -393,6 +396,26 @@ impl Remote {
             Msg::Done => Ok(()),
             other => Err(format!("unexpected answer: {other:?}")),
         }
+    }
+
+    /// Render offline or in real time (1.9.0): CLAP `render`, VST3
+    /// `kOffline`. Offline, plugins that build what they play on a thread
+    /// of their own (impulse responses, samples, models) wait for it, so
+    /// a render is the same every time. The audio pauses while the helper
+    /// changes it (not on the audio thread).
+    pub fn set_offline(&mut self, on: bool) -> Result<(), String> {
+        match self.call(&Msg::Offline(on), self.timeout)? {
+            Msg::Done => {
+                self.offline = on;
+                Ok(())
+            }
+            other => Err(format!("unexpected answer: {other:?}")),
+        }
+    }
+
+    /// Whether the plugin was last told to render offline.
+    pub fn offline(&self) -> bool {
+        self.offline
     }
 
     /// Open the plugin's editor in its own window (or raise it).
@@ -509,8 +532,30 @@ impl Drop for Remote {
 /// Render a whole signal offline through a chain, compensating the chain's
 /// latency: the output has the input's length and lines up with it. Each
 /// stage gets `latency` extra frames of silence at the end so nothing is
-/// cut off, and the first `latency` frames (the delay) are dropped.
+/// cut off, and the first `latency` frames (the delay) are dropped. The
+/// plugins are told they render offline (1.9.0) for the render and set
+/// back to real time after, so the same input renders the same output.
 pub fn render_offline(
+    chain: &mut [Remote],
+    l: &[f32],
+    r: &[f32],
+    block: usize,
+) -> Result<(Vec<f32>, Vec<f32>), String> {
+    let was: Vec<bool> = chain.iter().map(|s| s.offline()).collect();
+    let mut res = Ok(());
+    for stage in chain.iter_mut() {
+        res = res.and(stage.set_offline(true));
+    }
+    let out = res.and_then(|_| render_chain(chain, l, r, block));
+    for (stage, w) in chain.iter_mut().zip(was) {
+        if !w && stage.alive() {
+            let _ = stage.set_offline(false);
+        }
+    }
+    out
+}
+
+fn render_chain(
     chain: &mut [Remote],
     l: &[f32],
     r: &[f32],

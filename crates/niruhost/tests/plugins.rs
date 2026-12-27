@@ -167,6 +167,8 @@ fn offline_render_matches_in_process() {
         assert!(ol.iter().chain(&or).all(|v| v.is_finite() && v.abs() < 8.0));
         assert!(rms(&ol) > 0.01 && rms(&or) > 0.01, "silent output");
         let mut local = InProcess::load(d, 48000.0, 512).unwrap();
+        // render_offline tells the plugin it renders offline: so here.
+        local.set_offline(true);
         assert_eq!(local.latency(), lat);
         let (il, ir) = render_in_process(&mut local, &l, &r, 512);
         let diff = max_diff(&ol, &il).max(max_diff(&or, &ir));
@@ -182,6 +184,32 @@ fn offline_render_matches_in_process() {
             d.name,
             d.format
         );
+    }
+}
+
+// 1.9.0 determinism
+#[test]
+fn offline_renders_tell_the_plugins_and_repeat_bit_for_bit() {
+    // NIRUSPACE builds its response on a thread of its own: told it
+    // renders offline it waits for it, so a render right after loading
+    // has the reverb from the first sample, the same every time.
+    let mut sig = vec![0.0f32; 48000];
+    sig[100] = 0.5;
+    for f in [Format::Clap, Format::Vst3] {
+        let Some(d) = one("NIRUSPACE", f) else { return };
+        let mut outs = Vec::new();
+        for _ in 0..3 {
+            let mut remote = Remote::spawn(&d, 48000.0, 512).unwrap();
+            assert!(!remote.offline());
+            let (ol, or) =
+                render_offline(std::slice::from_mut(&mut remote), &sig, &sig, 512).unwrap();
+            assert!(!remote.offline(), "back to real time after the render");
+            // Well after the click: the reverb's tail.
+            let tail = rms(&ol[4800..24000]);
+            assert!(tail > 1e-4, "{f:?}: no reverb in the render ({tail:e})");
+            outs.push((ol, or));
+        }
+        assert!(outs.iter().all(|o| *o == outs[0]), "{f:?}: renders differ");
     }
 }
 

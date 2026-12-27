@@ -24,6 +24,9 @@ pub enum Msg {
     ShowEditor,
     HideEditor,
     Bypass(bool),
+    /// Rendering offline (true) or in real time (1.9.0): CLAP `render`,
+    /// VST3 `kOffline`.
+    Offline(bool),
     Ping,
     Shutdown,
     // helper -> app
@@ -46,6 +49,7 @@ const T_HIDE: u8 = 5;
 const T_BYPASS: u8 = 6;
 const T_PING: u8 = 7;
 const T_SHUTDOWN: u8 = 8;
+const T_OFFLINE: u8 = 9;
 const T_LOADED: u8 = 64;
 const T_DONE: u8 = 65;
 const T_STATE: u8 = 66;
@@ -122,6 +126,10 @@ impl Msg {
                 o.push(T_BYPASS);
                 o.push(*on as u8);
             }
+            Msg::Offline(on) => {
+                o.push(T_OFFLINE);
+                o.push(*on as u8);
+            }
             Msg::Ping => o.push(T_PING),
             Msg::Shutdown => o.push(T_SHUTDOWN),
             Msg::Loaded {
@@ -171,6 +179,7 @@ impl Msg {
             T_SHOW => Msg::ShowEditor,
             T_HIDE => Msg::HideEditor,
             T_BYPASS => Msg::Bypass(r.u8()? != 0),
+            T_OFFLINE => Msg::Offline(r.u8()? != 0),
             T_PING => Msg::Ping,
             T_SHUTDOWN => Msg::Shutdown,
             T_LOADED => Msg::Loaded {
@@ -242,6 +251,8 @@ mod tests {
             Msg::HideEditor,
             Msg::Bypass(true),
             Msg::Bypass(false),
+            Msg::Offline(true),
+            Msg::Offline(false),
             Msg::Ping,
             Msg::Shutdown,
             Msg::Loaded {

@@ -11,6 +11,7 @@ use clap_sys::ext::latency::*;
 use clap_sys::ext::log::*;
 use clap_sys::ext::params::*;
 use clap_sys::ext::posix_fd_support::*;
+use clap_sys::ext::render::*;
 use clap_sys::ext::state::*;
 use clap_sys::ext::tail::*;
 use clap_sys::ext::thread_check::*;
@@ -668,6 +669,27 @@ impl Plugin for ClapPlugin {
             }
         }
         self.flags.restart.swap(false, Ordering::AcqRel)
+    }
+
+    fn set_offline(&mut self, on: bool) -> bool {
+        unsafe {
+            let Some(get) = (*self.plugin).get_extension else {
+                return false;
+            };
+            let ext = get(self.plugin, CLAP_EXT_RENDER.as_ptr()) as *const clap_plugin_render;
+            if ext.is_null() {
+                return false;
+            }
+            let mode = if on {
+                CLAP_RENDER_OFFLINE
+            } else {
+                CLAP_RENDER_REALTIME
+            };
+            match (*ext).set {
+                Some(set) => set(self.plugin, mode),
+                None => false,
+            }
+        }
     }
 
     fn restart(&mut self) {
