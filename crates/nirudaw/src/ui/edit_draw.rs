@@ -326,7 +326,11 @@ impl EditView {
             Hw::Hits => ("HITS".into(), self.geo.hits),
             Hw::Used => ("USED ROWS".into(), self.drum_used_rows(ctx)),
             Hw::Kit => ("ALL DRUMS".into(), self.kit),
-            Hw::VelLane => ("VELOCITY".into(), self.drum_vel && !self.kit),
+            Hw::VelLane => ("VELOCITY".into(), self.drum_vel),
+            Hw::HitVel => (
+                format!("VEL {}", self.hit_vel),
+                self.hit_vel != super::drum::HIT_VEL,
+            ),
             Hw::Gen => ("GENERATE".into(), self.gstrip),
             Hw::GStyle => (self.gen.style.name().into(), false),
             Hw::GRoot => {
@@ -976,7 +980,15 @@ impl EditView {
             }
             self.draw_note(c, r, roll, n, sel[i], tcol, border, pal, label);
         }
-        if let Some(Drag::Band { x0, y0, x1, y1, .. }) = &self.drag {
+        if let Some(Drag::Band {
+            x0,
+            y0,
+            x1,
+            y1,
+            live: true,
+            ..
+        }) = &self.drag
+        {
             let b = R::new(x0.min(*x1), y0.min(*y1), (x1 - x0).abs(), (y1 - y0).abs());
             fill(c, b, roll, pal.accent, 0.12);
             for e in [
@@ -1256,24 +1268,58 @@ impl EditView {
                 fill(c, R::new(area.x, y, area.w, 1.0), area, pal.label, 0.5);
             }
             if cc == LANE_VEL {
-                for (i, n) in t.notes.iter().enumerate() {
-                    let x = self.x_of(clip.start + n.0);
-                    if x < area.x - 2.0 || x > area.right() {
+                // 1.7.0 edit: ALL DRUMS shows a stem per hit of every
+                // clip in its grid, in its track's colour.
+                let kit = g.hits && self.kit;
+                let clips = if kit {
+                    self.vel_clips(ctx)
+                } else {
+                    vec![(0, clip.clone())]
+                };
+                for (tid, cl) in &clips {
+                    let Some(ct) = cl.midi() else {
                         continue;
-                    }
-                    let y = lane_y(cc, area, (n.3 as f32 - 1.0) / 126.0);
-                    let s = self.sel.contains(&i);
-                    let col = if s {
-                        pal.text
-                    } else {
-                        note_color(tcol, n.3, pal).mix(tcol, 0.5)
                     };
-                    let x = x.round();
-                    fill(c, R::new(x, y, 2.0, area.bottom() - y), area, col, 0.9);
-                    if x >= area.x && x <= area.right() - 2.0 {
-                        c.circle(x + 1.0, y, 2.6, col, 1.0);
+                    let mine = cl.id == clip.id;
+                    let col0 = match ctx.project.track(*tid) {
+                        Some(tr) if kit => track_color(tr.color, pal),
+                        _ => tcol,
+                    };
+                    for (i, n) in ct.notes.iter().enumerate() {
+                        let x = self.x_of(cl.start + n.0);
+                        if x < area.x - 2.0 || x > area.right() {
+                            continue;
+                        }
+                        let y = lane_y(cc, area, (n.3 as f32 - 1.0) / 126.0);
+                        let s = mine && self.sel.contains(&i);
+                        let col = if s {
+                            pal.text
+                        } else {
+                            note_color(col0, n.3, pal).mix(col0, 0.5)
+                        };
+                        let x = x.round();
+                        fill(c, R::new(x, y, 2.0, area.bottom() - y), area, col, 0.9);
+                        if x >= area.x && x <= area.right() - 2.0 {
+                            c.circle(x + 1.0, y, if s { 3.2 } else { 2.6 }, col, 1.0);
+                        }
                     }
                 }
+                if let Some(Drag::VelBand {
+                    x0, x1, live: true, ..
+                }) = &self.drag
+                {
+                    let b = R::new(x0.min(*x1), area.y, (x1 - x0).abs(), area.h);
+                    fill(c, b, area, pal.accent, 0.14);
+                    fill(c, R::new(b.x, b.y, 1.0, b.h), area, pal.accent, 0.9);
+                    fill(
+                        c,
+                        R::new(b.right() - 1.0, b.y, 1.0, b.h),
+                        area,
+                        pal.accent,
+                        0.9,
+                    );
+                }
+                self.draw_vel_readout(c, ctx, area, pal);
                 continue;
             }
             let l = if cc == crate::model::CC_POLY {
@@ -1372,6 +1418,23 @@ impl EditView {
         if let Some(&(_, l, _)) = g.lanes.first() {
             let h = g.r.bottom() - l.y;
             fast_rect(c, R::new(l.right() - 1.0, l.y, 1.0, h), pal.edge, 1.0);
+            // 1.7.0 edit: the line over the lanes lights under the pointer
+            // (and while dragged), with a grip in the middle.
+            let hot = matches!(self.drag, Some(Drag::LaneSplit { .. }))
+                || (self.drag.is_none() && self.hover.is_some_and(|(x, y)| self.on_split(x, y)));
+            if hot {
+                fast_rect(c, R::new(g.r.x, l.y - 1.0, g.r.w, 2.0), pal.accent, 0.9);
+            }
+            let cx = g.roll.cx();
+            for k in [-6.0, 0.0, 6.0] {
+                c.circle(
+                    cx + k,
+                    l.y + 0.5,
+                    1.4,
+                    if hot { pal.accent } else { pal.label },
+                    0.8,
+                );
+            }
         }
     }
 

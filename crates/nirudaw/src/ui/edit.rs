@@ -29,6 +29,10 @@ pub(super) mod tools;
 #[path = "cclanes.rs"]
 pub(super) mod cclanes;
 
+// 1.7.0 edit
+#[path = "edit_vel.rs"]
+mod vel;
+
 /// The velocity lane's number in `EditView::lanes` (controller lanes use
 /// the `CcLane` numbers: 0..127, 128 pitch bend, 129 pressure).
 pub const LANE_VEL: u8 = 255;
@@ -74,6 +78,17 @@ pub(super) const KEYS_W_NAMES: f32 = 136.0;
 /// Drum mode: the row names.
 pub(super) const KEYS_W_DRUM: f32 = 168.0;
 const LANE_H: f32 = 62.0;
+// 1.7.0 edit
+/// The lanes the piano roll starts with.
+pub(super) const DEFAULT_LANES: [u8; 3] = [LANE_VEL, 1, CC_PITCHBEND];
+/// A dragged lane area: the least per lane.
+const LANE_MIN: f32 = 26.0;
+/// Pixels the pointer moves before a band (rubber band) starts.
+pub(super) const BAND_START: f32 = 3.0;
+/// Pixels from a velocity stem that grab it.
+pub(super) const STEM_GRAB: f32 = 4.0;
+/// Pixels around the line over the lanes that grab it.
+const SPLIT_GRAB: f32 = 3.0;
 /// HITS: the velocity lane's tallest (1.6.3 edmix).
 const DRUM_LANE_MAX: f32 = 120.0;
 /// Pixels from a note's edge that grab the edge instead of the body.
@@ -269,6 +284,9 @@ pub enum Hw {
     // 1.6.3 edmix
     /// HITS: the velocity lane under the rows.
     VelLane,
+    // 1.7.0 edit
+    /// HITS: the velocity of a new hit (wheel or drag).
+    HitVel,
 }
 
 /// Where everything is (logical pixels), from `EditView::layout`.
@@ -327,6 +345,77 @@ pub(super) enum Drag {
         x1: f32,
         y1: f32,
         prev: Vec<usize>,
+        // 1.7.0 edit
+        /// The pointer has moved `BAND_START` pixels: the band shows and
+        /// selects (a Ctrl+click without a move changes nothing).
+        live: bool,
+    },
+    // 1.7.0 edit
+    /// The velocity lane: the grabbed notes' velocities move together
+    /// (Alt: spread around their average), from `base` every frame.
+    VelRel {
+        /// Where it was pressed (a click without a move sets the
+        /// velocity there, as painting does).
+        x0: f32,
+        y0: f32,
+        /// The lane's value range in pixels.
+        span: f32,
+        /// The clips written (the shown one alone, or ALL DRUMS' clips by
+        /// track), and the grabbed notes (clip, note) in them.
+        base: Vec<(u32, Clip)>,
+        group: Vec<(usize, usize)>,
+        /// The grabbed stem (clip, note): its new velocity is the next.
+        grab: (usize, usize),
+        kit: bool,
+        /// The readout: the change ("+12" or "x1.25") and the range.
+        shown: Option<(String, u8, u8)>,
+    },
+    /// Ctrl+drag in the velocity lane: select the notes in a time span
+    /// across every key (Ctrl+Shift adds).
+    VelBand {
+        x0: f32,
+        x1: f32,
+        prev: Vec<usize>,
+        live: bool,
+    },
+    /// ALL DRUMS' velocity lane painted (or a line drawn) over several
+    /// clips: one Batch when let go.
+    KitVel {
+        base: Vec<(u32, Clip)>,
+        /// (absolute beat, value 0..1).
+        start: (f64, f32),
+        last: (f64, f32),
+        line: bool,
+    },
+    /// The line between the roll and the lanes dragged: the lanes' height.
+    LaneSplit {
+        y0: f32,
+        h0: f32,
+        track: u32,
+    },
+    /// HITS: Ctrl+drag selects the hits in the rows and cells it covers
+    /// (Ctrl+Shift adds); a Ctrl+click on a hit toggles it.
+    HitBand {
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        prev: Vec<usize>,
+        live: bool,
+        toggle: Option<usize>,
+    },
+    /// HITS: the selected hits dragged by grid cells (and rows), Alt
+    /// copies. A press without a move is a click (delete, or Alt: the
+    /// accent).
+    HitMove {
+        x0: f32,
+        y0: f32,
+        base: Clip,
+        sel: Vec<usize>,
+        hit: usize,
+        row: usize,
+        copy: bool,
+        moved: bool,
     },
     Pan {
         x0: f32,
@@ -503,6 +592,12 @@ pub struct EditView {
     pub(super) drum_rename: Option<(u32, u8, niruaudio::gui::textfield::TextEdit, R)>,
     /// Drum mode: a plain hit's velocity.
     pub(super) hit_vel: u8,
+    // 1.7.0 edit
+    /// The lanes' height while (and after) the line over them is dragged,
+    /// until the track has it: (track, pixels).
+    pub(super) lanes_live: Option<(u32, f32)>,
+    /// The lanes were set to the velocity lane alone for a drum track.
+    lanes_drum: bool,
     /// The note menu (a right click in the roll).
     pub(super) note_menu: Option<super::menu::Menu<notemenu::NoteAct>>,
     /// The controller lane menu (a right click on a lane's name): the
@@ -551,7 +646,7 @@ impl EditView {
             preview: None,
             pending: None,
             clipboard: Vec::new(),
-            lanes: vec![LANE_VEL, 1, CC_PITCHBEND],
+            lanes: DEFAULT_LANES.to_vec(),
             qstrip: false,
             gstrip: false,
             gen: crate::generate::Settings::default(),
@@ -587,6 +682,8 @@ impl EditView {
             drum_pending: None,
             drum_rename: None,
             hit_vel: super::drum::HIT_VEL,
+            lanes_live: None,
+            lanes_drum: false,
             note_menu: None,
             lane_menu: None,
             rclick: None,
@@ -651,6 +748,15 @@ impl EditView {
         }
         self.drum_sync(ctx);
         self.sync_rows(ctx);
+        // 1.7.0 edit: the dragged lane height, until the track has it.
+        if let Some((id, h)) = self.lanes_live {
+            let saved = ctx.project.track(id).map(|t| t.x.lanes_h);
+            if !matches!(self.drag, Some(Drag::LaneSplit { .. }))
+                && (saved.is_none() || saved == Some(h.round() as u16))
+            {
+                self.lanes_live = None;
+            }
+        }
         self.geo = self.layout(r, ctx);
         if ctx.ui.edit_clip != self.fitted {
             self.fitted = ctx.ui.edit_clip;
@@ -659,6 +765,19 @@ impl EditView {
             self.preview = None;
             self.drum_scroll = 0.0;
             self.drum_rename = None;
+            // 1.7.0 edit: a drum or one-shot track starts with the
+            // velocity lane alone; the next other track gets the usual
+            // lanes back (unless they were changed meanwhile).
+            let drumish = self.track(ctx).is_some_and(|t| t.hits() || t.auto_hits());
+            if drumish && self.lanes == DEFAULT_LANES {
+                self.lanes = vec![LANE_VEL];
+                self.lanes_drum = true;
+            } else if !drumish && self.lanes_drum {
+                if self.lanes == [LANE_VEL] {
+                    self.lanes = DEFAULT_LANES.to_vec();
+                }
+                self.lanes_drum = false;
+            }
             if let Some(c) = self.clip(ctx).cloned() {
                 if let Some(t) = c.midi() {
                     for l in &t.cc {
@@ -752,21 +871,27 @@ impl EditView {
         let ruler = R::new(r.x + kw, y, r.w - kw, RULER_H);
         y += RULER_H;
         let rest = (r.bottom() - y).max(0.0);
-        // 1.6.3 edmix: drums get a velocity lane (not in ALL DRUMS, whose
-        // rows are in several clips), taller when the rows leave room.
-        let drum_vel = hits && !self.kit && self.drum_vel;
+        // 1.6.3 edmix: drums get a velocity lane, taller when the rows
+        // leave room (1.7.0 edit: ALL DRUMS too, over its clips).
+        let drum_vel = hits && self.drum_vel;
         let n = if audio || hits {
             drum_vel as usize
         } else {
             self.lanes.len()
         };
-        let lanes_h = if drum_vel {
-            let rows = self.drum_rows(ctx).len() as f32;
-            (rest - rows * super::drum::ROW_MAX_FEW)
-                .clamp(LANE_H, DRUM_LANE_MAX)
-                .min(rest * 0.42)
-        } else {
-            (n as f32 * LANE_H).min(rest * 0.42)
+        // 1.7.0 edit: the height the line over the lanes was dragged to
+        // (kept per track), else the default.
+        let chosen = self.lanes_h_chosen(ctx);
+        let lanes_h = match chosen {
+            _ if n == 0 => 0.0,
+            Some(h) => fit_lanes(h, n, rest),
+            None if drum_vel => {
+                let rows = self.drum_rows(ctx).len() as f32;
+                (rest - rows * super::drum::ROW_MAX_FEW)
+                    .clamp(LANE_H, DRUM_LANE_MAX)
+                    .min(rest * 0.42)
+            }
+            None => (n as f32 * LANE_H).min(rest * 0.42),
         };
         let lane_h = if n > 0 { lanes_h / n as f32 } else { 0.0 };
         let roll = R::new(r.x + kw, y, r.w - kw, rest - lanes_h);
@@ -808,6 +933,38 @@ impl EditView {
         g
     }
 
+    // 1.7.0 edit
+    /// The lanes' height chosen for the shown track (dragged now, or
+    /// kept in the track), if any.
+    pub(super) fn lanes_h_chosen(&self, ctx: &Ctx) -> Option<f32> {
+        let t = self.track(ctx)?;
+        match self.lanes_live {
+            Some((id, h)) if id == t.id => Some(h),
+            _ => (t.x.lanes_h > 0).then_some(t.x.lanes_h as f32),
+        }
+    }
+
+    /// The pointer is over the velocity lane (no gesture on).
+    fn on_vel_lane(&self) -> bool {
+        self.drag.is_none()
+            && self.hover.is_some_and(|(x, y)| {
+                self.geo
+                    .lanes
+                    .iter()
+                    .any(|l| l.0 == LANE_VEL && l.2.contains(x, y))
+            })
+    }
+
+    /// The line over the lanes (the roll's bottom edge) is at `y`.
+    pub(super) fn on_split(&self, x: f32, y: f32) -> bool {
+        let g = &self.geo;
+        !g.audio
+            && !g.lanes.is_empty()
+            && x >= g.r.x
+            && x <= g.r.right()
+            && (y - g.roll.bottom()).abs() <= SPLIT_GRAB
+    }
+
     /// The header's controls (fixed widths, so events and drawing agree
     /// without measuring text).
     fn items(&self, g: &Geo, ctx: &Ctx) -> Vec<(Hw, R)> {
@@ -843,6 +1000,7 @@ impl EditView {
             put(&mut v, &mut x, Hw::Used, 86.0);
             put(&mut v, &mut x, Hw::Kit, 86.0);
             put(&mut v, &mut x, Hw::VelLane, 78.0);
+            put(&mut v, &mut x, Hw::HitVel, 62.0);
         } else {
             put(&mut v, &mut x, Hw::Root, 66.0);
             put(&mut v, &mut x, Hw::Scale, 120.0);
@@ -1462,6 +1620,11 @@ impl EditView {
                 self.drum_scroll = 0.0;
             }
             Hw::VelLane => self.drum_vel = !self.drum_vel,
+            Hw::HitVel => {
+                let by = if m.mods.shift { 1 } else { 4 };
+                self.hit_vel = (self.hit_vel as i32 + by * d).clamp(1, 127) as u8;
+                out.push(Action::Say(format!("New hits: velocity {}", self.hit_vel)));
+            }
             Hw::Gen => self.gstrip = !self.gstrip,
             Hw::GStyle => self.gen.style = self.gen.style.step(d),
             Hw::GRoot => {
@@ -1722,6 +1885,15 @@ impl View for EditView {
         if self.geo.audio {
             return self.audio_mouse(m, ctx, out);
         }
+        // 1.7.0 edit: the line over the lanes sizes them.
+        if matches!(m.ev, MouseEv::Down { button: 1, .. })
+            && !self.geo.items.iter().any(|(_, r)| r.contains(m.x, m.y))
+            && self.on_split(m.x, m.y)
+            && self.split_down(m.y, ctx)
+        {
+            out.push(Action::Redraw);
+            return true;
+        }
         if self.geo.hits {
             if let Some(t) = super::drum::drum_mouse(self, m, ctx, out) {
                 return t;
@@ -1783,11 +1955,25 @@ impl View for EditView {
             return "Drag the wave to select  ·  edges trim  ·  corners fade  ·  the line is gain (Shift+click: a point)  ·  right-click for edits  ·  ? all keys"
                 .into();
         }
-        if self.geo.hits {
-            return "Click a hit on or off  ·  drag along a row  ·  Alt+click accent  ·  double-click a name to rename  ·  Shift+D notes"
+        // 1.7.0 edit: the hint follows the mode and where the pointer is.
+        if self.on_vel_lane() {
+            return "Drag a stem: the selected velocities move together (Alt spreads, Shift fine)  ·  Ctrl+drag selects  ·  drag elsewhere paints  ·  Shift+drag a line"
                 .into();
         }
-        "Double-click or D to draw  ·  Q quantize  ·  H humanize  ·  ? all keys".into()
+        if self.hover.is_some_and(|(x, y)| self.on_split(x, y)) {
+            return "Drag the line to size the lanes (the track keeps it)".into();
+        }
+        if self.geo.hits {
+            return "Click a hit on or off  ·  Ctrl+drag selects (Ctrl+click one)  ·  drag selected hits to move (Alt copies)  ·  Alt+click accent  ·  Shift+D notes"
+                .into();
+        }
+        if self.draw_mode {
+            "Click draws  ·  Ctrl+drag selects  ·  drag a note moves the selection  ·  D select mode  ·  ? all keys"
+                .into()
+        } else {
+            "Drag selects (Shift adds)  ·  double-click draws  ·  drag a note moves the selection  ·  D draw mode  ·  ? all keys"
+                .into()
+        }
     }
 
     fn set_draw_mode(&mut self, on: bool) {
@@ -1829,8 +2015,57 @@ impl View for EditView {
                 ("Alt+wheel", "The wave taller or lower (WAVE)"),
             ];
         }
+        if self.geo.hits {
+            return vec![
+                ("Click", "A hit on or off (VEL sets a new hit's velocity)"),
+                ("Drag along a row", "A run of hits (right drag deletes)"),
+                ("Alt+click", "Accent on or off"),
+                (
+                    "Ctrl+drag",
+                    "Select the hits in the rows and cells (Ctrl+Shift adds)",
+                ),
+                ("Ctrl+click a hit", "Select it or take it out"),
+                (
+                    "Drag a selected hit",
+                    "Move the selection by cells and rows (Alt copies, Shift one axis)",
+                ),
+                (
+                    "Drag a velocity stem",
+                    "The selected velocities together (Alt spreads, Shift fine)",
+                ),
+                ("Ctrl+drag in the velocity lane", "Select by time"),
+                ("Arrows", "Move the selection by the grid and keys"),
+                (
+                    "Alt+Left / Right",
+                    "Push or pull the selection by 1/128 (Shift 5 ms)",
+                ),
+                ("Ctrl+Up / Down", "Velocity"),
+                ("Ctrl+A / Tab", "Select all / the next hit"),
+                ("Ctrl+D, C, X, V", "Duplicate, copy, cut, paste"),
+                ("Drag the line over the lanes", "The lanes' height"),
+                ("Shift+D", "Notes instead of hits"),
+            ];
+        }
         vec![
+            ("Click (DRAW)", "Draw a note (D: select mode)"),
+            (
+                "Drag on empty space",
+                "Select (Shift adds; Ctrl+drag in DRAW)",
+            ),
+            ("Ctrl+Shift+drag", "Add to the selection"),
+            ("Shift+click", "Add a note to the selection"),
+            (
+                "Drag a note",
+                "Move the selection (Alt copies, Shift one axis)",
+            ),
+            ("Ctrl+click a note", "Split it there"),
             ("Double-click", "Draw or delete a note"),
+            (
+                "Drag a velocity stem",
+                "The selected velocities together (Alt spreads, Shift fine)",
+            ),
+            ("Ctrl+drag in the velocity lane", "Select by time"),
+            ("Drag the line over the lanes", "The lanes' height"),
             (
                 "Right click",
                 "The note menu (copy, quantize, velocity, chords, insert bar)",
@@ -1840,7 +2075,10 @@ impl View for EditView {
             ("Shift+arrows", "By a bar, by an octave"),
             ("Alt+Left / Right", "Shorter, longer"),
             ("Ctrl+Up / Down", "Velocity"),
-            ("1 to 7", "Grid"),
+            ("1 to 7 / T", "Grid / triplets"),
+            ("Ctrl+D, C, X, V", "Duplicate, copy, cut, paste"),
+            ("S / J / G", "Split at the play position / join / legato"),
+            ("Tab", "The next note"),
             ("Shift+M", "Mute or unmute the selected notes"),
             (
                 "Shift+I",
@@ -1908,8 +2146,17 @@ impl EditView {
                 };
                 let old = item(self.hover);
                 let old_key = key(self, self.hover);
+                // 1.7.0 edit: the stem under the pointer shows its velocity.
+                let stem =
+                    |v: &Self, h: Option<(f32, f32)>| h.and_then(|(x, y)| v.hover_stem(ctx, x, y));
+                let old_stem = stem(self, self.hover);
+                let old_split = self.hover.is_some_and(|(x, y)| self.on_split(x, y));
                 self.hover = Some((x, y));
-                if item(self.hover) != old || key(self, self.hover) != old_key {
+                if item(self.hover) != old
+                    || key(self, self.hover) != old_key
+                    || stem(self, self.hover) != old_stem
+                    || self.on_split(x, y) != old_split
+                {
                     out.push(Action::Redraw);
                 }
                 true
@@ -1982,10 +2229,11 @@ impl EditView {
             if tools::is_field(hw) && button == 1 {
                 return self.inspector_down(hw, double, m, ctx, out);
             }
-            if matches!(hw, Hw::QStrength | Hw::QHuman | Hw::GDensity) && button == 1 {
+            if matches!(hw, Hw::QStrength | Hw::QHuman | Hw::GDensity | Hw::HitVel) && button == 1 {
                 let v0 = match hw {
                     Hw::QStrength => ctx.ui.strength,
                     Hw::GDensity => self.gen.density,
+                    Hw::HitVel => (self.hit_vel as f32 - 1.0) / 126.0,
                     _ => self.human,
                 };
                 self.drag = Some(Drag::Value { hw, y0: y, v0 });
@@ -2070,6 +2318,13 @@ impl EditView {
             }
             if label.contains(x, y) {
                 self.lane_label_click(i, *cc, *label, x, y, button);
+                out.push(Action::Redraw);
+                return true;
+            }
+            // 1.7.0 edit: a stem moves the velocities together, Ctrl
+            // selects by time, ALL DRUMS paints over its clips.
+            if area.contains(x, y) && *cc == LANE_VEL && button == 1 && self.vel_down(*area, m, ctx)
+            {
                 out.push(Action::Redraw);
                 return true;
             }
@@ -2185,6 +2440,24 @@ impl EditView {
                 out.push(Action::Redraw);
             }
             None if m.mods.alt && !double && self.ghost_jump(x, y, ctx, out) => {}
+            // 1.7.0 edit: Ctrl+drag selects in both modes (Ctrl+Shift
+            // adds), and so does Shift+drag in DRAW; the band starts once
+            // the pointer moves, so a click changes nothing.
+            None if !double && (m.mods.ctrl || (self.draw_mode && m.mods.shift)) => {
+                let prev = if m.mods.shift {
+                    self.sel.clone()
+                } else {
+                    Vec::new()
+                };
+                self.drag = Some(Drag::Band {
+                    x0: x,
+                    y0: y,
+                    x1: x,
+                    y1: y,
+                    prev,
+                    live: false,
+                });
+            }
             None if double || self.draw_mode => {
                 self.draw_new_note(x, y, clip, ctx, out);
             }
@@ -2201,6 +2474,7 @@ impl EditView {
                     x1: x,
                     y1: y,
                     prev,
+                    live: false,
                 });
                 out.push(Action::Redraw);
             }
@@ -2290,7 +2564,7 @@ impl EditView {
     }
 
     /// Write a lane: freehand, a line (Shift) or erase (right button).
-    fn lane_apply(&mut self, d: &mut Drag, b: f64, v: f32, ctx: &Ctx) {
+    pub(super) fn lane_apply(&mut self, d: &mut Drag, b: f64, v: f32, ctx: &Ctx) {
         let Drag::Lane {
             cc,
             base,
@@ -2356,6 +2630,10 @@ impl EditView {
                 }
             }
             self.last_vel = vel(v);
+            // 1.7.0 edit: in HITS the next new hit takes it too.
+            if self.geo.hits {
+                self.hit_vel = self.last_vel;
+            }
         } else if cc == crate::model::CC_POLY {
             // Poly aftertouch: the lane of the chosen note's key.
             let Some(k) = poly_focus(t, &sel) else {
@@ -2412,7 +2690,13 @@ impl EditView {
                 prev,
                 x0,
                 y0,
+                live,
             } => {
+                if !*live && (x - *x0).abs() < BAND_START && (y - *y0).abs() < BAND_START {
+                    self.drag = Some(d);
+                    return;
+                }
+                *live = true;
                 *x1 = x;
                 *y1 = y;
                 let (bx0, bx1) = (self.beat_at(x0.min(x)), self.beat_at(x0.max(x)));
@@ -2561,6 +2845,8 @@ impl EditView {
                     out.push(Action::Ui(UiChange::Strength((v * 100.0).round() / 100.0)));
                 } else if *hw == Hw::GDensity {
                     self.gen.density = (v * 100.0).round() / 100.0;
+                } else if *hw == Hw::HitVel {
+                    self.hit_vel = (1.0 + v * 126.0).round() as u8;
                 } else {
                     self.human = (v * 100.0).round() / 100.0;
                 }
@@ -2607,7 +2893,18 @@ impl EditView {
                 }
                 self.preview = Some(c);
             }
-            Drag::Audio { .. } | Drag::Hits { .. } => {}
+            Drag::VelRel { .. } | Drag::VelBand { .. } | Drag::KitVel { .. } => {
+                self.vel_drag(&mut d, m, ctx);
+            }
+            Drag::LaneSplit { .. } => {
+                self.drag = Some(d);
+                self.split_drag(y, ctx);
+                return;
+            }
+            Drag::Audio { .. }
+            | Drag::Hits { .. }
+            | Drag::HitBand { .. }
+            | Drag::HitMove { .. } => {}
         }
         self.drag = Some(d);
     }
@@ -2653,6 +2950,10 @@ impl EditView {
                     self.commit(c, ctx, out);
                 }
             }
+            Some(d @ (Drag::VelRel { .. } | Drag::VelBand { .. } | Drag::KitVel { .. })) => {
+                self.vel_up(d, preview, ctx, out)
+            }
+            Some(Drag::LaneSplit { .. }) => self.split_up(ctx, out),
             Some(Drag::Erase { .. }) if self.rclick.is_some() => {
                 if let Some((x, y)) = self.rclick.take() {
                     self.open_note_menu(x, y, ctx, out);
@@ -2775,6 +3076,11 @@ impl EditView {
                         return false;
                     }
                     let d = if key == Key::Left { -1.0 } else { 1.0 };
+                    if k.alt && self.geo.hits {
+                        // 1.7.0 edit: hits are one-shots; Alt pushes or
+                        // pulls them off the grid by a 128th (Shift 5 ms).
+                        return self.nudge_hits(d, k.shift, ctx, out);
+                    }
                     if k.alt {
                         let step = if k.shift { bar } else { grid };
                         let min = if ctx.ui.snap { grid } else { 1.0 / 64.0 };
@@ -3048,6 +3354,33 @@ impl EditView {
         }
     }
 
+    // 1.7.0 edit
+    /// HITS: the selected hits a 128th note (`ms`: 5 ms) later (`d` 1)
+    /// or earlier (-1), off the grid: a push or pull feel.
+    fn nudge_hits(&mut self, d: f64, ms: bool, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
+        let at = self.clip(ctx).map(|c| c.start).unwrap_or(0.0)
+            + self
+                .take(ctx)
+                .and_then(|t| self.sel.iter().map(|&i| t.notes[i].0).reduce(f64::min))
+                .unwrap_or(0.0);
+        let step = hit_nudge(ctx.tm, at, ms);
+        out.push(Action::Say(
+            match (d > 0.0, ms) {
+                (true, false) => "Hits 1/128 later",
+                (false, false) => "Hits 1/128 earlier",
+                (true, true) => "Hits 5 ms later",
+                (false, true) => "Hits 5 ms earlier",
+            }
+            .into(),
+        ));
+        self.edit_take(
+            ctx,
+            out,
+            |t, s| Some(midiedit::nudge(t, s, d * step, 0)),
+            false,
+        )
+    }
+
     /// Copies of the selection right after it (by its span, rounded up to
     /// the grid).
     fn duplicate(&mut self, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
@@ -3095,6 +3428,23 @@ impl EditView {
         }
         self.clamp_rows();
     }
+}
+
+// 1.7.0 edit
+/// How far Alt+Left/Right moves hits at beat `at`: a 128th note (1/32
+/// of a beat), or 5 ms in beats at the tempo there.
+pub fn hit_nudge(tm: &TempoMap, at: f64, ms: bool) -> f64 {
+    if ms {
+        0.005 * tm.bpm_at(at.max(0.0)) / 60.0
+    } else {
+        1.0 / 32.0
+    }
+}
+
+/// The lanes' height `h` for `n` lanes in `rest` pixels: at least
+/// `LANE_MIN` a lane, the roll keeps a quarter.
+pub(super) fn fit_lanes(h: f32, n: usize, rest: f32) -> f32 {
+    h.max(LANE_MIN * n as f32).min(rest * 0.75).max(0.0)
 }
 
 /// Add notes to a take; returns their indices after sorting.

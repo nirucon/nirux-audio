@@ -9,7 +9,7 @@
 //! REAPER project see notes. A track is in HITS when its `DrumView` says
 //! so, or by itself for the drum machines and NIRUSAMPLE slices or drums
 //! (`Track::hits`).
-use super::edit::{key_name, snap_beat, track_color, Drag, EditView};
+use super::edit::{key_name, snap_beat, track_color, Drag, EditView, BAND_START};
 use super::edit_draw::{cut, fast_rect, grid_lines, note_color};
 use super::view::{Action, Ctx, Mouse, MouseEv};
 use crate::model::{
@@ -313,7 +313,7 @@ impl EditView {
 
     /// The clip a row reads and writes: the gesture's copy, a sent edit,
     /// the shown clip, the project's.
-    fn row_clip(&self, ctx: &Ctx, track: u32, id: Option<u32>) -> Option<Clip> {
+    pub(super) fn row_clip(&self, ctx: &Ctx, track: u32, id: Option<u32>) -> Option<Clip> {
         let wanted =
             |t: u32, c: &Clip| t == track && (Some(c.id) == id || (id.is_none() && c.id == 0));
         if let Some((_, c)) = self.drum_work.iter().find(|(t, c)| wanted(*t, c)) {
@@ -591,21 +591,50 @@ impl EditView {
             .row_clip(ctx, row.track, row.clip)
             .and_then(|c| self.hit_in(&c, row.key, b, grid).map(|n| (c, n)));
         self.drum_work.clear();
+        // 1.7.0 edit: the selection with the mouse. The shown clip's hits
+        // are the ones that can be selected.
+        let mine = Some(row.track) == me && row.clip.is_some() && row.clip == ctx.ui.edit_clip;
+        let mine_hit = existing.as_ref().filter(|_| mine).map(|e| e.1);
+        if button == 1 && m.mods.ctrl {
+            // Ctrl+drag: a band over rows and cells (Ctrl+Shift adds);
+            // Ctrl+click on a hit: in or out of the selection.
+            let prev = if m.mods.shift {
+                self.sel.clone()
+            } else {
+                Vec::new()
+            };
+            self.drag = Some(Drag::HitBand {
+                x0: x,
+                y0: y,
+                x1: x,
+                y1: y,
+                prev,
+                live: false,
+                toggle: mine_hit,
+            });
+            return Some(true);
+        }
+        if let Some(n) = mine_hit.filter(|n| button == 1 && self.sel.contains(n)) {
+            // A selected hit: a drag moves the selection (Alt copies);
+            // a click without a move stays a click.
+            if let Some((c, _)) = existing {
+                self.drag = Some(Drag::HitMove {
+                    x0: x,
+                    y0: y,
+                    base: c,
+                    sel: self.sel.clone(),
+                    hit: n,
+                    row: i,
+                    copy: m.mods.alt,
+                    moved: false,
+                });
+                return Some(true);
+            }
+        }
         if button == 1 && m.mods.alt {
             // Accent on or off (a new hit: an accented one).
             if let Some((_, n)) = existing {
-                if let Some(w) = self.work_clip(ctx, &row) {
-                    let hv = self.hit_vel;
-                    if let Some(t) = self.drum_work[w].1.midi_mut() {
-                        if let Some(note) = t.notes.get_mut(n) {
-                            note.3 = if note.3 >= ACCENT_FROM {
-                                hv
-                            } else {
-                                ACCENT_VEL
-                            };
-                        }
-                    }
-                }
+                self.drum_accent(ctx, &row, n);
                 self.drum_commit(ctx, out);
                 out.push(Action::Redraw);
                 return Some(true);
@@ -681,13 +710,212 @@ impl EditView {
         out.push(Action::Redraw);
     }
 
+    /// Hit `n` of `row` accented, or plain again (`hit_vel`).
+    fn drum_accent(&mut self, ctx: &Ctx, row: &DrumRow, n: usize) {
+        let Some(w) = self.work_clip(ctx, row) else {
+            return;
+        };
+        let hv = self.hit_vel;
+        if let Some(note) = self.drum_work[w]
+            .1
+            .midi_mut()
+            .and_then(|t| t.notes.get_mut(n))
+        {
+            note.3 = if note.3 >= ACCENT_FROM {
+                hv
+            } else {
+                ACCENT_VEL
+            };
+        }
+    }
+
+    // 1.7.0 edit
+    /// A frame of a HITS band or of the selected hits dragged.
+    pub(super) fn hit_sel_drag(&mut self, m: &Mouse, ctx: &Ctx) {
+        let (x, y) = (m.x, m.y);
+        let Some(mut d) = self.drag.take() else {
+            return;
+        };
+        let rows = self.drum_rows(ctx);
+        let n = rows.len();
+        let grid = self.grid(ctx);
+        let shown = ctx.ui.edit_clip;
+        let me = self.track(ctx).map(|t| t.id);
+        let mine = |r: &DrumRow| Some(r.track) == me && r.clip.is_some() && r.clip == shown;
+        match &mut d {
+            Drag::HitBand {
+                x0,
+                y0,
+                x1,
+                y1,
+                prev,
+                live,
+                ..
+            } => {
+                if *live || (x - *x0).abs() >= BAND_START || (y - *y0).abs() >= BAND_START {
+                    *live = true;
+                    *x1 = x;
+                    *y1 = y;
+                    let ra = self.drum_row_at(y0.min(y).max(self.geo.roll.y), n);
+                    let rb = self.drum_row_at(y0.max(y).min(self.geo.roll.bottom() - 0.5), n);
+                    let (c0, c1) = (self.cell_at(ctx, x0.min(x)), self.cell_at(ctx, x0.max(x)));
+                    let keys: Vec<u8> = match (ra, rb) {
+                        (Some(a), Some(b)) => (a..=b)
+                            .filter(|&i| mine(&rows[i]))
+                            .map(|i| rows[i].key)
+                            .collect(),
+                        _ => Vec::new(),
+                    };
+                    let mut s = prev.clone();
+                    if let Some(c) = self.clip(ctx) {
+                        if let Some(t) = c.midi() {
+                            for (i, nt) in t.notes.iter().enumerate() {
+                                let at = c.start + nt.0;
+                                if keys.contains(&nt.2)
+                                    && at >= c0 - grid * 0.5
+                                    && at < c1 + grid * 0.5
+                                    && !s.contains(&i)
+                                {
+                                    s.push(i);
+                                }
+                            }
+                        }
+                    }
+                    s.sort_unstable();
+                    self.sel = s;
+                }
+            }
+            Drag::HitMove {
+                x0,
+                y0,
+                base,
+                sel,
+                row,
+                copy,
+                moved,
+                ..
+            } => {
+                if !*moved && (x - *x0).abs() < BAND_START && (y - *y0).abs() < BAND_START {
+                    self.drag = Some(d);
+                    return;
+                }
+                *moved = true;
+                // Whole cells (an off-grid hit keeps its push or pull),
+                // and rows of the same clip; Shift keeps to one of them.
+                let mut db = ((self.beat_at(x) - self.beat_at(*x0)) / grid).round() * grid;
+                let now = self
+                    .drum_row_at(y.clamp(self.geo.roll.y, self.geo.roll.bottom() - 0.5), n)
+                    .unwrap_or(*row);
+                let mut dr = now as i64 - *row as i64;
+                if m.mods.shift {
+                    if (x - *x0).abs() > (y - *y0).abs() {
+                        dr = 0;
+                    } else {
+                        db = 0.0;
+                    }
+                }
+                let row_of = |k: u8| rows.iter().position(|r| mine(r) && r.key == k);
+                let mut c = base.clone();
+                if let Some(t) = c.midi_mut() {
+                    let mut idx = sel.clone();
+                    if *copy {
+                        let n0 = t.notes.len();
+                        let copies: Vec<Note> = sel.iter().map(|&i| t.notes[i]).collect();
+                        t.notes.extend(copies);
+                        idx = (n0..t.notes.len()).collect();
+                    }
+                    // Every hit must land on a row of this clip, or none
+                    // changes rows.
+                    let to: Option<Vec<u8>> = idx
+                        .iter()
+                        .map(|&i| {
+                            let r = row_of(t.notes[i].2)? as i64 + dr;
+                            let r = rows.get(usize::try_from(r).ok()?)?;
+                            mine(r).then_some(r.key)
+                        })
+                        .collect();
+                    if let Some(keys) = to.filter(|_| dr != 0) {
+                        for (&i, k) in idx.iter().zip(keys) {
+                            t.notes[i].2 = k;
+                        }
+                    }
+                    self.sel = crate::midiedit::nudge(t, &idx, db, 0);
+                }
+                self.preview = Some(c);
+            }
+            _ => {}
+        }
+        self.drag = Some(d);
+    }
+
+    /// The end of a HITS band or move: a Ctrl+click toggles its hit, a
+    /// click on a selected hit is a click (delete; Alt: the accent).
+    pub(super) fn hit_sel_up(&mut self, ctx: &Ctx, out: &mut Vec<Action>) {
+        let d = self.drag.take();
+        let preview = self.preview.take();
+        match d {
+            Some(Drag::HitBand {
+                live: false,
+                toggle: Some(n),
+                ..
+            }) => {
+                if let Some(p) = self.sel.iter().position(|&i| i == n) {
+                    self.sel.remove(p);
+                } else {
+                    self.sel.push(n);
+                    self.sel.sort_unstable();
+                }
+            }
+            Some(Drag::HitMove { moved: true, .. }) => {
+                if let Some(c) = preview {
+                    self.commit(c, ctx, out);
+                }
+            }
+            Some(Drag::HitMove {
+                moved: false,
+                base,
+                hit,
+                row,
+                copy,
+                ..
+            }) => {
+                let rows = self.drum_rows(ctx);
+                if let (Some(r), Some(nt)) = (
+                    rows.get(row).cloned(),
+                    base.midi().and_then(|t| t.notes.get(hit)).copied(),
+                ) {
+                    self.drum_work.clear();
+                    if copy {
+                        self.drum_accent(ctx, &r, hit);
+                    } else {
+                        let b = self.cell_at(ctx, self.x_of(base.start + nt.0));
+                        self.drum_put(ctx, &r, b, true, false);
+                    }
+                    self.drum_commit(ctx, out);
+                }
+            }
+            _ => {}
+        }
+        out.push(Action::Redraw);
+    }
+
     /// The gesture's clips become one Op (a Batch over several tracks).
-    fn drum_commit(&mut self, ctx: &Ctx, out: &mut Vec<Action>) {
+    pub(super) fn drum_commit(&mut self, ctx: &Ctx, out: &mut Vec<Action>) {
         let work = std::mem::take(&mut self.drum_work);
         if work.is_empty() {
             return;
         }
         let shown = ctx.ui.edit_clip;
+        // 1.7.0 edit: the selection stays on its hits when hits came or
+        // went before them.
+        if let (Some(old), Some(new)) = (
+            self.clip(ctx).and_then(|c| c.midi()),
+            work.iter()
+                .find(|(_, c)| Some(c.id) == shown)
+                .and_then(|(_, c)| c.midi()),
+        ) {
+            self.sel = keep_sel(old, new, &self.sel);
+        }
         if work.len() == 1 && work[0].1.id != 0 && Some(work[0].1.id) == shown {
             // Only the shown clip: the usual edit (its local copy too).
             self.commit(work[0].1.clone(), ctx, out);
@@ -926,7 +1154,12 @@ impl EditView {
                 if x + half < roll.x || x - half > roll.right() {
                     continue;
                 }
-                let col = note_color(base, nt.3, pal);
+                let sel = Some(row.track) == me && cl.id == shown.id && self.sel.contains(&k);
+                let mut col = note_color(base, nt.3, pal);
+                if sel {
+                    // 1.7.0 edit: a selected hit stands out (lighter).
+                    col = col.mix(Rgb::WHITE, 0.4);
+                }
                 let pts = [
                     (x, cy - half),
                     (x + half, cy),
@@ -937,6 +1170,8 @@ impl EditView {
                 // a chance below 100 % fades with it (1.4).
                 let alpha = if nt.muted() {
                     0.2
+                } else if sel {
+                    1.0
                 } else {
                     0.45 + 0.55 * nt.chance() as f32 / 100.0
                 };
@@ -946,10 +1181,9 @@ impl EditView {
                     ring.push(pts[0]);
                     c.polyline(&ring, col, 0.9, 1.0);
                 }
-                let sel = Some(row.track) == me && cl.id == shown.id && self.sel.contains(&k);
                 if nt.3 >= ACCENT_FROM || sel {
                     let ring = if sel { pal.accent } else { pal.text };
-                    let o = half + 2.0;
+                    let o = half + if sel { 2.5 } else { 2.0 };
                     c.polyline(
                         &[
                             (x, cy - o),
@@ -959,10 +1193,26 @@ impl EditView {
                             (x, cy - o),
                         ],
                         ring,
-                        0.9,
-                        1.2,
+                        0.95,
+                        if sel { 2.0 } else { 1.2 },
                     );
                 }
+            }
+        }
+        // 1.7.0 edit: the band of a Ctrl+drag.
+        if let Some(Drag::HitBand {
+            x0,
+            y0,
+            x1,
+            y1,
+            live: true,
+            ..
+        }) = &self.drag
+        {
+            let b = R::new(x0.min(*x1), y0.min(*y1), (x1 - x0).abs(), (y1 - y0).abs());
+            if let Some(r) = cut(b, roll) {
+                fast_rect(c, r, pal.accent, 0.12);
+                c.rrect_stroke(r, 0.0, pal.accent, 0.9, 1.0);
             }
         }
         // 1.6.3 edmix: a few USED ROWS leave room; say where the rest are.
@@ -982,6 +1232,28 @@ impl EditView {
         c.clip = keep;
         super::drumhint::draw(self, c, ctx);
     }
+}
+
+// 1.7.0 edit
+/// The selection `sel` of take `old` in take `new` after hits were added
+/// or deleted (the same notes, by place and key; their velocities may
+/// have changed). The same number of notes: the same indices.
+pub(super) fn keep_sel(old: &MidiTake, new: &MidiTake, sel: &[usize]) -> Vec<usize> {
+    if old.notes.len() == new.notes.len() {
+        return sel.to_vec();
+    }
+    let same = |a: &Note, b: &Note| a.0 == b.0 && a.1 == b.1 && a.2 == b.2 && a.4 == b.4;
+    let mut v = Vec::new();
+    for &i in sel {
+        let Some(n) = old.notes.get(i) else {
+            continue;
+        };
+        if let Some(j) = (0..new.notes.len()).find(|j| !v.contains(j) && same(n, &new.notes[*j])) {
+            v.push(j);
+        }
+    }
+    v.sort_unstable();
+    v
 }
 
 /// The mouse events of drum mode in the roll (Some: taken).
@@ -1007,6 +1279,17 @@ pub(super) fn drum_mouse(
         }
         MouseEv::Up { .. } if matches!(v.drag, Some(Drag::Hits { .. })) => {
             v.drum_up(ctx, out);
+            Some(true)
+        }
+        MouseEv::Drag if matches!(v.drag, Some(Drag::HitBand { .. } | Drag::HitMove { .. })) => {
+            v.hit_sel_drag(m, ctx);
+            out.push(Action::Redraw);
+            Some(true)
+        }
+        MouseEv::Up { .. }
+            if matches!(v.drag, Some(Drag::HitBand { .. } | Drag::HitMove { .. })) =>
+        {
+            v.hit_sel_up(ctx, out);
             Some(true)
         }
         MouseEv::Wheel { dy, .. }
