@@ -1,0 +1,39 @@
+format = "nirux-audio-state 1"
+plugin = "io.github.nirucon.nirurack"
+version = "0.57.0"
+preset = "Init"
+modified = "1"
+string.s1_unit = ""
+string.s1_set = ""
+string.s2_unit = ""
+string.s2_set = ""
+string.s3_unit = ""
+string.s3_set = ""
+string.s4_unit = ""
+string.s4_set = ""
+
+[params]
+s1_on = 1
+s1_input = 15.887111
+s1_drive = 8.635133
+s1_output = 7.128694
+s1_mix = 40.745678
+s2_on = 1
+s2_input = 8.545511
+s2_drive = 17.874643
+s2_output = -18.127916
+s2_mix = 79.89729
+s3_on = 1
+s3_input = -18.20134
+s3_drive = 17.310785
+s3_output = 6.599088
+s3_mix = 68.655815
+s4_on = 1
+s4_input = -1.2424865
+s4_drive = 23.52711
+s4_output = 15.545737
+s4_mix = 94.69351
+output = 20.019594
+auto_gain = 1
+compare = 1
+reference = "+4 dBu = -18 dBFS"
