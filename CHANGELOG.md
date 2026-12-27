@@ -60,6 +60,24 @@
     old projects load unchanged).
   - A click on the line over the lanes without a move no longer saves the
     default height in the track.
+- NIRUDAW 1.9.0, repeatable renders:
+  - NIRUMIX Unmask is the same bit for bit in every bounce: offline it
+    keys by the render's own clock (the other track's band levels from
+    the end of the previous block, stamped with the samples rendered),
+    not the wall clock, whatever order the tracks run in, and never from
+    a live instance (nor live from a bounce). Playback is unchanged.
+  - The audio gate renders presets and its state check offline, as a
+    bounce: NIRUSPACE's response raced the preset renders, so its
+    references held the dry signal only and a busy machine failed it
+    now and then ("Small Chamber"). The NIRUSPACE references now hold the
+    reverb (its sound did not change); NIRUREF, which passes the mix
+    through when bouncing, is rendered in real time (`realtime` in
+    gate/config.txt).
+  - NIRUHOST tells hosted plugins about offline renders: `render_offline`
+    sets CLAP `render` (VST3: set up again with `kOffline`) for the
+    render and back to real time after (`Remote::set_offline`), so
+    NIRUMASTERLAB's inserts (NIRUSPACE and every plugin that loads in the
+    background) render the same every time.
 
 ## 0.57.0 (2026-12-27)
 
