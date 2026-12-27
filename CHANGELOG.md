@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.58.0 (2026-12-28)
 
 - NIRUDAW 1.9.0, hardware inserts:
   - HARDWARE INSERT in the plugin picker for tracks, busses and the
