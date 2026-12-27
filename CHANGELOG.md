@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased
+
+- NIRUDAW 1.8.0, strip and master presets:
+  - Strip presets: a channel for one job (NIRU effects with settings,
+    sends to a reverb or delay return, fader, pan, optionally colour).
+    STRIP... in the track menu and the insert chips' menu, NEW TRACK FROM
+    STRIP... in the empty room's menu, SAVE STRIP AS... keeps a channel
+    under USER (`~/.config/nirudaw/strips`). The STRIPS panel: FACTORY,
+    USER and FAVOURITES, folding categories, search, description, stars;
+    REPLACE (the amp stays) or ADD, remembered. A load is one undo step,
+    makes a missing return, and has a level matched A/B (Ctrl+B).
+  - 22 factory strips: VOCAL CLEAN, VOCAL DARK, VOCAL WHISPER, VOCAL
+    SCREAM, VOCAL BUS, GUITAR DI, GUITAR WALL L and R, GUITAR AMBIENT,
+    GUITAR BUS, BASS DI, BASS DRIVE, KICK, SNARE, ROOM, DRUM BUS, PAD,
+    DRONE, SYNTH LEAD, REVERB RETURN, DELAY RETURN, MIX BUS. A test
+    renders each with a fitting signal: no clipping, no silence, the level
+    within about 3 dB.
+  - Master presets: MASTER... beside EXPORT on the master channel (every
+    look). Nine targets on NIRUMASTER (TRANSPARENT, STREAMING -14 LUFS,
+    LOUD, DOOM LOUD, DARK AMBIENT HEADROOM, BLACK METAL, GOTH CLUB,
+    CASSETTE RELEASE, VINYL PRE) and nine stackable characters (HEAT,
+    SMOOTH, GLUE, SILK, IRON, TAPE 15 IPS, TAPE 7.5 IPS, CONSOLE,
+    CASSETTE), each with an AMOUNT shown and turned on its master insert
+    row. AMOUNT is a host macro saved in the project (`master.look`, old
+    projects load unchanged), one undo step per drag. Level matched A/B.
+  - LOUD's limiter ceiling is -1 dBTP (the preset's own is -0.5).
+
 ## 0.56.0 (2026-12-27)
 
 - NIRUDAW 1.7.0, timing:

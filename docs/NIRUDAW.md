@@ -457,8 +457,9 @@ DUPLICATE WITHOUT CLIPS, RENAME, FREEZE or UNFREEZE, RECORD SAFE,
 REAMP... (audio tracks with clips, see [Reamp](#reamp)), **RENDER /
 EXPORT >** (RENDER IN PLACE, RENDER IN PLACE DRY and EXPORT TRACK... on
 their own page), the edit group rows (below), the folder and HIDE rows
-(see [Folders](#folders-tracks-inside-a-track)), SAVE AS TEMPLATE and
-DELETE TRACK, with the sixteen colours as swatches below (the track's own
+(see [Folders](#folders-tracks-inside-a-track)), **STRIP...** and
+**SAVE STRIP AS...** (1.8.0, see [Strip presets](#strip-presets)), SAVE AS
+TEMPLATE and DELETE TRACK, with the sixteen colours as swatches below (the track's own
 colour is marked). The arrow keys, `Return` and `Escape` work in it. The
 colours show on the menu's own page only: RENDER / EXPORT, MOVE TO
 FOLDER, TRACK SIZE, HIDE and the channel presets list just their rows and
@@ -483,7 +484,9 @@ makes new tracks (1.6.6):
 - **Right click** it for a short menu: NEW AUDIO TRACK (on the first free
   input), NEW MIDI TRACK (NIRUSYNTH; choose another instrument from its
   chip), NEW TRACK WITH NIRURIG, NEW BUS, NEW FOLDER, FROM TEMPLATE...
-  (the new track panel on its TEMPLATE list) and, after COPY STRIP in
+  (the new track panel on its TEMPLATE list), **NEW TRACK FROM STRIP...**
+  (1.8.0: the strip presets; Enter makes a new track with the strip, a
+  bus for the return and bus strips) and, after COPY STRIP in
   Mix, **PASTE STRIP AS A NEW TRACK** (an audio track with the copied
   channel strip). Each is one undo step.
 
@@ -2612,7 +2615,8 @@ and CONSOLE), and a **right click** gives its menu: OPEN, BYPASS,
 **REPLACE...** (the plugin list; what you pick takes its place, one undo
 step), REMOVE and **COPY TO SELECTED CHANNELS** (the plugin with its
 settings at the end of each picked channel's effects, one undo step; pick
-channels with `Ctrl`+click on their names first). A send shows its bus by
+channels with `Ctrl`+click on their names first), then **STRIP...** (the
+strip presets, 1.8.0; on the master **MASTER PRESETS...**). A send shows its bus by
 a short name (VERB, DLY, ROOM). An empty send (+ SEND in DEFAULT, the
 empty ring with a `+` in CONSOLE) offers **NEW REVERB RETURN** and **NEW
 DELAY RETURN**: a new bus (VERB, DLY) after the tracks with NIRUVERB (Dark
@@ -2706,6 +2710,118 @@ quiet hiss (it follows the music), XTALK a little crosstalk on the bus.
 HEAT at 0 is off and costs nothing. **A/B** plays the mix without HEAT at
 the same loudness, to judge it fairly; Export always includes HEAT. HEAT
 is saved with the project and its changes are undo steps.
+
+### Strip presets
+
+A strip preset (1.8.0) is a ready channel for one job: an ordered chain
+of NIRU effects with their settings, sends to a reverb or delay return,
+the fader, the pan and, if chosen, the track's colour. It is the mix part
+only: an amp (NIRURIG, NIRUNAM) is left alone, NIRURIG has its own
+presets. Open the **STRIPS** panel with:
+
+- **STRIP...** in the track menu (right click a track's header in Record,
+  or a channel in Mix);
+- **STRIP...** in the right click menu of an insert chip in Mix (every
+  look);
+- **NEW TRACK FROM STRIP...** in the right click menu of the empty room
+  below the tracks;
+- **SAVE STRIP AS...** in the track menu: the same panel with the name
+  field ready (the track's name) to keep this channel as a strip of your
+  own.
+
+The panel works like the NIRURIG browser. FACTORY, USER and FAVOURITES
+at the top; the categories (VOCALS, GUITARS, BASS, DRUMS, SYNTHS AND
+PADS, RETURNS AND BUSSES) fold; typing searches names, descriptions and
+plugins; the star beside a strip makes it a favourite. Under the list is
+the chosen strip's description and its chain. `Up` and `Down` choose,
+`Right` and `Left` open and fold a category, `Enter` (or LOAD, or a
+second click) loads it, `Escape` closes.
+
+- **REPLACE** (the default) takes out the track's effects first (its amp
+  stays first); **ADD** puts the strip's effects after them. The choice
+  is remembered.
+- A send goes to the return of that name (VERB, DLY) or of that kind (a
+  bus with NIRUVERB, NIRUSPACE or NIRUDELAY). A project without one gets
+  the return made, the same as NEW REVERB RETURN and NEW DELAY RETURN
+  (the next strip uses it).
+- Loading is **one undo step**. The project keeps a copy of the strip,
+  never a link: changing or deleting the preset later changes nothing.
+- **A/B**: after a load, A/B (or `Ctrl+B`) goes back to the strip before
+  and forth to the new one. While the song plays NIRUDAW measures both
+  (a few seconds each) and plays B at A's loudness, so you judge the
+  sound, not the level (the line beside it says the difference). KEEP
+  (or closing the panel) keeps what you hear; on A that means the strip
+  before. A change somewhere else ends the A/B.
+- **SAVE AS** with a name keeps the channel (NIRU and other plugins with
+  their settings, sends by their return's name, fader, pan, COLOUR when
+  lit) as `~/.config/nirudaw/strips/NAME.json` under USER. DELETE removes
+  a strip of your own.
+
+The factory strips are built from the plugins' own presets:
+
+| Strip | What it is for |
+| --- | --- |
+| VOCAL CLEAN | A clear lead vocal: low cut, presence, steady level, a little room and echo |
+| VOCAL DARK | A dark, close vocal: warm mids, soft top, a long dark hall |
+| VOCAL WHISPER | Whispers and spoken words: hiss tamed, lifted, close and dry |
+| VOCAL SCREAM | Screams and growls: hard levelling, bite, short slap |
+| VOCAL BUS | All the vocals as one: glue, air and a shared space |
+| GUITAR DI | A clean or DI guitar: tight lows, a little sparkle |
+| GUITAR WALL L, GUITAR WALL R | Double tracked rhythm: tight low cut, mids, opposite pans |
+| GUITAR AMBIENT | Clean ambient guitar: soft top, a big send to the hall |
+| GUITAR BUS | Every guitar as one wall: glue and a touch of tape |
+| BASS DI | A DI bass: weight, even level, growl kept |
+| BASS DRIVE | A driven bass: tape grit over a steady low end |
+| KICK | A kick: thump, click, punch |
+| SNARE | A snare: body, crack, gate |
+| ROOM | Room mics: crushed and pumping, under the kit |
+| DRUM BUS | The kit as one: bus glue and a parallel crush |
+| PAD | Pads: low cut, gentle width, a long hall |
+| DRONE | Drones: the low kept clean, slow tape movement |
+| SYNTH LEAD | A synth lead: focus, level, a tempo delay |
+| REVERB RETURN | A dark hall return (100% wet), low and high cut |
+| DELAY RETURN | A tape delay return (100% wet) |
+| MIX BUS | The mix bus: gentle glue, a little tape and air |
+
+Every factory strip is checked by a test that renders a test signal for
+its job through it (a voice, a guitar, a bass, a kick, a snare, a drum
+loop, a pad, a mix): none clips, none is silent, and the level stays
+within about 3 dB of what goes in (the returns are quieter by design).
+
+### Master presets
+
+**MASTER...** on the master channel (beside EXPORT, in every look of Mix,
+the CONSOLE master section included; also MASTER PRESETS... in the right
+click menu of the master's inserts) opens **MASTER PRESETS** (1.8.0):
+
+- **Target**, one at a time: TRANSPARENT, STREAMING -14 LUFS, LOUD, DOOM
+  LOUD, DARK AMBIENT HEADROOM, BLACK METAL, GOTH CLUB, CASSETTE RELEASE
+  and VINYL PRE. A target is NIRUMASTER with that preset, last in the
+  master's effects; choosing another replaces it, NO TARGET takes it out.
+  Every target ends with NIRUMASTER's true peak limiter at -1 dBTP or
+  lower.
+- **Character**, any number, stacked before the target: HEAT (tube
+  warmth), SMOOTH (soft tape rounding), GLUE (bus compression), SILK (a
+  smooth, airy top), IRON (a transformer's weight and grit), TAPE 15 IPS,
+  TAPE 7.5 IPS (more bump, softer top, more drift), CONSOLE (a desk's
+  summing colour) and CASSETTE (a worn tape: hiss, wow, a dull top). Each
+  is one plugin (NIRUMASTER, NIRUTAPE, NIRUEQ or NIRUSTRIP) on the master
+  with an **AMOUNT** from 0 to 100% (it starts at 50%). Enter (or a click
+  on its name) puts it on or takes it off.
+- **AMOUNT** moves the character's settings together, from barely there
+  to fully on. Set it on the panel's bar (click or drag it, the wheel,
+  `Left` and `Right` in steps of 5%, `Shift` for 1%) or on the master
+  strip in DEFAULT and COMPACT: a character's insert row says `HEAT 50%` and its knob turns
+  AMOUNT (drag, the wheel, a double-click for 50%). One drag is one undo
+  step. AMOUNT is saved with the project; projects made before 1.8.0 load
+  with no master presets.
+- **A/B** after a change works as for strips: the master before and after,
+  level matched while the song plays.
+- Removing a preset's plugin by hand takes the preset away too.
+
+The HEAT character is not the master's HEAT knob: the knob is the desk
+summed over every channel (see above), the character a tube stage on the
+master bus. They can be used together.
 
 ## Export
 
