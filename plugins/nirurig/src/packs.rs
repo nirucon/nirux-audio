@@ -31,7 +31,7 @@ use crate::voicing::{amp_from_text, cab_from_text, AmpVoicing, CabVoicing};
 use std::path::{Path, PathBuf};
 
 /// This plugin's version, which packs require.
-pub const RIG_VERSION: &str = "1.3.0";
+pub const RIG_VERSION: &str = "1.4.0";
 
 /// A pack on disk.
 #[derive(Clone, Debug)]

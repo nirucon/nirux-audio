@@ -176,7 +176,14 @@ slot. Amps and cabs are TOML voicings, so preset packs in
 matched presets from Metal Z and Saw Sweden to Bass Goth, Fog Bank and Radio
 Voice, in a browser with favorites, recent presets, a column per pack, folding
 categories and a search over names and descriptions. SIMPLE view with four
-big knobs, RIG and POST for everything. No
+big knobs, RIG and POST for everything. Made to play live too (1.4): MIDI
+control with LEARN on every control and ready profiles for the Behringer
+FCB1010, Morningstar MC6 and MC8, M-Vave Chocolate, Line 6 FBV and generic
+boards, banks of 4, 5 or 10 and set lists of songs and scenes, preset
+switches without a gap (every capture of the bank preloaded, a short
+crossfade, delay and reverb tails spilling over), a Howl wah for an
+expression pedal and a stage view readable from two metres. DUAL lines its
+two sides up so they keep their body in mono. No
 latency (a NAM capture reports its own). CLAP and VST3 only.
 [Notes](plugins/nirurig/NOTES.md)
 

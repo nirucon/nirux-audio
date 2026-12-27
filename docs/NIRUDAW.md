@@ -1211,6 +1211,18 @@ that side while it records. Without a measured round trip the panel says
 so: run the loopback test first, or the return lands late by the
 interface's latency.
 
+### Playing NIRURIG live with a foot controller
+
+A MIDI foot controller (a Behringer FCB1010, a Morningstar, an M-Vave
+Chocolate, any USB MIDI board) plays NIRURIG on an audio track while the
+track is armed or monitored: NIRUDAW passes the live MIDI of its inputs to
+the effects that ask for it (NIRURIG 1.4), so program changes pick
+presets from NIRURIG's banks or set list, footswitches turn pedals on and
+off, and an expression pedal moves the wah or the volume. A track that is
+not played live does not hear it, and no other effect does. The banks,
+set lists, mappings, LEARN and the stage view are in NIRURIG's LIVE and
+MIDI pages (see `plugins/nirurig/NOTES.md`, Live).
+
 ### The DI is always kept
 
 NIRUDAW records what comes in, before the track's effects. A guitar

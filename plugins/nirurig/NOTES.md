@@ -20,7 +20,9 @@ INPUT (level, tuner, gate)
 
 DUAL runs a second amp and cab on the right side (Amp B, Cab B and a gain
 offset) from the same pedals: the left side plays amp A into cab A. Width
-then spreads them.
+then spreads them. Since 1.4 the two sides are lined up in time and
+polarity after the cabs, so a mono sum of them does not cancel (see DUAL
+alignment below).
 
 ## Views
 
@@ -54,6 +56,11 @@ then spreads them.
 - **POST**: Dual, modulation, delay (synced or free, seven types, stereo,
   character and LONG), reverb (with shimmer and freeze), room, tone, FX mix
   and output, and the list of installed packs.
+- **LIVE** (1.4): banks and set lists, the footswitches of the bank or
+  song, how a switch plays, tap tempo and the live readouts (see Live).
+- **MIDI** (1.4): the controller profile, the mappings and LEARN.
+- **STAGE** (1.4): F11, the STAGE VIEW button or a mapped footswitch
+  shows the preset huge over the whole window (see Live).
 
 The tuner reads the input all the time (YIN, shown on SIMPLE); Tuner mute
 silences the output while tuning.
@@ -172,6 +179,13 @@ In the loop (after the amp): **Mirage** (chorus), **Comet** (flanger),
 **Eclipse** (phaser), **Lantern** (tremolo), and Torch, Vise, Tide and
 Permafrost. Every pedal has four knobs and a footswitch with a short
 crossfade.
+
+**Howl** (1.4, a wah, before the amp or in the loop): a resonant band-pass
+swept from 350 Hz (heel, PEDAL 0) to 2.2 kHz (toe, PEDAL 100) over some
+of the lows (LOWS), with Q (2 to 10) and LEVEL (-12 to +6 dB). Map an
+expression pedal to it with the WAH target (it moves PEDAL of the first
+Howl in the chain); its position glides over 8 ms, so a MIDI pedal's steps
+do not zipper, and its output saturates softly above full scale.
 
 A click on a pedal's name, or on an empty slot, opens the pedal picker
 over the board: the kinds that slot takes in groups (Drive, Pitch and
@@ -461,6 +475,233 @@ INPUT, INPUT CHANNELS) and the output (AUDIO OUTPUT), and keeps the choice
 in the same file. A buffer of 64 or 128 frames keeps the delay from string to
 speaker short. RECORD writes the output to `~/Music/NIRURIG`.
 
+## Live (1.4)
+
+NIRURIG 1.4 is made for playing live from a laptop, a small interface and
+a MIDI foot controller (USB MIDI or a MIDI interface). Everything here
+works in the plugin (NIRUDAW passes the live MIDI of an armed or
+monitored audio track to it; any CLAP or VST3 host passes its MIDI) and
+in the standalone app (its MIDI input).
+
+### MIDI control
+
+Program change picks a preset. With **PC: PRESET N OF THE LIST**
+(absolute) program n is preset n of the bank list (bank n / size, switch
+n % size) or song n of a set list, for boards that keep their own banks;
+Bank Select adds 128 presets per step (CC 0 alone when a board sends only
+that, else CC 0 * 128 + CC 32). With **PC: SWITCH N OF THE BANK** program
+n is switch n % size of the bank (or song) shown. Bank up and bank down
+choose a bank that waits (shown in the warning colour) until a switch
+picks from it.
+
+A mapping moves one target from a controller (CC or note, on one channel
+or any):
+
+- any parameter: a knob over a range (min and max, 0 to 100 % of its
+  range, min above max works backwards) with a curve (linear, slow:
+  fine at the start, fast), a switch (two options) on and off
+- `p1` .. `p4`, `l1`, `l2`: a pedal slot on and off; `mod`, `delay`,
+  `reverb`, `freeze`, `dual`
+- `wah`: PEDAL of the first Howl; `volume`: a volume pedal after the rig
+  (live only, not saved in presets)
+- `tap` (tap tempo: the mean of the last three taps 0.2 to 2 s apart, over
+  the host's tempo for synced delays and pedals), `tuner` (mute), `stage`
+- `next`, `prev` (through every switch of every bank, or every scene of
+  every song), `song_next`, `song_prev`, `bank_up`, `bank_down`,
+  `slot1` .. `slot10` (a switch of the bank or song shown), `a`, `b`, `ab`
+  (the B variant of a switch)
+
+Switches take a mode: **toggle** (a press flips it, the release does
+nothing: latching or momentary boards alike), **value** (on above 63, the
+FCB1010 UnO stompbox mode) or **momentary** (on while held). Actions such
+as next or tap fire on a press only.
+
+**LEARN**: right-click any knob, switch or toggle and choose MIDI LEARN
+(or MIDI LEARN FOR the loaded preset), then move the controller. Knobs
+and footswitches drawn on the pages (a pedal's knobs, the amp's knobs,
+the delay time) learn with a right click (a middle click on a pedal
+learns its footswitch; Shift forgets). The MIDI page has a LEARN button
+for every target and one per mapping (to give it another controller).
+Escape stops a learn. A learn replaces a mapping of the same controller
+or the same target in its scope.
+
+Mappings are global (`~/.config/nirurig/midi.toml`) or kept to one preset
+(LEARN: FOR THE LOADED PRESET ONLY, or a click on a mapping's PRESET
+cell); while a preset plays its own mappings win over the global ones on
+the same controllers. The file is plain TOML and may be edited by hand:
+
+```
+profile = "fcb1010"
+channel = 0            # 1..16, 0 listens to all
+program_change = true
+pc_mode = "absolute"   # or "bank"
+bank_select = true
+
+[[map]]
+cc = 27
+target = "wah"
+
+[[map]]
+cc = 85
+target = "param:gain"
+min = 30
+max = 90
+curve = "slow"
+preset = "Metal Z"     # only while Metal Z plays
+```
+
+The eight knobs standard (CC 70 to 77 move GAIN, BASS, MIDDLE, TREBLE,
+MASTER, ROOM, FX MIX and OUTPUT) gives way to a mapping on one of those
+controllers and to a waiting learn.
+
+### Controller profiles
+
+A profile is a set of default mappings and a bank size, chosen on the
+MIDI page and editable after (the mappings kept to one preset stay):
+
+| Profile | Bank | Program change | Controllers |
+| --- | --- | --- | --- |
+| GENERIC MIDI | 5 | preset n of the list | learn the rest |
+| GENERIC 5 SWITCH | 5 | switch n of the bank | CC 20-24 switches 1-5, CC 25/26 bank down/up, CC 30 tap, CC 31 tuner, CC 11 wah, CC 7 volume |
+| GENERIC 10 SWITCH | 10 | switch n of the bank | CC 80-82 pedals 1-3, CC 83 delay, CC 84 reverb, CC 85 tap, CC 86 tuner, CC 87 stage, CC 88/89 bank down/up, CC 11 wah, CC 7 volume |
+| BEHRINGER FCB1010 | 10 | preset n of the list (its factory banks of 10, programs 0 to 99) | expression pedal A CC 27 wah, B CC 7 volume |
+| FCB1010 UNO | 5 | switch n of the bank | the UnO stompbox mode: switches 1-5 CC 80-84 (value mode: pedals 1-3, delay, reverb), pedals CC 27 and 7 |
+| M-VAVE CHOCOLATE | 4 | switch n of the bank | its expression jack CC 11 wah |
+| MORNINGSTAR MC6 | 5 | switch n of the bank (program A-E to PC 0-4) | CC 64 tap, 65 tuner, 66/67 bank down/up, CC 11 wah, CC 7 volume |
+| MORNINGSTAR MC8 | 5 | switch n of the bank | CC 80-82 pedals 1-3, 64 tap, 65 tuner, 66 stage, 67/68 bank down/up, CC 11 wah, CC 7 volume |
+| LINE 6 FBV (MIDI) | 4 | switch n of the bank | CC 1 wah, CC 7 volume, CC 64 tap, CC 69 tuner (an FBV 3, or an FBV through a MIDI bridge) |
+
+The FCB1010's factory setup is the one known for certain (program change
+plus its two pedals); the UnO, Morningstar and FBV rows are what those
+boards are usually programmed to send, a starting point to edit or learn
+over. A Boss FS or EV pedal goes through any MIDI interface that turns it
+into CCs: learn it.
+
+### Banks and set lists
+
+A **bank** is 4, 5 or 10 presets in footswitch order (BANK SIZE on the
+LIVE page, set by a profile). Without banks of your own the whole library
+(factory, packs, user presets, in the browser's order) plays in banks of
+that size. Your own banks are in `~/.config/nirurig/banks.toml`:
+
+```
+[[bank]]
+name = "Gig opener"
+presets = ["Metal Z", "Fields Clean", "", "Fog Bank", "Void"]
+b = ["Metal Mess"]     # the B variants, by switch
+```
+
+A **set list** is songs in playing order, each one preset or several
+scenes (`~/.config/nirurig/setlists/<name>.toml`):
+
+```
+name = "Spring tour"
+
+[[song]]
+name = "Concrete Chapel"
+presets = ["Cold Wave", "Velvet Crypt", "Fog Bank"]
+```
+
+In a set list the footswitches pick the song's scenes, program n is song
+n (absolute) and bank up and down step songs; next and previous cross
+from the last scene of a song to the next song.
+
+On the LIVE page: PLAY FROM chooses BANKS or a set list (+ SET LIST makes
+one, named in the LCD, starting with the loaded preset); the arrows step
+the bank or song; a click on a footswitch plays it; a right click puts the
+loaded preset there (Shift: as its B variant; a right click on a switch
+that holds the loaded preset clears it; the first right click turns the
+library order into banks of your own). NEW BANK, RENAME BANK, DELETE BANK,
+BANK LEFT, BANK RIGHT and LIBRARY ORDER (your banks gone) edit banks; ADD
+SONG (the loaded preset as a new song after this one), RENAME SONG,
+DELETE SONG, SONG UP, SONG DOWN, RENAME LIST, DELETE LIST, + SCENE and
+SCENE OUT edit a set list. A/B plays the other variant of the switch.
+
+The preset browser shows BANKS and each set list (SET: name) as sources,
+by bank or song; a click there plays the preset through the live switch
+(below). Where the rig is (bank, switch, set list, variant) and how it
+switches are kept in `~/.config/nirurig/live.toml`.
+
+### Switching without a gap
+
+A preset picked live (a footswitch, program change, next or previous, the
+LIVE page, the stage view, the BANKS or SET browser sources) is made ready
+on a second rig on the live thread: its captures, IRs and cabs loaded,
+its switches settled. Only then does the audio thread take it, under a
+crossfade (CROSSFADE, 10 to 30 ms, 20 by default). With **SPILLOVER**
+(on by default) the old rig's input fades out while its delays and
+reverbs ring on with its own settings until they are quiet (-100 dBFS for
+0.3 s, at most 30 s; a new switch before then fades them out in 30 ms);
+without it the old rig's output fades out. The old rig then goes back to
+the live thread as the next spare. A preset chosen in the editor's header
+or by automation plays on the running rig as before.
+
+The live thread **preloads** every capture and IR of the bank or set list
+(the shown bank and its neighbours of the library order, or the whole set
+list) into a cache the loaders read from, so a switch never waits for a
+disk. The LIVE page shows how many presets are ready, the memory the cache
+takes, the last switch (from the request to the new rig playing) and the
+cost of the two rigs during a crossfade.
+
+Measured on othala (48 kHz, 256 frames): a program change to a factory
+preset is ready and playing in 35 to 50 ms; the block with both rigs takes
+about 9 % of its time. The tests render switches between presets playing
+a riff: no click (the largest second difference around the switch within
+3 dB of either preset alone) and no dropout (every 5 ms within 6 dB of
+the quieter preset).
+
+The second rig and the preload start with the first live use (a MIDI
+command, the LIVE, MIDI or STAGE page, the standalone app), so an
+instance in a mix that is never played live costs what it did.
+
+### The stage view
+
+F11 (or STAGE VIEW, or a footswitch mapped to `stage`) shows, over the
+whole window in white on black whatever the theme: the preset name huge,
+the bank (or song) and switch, the next song of a set list, the tempo
+(click to tap; it flashes on each tap), the effects a footswitch turns on
+and off with their state and controller (green: on), and the
+footswitches of the bank with the playing one lit. With Tuner mute on the
+middle is a big tuner. A click on a footswitch plays it, on an effect
+switches it; the arrows step presets (left, right) and banks (up, down),
+1 to 9 and 0 pick switches; Escape, F11 or CLOSE leave.
+
+### DUAL alignment
+
+The two sides of DUAL are lined up after the cabs: a recorded cab IR
+starts a few samples late (5 to 9 at 48 kHz) where a generated cab starts
+at once, and a NAM capture may turn the polarity over (INDUSTRIAL's JMP-1
+capture does). The aligner listens to both sides (below 5 kHz, decimated
+by 2, cross-correlated over +-128 samples with a 0.4 s memory); when a
+better alignment wins three looks in a row (50 ms apart) it delays the
+earlier side and turns side B over, under a 20 ms crossfade. DUAL off
+fades back before it stops; a rig that is not DUAL never runs it (every
+non-DUAL preset renders bit for bit as in 1.3). The LIVE page shows the
+alignment in use.
+
+Mono sum against stereo (the loss of (L+R)/2 against the stereo power) on
+a synthetic riff, 1.3 against 1.4, for every DUAL preset (as saved; at
+width 100; the sides only: width 100 with modulation, delay, reverb, room
+and the loop off):
+
+| Preset | As saved | Width 100 | Sides only |
+| --- | --- | --- | --- |
+| INDUSTRIAL 03 Conveyor Wall | -8.91 / -1.52 | -6.50 / -0.84 | -6.50 / -0.84 |
+| SVART METAL 09 Old Growth Wall | -4.72 / -1.57 | -2.73 / -0.77 | -2.85 / -0.77 |
+| POST METAL 04 Two Rivers | -3.04 / -1.99 | -1.31 / -0.80 | -1.34 / -0.90 |
+| FUNERAL ORCHESTRA 03 Funeral Monolith | -2.93 / -1.64 | -1.25 / -0.64 | -1.24 / -0.63 |
+| DARK FLOYD 06 Gravity Wall | -1.47 / -1.30 | -1.07 / -0.94 | -0.77 / -0.63 |
+| SALVAGE 25 Bench Bass | -1.30 / -1.30 | -0.94 / -0.94 | -0.94 / -0.94 |
+| DUSK WESTERN 13 Wide Mesa | -0.95 / -0.95 | -0.35 / -0.35 | -0.21 / -0.21 |
+| DARK FLOYD 26 Leaden Sky | -0.50 / -0.50 | -0.26 / -0.26 | -0.07 / -0.07 |
+| Factory Drone Wall | -0.57 / -0.57 | -0.57 / -0.57 | -0.55 / -0.55 |
+| Factory Metal Z | -0.20 / -0.20 | -0.20 / -0.20 | -0.20 / -0.20 |
+
+The sides are within 1 dB of each other in mono everywhere now; what is
+left above 1 dB as saved is the presets' own width above 100 and their
+stereo effects, which are meant to be wide. On a riff an octave down
+(bass) the sides only are within 0.91 dB (Bench Bass) at worst.
+
 ## Packs
 
 A pack is a folder in `~/.local/share/nirux-audio/packs/<pack>/`:
@@ -570,6 +811,13 @@ space's IRs and pack voicings are built or read on the loader thread
 and handed over through lock free mailboxes; the old one goes back to the
 loader to be freed. Renders for export (offline) build them on the spot,
 so a render is the same every time.
+
+The live layer (1.4) keeps to the same rule: the second rig is made,
+reset and settled on the live thread and handed over through a slot the
+audio thread only `try_lock`s; MIDI commands go to the live thread through
+a lock free ring; the mappings in force reach the audio thread as a fixed
+size copy (96 mappings). The old rig after a switch is handed back the
+same way, never dropped on the audio thread.
 
 Latency is 0 for the modelled amps and the generated cabs (minimum phase
 IRs, and the oversampler's filters have no look ahead). A NAM capture

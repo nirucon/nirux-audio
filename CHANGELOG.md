@@ -26,6 +26,46 @@
     row. AMOUNT is a host macro saved in the project (`master.look`, old
     projects load unchanged), one undo step per drag. Level matched A/B.
   - LOUD's limiter ceiling is -1 dBTP (the preset's own is -0.5).
+- NIRURIG 1.4.0, LIVE:
+  - MIDI control: program change picks presets (preset n of the bank list
+    or song n, or switch n of the bank; Bank Select adds 128 per step),
+    bank up and down, next and previous preset and song, A/B variants,
+    pedal slots and the post effects on and off, an expression pedal on
+    any knob (min, max, curve) or the wah, a live volume pedal, tap tempo,
+    tuner and stage view. Switch modes toggle, value and momentary.
+  - MIDI LEARN on every control: right click a knob, switch or toggle
+    (MIDI LEARN, MIDI LEARN FOR the loaded preset, FORGET); a right click
+    on a pedal's or the amp's knobs, a middle click on a pedal's
+    footswitch. Mappings are global or per preset, in
+    `~/.config/nirurig/midi.toml`; the eight knobs standard gives way to
+    them.
+  - Controller profiles on the new MIDI page: GENERIC MIDI, GENERIC 5
+    SWITCH, GENERIC 10 SWITCH, BEHRINGER FCB1010 (factory), FCB1010 UNO,
+    M-VAVE CHOCOLATE, MORNINGSTAR MC6, MORNINGSTAR MC8, LINE 6 FBV (MIDI),
+    each default mappings and a bank size, editable.
+  - Banks (4, 5 or 10 presets, your own in `~/.config/nirurig/banks.toml`
+    or the library in order) and set lists (songs of one preset or several
+    scenes, `~/.config/nirurig/setlists/`), made and played on the new LIVE
+    page and shown in the preset browser as BANKS and SET: sources.
+  - Switching without a gap: a preset picked live is made ready on a
+    second rig (captures and IRs from a preload cache of the whole bank or
+    set list) and crossfades in (10 to 30 ms); with SPILLOVER (default on)
+    the old preset's delays and reverbs ring out. The LIVE page shows the
+    preload, its memory, the switch time and the cost of two rigs.
+  - STAGE view (F11, a button or a footswitch): the preset name huge in
+    white on black, bank and switch, next song, tempo with tap, the
+    effects' states and the footswitches; a big tuner while Tuner mute is
+    on.
+  - HOWL, a wah pedal (350 Hz to 2.2 kHz) for an expression pedal.
+  - DUAL: the two sides are lined up in time and polarity after the cabs,
+    so a mono sum no longer cancels (INDUSTRIAL 03 Conveyor Wall lost
+    8.9 dB, now 1.5 dB as saved and 0.8 dB at width 100); presets without
+    DUAL render bit for bit as before.
+  - The standalone app passes its MIDI input to the rig.
+- NIRUDAW: the live MIDI of an armed or monitored audio track reaches the
+  effects that ask for it (NIRURIG), for foot controllers.
+- niruaudio: `EditorSpec::param_menu` and `param_pick` (a plugin's own
+  rows on a control's right click), `Plugin::live_midi`.
 
 ## 0.56.0 (2026-12-27)
 
