@@ -1131,8 +1131,24 @@ pub struct DrumView {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub all_rows: bool,
     /// Row names the user gave (MIDI key: name).
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "std::collections::BTreeMap::is_empty",
+        deserialize_with = "key_names"
+    )]
     pub names: std::collections::BTreeMap<u8, String>,
+}
+
+/// Row names by key: JSON writes the keys as strings ("36"), which serde
+/// reads back as numbers in a plain struct but not inside the IPC's
+/// tagged messages (1.7.0 fix: naming a row over IPC failed to parse).
+fn key_names<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<std::collections::BTreeMap<u8, String>, D::Error> {
+    let m: std::collections::BTreeMap<String, String> = Deserialize::deserialize(d)?;
+    Ok(m.into_iter()
+        .filter_map(|(k, v)| k.trim().parse::<u8>().ok().map(|k| (k, v)))
+        .collect())
 }
 
 impl DrumView {

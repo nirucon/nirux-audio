@@ -1404,6 +1404,32 @@ pub fn socket_path() -> PathBuf {
 mod tests {
     use super::*;
 
+    // 1.7.0 kit
+    /// Drum row names (a map by key) go through the tagged messages both
+    /// ways (they did not parse before 1.7.0).
+    #[test]
+    fn drum_row_names_cross_the_socket() {
+        let mut d = crate::model::DrumView::default();
+        d.names.insert(36, "KICK".into());
+        d.names.insert(42, "HAT".into());
+        let op = crate::ops::Op::SetTrack {
+            id: 3,
+            field: crate::ops::TrackField::Drum(d),
+        };
+        let m = ToEngine::Op { op: op.clone() };
+        let back: ToEngine = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
+        assert_eq!(back, m);
+        let f = FromEngine::Applied {
+            op,
+            version: 1,
+            can_undo: true,
+            can_redo: false,
+        };
+        let text = serde_json::to_string(&f).unwrap();
+        let back: FromEngine = serde_json::from_str(&text).unwrap();
+        assert_eq!(serde_json::to_string(&back).unwrap(), text);
+    }
+
     #[test]
     fn messages_frame_and_unframe() {
         let mut wire = Vec::new();
