@@ -46,6 +46,20 @@
   names its pack), the CPU per slot. In NIRUDAW's plugin list.
 - niruaudio: `packs` reads pack folders and `captures.toml` (shared XDG
   paths).
+- NIRUDAW 1.9.0, edit:
+  - One velocity for many notes: double-click a selected note's stem in
+    the velocity lane and drag, and every selected note takes the
+    velocity the pointer is at (VEL 96). VELOCITY > SET... in the note
+    menu, and a right click in the velocity lane (the piano roll, HITS and
+    ALL DRUMS) for the VELOCITY menu, types one: 1 to 127, Up/Down step,
+    Enter sets (one undo step), Escape cancels.
+  - The lanes under the notes are sized one by one: drag a lane's top
+    edge (Alt on the line over the lanes: the first lane), double-click
+    it for the shared height back, double-click the line over the lanes
+    for the default heights. Kept per track in the project (`lane_hs`;
+    old projects load unchanged).
+  - A click on the line over the lanes without a move no longer saves the
+    default height in the track.
 
 ## 0.57.0 (2026-12-27)
 

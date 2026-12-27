@@ -1519,8 +1519,16 @@ program changes: drag to draw, Shift+drag for a straight line, right-drag
 to erase. Click a lane's name for the next controller; **right click the
 name for the lane menu**. Drag the line between the notes and the lanes
 up or down to make the lanes taller or lower; the track keeps the height
-in the project. A drum or one-shot track (one whose clips open as hits)
-starts with the velocity lane alone.
+in the project. Since 1.9.0 each lane can also be sized on its own: drag
+the top edge of a lane (the line between two lanes) and only that lane
+grows or shrinks, the lanes below it stay as they are (`Alt`+drag the line
+over the lanes for the first lane alone). The line over the lanes still
+sizes them all together, the ones sized on their own in proportion.
+Double-click a lane's top edge to give it the shared height back, or the
+line over the lanes for the default heights. The track keeps these
+heights in the project too (projects from before open as they were). A
+drum or one-shot track (one whose clips open as hits) starts with the
+velocity lane alone.
 
 **The velocity lane** shows a stem per note. Hover a stem to read its
 velocity (VEL 96). Press within a few pixels of a selected note's stem
@@ -1533,6 +1541,21 @@ down: closer together, x0.50 halves the differences) and `Shift` for a
 quarter of the speed. `Ctrl`+drag in the lane selects the notes in that
 stretch of time, on every key (`Ctrl+Shift` adds). A press away from the
 stems paints as before (`Shift`+drag a line). Each drag is one undo step.
+
+**One velocity for many notes** (1.9.0): double-click a selected note's
+stem and drag up or down: every selected note takes the same velocity,
+the one the pointer is at, and the readout says it (VEL 96). A
+double-click without a drag sets them all to the velocity clicked;
+`Shift` moves from the grabbed note's velocity at a quarter of the speed.
+The double-click's first click sets that stem as a click always did, so
+undo takes back the double-click in one step and that first click in
+another. Or type it: **VELOCITY > SET...** in the note menu (beside 32,
+64, 96 and 127), or **right click in the velocity lane** for the VELOCITY
+menu, opens a small box with the selected notes' velocity: type 1 to 127,
+`Up`/`Down` step by one (`Shift` or `Page Up`/`Page Down` by ten), `Enter`
+sets it on every selected note in one undo step, `Escape` or a click
+elsewhere closes it without a change. Both work the same in HITS and ALL
+DRUMS (on the shown track's selected hits).
 
 The lane menu:
 
@@ -1650,9 +1673,11 @@ between notes and hits; the choice is saved with the track.
   under the rows: a bar per hit. Drag across it to set the hits you pass
   (only the selected ones when hits are selected), `Shift+drag` for a
   straight line, drag a stem to move the selected hits' velocities
-  together (as in the piano roll); `Alt+click` on a hit in the grid still
+  together (as in the piano roll), double-click a stem and drag to give
+  them all one velocity, and right click in the lane for the VELOCITY
+  menu (SET... types a value); `Alt+click` on a hit in the grid still
   accents it. The lane's X or the VELOCITY button hides it, and the line
-  over it sizes it. In ALL DRUMS the lane shows every hit of every track
+  over it sizes it (double-click: the default height). In ALL DRUMS the lane shows every hit of every track
   in the grid, in its track's colour; a stroke or a line over several
   tracks is one undo step. Hits can be selected in the shown track's
   rows.
