@@ -1401,9 +1401,18 @@ The piano roll is made for the keyboard:
 | `Shift+V` | notes coloured by velocity |
 | `Ctrl+I` | invert the selection |
 
-With the mouse: click to select (Shift adds), drag to move (Alt copies),
-drag an edge to change the length, double-click to draw or delete, drag on
-empty space to select many, right-drag over notes to erase them.
+With the mouse: click to select (Shift adds), drag to move (Alt copies,
+Shift keeps to one direction; a selected note moves the whole selection),
+drag an edge to change the length, double-click to draw or delete,
+right-drag over notes to erase them. `Ctrl`+click a note splits it there.
+
+**Selecting many**: in select mode drag on empty space (Shift adds). In
+DRAW (`D`; a new clip opens in it) a click on empty space draws a note,
+and `Ctrl`+drag on empty space selects instead (`Shift`+drag or
+`Ctrl+Shift`+drag adds to the selection). `Ctrl`+drag selects in select
+mode too. The band starts once the pointer has moved 3 pixels, so a
+`Ctrl`+click on empty space changes nothing. The hint line under the view
+says what the mouse does in the mode you are in.
 `Ctrl`+drag a selected note's edge stretches the whole selection in time
 from its other end (drag the end twice as far: half speed). `Alt`+click
 a ghost note (GHOSTS on) edits that track's clip and keeps the zoom, so
@@ -1484,7 +1493,24 @@ The lanes under the notes draw velocity, the mod wheel, pitch bend, the
 knobs K1 to K8 (named after the instrument's own knobs), aftertouch and
 program changes: drag to draw, Shift+drag for a straight line, right-drag
 to erase. Click a lane's name for the next controller; **right click the
-name for the lane menu**:
+name for the lane menu**. Drag the line between the notes and the lanes
+up or down to make the lanes taller or lower; the track keeps the height
+in the project. A drum or one-shot track (one whose clips open as hits)
+starts with the velocity lane alone.
+
+**The velocity lane** shows a stem per note. Hover a stem to read its
+velocity (VEL 96). Press within a few pixels of a selected note's stem
+and drag up or down: every selected note changes by the same amount
+(with nothing selected, just the note under the pointer). The readout by
+the pointer says the change and the range (+12  64..112); the notes stop
+at 1 and 127 together, so their differences stay. Hold `Alt` while you
+drag to spread the velocities from their average (up: further apart,
+down: closer together, x0.50 halves the differences) and `Shift` for a
+quarter of the speed. `Ctrl`+drag in the lane selects the notes in that
+stretch of time, on every key (`Ctrl+Shift` adds). A press away from the
+stems paints as before (`Shift`+drag a line). Each drag is one undo step.
+
+The lane menu:
 
 - **SHOW**: every controller the lane can show, by name (the knobs as the
   instrument names them, `K3 DARKNESS`, the mod wheel, pitch bend,
@@ -1558,7 +1584,22 @@ between notes and hits; the choice is saved with the track.
 - Click an empty cell to draw a hit, click a hit to delete it, drag along
   a row to draw a run on the grid (right-drag deletes), `Alt+click` to
   accent a hit (velocity 127) or take the accent away. Diamonds are
-  shaded by velocity; accents have a ring.
+  shaded by velocity; accents have a ring. **VEL** in the header is the
+  velocity of a new hit (100 at the start): the wheel steps it by 4
+  (`Shift`: 1), or drag it up and down. The last velocity you set in the
+  velocity lane becomes the new hits' velocity too.
+- **Selecting hits**: `Ctrl`+drag over the grid selects the hits in the
+  rows and cells it covers (`Ctrl+Shift` adds), `Ctrl`+click a hit selects
+  it or takes it out, and `Ctrl+A` and `Tab` work as in the piano roll.
+  Selected hits are lighter with a thick ring. Drag a selected hit to move
+  the selection by whole cells and rows (`Alt` copies, `Shift` keeps to one
+  direction); a click on it without a move still deletes it (with `Alt`:
+  the accent). The arrows, `Ctrl+Up`/`Ctrl+Down` (velocity), `Ctrl+D`,
+  `Ctrl+C`, `Ctrl+X`, `Ctrl+V`, `Delete` and the velocity lane then work
+  on the selected hits.
+- `Alt+Left` and `Alt+Right` push or pull the selected hits off the grid by
+  a 128th note (`Shift`: 5 ms) for a laid back or pushed feel. A hit off
+  the grid still belongs to its cell: a click there deletes it.
 - Hits are ordinary notes one grid step long, so export and the REAPER
   project see notes.
 - NIRUSAMPLE with one sample on the KEYS trigger (1.7.0): a key other
@@ -1584,9 +1625,13 @@ between notes and hits; the choice is saved with the track.
 - **VELOCITY** (in the header, on by default) shows the velocity lane
   under the rows: a bar per hit. Drag across it to set the hits you pass
   (only the selected ones when hits are selected), `Shift+drag` for a
-  straight line; `Alt+click` on a hit in the grid still accents it. The
-  lane's X or the VELOCITY button hides it. ALL DRUMS has no velocity
-  lane (its rows are in several clips).
+  straight line, drag a stem to move the selected hits' velocities
+  together (as in the piano roll); `Alt+click` on a hit in the grid still
+  accents it. The lane's X or the VELOCITY button hides it, and the line
+  over it sizes it. In ALL DRUMS the lane shows every hit of every track
+  in the grid, in its track's colour; a stroke or a line over several
+  tracks is one undo step. Hits can be selected in the shown track's
+  rows.
 
 ## Clip effects
 

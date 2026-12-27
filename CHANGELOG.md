@@ -31,6 +31,38 @@
   the peak, 0.2 ms before); the drum hint trims too. Shift+drag moves a
   marker at 1/8 speed; S shows its time in ms while dragged.
 
+- NIRUDAW 1.7.0, Edit (MIDI and drums):
+  - Band select in DRAW: `Ctrl`+drag on empty space selects (in both
+    modes), `Ctrl+Shift`+drag adds, and in DRAW `Shift`+drag adds too; a
+    plain click still draws. The band starts after 3 pixels, `Ctrl`+click
+    on a note still splits it, and dragging a selected note moves the
+    whole selection. New clips still open in DRAW.
+  - The velocity lane: drag a selected note's stem up or down and every
+    selected note changes by the same amount (stopping together at 1 and
+    127, so the differences stay); `Alt` spreads them around their
+    average, `Shift` is a quarter as fast; a readout shows the change and
+    the range, and hovering a stem shows its velocity. `Ctrl`+drag in the
+    lane selects the notes in that time on every key (`Ctrl+Shift` adds).
+    One undo step per drag.
+  - HITS: `Ctrl`+drag selects hits by rows and cells, `Ctrl`+click toggles
+    one, dragging a selected hit moves the selection by cells and rows
+    (`Alt` copies); selected hits are drawn lighter with a thick ring, and
+    the keys and the velocity lane act on them. The selection stays on its
+    hits when hits are drawn or deleted before them.
+  - HITS: a VEL chip in the header sets the velocity of new hits (wheel or
+    drag, 100 at the start); the last velocity set in the lane becomes it.
+  - ALL DRUMS has a velocity lane: a stem per hit of every clip in the
+    grid; painting, lines and stem drags over several clips are one undo
+    step.
+  - The line between the notes and the lanes drags to size them; the
+    track keeps the height in the project (`lanes_h`, older projects load
+    with the default). A drum or one-shot track starts with the velocity
+    lane alone.
+  - HITS: `Alt+Left`/`Alt+Right` push or pull the selected hits off the
+    grid by a 128th note (`Shift`: 5 ms) instead of changing their length.
+  - The hint line and the keys card follow the mode (DRAW, select, HITS,
+    the velocity lane) and list the mouse gestures.
+
 ## 0.55.0 (2026-12-27)
 
 - NIRURIG 1.3.0 (`RIG_VERSION`; packs can `requires = "nirurig >= 1.3"`).
