@@ -30,6 +30,27 @@
   short sample on KEYS. TRIM sets Start where the sound starts (-30 dB of
   the peak, 0.2 ms before); the drum hint trims too. Shift+drag moves a
   marker at 1/8 speed; S shows its time in ms while dragged.
+- NIRUDAW 1.7.0, waveforms: Edit never reads a waveform on the UI
+  thread. An Edit view made without the app's cache (tests, the bench)
+  read it there: opening a 10 minute stereo take without its `.peaks`
+  cache stalled one frame 130 to 150 ms; every Edit now asks a worker
+  (first frame about 6 to 8 ms at 1920x1080). Meanwhile Edit draws a
+  light centre line and "Loading the waveform", and the wave that
+  arrives is the same as before. Moving to another clip (or a MIDI clip)
+  before it is in stops building the old one part way unless Record also
+  shows it, a file asked for by Edit and Record is built once, and an
+  overview of a file that changed while it was read is dropped. An
+  overview is cached under the stamp of the file it was read from (a
+  file replaced while its overview was built could keep the old picture).
+- Repeatable renders, the 1.7.0 audit of every plugin that loads or
+  builds in the background (no change in sound or playback):
+  - NIRURIG: a test renders a NAM pedal, GROTTO and the IR space twice
+    offline from a fresh instance with its loader and compares bit for
+    bit (they are built in the block that needs them).
+  - NIRUDRUMS: the same test with a kit named after the plugin was made,
+    streamed and preloaded.
+  - NIRUKEYS: the same test for the sampled grand while its worker loads
+    the set.
 
 - NIRUDAW 1.7.0, Edit (MIDI and drums):
   - Band select in DRAW: `Ctrl`+drag on empty space selects (in both
