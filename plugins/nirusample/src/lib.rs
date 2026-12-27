@@ -113,6 +113,8 @@ pub const STRINGS: &[&str] = &[
     "search",
     "rename",
     "entry_tags",
+    // 1.7.0 timing: "1" once the trigger was chosen by hand.
+    "trigger_set",
 ];
 
 pub const WIDTH_PX: f32 = 980.0;
@@ -600,7 +602,7 @@ impl Plugin for NiruSample {
     }
     fn display_help(id: u32, x: f32, y: f32, rect: R, shared: &Shared) -> Option<String> {
         if id == 0 {
-            None
+            display::help(x, y, rect, shared)
         } else {
             ui::help(id, x, y, rect, shared)
         }

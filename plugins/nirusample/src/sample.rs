@@ -6,6 +6,7 @@
 //! opens with `try_lock`; the replaced sample goes back to the loader,
 //! which drops it. The mailbox and the loader loop are copied from NIRUNAM
 //! (crates/niruaudio/src/engines/nam/engine.rs).
+use crate::params::{MODE, M_CLASSIC, START, TRIGGER, T_DRUM, T_KEYS};
 use crate::resample;
 use niruaudio::shared::Shared;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -34,7 +35,71 @@ pub const S_WAVE: usize = S_SLICES + MAX_SLICES + 1;
 pub const WAVE_BINS: usize = 400;
 /// The editor page shown (the kit's tabs read and write it).
 pub const S_PAGE: usize = S_WAVE + 2 * WAVE_BINS;
-pub const SCOPE_LEN: usize = S_PAGE + 1;
+// 1.7.0 timing
+/// Where the sound starts (a fraction of the sample, `trim_point`): what
+/// TRIM sets the start marker to.
+pub const S_TRIM: usize = S_PAGE + 1;
+pub const SCOPE_LEN: usize = S_TRIM + 1;
+
+// 1.7.0 timing
+/// TRIM's threshold under the sample's peak (dB) and the pre-roll kept
+/// before the first sample over it (seconds), so the transient stays.
+pub const TRIM_DB: f32 = -30.0;
+pub const TRIM_PRE_ROLL: f32 = 0.0002;
+/// A sample shorter than this (seconds) is a hit: loaded on the default
+/// trigger it plays as a drum (`auto_drum`).
+pub const SHORT_HIT_SECS: f32 = 2.0;
+/// The text slot that says the trigger was chosen by hand ("1"), so a
+/// short sample loaded later keeps it.
+pub const STR_TRIGGER_SET: usize = 7;
+
+/// The first frame of `s` over `TRIM_DB` of its peak, less the pre-roll,
+/// as a fraction of its length (0 for silence).
+pub fn trim_point(s: &Sample, rate: f32) -> f32 {
+    if s.len == 0 {
+        return 0.0;
+    }
+    let mut peak = 0.0f32;
+    for i in 0..s.len {
+        let (l, r) = s.frame(i);
+        peak = peak.max(l.abs().max(r.abs()));
+    }
+    if peak <= 0.0 {
+        return 0.0;
+    }
+    let floor = peak * 10f32.powf(TRIM_DB / 20.0);
+    let first = (0..s.len)
+        .find(|&i| {
+            let (l, r) = s.frame(i);
+            l.abs().max(r.abs()) >= floor
+        })
+        .unwrap_or(0);
+    let pre = (TRIM_PRE_ROLL * rate).round() as usize;
+    first.saturating_sub(pre) as f32 / s.len as f32
+}
+
+/// After a sample was loaded by hand (not the one the instance was made
+/// with): a short one on the trigger as it was by default (KEYS, never
+/// chosen) becomes a drum one-shot from its start, at its own pitch on
+/// every key. True when it changed something.
+pub fn auto_drum(shared: &Shared) -> bool {
+    use niruaudio::shared::Gesture;
+    let sc = &shared.scope;
+    let secs = sc[S_SECONDS].get();
+    if sc[S_STATE].get() as u32 != 2
+        || secs <= 0.0
+        || secs >= SHORT_HIT_SECS
+        || shared.get(TRIGGER) as usize != T_KEYS
+        || shared.get(MODE) as usize != M_CLASSIC
+        || shared.string(STR_TRIGGER_SET) == "1"
+    {
+        return false;
+    }
+    shared.edit(TRIGGER, T_DRUM as f32, Gesture::Single);
+    shared.edit(START, 0.0, Gesture::Single);
+    shared.set_status("Short hit: plays as a drum one-shot (TRIGGER KEYS to pitch it)");
+    true
+}
 
 /// A sample at the host rate.
 pub struct Sample {
@@ -516,6 +581,14 @@ pub fn publish(shared: &Shared, s: Sample, host: f32, file_rate: f32, mail: &Mai
 /// Min and max of each waveform bin, scaled to the peak, into the scope.
 fn write_wave(shared: &Shared, s: &Sample) {
     let sc = &shared.scope;
+    // (S_SECONDS is set first: the host rate is the length over it.)
+    let secs = sc[S_SECONDS].get();
+    let rate = if secs > 0.0 {
+        s.len as f32 / secs
+    } else {
+        48000.0
+    };
+    sc[S_TRIM].set(trim_point(s, rate));
     let peak = s.data.iter().fold(1e-9f32, |m, v| m.max(v.abs()));
     for b in 0..WAVE_BINS {
         let a = b * s.len / WAVE_BINS;
@@ -819,7 +892,19 @@ pub fn spawn(
             String::from("\0")
         };
         let mut rest = niruaudio::idle::Backoff::new(Duration::from_millis(20));
+        // 1.7.0 timing: the sample the instance was made with (a project's,
+        // a preset's) keeps its trigger; one loaded later may become a
+        // drum (`auto_drum`). A trigger changed while it runs was chosen.
+        let made_with = shared.string(0);
+        let mut trigger = shared.get(TRIGGER);
         while !q.load(Ordering::Acquire) {
+            let t = shared.get(TRIGGER);
+            if t != trigger {
+                trigger = t;
+                if shared.string(STR_TRIGGER_SET) != "1" {
+                    shared.set_string(STR_TRIGGER_SET, "1");
+                }
+            }
             let g = shared.strings_gen.load(Ordering::Acquire);
             let busy = g != seen;
             if g != seen {
@@ -840,6 +925,9 @@ pub fn spawn(
                     });
                     if !own {
                         load_slot(&shared, &path, host, &mail, studio.as_deref());
+                        if path != made_with && auto_drum(&shared) {
+                            trigger = shared.get(TRIGGER);
+                        }
                     }
                 }
                 done_w.store(seen, Ordering::Release);

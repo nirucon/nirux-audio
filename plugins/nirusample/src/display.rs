@@ -28,19 +28,23 @@ fn markers(shared: &Shared) -> [(usize, &'static str, bool); 5] {
 }
 
 /// A short sample (a hit, under two seconds) in a granular, frozen,
-/// slow-attack or looping setting: the screen offers the drum one-shot.
+/// slow-attack or looping setting, or (1.7.0) on the KEYS trigger (where
+/// a key plays it at another pitch), unless KEYS was chosen by hand: the
+/// screen offers the drum one-shot.
 pub fn suggests_drum(shared: &Shared) -> bool {
     let secs = shared.scope[S_SECONDS].get();
     let loaded = shared.scope[S_STATE].get() as u32 == 2;
-    if !loaded || secs <= 0.0 || secs >= 2.0 || shared.string(0).is_empty() {
+    if !loaded || secs <= 0.0 || secs >= SHORT_HIT_SECS || shared.string(0).is_empty() {
         return false;
     }
     let mode = shared.get(MODE) as usize;
+    let keys = shared.get(TRIGGER) < 0.5;
     mode == M_GRANULAR
         || (mode == M_CLASSIC
             && (shared.get(ATTACK) >= 40.0
                 || shared.get(FREEZE) >= 0.5
-                || (shared.get(LOOP) >= 0.5 && shared.get(TRIGGER) < 0.5)))
+                || (shared.get(LOOP) >= 0.5 && keys)
+                || (keys && shared.string(STR_TRIGGER_SET) != "1")))
 }
 
 /// The hint's place in the screen (relative to it).
@@ -48,8 +52,22 @@ fn hint_rect(rect: R) -> R {
     R::new(rect.x + 8.0, rect.y + 2.0, 250.0, 13.0)
 }
 
+// 1.7.0 timing
+/// TRIM's button: after the hint's place.
+fn trim_rect(rect: R) -> R {
+    R::new(rect.x + 264.0, rect.y + 2.0, 40.0, 13.0)
+}
+
+/// The start marker where the sound starts: the first sample over
+/// -30 dB of the peak, less 0.2 ms (`sample::trim_point`).
+pub fn trim(shared: &Shared) {
+    let v = limit(shared, START, shared.scope[S_TRIM].get() * 100.0);
+    shared.edit(START, v, Gesture::Single);
+}
+
 /// Classic drum one-shot settings for a short sample (one undo step per
-/// value, as a hand on the controls would make).
+/// value, as a hand on the controls would make), the start trimmed to
+/// where the sound starts.
 pub fn apply_drum(shared: &Shared) {
     for (p, v) in [
         (MODE, M_CLASSIC as f32),
@@ -61,7 +79,17 @@ pub fn apply_drum(shared: &Shared) {
     ] {
         shared.edit(p, v, Gesture::Single);
     }
+    trim(shared);
 }
+
+thread_local! {
+    /// 1.7.0 timing: a marker drag that began with Shift: (where the
+    /// mouse was, the marker's value then); it moves at 1/8 speed.
+    static FINE: std::cell::Cell<Option<(f32, f32)>> = const { std::cell::Cell::new(None) };
+}
+
+/// How much slower a Shift drag moves a marker.
+pub const FINE_DRAG: f32 = 8.0;
 
 fn mix(h: u64, v: u64) -> u64 {
     (h ^ v).wrapping_mul(0x100_0000_01b3)
@@ -261,6 +289,38 @@ pub fn draw(id: u32, c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
             "SHORT HIT: CLICK FOR DRUM ONE-SHOT",
         );
     }
+    // 1.7.0 timing: TRIM, and the start in ms while it is dragged.
+    let tr = trim_rect(rect);
+    c.rrect(tr, 3.0, pal.lcd_on, 0.25);
+    c.text(
+        Face::Sans,
+        8.5,
+        tr.cx(),
+        tr.y + 1.5,
+        Align::Center,
+        pal.lcd_on,
+        1.0,
+        "TRIM",
+    );
+    if shared.scope[S_GRAB].get() as usize == START + 1 {
+        let wa = wave_area(rect);
+        let x = wa.x + (shared.get(START) * 0.01).clamp(0.0, 1.0) * wa.w;
+        let text = start_ms_text(shared);
+        let w = c.text_width(Face::Mono, 8.5, &text, 0.0) + 8.0;
+        let bx = (x + 6.0).min(wa.right() - w).max(wa.x);
+        let br = R::new(bx, wa.y + 2.0, w, 12.0);
+        c.rrect(br, 2.0, pal.lcd_bg, 0.9);
+        c.text(
+            Face::Mono,
+            8.5,
+            br.x + 4.0,
+            br.y + 1.5,
+            Align::Left,
+            pal.accent,
+            1.0,
+            &text,
+        );
+    }
     let wa = wave_area(rect);
     for k in 0..HEADS {
         let v = shared.scope[S_HEADS + k].get();
@@ -415,8 +475,32 @@ fn draw_still(_id: u32, c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette)
     );
 }
 
+// 1.7.0 timing
+/// The waveform screen's help line (TRIM, the hint, the markers).
+pub fn help(x: f32, y: f32, rect: R, shared: &Shared) -> Option<String> {
+    let local = R::new(0.0, 0.0, rect.w, rect.h);
+    if shared.scope[S_STATE].get() as u32 != 2 {
+        return None;
+    }
+    if trim_rect(local).contains(x, y) {
+        return Some("TRIM: the start where the sound starts (-30 dB, 0.2 ms before)".into());
+    }
+    if suggests_drum(shared) && hint_rect(local).contains(x, y) {
+        return Some("Drum one-shot: plays to its end at its own pitch on every key".into());
+    }
+    Some("Drag a marker (Shift: fine, 1/8 speed); S shows its time while dragged".into())
+}
+
+/// The start marker in ms from the sample's start ("S 12.3 MS").
+pub fn start_ms_text(shared: &Shared) -> String {
+    let ms = shared.get(START) * 0.01 * shared.scope[S_SECONDS].get() * 1000.0;
+    format!("S {ms:.1} MS")
+}
+
 /// Drag the markers. Down picks the nearest shown marker (within 8 px);
-/// in Granular a click elsewhere moves the grain position there.
+/// in Granular a click elsewhere moves the grain position there. A drag
+/// begun with Shift moves it at 1/8 speed (1.7.0). TRIM puts the start
+/// where the sound starts.
 pub fn mouse(_id: u32, ev: MouseEvent, x: f32, _y: f32, rect: R, shared: &Shared) -> bool {
     let local = R::new(0.0, 0.0, rect.w, rect.h);
     let wa = wave_area(local);
@@ -430,8 +514,17 @@ pub fn mouse(_id: u32, ev: MouseEvent, x: f32, _y: f32, rect: R, shared: &Shared
         apply_drum(shared);
         return true;
     }
+    if matches!(ev, MouseEvent::Down { button: 1, .. })
+        && loaded
+        && trim_rect(local).contains(x, _y)
+    {
+        trim(shared);
+        return true;
+    }
     match ev {
-        MouseEvent::Down { button: 1, .. } if loaded => {
+        MouseEvent::Down {
+            button: 1, shift, ..
+        } if loaded => {
             let mut best: Option<(usize, f32)> = None;
             for (param, _, shown) in markers(shared) {
                 if !shown {
@@ -449,7 +542,14 @@ pub fn mouse(_id: u32, ev: MouseEvent, x: f32, _y: f32, rect: R, shared: &Shared
                 None => return false,
             };
             grab.set((param + 1) as f32);
-            let v = limit(shared, param, frac * 100.0);
+            // A fine drag starts where the marker is (no jump to the mouse).
+            let v = if shift && best.is_some() {
+                FINE.with(|f| f.set(Some((frac, shared.get(param)))));
+                shared.get(param)
+            } else {
+                FINE.with(|f| f.set(None));
+                limit(shared, param, frac * 100.0)
+            };
             shared.edit(param, v, Gesture::Begin);
             true
         }
@@ -459,7 +559,11 @@ pub fn mouse(_id: u32, ev: MouseEvent, x: f32, _y: f32, rect: R, shared: &Shared
                 return false;
             }
             let param = g - 1;
-            let v = limit(shared, param, frac * 100.0);
+            let want = match FINE.with(|f| f.get()) {
+                Some((f0, v0)) => v0 + (frac - f0) * 100.0 / FINE_DRAG,
+                None => frac * 100.0,
+            };
+            let v = limit(shared, param, want);
             shared.edit(param, v, Gesture::Drag);
             true
         }
@@ -469,6 +573,7 @@ pub fn mouse(_id: u32, ev: MouseEvent, x: f32, _y: f32, rect: R, shared: &Shared
                 return false;
             }
             grab.set(0.0);
+            FINE.with(|f| f.set(None));
             let param = g - 1;
             shared.edit(param, shared.get(param), Gesture::End);
             true

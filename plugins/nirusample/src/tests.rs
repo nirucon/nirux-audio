@@ -1403,3 +1403,195 @@ fn offline_renders_from_a_fresh_instance_are_identical() {
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+// ------------------------------------------------------------ 1.7.0 timing
+
+#[test]
+fn trim_finds_where_the_sound_starts_with_a_little_pre_roll() {
+    let _s = serial();
+    // 10 ms of near silence (-50 dB), then the hit.
+    let mut x = vec![0.003f32; 480];
+    x.extend((0..4800).map(|i| 0.9 * (-(i as f32) / 800.0).exp()));
+    let s = Sample::new(&[x.clone()], SR);
+    let t = sample::trim_point(&s, SR);
+    let pre = (sample::TRIM_PRE_ROLL * SR).round() as usize;
+    assert_eq!((t * s.len as f32).round() as usize, 480 - pre);
+    // Starting on its first sample: 0. Silence: 0.
+    assert_eq!(
+        sample::trim_point(&Sample::new(&[x[480..].to_vec()], SR), SR),
+        0.0
+    );
+    assert_eq!(
+        sample::trim_point(&Sample::new(&[vec![0.0; 100]], SR), SR),
+        0.0
+    );
+}
+
+/// A shared state as after loading a sample of `secs` seconds.
+fn loaded(secs: f32, trim: f32) -> std::sync::Arc<niruaudio::shared::Shared> {
+    let shared = niruaudio::plugin::new_shared::<NiruSample>();
+    shared.set_string(0, "/x/Snare.wav");
+    shared.scope[sample::S_STATE].set(2.0);
+    shared.scope[sample::S_SECONDS].set(secs);
+    shared.scope[sample::S_TRIM].set(trim);
+    shared
+}
+
+#[test]
+fn a_short_hit_on_keys_offers_the_drum_one_shot_and_trims_the_start() {
+    let _s = serial();
+    let shared = loaded(0.26, 0.031);
+    shared.edit(START, 3.4, niruaudio::shared::Gesture::Single);
+    // Classic, attack 2, no loop: the plain KEYS case the hint missed.
+    shared.edit(ATTACK, 2.0, niruaudio::shared::Gesture::Single);
+    assert!(crate::display::suggests_drum(&shared));
+    crate::display::apply_drum(&shared);
+    assert!(!crate::display::suggests_drum(&shared));
+    assert_eq!(shared.get(TRIGGER) as usize, T_DRUM);
+    assert!(
+        (shared.get(START) - 3.1).abs() < 1e-4,
+        "{}",
+        shared.get(START)
+    );
+    // KEYS chosen by hand: no hint (it pitches on purpose).
+    let shared = loaded(0.26, 0.0);
+    shared.set_string(sample::STR_TRIGGER_SET, "1");
+    assert!(!crate::display::suggests_drum(&shared));
+    // TRIM alone moves only the start.
+    let shared = loaded(0.26, 0.5);
+    crate::display::trim(&shared);
+    assert_eq!(shared.get(START), 50.0);
+    assert_eq!(shared.get(TRIGGER) as usize, T_KEYS);
+    assert_eq!(crate::display::start_ms_text(&shared), "S 130.0 MS");
+}
+
+#[test]
+fn a_short_sample_becomes_a_drum_unless_the_trigger_was_chosen() {
+    let _s = serial();
+    let shared = loaded(0.3, 0.0);
+    shared.edit(START, 5.0, niruaudio::shared::Gesture::Single);
+    assert!(sample::auto_drum(&shared));
+    assert_eq!(shared.get(TRIGGER) as usize, T_DRUM);
+    assert_eq!(shared.get(START), 0.0);
+    // Already a drum: nothing to do.
+    assert!(!sample::auto_drum(&shared));
+    // Long, chosen by hand, another mode, another trigger: left alone.
+    for prep in [
+        |s: &niruaudio::shared::Shared| s.scope[sample::S_SECONDS].set(2.5),
+        |s: &niruaudio::shared::Shared| s.set_string(sample::STR_TRIGGER_SET, "1"),
+        |s: &niruaudio::shared::Shared| s.edit(MODE, 1.0, niruaudio::shared::Gesture::Single),
+        |s: &niruaudio::shared::Shared| s.edit(TRIGGER, 1.0, niruaudio::shared::Gesture::Single),
+    ] {
+        let s = loaded(0.3, 0.0);
+        let before = s.get(TRIGGER);
+        prep(&s);
+        let t = s.get(TRIGGER);
+        assert!(!sample::auto_drum(&s));
+        assert_eq!(s.get(TRIGGER), t);
+        let _ = before;
+    }
+}
+
+/// Wait (up to 4 s) for the loader to have loaded something.
+fn wait_loaded(p: &mut NiruSample, shared: &niruaudio::shared::Shared) {
+    let v = defaults();
+    let ctx = Context {
+        transport: Transport::default(),
+        shared,
+        sample_rate: SR,
+        notes: &[],
+        block_offset: 0,
+        sidechain: None,
+    };
+    let (mut l, mut r) = (vec![0.0; 256], vec![0.0; 256]);
+    for _ in 0..2000 {
+        p.process(&v, &ctx, &mut l, &mut r);
+        if shared.scope[sample::S_STATE].get() == 2.0 && p.has_sample() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(p.has_sample());
+}
+
+#[test]
+fn loading_a_short_sample_by_hand_makes_a_drum_and_a_project_keeps_its_trigger() {
+    let _s = serial();
+    let dir = std::env::temp_dir().join(format!("nirusample-auto-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let hit = dir.join("hit.wav");
+    std::fs::write(
+        &hit,
+        wav::write(48000, 16, false, &[sine(90.0, 0.25, SR, 0.8)]),
+    )
+    .unwrap();
+    let pad = dir.join("pad.wav");
+    std::fs::write(
+        &pad,
+        wav::write(48000, 16, false, &[sine(90.0, 3.0, SR, 0.5)]),
+    )
+    .unwrap();
+    let hit_s = hit.to_string_lossy().to_string();
+    // Loaded in a running instance: a drum one-shot.
+    let shared = niruaudio::plugin::new_shared::<NiruSample>();
+    let mut p = NiruSample::new(SR, 512, shared.clone());
+    shared.set_string(0, &hit_s);
+    wait_loaded(&mut p, &shared);
+    let t0 = std::time::Instant::now();
+    while shared.get(TRIGGER) as usize != T_DRUM && t0.elapsed().as_secs() < 4 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(shared.get(TRIGGER) as usize, T_DRUM);
+    drop(p);
+    // A long one stays on KEYS.
+    let shared = niruaudio::plugin::new_shared::<NiruSample>();
+    let mut p = NiruSample::new(SR, 512, shared.clone());
+    shared.set_string(0, &pad.to_string_lossy());
+    wait_loaded(&mut p, &shared);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert_eq!(shared.get(TRIGGER) as usize, T_KEYS);
+    drop(p);
+    // A project's instance (made with the sample) keeps KEYS: it plays
+    // as it was saved.
+    let shared = niruaudio::plugin::new_shared::<NiruSample>();
+    shared.set_string(0, &hit_s);
+    let mut p = NiruSample::new(SR, 512, shared.clone());
+    wait_loaded(&mut p, &shared);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert_eq!(shared.get(TRIGGER) as usize, T_KEYS);
+    drop(p);
+    // KEYS chosen by hand (the trigger moved while it ran) is kept for a
+    // short sample loaded after.
+    let shared = niruaudio::plugin::new_shared::<NiruSample>();
+    let mut p = NiruSample::new(SR, 512, shared.clone());
+    shared.edit(TRIGGER, 1.0, niruaudio::shared::Gesture::Single);
+    let t0 = std::time::Instant::now();
+    while shared.string(sample::STR_TRIGGER_SET) != "1" && t0.elapsed().as_secs() < 4 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    shared.edit(TRIGGER, 0.0, niruaudio::shared::Gesture::Single);
+    shared.set_string(0, &hit_s);
+    wait_loaded(&mut p, &shared);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert_eq!(shared.get(TRIGGER) as usize, T_KEYS);
+    assert_eq!(shared.string(sample::STR_TRIGGER_SET), "1");
+    drop(p);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_trigger_chosen_flag_is_saved_and_old_states_have_none() {
+    let _s = serial();
+    let shared = niruaudio::plugin::new_shared::<NiruSample>();
+    let old = niruaudio::plugin::save_state::<NiruSample>(&shared);
+    assert!(!old.contains("trigger_set = \"1\""), "{old}");
+    shared.set_string(sample::STR_TRIGGER_SET, "1");
+    let text = niruaudio::plugin::save_state::<NiruSample>(&shared);
+    let back = niruaudio::plugin::new_shared::<NiruSample>();
+    assert!(niruaudio::plugin::load_state::<NiruSample>(&back, &text));
+    assert_eq!(back.string(sample::STR_TRIGGER_SET), "1");
+    // A state from before 1.7.0 loads with it unset.
+    let back = niruaudio::plugin::new_shared::<NiruSample>();
+    assert!(niruaudio::plugin::load_state::<NiruSample>(&back, &old));
+    assert_eq!(back.string(sample::STR_TRIGGER_SET), "");
+}
