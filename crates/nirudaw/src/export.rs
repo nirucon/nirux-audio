@@ -832,7 +832,58 @@ fn render(
     tail: bool,
     progress: &mut dyn FnMut(f32),
 ) -> (Vec<f32>, Vec<f32>) {
+    // 1.9.0 hw: through the hardware in real time when a hardware insert
+    // plays in this render.
+    let live = LIVE.with(|l| l.borrow_mut().take());
+    if let Some(mut lr) = live {
+        let out = if lr.wants(p) {
+            Some(lr.render(p, only, from, frames, tail, progress))
+        } else {
+            None
+        };
+        LIVE.with(|l| *l.borrow_mut() = Some(lr));
+        match out {
+            Some(Some(x)) => return x,
+            Some(None) => std::panic::resume_unwind(Box::new(Cancelled)),
+            None => {}
+        }
+    }
     render_on(p, dir, only, from, frames, tail, progress, workers_for(p))
+}
+
+// 1.9.0 hw
+/// A render through the live engine in real time (a hardware insert
+/// plays): every render of this thread goes through it when it `wants`
+/// the project (`set_live`). None from `render`: cancelled.
+pub trait LiveRender {
+    fn wants(&self, p: &Project) -> bool;
+    fn render(
+        &mut self,
+        p: &Project,
+        only: Option<u32>,
+        from: i64,
+        frames: usize,
+        tail: bool,
+        progress: &mut dyn FnMut(f32),
+    ) -> Option<(Vec<f32>, Vec<f32>)>;
+}
+
+thread_local! {
+    static LIVE: std::cell::RefCell<Option<Box<dyn LiveRender>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The real-time renderer for this thread's renders (None: offline).
+pub fn set_live(r: Option<Box<dyn LiveRender>>) {
+    LIVE.with(|l| *l.borrow_mut() = r);
+}
+
+/// A real-time render was cancelled (the panic payload `render` unwinds
+/// with; `std::panic::resume_unwind` runs no panic hook).
+pub struct Cancelled;
+
+/// Whether a caught panic is a cancelled real-time render.
+pub fn was_cancelled(e: &(dyn std::any::Any + Send)) -> bool {
+    e.is::<Cancelled>()
 }
 
 /// `render` with `workers` worker threads processing the tracks (0: this

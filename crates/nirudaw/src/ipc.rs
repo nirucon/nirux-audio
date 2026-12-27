@@ -66,6 +66,70 @@ pub enum LiveCmd {
     },
 }
 
+// 1.9.0 hw
+/// What a hardware insert is asked to do (`ToEngine::Hw`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "c", rename_all = "snake_case")]
+pub enum HwCmd {
+    /// Send `FromEngine::Hw` now.
+    Get,
+    /// Measure the insert's round trip.
+    Ping { slot: u32 },
+    /// The safety muted it: play again.
+    Rearm { slot: u32 },
+    /// Render the track through the insert in real time to a new audio
+    /// track, then bypass the insert (the hardware is free).
+    Print { slot: u32 },
+    /// Stop the real-time render that runs (export, print, freeze).
+    Cancel,
+    /// CAPTURE: play the NAM training signal through the insert, record
+    /// the return lined up, write `~/Music/NIRUDAW/captures/<name>/`.
+    Capture { slot: u32, name: String },
+}
+
+/// A hardware insert as the engine runs it (`FromEngine::Hw`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct HwInfo {
+    pub slot: u32,
+    /// The track (0: the master).
+    pub track: u32,
+    /// It plays (the device has its channels, not bypassed).
+    pub on: bool,
+    /// Why it is off (the device lacks a channel ...), empty when on or
+    /// bypassed.
+    #[serde(default)]
+    pub why: String,
+    /// The latency it reports to the delay compensation (frames).
+    pub latency: u32,
+    /// Its PING is for this device, rate and buffer.
+    pub pinged: bool,
+    /// It was pinged, on another device, rate or buffer.
+    pub stale: bool,
+    pub pinging: bool,
+    /// The safety muted it: why.
+    #[serde(default)]
+    pub muted: String,
+    /// The send's and the return's peaks lately (dBFS).
+    pub send_db: f32,
+    pub ret_db: f32,
+}
+
+/// The hardware inserts and what runs in real time (`FromEngine::Hw`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct HwState {
+    pub inserts: Vec<HwInfo>,
+    /// The device's rate (the latencies' frames).
+    pub rate: u32,
+    /// A real-time render runs: what ("Export", "Print"), done 0..1.
+    #[serde(default)]
+    pub live: Option<(String, f32)>,
+    /// CAPTURE runs: its step and how far (0..1); its last result line.
+    #[serde(default)]
+    pub capture: Option<(String, f32)>,
+    #[serde(default)]
+    pub capture_done: String,
+}
+
 /// The setlist (Live): songs in order, the next one made ready while
 /// the current one plays.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -827,6 +891,12 @@ pub enum ToEngine {
     Loopback {
         cmd: LoopbackCmd,
     },
+    // 1.9.0 hw
+    /// Hardware inserts: PING, re-arm after the safety, PRINT, cancel a
+    /// real-time render; answered with `FromEngine::Hw`.
+    Hw {
+        cmd: HwCmd,
+    },
     /// A reamp track for DI track `di`: a new audio track below it,
     /// recording device input `input`, in an edit group with the DI, its
     /// DI going out on device output `out` while it records; armed.
@@ -1264,6 +1334,11 @@ pub enum FromEngine {
     /// The loopback self-test: running, its step, its last report.
     Loopback {
         state: crate::loopback::LoopbackState,
+    },
+    // 1.9.0 hw
+    /// The hardware inserts on the device, and a real-time render.
+    Hw {
+        state: HwState,
     },
     // 1.5.1 di
     /// SOUNDCHECK's readings and advice (running while it listens).

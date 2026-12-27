@@ -46,7 +46,8 @@ use std::time::{Duration, Instant};
 pub mod loopback;
 // 1.6.0 assist-tools
 mod assist_engine;
-mod outs_engine; // 1.6.1 outs
+mod hw_engine;
+mod outs_engine; // 1.6.1 outs // 1.9.0 hw
 
 /// What the engine tells its observers (the hook for mirroring, see
 /// `observers`).
@@ -211,9 +212,21 @@ impl MultiSource for EngineSource {
         outputs: [&mut [f32]; 4],
         aux: &mut niruio::multi::Aux,
     ) {
+        let mut hw: niruio::multi::Hw = Default::default();
+        self.render_hw(inputs, outputs, aux, &mut hw);
+    }
+
+    // 1.9.0 hw: the hardware inserts' sends.
+    fn render_hw(
+        &mut self,
+        inputs: &[&[f32]],
+        outputs: [&mut [f32]; 4],
+        aux: &mut niruio::multi::Aux,
+        hw: &mut niruio::multi::Hw,
+    ) {
         let [a, b, c, d] = outputs;
         self.rt
-            .process_aux(inputs, [&mut *a, &mut *b, &mut *c, &mut *d], aux);
+            .process_io(inputs, [&mut *a, &mut *b, &mut *c, &mut *d], aux, hw);
         if self.test.on.load(Ordering::Relaxed) {
             for (i, x) in inputs.iter().enumerate().take(64) {
                 let peak = x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
@@ -755,6 +768,9 @@ pub struct Engine {
     reamp_cue: Option<Option<(u32, u32)>>,
     /// The loopback test running in its own process (`loopback`).
     loopback: loopback::Side,
+    // 1.9.0 hw
+    /// Hardware inserts, real-time renders, CAPTURE.
+    hw: hw_engine::HwSide,
 }
 
 /// A track rendered to a file (`ToEngine::Render`).
@@ -942,6 +958,7 @@ impl Engine {
             reamp_cue: None,
             monitor: Default::default(),
             loopback: Default::default(),
+            hw: Default::default(),
         };
         let last = e.profiles.last.clone();
         e.open_audio(last.map(|id| DeviceChoice {
@@ -1152,6 +1169,8 @@ impl Engine {
         self.reamping = false;
         self.reamp_cue = None;
         self.generations.clear();
+        // 1.9.0 hw: the inserts on this device before the first program.
+        self.hw_opened();
         self.host.sync(&self.project, &self.dir);
         self.need_sync = false;
         self.port_gen = u64::MAX;
@@ -2257,6 +2276,16 @@ impl Engine {
     }
 
     fn transport(&mut self, cmd: TransportCmd) {
+        // 1.9.0 hw: a real-time render owns the transport.
+        if self.live_busy() {
+            if matches!(cmd, TransportCmd::Stop | TransportCmd::Toggle) {
+                return self.live_cancel();
+            }
+            return self.message(
+                "A real-time render runs through the hardware: Stop or Escape cancels it",
+                true,
+            );
+        }
         let tm = self.tempo();
         // Any transport key ends an AUTO REVIEW pass (it plays on).
         self.review_stop = None;
@@ -5763,6 +5792,7 @@ impl Engine {
             }
             ToEngine::SetIo { change } => self.set_io(change),
             ToEngine::MeasureLatency { out, input } => self.measure(out, input),
+            ToEngine::Hw { cmd } => self.hw_cmd(cmd),
             ToEngine::Loopback { cmd } => self.loopback_cmd(cmd),
             ToEngine::Reamp { di, out, input } => self.make_reamp(di, out, input),
             // 1.5.1 di
@@ -6716,9 +6746,13 @@ impl Engine {
         let (tx, rx) = mpsc::channel();
         let (ptx, prx) = mpsc::channel();
         let what = if freeze { "Freeze" } else { "Render" };
+        let live = self.live_renderer(what);
         std::thread::Builder::new()
             .name("nirudaw-render".into())
             .spawn(move || {
+                if let Some(l) = live {
+                    crate::export::set_live(Some(Box::new(l)));
+                }
                 let mut last = Instant::now();
                 let mut progress = |f: f32| {
                     if last.elapsed() > Duration::from_millis(100) {
@@ -6732,7 +6766,7 @@ impl Engine {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     crate::export::render_track(&p, &dir, track, &mut progress)
                 }))
-                .unwrap_or_else(|_| Err("the render failed".into()));
+                .unwrap_or_else(|e| Err(render_failed(&*e)));
                 let _ = ptx.send(FromEngine::Progress {
                     what: what.into(),
                     done: 1.0,
@@ -6778,9 +6812,17 @@ impl Engine {
         p.sample_rate = self.audio.rate();
         let (tx, rx) = mpsc::channel();
         let (ptx, prx) = mpsc::channel();
+        let live = self.live_renderer(if self.hw.print.is_some() {
+            "Print"
+        } else {
+            "Render"
+        });
         std::thread::Builder::new()
             .name("nirudaw-render".into())
             .spawn(move || {
+                if let Some(l) = live {
+                    crate::export::set_live(Some(Box::new(l)));
+                }
                 let mut last = Instant::now();
                 let mut progress = |f: f32| {
                     if last.elapsed() > Duration::from_millis(100) {
@@ -6794,7 +6836,7 @@ impl Engine {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     crate::export::render_track_with(&p, &dir, track, fx, &clips, &mut progress)
                 }))
-                .unwrap_or_else(|_| Err("the render failed".into()));
+                .unwrap_or_else(|e| Err(render_failed(&*e)));
                 let _ = ptx.send(FromEngine::Progress {
                     what: "Render".into(),
                     done: 1.0,
@@ -6833,9 +6875,20 @@ impl Engine {
             l.media(&file);
         }
         self.broadcast(&FromEngine::Media { file: file.clone() });
-        let ops = render_place_ops(&self.project, &t, fx, &clips, start, file, frames);
+        let mut ops = render_place_ops(&self.project, &t, fx, &clips, start, file, frames);
+        // 1.9.0 hw: PRINT bypasses its insert in the same step.
+        let printed = self.print_ops(track, &mut ops);
         let name = t.name.clone();
-        if self.apply(Op::Batch { ops }, None) {
+        if printed && self.apply(Op::Batch { ops: ops.clone() }, None) {
+            return self.message(
+                &format!(
+                    "{name} printed through the hardware to a new audio track; the insert is \
+                     bypassed and free (Ctrl+Z undoes it)"
+                ),
+                false,
+            );
+        }
+        if !printed && self.apply(Op::Batch { ops }, None) {
             let what = if clips.is_empty() {
                 "the source is muted"
             } else {
@@ -7936,7 +7989,14 @@ impl Engine {
                     }
                     None => self.rendered(r.track, r.freeze, file, frames),
                 },
-                Err(e) => self.message(&format!("Render: {e}"), true),
+                Err(e) => {
+                    // 1.9.0 hw: a PRINT that did not make it leaves the
+                    // insert as it was.
+                    if self.hw.print.is_some_and(|(t, _)| t == r.track) {
+                        self.hw.print = None;
+                    }
+                    self.message(&format!("Render: {e}"), true)
+                }
             }
         }
     }
@@ -8260,9 +8320,19 @@ impl Engine {
         } else {
             "REAPER project"
         };
+        // 1.9.0 hw: through the hardware in real time when an insert plays.
+        let live = spec.as_ref().and_then(|_| self.live_renderer("Export"));
+        let what = if live.is_some() {
+            "Export (real time)"
+        } else {
+            what
+        };
         std::thread::Builder::new()
             .name("nirudaw-export".into())
             .spawn(move || {
+                if let Some(l) = live {
+                    crate::export::set_live(Some(Box::new(l)));
+                }
                 let tx2 = tx.clone();
                 let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &spec {
                     Some(s) => {
@@ -8291,6 +8361,9 @@ impl Engine {
                 let text = match run {
                     Ok(Ok(line)) => (line, false),
                     Ok(Err(e)) => (format!("{what}: {e}"), true),
+                    Err(e) if crate::export::was_cancelled(&*e) => {
+                        (format!("{what} cancelled"), false)
+                    }
                     Err(_) => (format!("{what} failed"), true),
                 };
                 let _ = tx.send(FromEngine::Progress {
@@ -8610,11 +8683,15 @@ impl Engine {
         // NIRURIG capture loaded): compensated at a safe point, while the
         // transport is stopped (a jump in the delays while playing would
         // click).
-        if self.host.latency_moved && !self.playing() && self.rec.is_none() {
+        // 1.9.0 hw: and while playing (the delays crossfade at a block
+        // boundary, `rt::PDC_XF`); never while recording (the takes are
+        // placed by the delay they started with).
+        self.hw_tick();
+        if self.host.latency_moved && self.rec.is_none() && !self.live_busy() {
             self.host.latency_moved = false;
             self.need_sync = true;
         }
-        if self.need_sync {
+        if self.need_sync && !self.live_busy() {
             self.need_sync = false;
             self.host.sync(&self.project, &self.dir);
         }
@@ -10114,6 +10191,17 @@ fn render_vocal(
 
 /// Decode a reference song at `rate` (the first 20 minutes) and measure
 /// its integrated loudness.
+// 1.9.0 hw
+/// Why a render thread's render did not finish (a real-time render
+/// cancelled, or a panic).
+fn render_failed(e: &(dyn std::any::Any + std::marker::Send)) -> String {
+    if crate::export::was_cancelled(e) {
+        "cancelled".into()
+    } else {
+        "the render failed".into()
+    }
+}
+
 fn decode_reference(path: &Path, rate: u32, name: String) -> Result<RefLoaded, String> {
     let (ch, src) = niruaudio::audiofile::decode(path)?;
     let first = ch.first().ok_or("no audio")?;
