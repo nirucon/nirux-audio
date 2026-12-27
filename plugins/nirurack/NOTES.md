@@ -25,6 +25,12 @@ The plugin ships with no captures. The units come from:
   capture). It lets the rack, its tests and the audio gate work on a machine
   without packs.
 
+The catalog (the scan of the rack packs and the user folder, stereo pairs,
+setting names, the missing pack notes) is `niruaudio::outboard`, shared
+with NIRURIG: since NIRURIG 1.4.1 its NAM slots (a RELIC pedal, the NAM
+Capture amp) can play a rack unit too (`rack:<unit>/<setting>`). NIRUDAW
+1.9.0 uses the rack in outboard strips and master characters.
+
 TONE3000 captures are for the owner's own use on the owner's own machines:
 they are never in git (the repo has only NIRU WIRE) and never passed on.
 

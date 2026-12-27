@@ -15,8 +15,8 @@
 //! hb = -hw * tanh b so silence stays silent.
 
 /// The unit's reference (`s1_unit` and so on) and its one setting.
-pub const UNIT_ID: &str = "niru-wire";
-pub const SETTING_ID: &str = "niru-wire";
+pub const UNIT_ID: &str = niruaudio::outboard::WIRE_UNIT_ID;
+pub const SETTING_ID: &str = niruaudio::outboard::WIRE_SETTING_ID;
 
 /// The committed file (equal to `text(1.0, 0.15, 1.0)`, a test checks it).
 pub const FILE: &str = include_str!("../data/niru-wire.nam");
