@@ -628,10 +628,19 @@ impl Peaks {
     }
 
     pub fn compute(m: &Media) -> Peaks {
+        Peaks::compute_until(m, &|| false).expect("never stopped")
+    }
+
+    /// `compute` that gives up (None) as soon as `stop` says so (looked
+    /// at every 1024 points: a cancelled request on the peak worker).
+    pub fn compute_until(m: &Media, stop: &dyn Fn() -> bool) -> Option<Peaks> {
         let n = m.frames.div_ceil(PEAK_STEP) as usize;
         let mut data = vec![Vec::with_capacity(n); m.channels];
         let q = |v: f32| (v.clamp(-1.0, 1.0) * 127.0).round() as i8;
         for i in 0..n as u64 {
+            if i % 1024 == 0 && stop() {
+                return None;
+            }
             for (c, d) in data.iter_mut().enumerate() {
                 let (mut lo, mut hi) = (0.0f32, 0.0f32);
                 let end = ((i + 1) * PEAK_STEP).min(m.frames);
@@ -643,7 +652,7 @@ impl Peaks {
                 d.push((q(lo), q(hi)));
             }
         }
-        Peaks::new(m.channels, PEAK_STEP, data)
+        Some(Peaks::new(m.channels, PEAK_STEP, data))
     }
 
     /// (min, max) over the finest points `i0..i1` of the channels: the same
@@ -783,6 +792,12 @@ impl Peaks {
     /// Write the cache for `media` (made from it as it is now).
     pub fn save(&self, media: &Path) -> Result<(), String> {
         let src = stamp_of(media).ok_or_else(|| format!("{}: not there", media.display()))?;
+        self.save_stamped(media, src)
+    }
+
+    /// `save` for the file as it was when the overview was read (`src`,
+    /// its size and time): a file replaced meanwhile never gets it.
+    fn save_stamped(&self, media: &Path, src: (u64, u64)) -> Result<(), String> {
         let path = Peaks::path_for(media);
         if let Some(d) = path.parent() {
             std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
@@ -804,13 +819,29 @@ impl Peaks {
     /// The overview of a media file: from its cache when that was made
     /// from the file as it is now, else computed and cached.
     pub fn for_file(media: &Path) -> Option<Peaks> {
+        Peaks::for_file_until(media, &|| false).flatten()
+    }
+
+    /// `for_file` that gives up (None) as soon as `stop` says so while it
+    /// builds the overview (nothing is cached then); Some(None): the file
+    /// cannot be read.
+    pub fn for_file_until(media: &Path, stop: &dyn Fn() -> bool) -> Option<Option<Peaks>> {
         if let Some(p) = Peaks::load(media) {
-            return Some(p);
+            return Some(Some(p));
         }
-        let m = Media::open(media).ok()?;
-        let p = Peaks::compute(&m);
-        let _ = p.save(media);
-        Some(p)
+        // 1.7.0 perf: cached under the stamp of the file it was read from
+        // (one replaced while it was read, or repaired by `open`, is not
+        // cached; before, it got the new file's stamp with the old picture).
+        let before = stamp_of(media);
+        let Ok(m) = Media::open(media) else {
+            return Some(None);
+        };
+        let read = before.filter(|b| stamp_of(media) == Some(*b));
+        let p = Peaks::compute_until(&m, stop)?;
+        if let Some(src) = read {
+            let _ = p.save_stamped(media, src);
+        }
+        Some(Some(p))
     }
 }
 
