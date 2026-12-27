@@ -274,6 +274,9 @@ pub struct Engine {
     ybuf: Vec<f32>,
     strips: [Strip; BUSES],
     main_gain: f32,
+    /// The faders and the output have their levels (false until the first
+    /// block: a hit there would glide in from silence).
+    primed: bool,
     pub latency: u32,
     pub lookahead: bool,
     open: f32,
@@ -337,6 +340,7 @@ impl Engine {
             ybuf: vec![0.0; SUB],
             strips: [Strip::default(); BUSES],
             main_gain: 1.0,
+            primed: false,
             latency: if lookahead {
                 (AHEAD * sr).round() as u32
             } else {
@@ -1144,6 +1148,11 @@ impl Engine {
         let solo = (0..BUSES).any(|b| values[bus_param(b, B_SOLO)] >= 0.5);
         let out_g = db_to_gain(values[OUTPUT]);
         let step = 1.0 / (0.01 * self.sr);
+        let prime = !self.primed;
+        if prime {
+            self.primed = true;
+            self.main_gain = out_g;
+        }
         l[..n].fill(0.0);
         r[..n].fill(0.0);
         for b in 0..BUSES {
@@ -1163,6 +1172,10 @@ impl Engine {
                 g * th.cos() * std::f32::consts::SQRT_2,
                 g * th.sin() * std::f32::consts::SQRT_2,
             );
+            if prime {
+                st.gl = tl;
+                st.gr = tr;
+            }
             if st.awake == 0 {
                 st.gl = tl;
                 st.gr = tr;

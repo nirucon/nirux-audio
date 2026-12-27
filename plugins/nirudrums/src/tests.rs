@@ -358,6 +358,47 @@ fn builtin_kit_plays_every_gm_key_and_is_small() {
     }
 }
 
+/// A hit in the very first block sounds as loud as a later one: the
+/// channel faders start at their levels, not at silence (they glided in
+/// over 10 ms before, so an export that starts on a hit lost its attack).
+#[test]
+fn a_hit_in_the_first_block_is_not_faded_in() {
+    // A folder kit: one sample each, the same sound wherever it falls.
+    let dir = tmp("first-block");
+    for (f, hz) in [
+        ("Kick.wav", 60.0),
+        ("Snare.wav", 190.0),
+        ("HiHat Closed.wav", 3000.0),
+    ] {
+        put(
+            &dir.join(f),
+            48000,
+            24,
+            false,
+            &[hit(48000, hz, 0.8, 0.2, 3)],
+        );
+    }
+    let kit = Arc::new(load(&dir, Mode::Never));
+    let fresh = || {
+        let mut rig = Rig::new(48000.0, None);
+        rig.e = Engine::new(48000.0, 512, rig.mail.clone(), rig.streamer.clone(), false);
+        rig.e.kit = Some(Box::new(Loaded::new(kit.clone())));
+        rig
+    };
+    for key in [36u8, 38, 42] {
+        let first = fresh().run(&[(0, on(key, 1.0))], 4800);
+        let later = fresh().run(&[(2400, on(key, 1.0))], 7200);
+        let a = &first.l[..4800];
+        let b = &later.l[2400..];
+        let err: f64 = a.iter().zip(b).map(|(x, y)| ((x - y) as f64).powi(2)).sum();
+        let all: f64 = b.iter().map(|y| (*y as f64).powi(2)).sum();
+        assert!(all > 0.0, "{key} sounds");
+        let db = 10.0 * (err / all).log10();
+        assert!(db < -80.0, "{key}: {db} dB");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn velocity_layers_get_louder() {
     let mut rig = Rig::new(48000.0, None);
