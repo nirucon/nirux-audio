@@ -803,3 +803,42 @@ fn old_states_and_presets_keep_their_instrument() {
         }
     }
 }
+
+/// 1.7.0 audit: an offline render from a fresh instance whose worker has
+/// not loaded the set yet (a project just opened) is the same every time:
+/// it waits for the set and every streamed chunk, however the worker's
+/// timing falls between the blocks.
+#[test]
+fn offline_renders_from_a_fresh_instance_are_identical() {
+    let _c = crate::tests::shared_cores();
+    let dir = make_pack("offline", &[57, 60, 64], 2, 3.0);
+    let sr = 48000.0;
+    let v = sampled();
+    let ev = [on(0, 57, 0.8), on(700, 60, 0.4), on(9000, 64, 0.9)];
+    let render_once = |pause_ms: u64| {
+        // No `load_now`: the worker loads the set as in a session.
+        let link = Arc::new(Link::new(POOL, Some(dir.clone())));
+        let _w = Worker::spawn(link.clone());
+        let mut e = Engine::new(sr);
+        e.attach(link);
+        let (mut l, mut r) = render(&mut e, &v, &ev, 12000, true);
+        for _ in 0..6 {
+            std::thread::sleep(std::time::Duration::from_millis(pause_ms));
+            let (a, b) = render(&mut e, &v, &[], 12000, true);
+            l.extend(a);
+            r.extend(b);
+        }
+        l.extend(r);
+        l
+    };
+    let a = render_once(0);
+    assert!(db(rms(&a)) > -40.0, "silent");
+    for pause in [0, 4, 0, 25] {
+        let b = render_once(pause);
+        assert!(
+            a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()),
+            "two offline renders differ (pause {pause} ms)"
+        );
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
