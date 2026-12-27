@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.57.0 (2026-12-27)
 
 - NIRUDAW 1.8.0, strip and master presets:
   - Strip presets: a channel for one job (NIRU effects with settings,
