@@ -11,6 +11,7 @@ use super::clipmenu::{ClipAct, Local, Sel};
 use super::edit::{track_color, AudioGrab, Drag, EditView, Hw};
 use super::edit_draw::{cut, fast_rect, grid_lines};
 use super::menu::{Menu, Out, Row};
+use super::peaks::PeakCache;
 use super::view::{Action, Ctx, Mouse, MouseEv, UiChange};
 use crate::engine::media::Peaks;
 use crate::ipc::{ToEngine, TransportCmd};
@@ -173,26 +174,64 @@ fn fields(c: &Clip) -> Option<(u64, u64, u64, f32)> {
 }
 
 impl EditView {
-    /// The waveform overview of a media file (cached per file).
+    /// The waveform cache (its own, made now, when the frame gave none).
+    pub(super) fn peak_cache(&mut self) -> std::rc::Rc<std::cell::RefCell<PeakCache>> {
+        self.peaks
+            .get_or_insert_with(|| std::rc::Rc::new(std::cell::RefCell::new(PeakCache::new())))
+            .clone()
+    }
+
+    /// The waveform overview of a media file: from the cache, or asked of
+    /// its worker (None until it arrives; the frame redraws then).
     pub(super) fn peaks(&mut self, ctx: &Ctx, file: &str) -> Option<Arc<Peaks>> {
-        // 1.6.3 edmix: the frame's worker loads it (a redraw follows).
-        if let Some(sh) = &self.shared_peaks {
-            return sh.borrow_mut().get(ctx.dir, file);
+        self.peak_cache()
+            .borrow_mut()
+            .get_for(ctx.dir, file, super::peaks::EDIT)
+    }
+
+    /// 1.7.0 perf: the clip shown needs `file`. A file asked for before
+    /// that has not arrived is cancelled (unless Record waits for it too),
+    /// so a long take the editor has left does not hold the worker up.
+    pub(super) fn want_wave(&mut self, ctx: &Ctx, file: &str) {
+        if self.wave_file.as_deref() != Some(file) {
+            if let Some(old) = self.wave_file.take() {
+                self.peak_cache()
+                    .borrow_mut()
+                    .cancel_for(&old, super::peaks::EDIT);
+            }
+            self.wave_file = Some(file.to_string());
         }
-        if let Some(p) = self.peaks.get(file) {
-            return p.clone();
+        self.peaks(ctx, file);
+    }
+
+    /// The editor shows no audio clip: cancel what it waited for.
+    pub(super) fn leave_wave(&mut self) {
+        if let (Some(old), Some(pc)) = (self.wave_file.take(), &self.peaks) {
+            pc.borrow_mut().cancel_for(&old, super::peaks::EDIT);
         }
-        let p = Peaks::for_file(&ctx.dir.join(file)).map(Arc::new);
-        self.peaks.insert(file.to_string(), p.clone());
-        p
     }
 
     /// Peaks already loaded (drawing without `&mut`).
     fn peaks_cached(&self, file: &str) -> Option<Arc<Peaks>> {
-        if let Some(sh) = &self.shared_peaks {
-            return sh.borrow().cached(file);
-        }
-        self.peaks.get(file).cloned().flatten()
+        self.peaks.as_ref()?.borrow().cached(file)
+    }
+
+    /// Tests and offscreen pictures: ask for the edited clip's overview
+    /// and wait for the worker, as the frame would over a few frames.
+    #[cfg(test)]
+    pub(crate) fn load_waves(&mut self, ctx: &Ctx) -> bool {
+        let Some(file) = ctx
+            .ui
+            .edit_clip
+            .and_then(|id| ctx.project.find_clip(id))
+            .and_then(|(_, c)| c.audio().map(|a| a.file.clone()))
+        else {
+            return true;
+        };
+        self.want_wave(ctx, &file);
+        self.peak_cache()
+            .borrow_mut()
+            .wait(std::time::Duration::from_secs(30))
     }
 
     /// The y of a gain in the wave area, and back.
@@ -1085,18 +1124,21 @@ impl EditView {
         }
         let file = clip.audio().map(|a| a.file.clone()).unwrap_or_default();
         let src = clip.audio().map(|a| a.src).unwrap_or(0) as f64;
-        if self.peaks_cached(&file).is_none()
-            && (self.shared_peaks.is_some() || !self.peaks.contains_key(&file))
-        {
-            self.peaks(ctx, &file);
-        }
+        self.want_wave(ctx, &file);
         let loading = self
-            .shared_peaks
+            .peaks
             .as_ref()
             .is_some_and(|sh| sh.borrow().loading(&file));
         match self.peaks_cached(&file) {
             Some(p) => self.draw_wave(c, ctx, clip, &p, src, (frames, fi, fo, gain), tcol),
             None if loading => {
+                // 1.7.0 perf: a light placeholder (the clip's centre line)
+                // until the worker's overview arrives and the frame redraws.
+                let (x0, x1) = (xs.max(roll.x), xe.min(roll.right()));
+                if x1 > x0 {
+                    let y = (roll.cy()).floor();
+                    fast_rect(c, R::new(x0, y, x1 - x0, 1.0), tcol, 0.35);
+                }
                 c.text(
                     Face::Sans,
                     12.0,

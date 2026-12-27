@@ -165,6 +165,8 @@ pub(crate) fn edit_on(fx: &mut Fx, id: u32, w: f32, h: f32) -> EditView {
     };
     v.mouse(&m, R::new(0.0, 41.0, w, h - 65.0), &fx.ctx(), &mut o);
     v.hover = None;
+    // 1.7.0 perf: the overview from the worker, as a few frames later.
+    assert!(v.load_waves(&fx.ctx()));
     v
 }
 

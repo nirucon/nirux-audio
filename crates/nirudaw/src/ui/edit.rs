@@ -18,7 +18,6 @@ use crate::tempo::TempoMap;
 use niruaudio::gui::canvas::{Canvas, R};
 use niruaudio::gui::keys::{Key, KeyEvent};
 use niruaudio::gui::theme::{Palette, Rgb};
-use std::collections::HashMap;
 use std::sync::Arc;
 
 #[path = "notemenu.rs"]
@@ -559,11 +558,14 @@ pub struct EditView {
     /// Humanize amount 0..1 (of the grid in time, of 24 in velocity).
     pub(super) human: f32,
     pub(super) hover: Option<(f32, f32)>,
-    pub(super) peaks: HashMap<String, Option<Arc<crate::engine::media::Peaks>>>,
-    // 1.6.3 edmix
-    /// The frame's waveform cache (its worker thread loads the overviews
-    /// Record also draws); None: loaded here, at once (tests, bench).
-    pub(super) shared_peaks: Option<std::rc::Rc<std::cell::RefCell<super::peaks::PeakCache>>>,
+    // 1.6.3 edmix, 1.7.0 perf
+    /// The waveform cache, whose worker thread loads the overviews: the
+    /// frame's, shared with Record (`with_peaks`), or its own, made when
+    /// first needed (tests, bench). Never loaded on the UI thread.
+    pub(super) peaks: Option<std::rc::Rc<std::cell::RefCell<super::peaks::PeakCache>>>,
+    /// The file the audio editor waits for: cancelled when it shows
+    /// another clip before it arrived.
+    pub(super) wave_file: Option<String>,
     /// HITS: the velocity lane shows (VELOCITY in the header).
     pub(super) drum_vel: bool,
     pub(super) geo: Geo,
@@ -623,7 +625,7 @@ impl EditView {
         mut self,
         peaks: std::rc::Rc<std::cell::RefCell<super::peaks::PeakCache>>,
     ) -> EditView {
-        self.shared_peaks = Some(peaks);
+        self.peaks = Some(peaks);
         self
     }
 }
@@ -664,8 +666,8 @@ impl EditView {
             keep_zoom: false,
             human: 0.15,
             hover: None,
-            peaks: HashMap::new(),
-            shared_peaks: None,
+            peaks: None,
+            wave_file: None,
             drum_vel: true,
             geo: Geo::default(),
             want_draw: false,
@@ -1784,6 +1786,10 @@ impl View for EditView {
         self.sync(r, ctx);
         self.glide_step();
         self.want_draw = false;
+        // 1.7.0 perf: no audio clip shown, nothing to wait for.
+        if !self.geo.audio || self.clip(ctx).is_none() {
+            self.leave_wave();
+        }
         if self.geo.audio {
             if let Some(rep) = super::taketools::take_pending() {
                 self.au.menu = Some(super::taketools::media_menu(&rep, self.geo.r));

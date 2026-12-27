@@ -1679,7 +1679,24 @@ It is cached in `.peaks/NAME.npk` beside the media file (`NPKC`, version
 step, then each level), checked against the file when loaded and built
 on the UI's peaks thread when it does not match (`for_file`). 1.5.1's
 `NAME.peaks` beside the file is removed when the new cache is written;
-deleting media removes both; DISK AND MEDIA counts both.
+deleting media removes both; DISK AND MEDIA counts both. A cache is
+stamped with the file as it was when it was read (a file replaced while
+its overview was built never gets that picture).
+
+**The peaks thread (1.7.0).** `ui/peaks.rs` `PeakCache` is the frame's
+(Record and Edit share it; an `EditView` made without one, in tests and
+the bench, makes its own): nothing is ever read on the UI thread. A
+request carries a generation and a stop flag and says who waits for it
+(`SHARED` or `EDIT`); `get` while it is on its way only adds who waits,
+so a file is built once. `invalidate` and `clear` stop what is on its
+way and `collect` drops any answer whose generation is not the one
+waited for (the file changed meanwhile). When the audio editor shows
+another clip (or none), `cancel_for(file, EDIT)` stops a request only
+Edit waited for: the worker skips it, or `Peaks::compute_until` stops
+within 1024 points and nothing is cached. Edit draws the clip's centre
+line and "Loading the waveform" until `collect` brings it in. Tests:
+`ui/peaks_tests.rs`; `peak_probe` (ignored, `NIRUDAW_PEAK_PROBE=1`)
+times opening a 10 minute stereo take.
 
 **The machine profile.** `machine.rs`: `cpu()` (the model; physical
 cores from sysfs topology over the CPUs this process may use, so a

@@ -44,6 +44,8 @@ pub mod newtrack; // 1.6.6 tracks
 pub mod outs_ui; // 1.6.1 outs
 pub mod panels;
 pub mod peaks;
+#[cfg(test)]
+mod peaks_tests; // 1.7.0 perf
 pub mod perfpop;
 pub mod presets;
 pub mod reclive;

@@ -777,8 +777,11 @@ a gain change is one undo step and the recording stays as it was.
   rendered track, VOC FROZEN), the second line shows the file the take
   plays instead, and a MIDI clip named like its track shows one line.
 - **Waveforms load in the background.** A long file's waveform is read
-  on the same worker Record uses (Edit says "Loading the waveform"
-  meanwhile), and a file that changes is read again.
+  on the same worker Record uses (Edit draws a light centre line and
+  says "Loading the waveform" meanwhile, and the wave appears by itself
+  when it is in), and a file that changes is read again. Moving to
+  another clip before it is in stops reading the old one, so a long take
+  you left never holds up the next.
 
 ### Track templates
 
