@@ -653,10 +653,26 @@ pub fn velocity_spread(t: &mut MidiTake, sel: &[usize], f: f32) -> Vec<usize> {
         return Vec::new();
     }
     let mean = c.iter().map(|n| n.3 as f32).sum::<f32>() / c.len() as f32;
+    velocity_spread_around(t, sel, f, mean)
+}
+
+// 1.7.0 edit
+/// `velocity_spread` around a given average (the notes of several clips
+/// dragged together share one).
+pub fn velocity_spread_around(t: &mut MidiTake, sel: &[usize], f: f32, mean: f32) -> Vec<usize> {
     each(t, sel, |n| {
         let v = mean + (n.3 as f32 - mean) * f;
         n.3 = (v.round() as i32).clamp(1, 127) as u8;
     })
+}
+
+/// A relative velocity change `d` for notes of velocities `vels`, cut so
+/// that none leaves 1..127: the differences between them stay.
+pub fn velocity_delta(vels: &[u8], d: i32) -> i32 {
+    let (Some(lo), Some(hi)) = (vels.iter().min(), vels.iter().max()) else {
+        return 0;
+    };
+    d.clamp(1 - *lo as i32, 127 - *hi as i32)
 }
 
 /// Add `d` to the selected notes' (start, length, key, velocity,

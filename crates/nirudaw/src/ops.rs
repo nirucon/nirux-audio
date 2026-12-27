@@ -55,6 +55,9 @@ pub enum TrackField {
     /// TIME OFFSET in ms (`TrackX::time_offset_ms`; kept within
     /// +-100 ms on 0.1 ms steps).
     TimeOffset(f32),
+    // 1.7.0 edit
+    /// The Edit view's lane height (`TrackX::lanes_h`; not an undo step).
+    LanesH(u16),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -426,7 +429,8 @@ impl Op {
                     | TrackField::Monitor(_)
                     | TrackField::Height(_)
                     | TrackField::Collapsed(_)
-                    | TrackField::MixCollapsed(_),
+                    | TrackField::MixCollapsed(_)
+                    | TrackField::LanesH(_),
                 ..
             } | Op::FollowTempo { .. }
                 | Op::SetHeights { .. }
@@ -1103,6 +1107,7 @@ fn apply_op(p: &mut Project, op: &Op) -> Result<(), String> {
                 TrackField::MixCollapsed(v) => t.x.mix_closed = v && t.x.folder,
                 TrackField::Hide(v) => t.x.hide = v & (HIDE_RECORD | HIDE_MIX),
                 TrackField::TimeOffset(v) => t.x.time_offset_ms = clamp_time_offset(v),
+                TrackField::LanesH(v) => t.x.lanes_h = v.min(2000),
             }
             if matches!(field, TrackField::Output(_)) && has_cycle(p) {
                 return Err("that would make a loop of busses".into());

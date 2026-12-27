@@ -358,6 +358,10 @@ fn is_zero_u8(v: &u8) -> bool {
     *v == 0
 }
 
+fn is_zero_u16(v: &u16) -> bool {
+    *v == 0
+}
+
 /// How an audio clip's channels play (`AudioExt::stereo`).
 pub const STEREO_MODES: [&str; 5] = ["AS RECORDED", "MONO", "LEFT", "RIGHT", "SWAP"];
 
@@ -1030,6 +1034,12 @@ pub struct TrackX {
     /// playback and in every render. 0 in projects from before.
     #[serde(default, skip_serializing_if = "is_zero_f32")]
     pub time_offset_ms: f32,
+    // 1.7.0 edit
+    /// The Edit view's lanes under the notes or hits: their height in
+    /// logical pixels (0: the default), as the line over them was
+    /// dragged.
+    #[serde(default, skip_serializing_if = "is_zero_u16")]
+    pub lanes_h: u16,
 }
 
 // 1.7.0 timing
