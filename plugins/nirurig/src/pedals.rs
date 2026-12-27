@@ -164,6 +164,13 @@ impl Pedal {
         self.kind
     }
 
+    /// LATTICE's tempo sync (1.3; see `Synth::set_step_sync`).
+    pub fn set_sync(&mut self, hz: Option<f32>, phase: Option<f32>) {
+        if self.kind == Kind::StepFilter {
+            self.syn.set_step_sync(hz, phase);
+        }
+    }
+
     /// HALO's DC blocker (1.3): on when a NAM capture plays before this
     /// slot.
     pub fn set_dc_block(&mut self, on: bool) {

@@ -847,6 +847,7 @@ fn the_editor_fits_and_reaches_every_parameter() {
         for k in 0..SLOT_LEN {
             used[slot_base(s) + k] = true;
         }
+        used[slot_sync(s)] = true;
     }
     for p in [
         AMP, CHANNEL, BASS, MID, TREBLE, PRESENCE, DEPTH, MASTER, TUBES, CAB, MIC_A_POS, MIC_B_POS,

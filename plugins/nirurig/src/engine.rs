@@ -27,7 +27,7 @@ use niruaudio::dsp::{db_to_gain, Biquad, DenormalGuard, Shape};
 use niruaudio::engines::nam::cab::{Convolver, Ir};
 use niruaudio::engines::nam::engine::{AmpEngine, Mailbox};
 use niruaudio::engines::{echo, modfx, verb};
-use niruaudio::plugin::Context;
+use niruaudio::plugin::{Context, Transport};
 use niruaudio::shared::Shared;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -628,7 +628,52 @@ fn values_of(p: &[niruaudio::param::ParamInfo]) -> Vec<f32> {
 }
 
 /// A loop slot's modulation pedal on the shared modulation engine.
-fn loop_mod_values(v: &mut [f32], kind: Kind, k: [f32; 4]) {
+/// A slot's tempo sync as the pedals use it: the note value's length in
+/// quarter notes, the tempo, and the song position when the host plays.
+#[derive(Clone, Copy, Debug)]
+pub struct SlotSync {
+    pub beats: f64,
+    pub bpm: f64,
+    pub song: Option<f64>,
+}
+
+impl SlotSync {
+    /// Slot `s`'s sync for a pedal of `kind` (None: off, or not a pedal
+    /// that syncs).
+    pub fn of(values: &[f32], s: usize, kind: Kind, t: &Transport) -> Option<SlotSync> {
+        let i = slot_sync_index(values, s);
+        (i > 0 && syncs(kind)).then(|| SlotSync {
+            beats: sync_beats(i),
+            bpm: t.bpm(),
+            song: if t.playing { t.beats } else { None },
+        })
+    }
+
+    /// The note value in ms (a delay's time).
+    pub fn ms(&self) -> f32 {
+        (self.beats * 60000.0 / self.bpm.max(1.0)) as f32
+    }
+
+    /// One cycle per note value, in Hz (a modulation's rate).
+    pub fn hz(&self) -> f32 {
+        (self.bpm.max(1.0) / 60.0 / self.beats) as f32
+    }
+
+    /// Where in the note's cycle the song is (0..1), when the host plays.
+    pub fn phase(&self) -> Option<f32> {
+        self.song.map(|b| (b / self.beats).rem_euclid(1.0) as f32)
+    }
+}
+
+/// The modulation engine's own note value for `beats` (it locks its LFO
+/// to the song), when it has one.
+fn modfx_sync(beats: f64) -> Option<usize> {
+    modfx::params::SYNC_BEATS
+        .iter()
+        .position(|b| *b > 0.0 && (b - beats).abs() < 1e-9)
+}
+
+fn loop_mod_values(v: &mut [f32], kind: Kind, k: [f32; 4], sync: Option<SlotSync>) {
     use modfx::params as m;
     let [a, b, c, d] = k.map(|x| (x / 100.0).clamp(0.0, 1.0));
     v[m::MODE] = match kind {
@@ -645,6 +690,15 @@ fn loop_mod_values(v: &mut [f32], kind: Kind, k: [f32; 4]) {
         Kind::Chorus => v[m::TONE] = -100.0 + 200.0 * d,
         Kind::Flanger | Kind::Phaser => v[m::FEEDBACK] = 90.0 * d,
         _ => v[m::SHAPE] = (d * 5.0).round(),
+    }
+    // Tempo sync (1.3): the engine's note value (locked to the song) or,
+    // for 1/2 D and 1/16 D which it lacks, the rate of the note value.
+    v[m::SYNC] = 0.0;
+    if let Some(sy) = sync {
+        match modfx_sync(sy.beats) {
+            Some(i) => v[m::SYNC] = i as f32,
+            None => v[m::RATE] = sy.hz(),
+        }
     }
 }
 
@@ -714,6 +768,8 @@ pub struct Engine {
     /// The reverb engine's space while the IR space plays (its tail rings
     /// out in the space it had).
     verb_space: f32,
+    /// The tempo of the last block (for the host's tail of synced pedals).
+    bpm: f64,
     /// The post reverb's IR space (1.3).
     post_ir: IrVerb,
     ir_send: Sm,
@@ -858,6 +914,7 @@ impl Engine {
             rev_send: Sm::new(sr, 10.0, 0.0),
             rev_quiet: usize::MAX,
             verb_space: PARAMS[REV_SPACE].default,
+            bpm: 120.0,
             post_ir: IrVerb::new(sr, 2),
             ir_send: Sm::new(sr, 10.0, 0.0),
             ir_quiet: usize::MAX,
@@ -1308,7 +1365,7 @@ impl Engine {
         self.mail(values, ctx.transport.offline);
         let mut run = std::mem::take(&mut self.run);
         self.overlay(values, &mut run);
-        self.setup(&run);
+        self.setup(&run, &ctx.transport);
         let mut i = 0;
         while i < n {
             let m = (n - i).min(CH);
@@ -1322,7 +1379,7 @@ impl Engine {
                 }
                 self.mail(values, ctx.transport.offline);
                 self.overlay(values, &mut run);
-                self.setup(&run);
+                self.setup(&run, &ctx.transport);
                 self.sw_dir = 1;
             }
         }
@@ -1358,7 +1415,8 @@ impl Engine {
     }
 
     /// Per block: the quality, the amps and the pedals' settings.
-    fn setup(&mut self, values: &[f32]) {
+    fn setup(&mut self, values: &[f32], t: &Transport) {
+        self.bpm = t.bpm();
         let factor = if values[QUALITY] as usize == 0 { 2 } else { 4 };
         if factor != self.factor {
             self.factor = factor;
@@ -1392,6 +1450,9 @@ impl Engine {
             self.pre[s].prepare(if own { Kind::Empty } else { kind }, on, k);
             self.tpre[s].prepare(kind, on, k);
             self.npre[s].prepare(kind, on, k);
+            let sync = SlotSync::of(values, s, kind, t);
+            self.tpre[s].set_sync_ms(sync.map(|y| y.ms()));
+            self.pre[s].set_sync(sync.map(|y| y.hz()), sync.and_then(|y| y.phase()));
         }
         for s in 0..LOOP_SLOTS {
             let b = slot_base(PRE_SLOTS + s);
@@ -1419,8 +1480,13 @@ impl Engine {
             nam_before |= kind == Kind::NamPedal;
             self.tloop[s].prepare(kind, on, k);
             self.nloop[s].prepare(kind, on, k);
+            let sync = SlotSync::of(values, PRE_SLOTS + s, kind, t);
+            self.tloop[s].set_sync_ms(sync.map(|y| y.ms()));
+            for p in &mut self.loops[s] {
+                p.set_sync(sync.map(|y| y.hz()), sync.and_then(|y| y.phase()));
+            }
             if is_mod {
-                loop_mod_values(&mut self.loop_vals[s], kind, k);
+                loop_mod_values(&mut self.loop_vals[s], kind, k, sync);
             }
         }
         let dual = values[DUAL] > 0.5;
@@ -2041,7 +2107,10 @@ impl Engine {
                     values[b + S_C],
                     values[b + S_D],
                 ];
-                t = t.max(crate::timefx::tail_secs(kind, k));
+                let i = slot_sync_index(values, s);
+                let synced = (i > 0 && syncs(kind))
+                    .then(|| (sync_beats(i) * 60000.0 / self.bpm.max(1.0)) as f32);
+                t = t.max(crate::timefx::tail_secs_at(kind, k, synced));
                 if kind == Kind::IrVerb {
                     let ts = if s < PRE_SLOTS {
                         &self.tpre[s]

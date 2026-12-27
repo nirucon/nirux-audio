@@ -628,3 +628,184 @@ fn grotto_cost() {
         }
     }
 }
+
+// ---- Tempo sync -----------------------------------------------------------------------------
+
+/// Render `x` at `bpm` in blocks of 256; `playing`: the host's song
+/// position runs from 0.
+fn render_at(rig: &mut Rig, x: &[f32], bpm: f64, playing: bool) -> (Vec<f32>, Vec<f32>) {
+    use niruaudio::plugin::{Context, Transport};
+    let mut l = x.to_vec();
+    let mut r = x.to_vec();
+    let mut pos = 0usize;
+    for (a, b) in l.chunks_mut(256).zip(r.chunks_mut(256)) {
+        let ctx = Context {
+            transport: Transport {
+                offline: true,
+                playing,
+                tempo: bpm,
+                beats: playing.then_some(pos as f64 / SR as f64 * bpm / 60.0),
+                ..Transport::default()
+            },
+            shared: &rig.shared,
+            sample_rate: rig.sr,
+            notes: &[],
+            block_offset: 0,
+            sidechain: None,
+        };
+        let values = rig.shared.snapshot();
+        rig.p.process(&values, &ctx, a, b);
+        pos += a.len();
+    }
+    (l, r)
+}
+
+fn sync_line(s: usize, note: &str) -> String {
+    format!("{}_sync = \"{note}\"", slot_prefix(s))
+}
+
+#[test]
+fn a_synced_delay_pedal_echoes_on_the_note_value() {
+    let mut x = vec![0.0f32; (2.0 * SR) as usize];
+    x[100] = 0.5;
+    // QUARTZ, no feedback, all wet; TIME at 0 (20 ms) is ignored when synced.
+    for s in [0, PRE_SLOTS] {
+        let d = format!(
+            "{}\n{}\n{}",
+            type_line(s, Kind::DigitalDelay),
+            knobs(s, [0.0, 0.0, 100.0, 100.0]),
+            sync_line(s, "1/4")
+        );
+        for (bpm, ms) in [(120.0, 500.0), (90.0, 666.667), (0.0, 500.0)] {
+            let mut rig = Rig::preset(SR, &init_with(&format!("{CLEAN}\n{d}"), ""));
+            let (l, r) = render_at(&mut rig, &x, bpm, false);
+            let at = peak_at(&mono(&l, &r)) as f32 - 100.0;
+            let want = ms / 1000.0 * SR;
+            // Before the amp the echo passes the oversampler's filters
+            // (their group delay).
+            let tol = if s < PRE_SLOTS { 16.0 } else { 2.0 };
+            assert!(
+                (at - want).abs() < tol,
+                "slot {s} at {bpm} bpm: {at} not {want}"
+            );
+        }
+        // 1/8 D at 120: 375 ms.
+        let d = d.replace("\"1/4\"", "\"1/8 D\"");
+        let mut rig = Rig::preset(SR, &init_with(&format!("{CLEAN}\n{d}"), ""));
+        let (l, r) = render_at(&mut rig, &x, 120.0, true);
+        let at = peak_at(&mono(&l, &r)) as f32 - 100.0;
+        assert!((at - 0.375 * SR).abs() < 16.0, "slot {s}: {at}");
+    }
+}
+
+#[test]
+fn lattice_steps_on_the_note_value_and_locks_to_the_song() {
+    use crate::synth::Synth;
+    let k = [0.5, 1.0, 0.5, 1.0];
+    // Free running at the note's rate: 1/4 at 120 is 2 Hz, two cycles a
+    // second.
+    let mut s = Synth::new(SR);
+    s.prepare(Kind::StepFilter, k, true);
+    s.set_step_sync(Some(2.0), None);
+    let p0 = s.step_phase().0;
+    for _ in 0..SR as usize {
+        s.run(Kind::StepFilter, 0.0);
+    }
+    let (p1, rate) = s.step_phase();
+    assert_eq!(rate, 2.0);
+    let d = (p1 - p0).rem_euclid(1.0);
+    assert!(d.min(1.0 - d) < 1e-3, "{p0} {p1}");
+    // Locked: wherever it was, the cycle follows the song position.
+    let mut s = Synth::new(SR);
+    s.prepare(Kind::StepFilter, k, true);
+    for _ in 0..1234 {
+        s.run(Kind::StepFilter, 0.0);
+    }
+    let note = 1.0; // a quarter
+    let mut pos = 0.0f64;
+    for _ in 0..200 {
+        let want = (pos / note).rem_euclid(1.0) as f32;
+        s.set_step_sync(Some(2.0), Some(want));
+        assert!((s.step_phase().0 - want).abs() < 1e-3 || pos == 0.0);
+        for _ in 0..256 {
+            s.run(Kind::StepFilter, 0.0);
+        }
+        pos += 256.0 / SR as f64 * 2.0;
+    }
+    // Off again: the RATE knob.
+    s.set_step_sync(None, None);
+    assert_eq!(s.step_phase().1, step_rate_hz(50.0));
+}
+
+/// The period of `x`'s loudness (samples), between `lo` and `hi`.
+fn envelope_period(x: &[f32], lo: usize, hi: usize) -> usize {
+    let w = 480;
+    let env: Vec<f32> = x
+        .chunks(w)
+        .map(|c| c.iter().map(|v| v.abs()).sum::<f32>() / w as f32)
+        .collect();
+    let mean = env.iter().sum::<f32>() / env.len() as f32;
+    let e: Vec<f32> = env.iter().map(|v| v - mean).collect();
+    let mut best = (0, f32::MIN);
+    for lag in lo / w..hi / w {
+        let c: f32 =
+            e.iter().zip(&e[lag..]).map(|(a, b)| a * b).sum::<f32>() / (e.len() - lag) as f32;
+        if c > best.1 {
+            best = (lag, c);
+        }
+    }
+    best.0 * w
+}
+
+#[test]
+fn a_synced_tremolo_pulses_on_the_note_value() {
+    let x = super::tests::sine(SR, 220.0, -12.0, (6.0 * SR) as usize);
+    for (note, secs) in [("1/4", 0.5), ("1/2 D", 1.5), ("1/8", 0.25)] {
+        let t = format!(
+            "{}\n{}\n{}",
+            type_line(PRE_SLOTS, Kind::Tremolo),
+            knobs(PRE_SLOTS, [0.0, 100.0, 100.0, 0.0]),
+            sync_line(PRE_SLOTS, note)
+        );
+        let mut rig = Rig::preset(SR, &init_with(&format!("{CLEAN}\n{t}"), ""));
+        let (l, r) = render_at(&mut rig, &x, 120.0, true);
+        let m = mono(&l, &r);
+        let p = envelope_period(
+            &m[(SR as usize)..],
+            (0.6 * secs * SR) as usize,
+            (1.4 * secs * SR) as usize,
+        );
+        let want = secs * SR;
+        assert!(
+            (p as f32 - want).abs() < 0.05 * want,
+            "{note}: a period of {p} samples, not {want}"
+        );
+    }
+}
+
+#[test]
+fn sync_off_and_sync_on_a_pedal_that_does_not_sync_change_nothing() {
+    let x = riff(SR, 1.0);
+    // A synced COIL (a reverb: no time to sync) renders as unsynced.
+    let c = format!(
+        "{}\n{}",
+        type_line(PRE_SLOTS, Kind::Spring),
+        knobs(PRE_SLOTS, [40.0, 50.0, 50.0, 50.0])
+    );
+    let a = Rig::preset(SR, &init_with(&c, "")).render(&x);
+    let b = Rig::preset(
+        SR,
+        &init_with(&format!("{c}\n{}", sync_line(PRE_SLOTS, "1/4")), ""),
+    )
+    .render(&x);
+    assert!(a == b);
+    // Off is the knob.
+    let d = format!(
+        "{}\n{}",
+        type_line(0, Kind::TapeDelay),
+        knobs(0, [55.0, 40.0, 50.0, 30.0])
+    );
+    let a = Rig::preset(SR, &init_with(&d, "")).render(&x);
+    let b = Rig::preset(SR, &init_with(&format!("{d}\n{}", sync_line(0, "Off")), "")).render(&x);
+    assert!(a == b);
+}

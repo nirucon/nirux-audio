@@ -1752,11 +1752,24 @@ fn step_capture(shared: &Shared, slot: usize, kind: crate::packs::CaptureKind, d
     true
 }
 
+/// The accent on a pedal (dark ink on light pedals).
+fn kp_accent(light: bool, pal: &Palette) -> Rgb {
+    if light {
+        Rgb(30, 30, 30)
+    } else {
+        pal.accent
+    }
+}
+
 /// The text under a pedal's knob `k`: GROTTO's LENGTH in seconds of the
 /// IR it plays, else `knob_text` or the percentage.
 fn pedal_knob_text(shared: &Shared, s: usize, kind: Kind, k: usize) -> String {
     let p = slot_base(s) + S_A + k;
     let v = shared.get(p);
+    let si = slot_sync_index(&shared.snapshot(), s);
+    if k == 0 && si > 0 && syncs(kind) {
+        return DLY_SYNCS[si].to_string();
+    }
     if kind == Kind::IrVerb && k == 0 {
         let full = shared.scope[engine::SC_SLOT_IR_SECS0 + s].get();
         if full > 0.0 {
@@ -1764,6 +1777,11 @@ fn pedal_knob_text(shared: &Shared, s: usize, kind: Kind, k: usize) -> String {
         }
     }
     knob_text(kind, k, v).unwrap_or_else(|| PARAMS[p].format(v))
+}
+
+/// The SYNC chip, left of the footswitch (pedals that sync).
+fn sync_rect(r: R) -> R {
+    R::new(r.x + 8.0, r.bottom() - 24.0, 44.0, 16.0)
 }
 
 fn pedal_switch(r: R) -> (f32, f32) {
@@ -1952,6 +1970,24 @@ fn draw_pedal(c: &mut Canvas, r: R, shared: &Shared, s: usize, pal: &Palette) {
             &pedal_knob_text(shared, s, kind, k),
             &kp,
             hot,
+        );
+    }
+    if syncs(kind) {
+        let sr = sync_rect(r);
+        let si = (shared.get(slot_sync(s)).max(0.0) as usize).min(DLY_SYNCS.len() - 1);
+        c.rrect(sr, 4.0, Rgb::BLACK, if si > 0 { 0.6 } else { 0.3 });
+        if si > 0 {
+            c.rrect_stroke(sr, 4.0, kp_accent(light, pal), 0.9, 1.0);
+        }
+        c.text(
+            Face::Sans,
+            8.5,
+            sr.cx(),
+            sr.y + 3.0,
+            Align::Center,
+            ink,
+            if si > 0 { 1.0 } else { 0.55 },
+            if si > 0 { DLY_SYNCS[si] } else { "SYNC" },
         );
     }
     let (sx, sy) = pedal_switch(r);
@@ -2334,6 +2370,11 @@ pub fn swap_slots(shared: &Shared, a: usize, b: usize) {
             set(shared, bb + k, va);
         }
     }
+    let (ya, yb) = (shared.get(slot_sync(a)), shared.get(slot_sync(b)));
+    if ya != yb {
+        set(shared, slot_sync(a), yb);
+        set(shared, slot_sync(b), ya);
+    }
     // A NAM pedal takes its capture along, GROTTO its IR.
     for (ia, ib) in [(slot_nam(a), slot_nam(b)), (slot_ir(a), slot_ir(b))] {
         let (sa, sb) = (shared.string(ia), shared.string(ib));
@@ -2385,6 +2426,11 @@ fn pedals_mouse(ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) -> boo
                 return knob_mouse(ev, y, shared, hit_knob);
             }
             for s in 0..SLOTS {
+                if syncs(kind_of(shared, s)) && sync_rect(pedal_rect(rect, s)).contains(x, y) {
+                    let d = if dy > 0.0 { -1 } else { 1 };
+                    step_choice(shared, slot_sync(s), d, DLY_SYNCS.len());
+                    return true;
+                }
                 if let Some((slot, ck)) = capture_of(kind_of(shared, s), s) {
                     if capture_rect(pedal_rect(rect, s)).contains(x, y) {
                         let d = if dy > 0.0 { -1 } else { 1 };
@@ -2418,6 +2464,11 @@ fn pedals_mouse(ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) -> boo
                 let b = slot_base(s);
                 let n = slot_kinds(s).len();
                 let empty = kind_of(shared, s) == Kind::Empty;
+                if syncs(kind_of(shared, s)) && sync_rect(r).contains(x, y) {
+                    let d = if button == 3 { -1 } else { 1 };
+                    step_choice(shared, slot_sync(s), d, DLY_SYNCS.len());
+                    return true;
+                }
                 if let Some((slot, ck)) = capture_of(kind_of(shared, s), s) {
                     if capture_rect(r).contains(x, y) {
                         let d = if button == 3 { -1 } else { 1 };
@@ -3376,6 +3427,12 @@ pub fn help(id: u32, x: f32, y: f32, rect: R, shared: &Shared) -> Option<String>
                     if k.kind == Kind::NamPedal && capture_rect(r).contains(x, y) {
                         return Some(
                             "The pedal's capture: click for the next pack capture, right click or the wheel to go back"
+                                .into(),
+                        );
+                    }
+                    if syncs(k.kind) && sync_rect(r).contains(x, y) {
+                        return Some(
+                            "Tempo sync: click for the next note value (the time or rate follows the song's tempo), right click or the wheel to go back; SYNC is off"
                                 .into(),
                         );
                     }

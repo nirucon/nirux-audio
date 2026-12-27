@@ -128,6 +128,9 @@ pub struct Synth {
     /// Step filter.
     phase: f32,
     rate: f32,
+    /// The RATE knob's rate, and whether the tempo sync sets `rate` (1.3).
+    rate_free: f32,
+    synced: bool,
     depth: f32,
     shape: StepShape,
     target: f32,
@@ -255,6 +258,8 @@ impl Synth {
             octaves: 0.0,
             phase: 0.0,
             rate: 1.0,
+            rate_free: 1.0,
+            synced: false,
             depth: 0.0,
             shape: StepShape::Lfo,
             target: 0.0,
@@ -350,6 +355,7 @@ impl Synth {
             }
             Kind::StepFilter => {
                 self.rate = step_rate_hz(pct[0]);
+                self.rate_free = self.rate;
                 self.depth = 3.0 * b;
                 self.reso_t = c;
                 self.shape = step_shape(pct[3]);
@@ -388,6 +394,41 @@ impl Synth {
             self.mix = self.mix_t;
             self.level = self.level_t;
             self.hz = self.hz_t;
+        }
+    }
+
+    /// Tests: where LATTICE's cycle is (0..1) and its rate.
+    #[cfg(test)]
+    pub fn step_phase(&self) -> (f32, f32) {
+        (self.phase, self.rate)
+    }
+
+    /// LATTICE's tempo sync (once per block, after `prepare`): `hz` the
+    /// rate of the note value (None: the RATE knob), `phase` where in its
+    /// cycle the song is (0..1) when the host plays, to lock onto.
+    pub fn set_step_sync(&mut self, hz: Option<f32>, phase: Option<f32>) {
+        let want = hz.unwrap_or(self.rate_free);
+        if hz.is_none() && !self.synced {
+            return; // the knob's rate, as `prepare` set it
+        }
+        self.synced = hz.is_some();
+        if want != self.rate {
+            self.rate = want;
+            self.glide = coef(self.sr, 1000.0 * 0.33 / self.rate);
+        }
+        if let (Some(_), Some(p)) = (hz, phase) {
+            // The shortest way to the song's phase; crossing the end of a
+            // cycle takes the step it would have taken.
+            let mut d = p - self.phase;
+            d -= d.round();
+            let mut ph = self.phase + d;
+            if ph >= 1.0 {
+                ph -= 1.0;
+                self.target = self.random();
+            } else if ph < 0.0 {
+                ph += 1.0;
+            }
+            self.phase = ph;
         }
     }
 

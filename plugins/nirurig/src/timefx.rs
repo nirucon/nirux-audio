@@ -51,6 +51,12 @@ pub fn tape_feedback(k: f32) -> f32 {
 /// How long a time pedal rings after its input stops (seconds), for the
 /// host's tail: `knobs` 0..100.
 pub fn tail_secs(kind: Kind, knobs: [f32; 4]) -> f32 {
+    tail_secs_at(kind, knobs, None)
+}
+
+/// `tail_secs` with a delay's time in ms when it is synced to the tempo.
+pub fn tail_secs_at(kind: Kind, knobs: [f32; 4], synced_ms: Option<f32>) -> f32 {
+    let time = synced_ms.unwrap_or_else(|| params::pedal_delay_ms(knobs[0]));
     let fb = (knobs[1] / 100.0).clamp(0.0, 1.0);
     let echoes = |ms: f32, g: f32| {
         if g >= 0.999 {
@@ -64,10 +70,8 @@ pub fn tail_secs(kind: Kind, knobs: [f32; 4]) -> f32 {
         (ms / 1000.0 * (repeats + 1.0)).min(60.0)
     };
     match kind {
-        Kind::TapeDelay => echoes(params::pedal_delay_ms(knobs[0]), tape_feedback(fb)),
-        Kind::DigitalDelay | Kind::AmbientDelay | Kind::ModernDelay => {
-            echoes(params::pedal_delay_ms(knobs[0]), fb)
-        }
+        Kind::TapeDelay => echoes(time, tape_feedback(fb)),
+        Kind::DigitalDelay | Kind::AmbientDelay | Kind::ModernDelay => echoes(time, fb),
         Kind::Spring => params::spring_rt(knobs[0]) * 1.2,
         Kind::DarkPlate => params::plate_ms(knobs[0]) / 1000.0 * 1.5 + 0.3,
         Kind::Cloud => params::cloud_ms(knobs[0]) / 1000.0 * 1.5 + 1.5,
@@ -442,6 +446,20 @@ impl TimeSlot {
         v[p::DUCKING] = 0.0;
         v[p::DRIVE] = 0.0;
         v[p::WIDTH] = 100.0;
+    }
+
+    /// A delay pedal's time (once per block, after `prepare`): `Some(ms)`
+    /// when the slot is synced to the tempo, None for the TIME knob.
+    pub fn set_sync_ms(&mut self, ms: Option<f32>) {
+        if matches!(
+            self.kind,
+            Kind::TapeDelay | Kind::DigitalDelay | Kind::AmbientDelay | Kind::ModernDelay
+        ) {
+            self.set.ms = match ms {
+                Some(ms) => ms.clamp(1.0, crate::delays::MAX_MS),
+                None => params::pedal_delay_ms(self.knobs[0]),
+            };
+        }
     }
 
     /// The wet signal of `l` (and `r`), in place, at the host rate.

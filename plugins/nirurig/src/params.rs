@@ -102,7 +102,50 @@ pub const DLY_STEREO: usize = WIDTH + 2;
 /// saved automation of it keeps its meaning in every host).
 pub const DLY_LONG: usize = WIDTH + 3;
 
-pub const COUNT: usize = DLY_LONG + 1; // 94
+// ---- Appended in 1.3 --------------------------------------------------------------------
+/// Tempo sync per pedal slot (`p1_sync` .. `p4_sync`, `l1_sync`,
+/// `l2_sync`): a note value from `DLY_SYNCS` for the time of a delay
+/// pedal or the rate of LATTICE and the loop's modulation pedals. Off (the
+/// default) plays the knob, as before.
+pub const SYNC0: usize = DLY_LONG + 1; // 94
+
+pub const COUNT: usize = SYNC0 + SLOTS; // 100
+
+/// The tempo sync parameter of slot `s`.
+pub const fn slot_sync(s: usize) -> usize {
+    SYNC0 + s
+}
+
+/// Whether a pedal of `kind` follows its slot's tempo sync (on its first
+/// knob: a delay's TIME, a modulation's RATE).
+pub fn syncs(kind: Kind) -> bool {
+    matches!(
+        kind,
+        Kind::TapeDelay
+            | Kind::DigitalDelay
+            | Kind::AmbientDelay
+            | Kind::ModernDelay
+            | Kind::StepFilter
+            | Kind::Chorus
+            | Kind::Flanger
+            | Kind::Phaser
+            | Kind::Tremolo
+    )
+}
+
+/// A `DLY_SYNCS` entry's length in quarter notes (0 for Off).
+pub fn sync_beats(i: usize) -> f64 {
+    use niruaudio::engines::echo::params::SYNC_BEATS;
+    SYNC_BEATS[i.min(SYNC_BEATS.len() - 1)]
+}
+
+/// The note value slot `s` is synced to (an index in `DLY_SYNCS`, 0 off).
+pub fn slot_sync_index(values: &[f32], s: usize) -> usize {
+    values
+        .get(slot_sync(s))
+        .map(|v| (v.max(0.0) as usize).min(DLY_SYNCS.len() - 1))
+        .unwrap_or(0)
+}
 
 /// The first parameter of pedal slot `s` (0..3 before the amp, 4..5 the loop).
 pub const fn slot_base(s: usize) -> usize {
@@ -1076,7 +1119,18 @@ pub static PARAMS: [ParamInfo; COUNT] = [
         .help("Mono, stereo, ping-pong or wide"),
     ParamInfo::toggle("dly_long", "Delay Long", "Long", false)
         .help("Time range x5: echoes up to 10 s"),
+    sync_param("p1_sync", "Pedal 1 Sync"),
+    sync_param("p2_sync", "Pedal 2 Sync"),
+    sync_param("p3_sync", "Pedal 3 Sync"),
+    sync_param("p4_sync", "Pedal 4 Sync"),
+    sync_param("l1_sync", "Loop 1 Sync"),
+    sync_param("l2_sync", "Loop 2 Sync"),
 ];
+
+const fn sync_param(key: &'static str, name: &'static str) -> ParamInfo {
+    ParamInfo::choice(key, name, "Sync", DLY_SYNCS, 0)
+        .help("The pedal's time or rate in note values at the song's tempo")
+}
 
 pub fn defaults() -> Vec<f32> {
     PARAMS.iter().map(|p| p.default).collect()
@@ -1084,7 +1138,8 @@ pub fn defaults() -> Vec<f32> {
 
 const _: () = assert!(PRE_KINDS.len() == PRE_NAMES.len());
 const _: () = assert!(LOOP_KINDS.len() == LOOP_NAMES.len());
-const _: () = assert!(COUNT == 94);
+const _: () = assert!(COUNT == 100);
+const _: () = assert!(DLY_SYNCS.len() == niruaudio::engines::echo::params::SYNC_BEATS.len());
 const _: () = assert!(STRINGS.len() == STR_REV_IR + 1);
 const _: () = assert!(STR_SLOT_IR0 + SLOTS == STR_REV_IR);
 const _: () = assert!(REV_SPACES.len() == REV_IR + 1);
