@@ -56,6 +56,7 @@ pub mod shapes;
 pub mod sizes; // 1.6.2 sizes
 pub mod snap; // 1.6.2 snap
 pub mod songs_lane;
+pub mod stripsui; // 1.8.0 strips
 pub mod taketools;
 pub mod tempo_lane;
 pub mod trackexport;

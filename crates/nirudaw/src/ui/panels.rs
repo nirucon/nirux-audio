@@ -29,7 +29,11 @@ mod tracks_page;
 // 1.6.0 ui
 mod assist_page;
 mod io_page; // 1.6.5 io
+mod strips_page; // 1.8.0 strips
+#[cfg(test)]
+mod strips_shots; // 1.8.0 strips
 pub use assist_page::{assist_outs, AHit};
+pub use strips_page::SHit;
 
 /// What a panel wants done.
 #[derive(Clone, Debug, PartialEq)]
@@ -65,6 +69,9 @@ enum Field {
     // 1.6.5 io
     /// Settings > I/O: a channel's name.
     IoName,
+    // 1.8.0 strips
+    /// STRIPS: the name SAVE AS keeps the channel under.
+    StripName,
 }
 
 /// Export REGION's range index of song 0 (parts count from 0).
@@ -96,6 +103,8 @@ enum Hit {
     Assist(AHit),
     // 1.6.1 mod
     Mod(mod_page::MHit),
+    // 1.8.0 strips
+    Strip(SHit),
     Field(Field),
     Save,
     SaveAs,
@@ -268,6 +277,10 @@ pub struct Panels {
     pub assist: super::assist_ui::AssistUi,
     // 1.6.1 mod
     mods_ui: mod_page::ModUi,
+    // 1.8.0 strips
+    /// The STRIPS picker and MASTER presets (and their A/B).
+    pub strips: super::stripsui::StripsUi,
+    strip_name: TextEdit,
     ask: TextEdit,
     open: Option<PanelKind>,
     /// A panel just closed, sliding out (drawn only, never hit).
@@ -544,6 +557,8 @@ impl Panels {
             machine_line: String::new(),
             assist: super::assist_ui::AssistUi::new(),
             mods_ui: Default::default(),
+            strips: Default::default(),
+            strip_name: TextEdit::new("").with_max_len(40),
             ask: TextEdit::new("").with_max_len(400),
             open: None,
             leaving: None,
@@ -675,6 +690,18 @@ impl Panels {
                 self.sends.push(ToEngine::ModLearn { id: None });
                 self.mods_ui.pick = None;
             }
+            // 1.8.0 strips: an A/B ends with its panel (what was loaded
+            // stays).
+            if matches!(
+                self.open,
+                Some(PanelKind::Strips { .. } | PanelKind::MasterPresets)
+            ) {
+                for o in self.strips.end_ab() {
+                    if let PanelOut::Send(m) = o {
+                        self.sends.push(m);
+                    }
+                }
+            }
             // 1.6.6 mix: a REPLACE... closed without a pick is forgotten.
             if matches!(self.open, Some(PanelKind::Picker { .. })) {
                 let _ = super::inserts::take_replace(0, None);
@@ -736,6 +763,20 @@ impl Panels {
                 self.filter.set_text("");
                 Some(Field::Filter)
             }
+            // 1.8.0 strips: SAVE STRIP AS... opens with the name typed.
+            PanelKind::Strips { save, track } => {
+                self.filter.set_text("");
+                self.strips.opened();
+                match (save, track) {
+                    (true, Some(_)) => {
+                        self.strips.source = super::stripsui::Source::User;
+                        self.strips.prefill = true;
+                        Some(Field::StripName)
+                    }
+                    _ => Some(Field::Filter),
+                }
+            }
+            PanelKind::MasterPresets => None,
             _ => None,
         };
         if let PanelKind::Presets { plugin, .. } = &kind {
@@ -851,6 +892,7 @@ impl Panels {
             Field::Artist => &self.artist,
             Field::Ask => &self.ask,
             Field::IoName => &self.io_name,
+            Field::StripName => &self.strip_name,
         };
         draw_text_field(
             c,
@@ -875,6 +917,7 @@ impl Panels {
             Field::Artist => &mut self.artist,
             Field::Ask => &mut self.ask,
             Field::IoName => &mut self.io_name,
+            Field::StripName => &mut self.strip_name,
         }
     }
 
@@ -924,6 +967,8 @@ impl Panels {
             PanelKind::Assist => "ASSIST",
             PanelKind::Mods { .. } => "MODULATORS",
             PanelKind::Tracks => "TRACKS",
+            PanelKind::Strips { .. } => "STRIPS",
+            PanelKind::MasterPresets => "MASTER PRESETS",
         };
         c.retro_dots(r.x + 16.0, r.y + 14.0, 1.6, 1.0, pal.text, None, title);
         if matches!(kind, PanelKind::Settings) {
@@ -973,6 +1018,8 @@ impl Panels {
             PanelKind::Assist => self.draw_assist(c, body, st, ctx),
             PanelKind::Mods { track } => self.draw_mods(c, body, track, st, ctx),
             PanelKind::Tracks => self.draw_tracks(c, body, ctx),
+            PanelKind::Strips { track, .. } => self.draw_strips(c, body, track, ctx),
+            PanelKind::MasterPresets => self.draw_master_presets(c, body, ctx),
         }
     }
 
@@ -4471,6 +4518,13 @@ impl Panels {
                     .rev()
                     .find(|(hr, _)| hr.contains(m.x, m.y))
                     .map(|(hr, h)| (*hr, h.clone()));
+                // 1.8.0 master: a click on an AMOUNT bar sets it there.
+                if let Some((hr, Hit::Strip(SHit::Amount(i)))) = &found {
+                    if let Some(o) = self.amount_at(*i, *hr, m.x, ctx) {
+                        out.push(o);
+                    }
+                    return true;
+                }
                 if let Some((hr, Hit::Click(h))) = found {
                     let outs = self
                         .click_drag
@@ -4552,6 +4606,27 @@ impl Panels {
                             self.sel = to;
                         }
                     }
+                }
+                true
+            }
+            // 1.8.0 master: the wheel on a character's row steps AMOUNT.
+            MouseEv::Wheel { dy, .. } if matches!(self.open, Some(PanelKind::MasterPresets)) => {
+                let row = self.hits.iter().rev().find_map(|(hr, h)| match h {
+                    Hit::Strip(SHit::Amount(i)) if hr.grow(2.0).contains(m.x, m.y) => {
+                        Some(super::stripsui::MRow::Character(*i))
+                    }
+                    _ => None,
+                });
+                if let Some(r) = row {
+                    let d = if dy > 0.0 { 0.05 } else { -0.05 };
+                    let d = if m.mods.shift { d * 0.2 } else { d };
+                    if let Some(o) = super::stripsui::StripsUi::amount_step(ctx.project, r, d) {
+                        out.push(o);
+                    }
+                } else if dy > 0.0 {
+                    self.sel = self.sel.saturating_sub(1);
+                } else {
+                    self.sel += 1;
                 }
                 true
             }
@@ -4705,9 +4780,18 @@ impl Panels {
                 _ => {}
             }
         }
+        // 1.8.0 strips
+        if matches!(kind, PanelKind::Strips { .. } | PanelKind::MasterPresets)
+            && self.strips_key(k, st, ctx, out)
+        {
+            return true;
+        }
         if k.key == Some(Key::Escape) {
             if self.focus.is_some()
-                && !matches!(kind, PanelKind::Picker { .. } | PanelKind::Presets { .. })
+                && !matches!(
+                    kind,
+                    PanelKind::Picker { .. } | PanelKind::Presets { .. } | PanelKind::Strips { .. }
+                )
             {
                 self.focus = None;
             } else {
@@ -4738,6 +4822,8 @@ impl Panels {
             PanelKind::Setlist => st.setlist.songs.len(),
             PanelKind::Moments => moments(ctx.project).len(),
             PanelKind::Tracks => tracks_page::track_rows(ctx.project, self.filter.text()).len(),
+            PanelKind::Strips { .. } => self.strips_rows().len(),
+            PanelKind::MasterPresets => super::stripsui::StripsUi::master_rows().len(),
             _ => 0,
         };
         // The setlist: Alt+Up/Down move the song, Delete removes it.
@@ -4858,6 +4944,7 @@ impl Panels {
         let f = self.focus.or(match kind {
             PanelKind::NewTrack => Some(Field::TrackName),
             PanelKind::Picker { .. } | PanelKind::Presets { .. } => Some(Field::Filter),
+            PanelKind::Strips { .. } => Some(Field::Filter),
             PanelKind::Settings if self.tab == KEYS_TAB => Some(Field::Filter),
             // 1.6.0 ui
             PanelKind::Assist
@@ -4995,6 +5082,7 @@ impl Panels {
             Hit::Field(f) => self.focus = Some(f),
             Hit::Assist(h) => self.assist_hit(h, st, ctx, out),
             Hit::Mod(h) => self.mods_hit(h, ctx, out),
+            Hit::Strip(h) => self.strips_hit(h, st, ctx, out),
             Hit::Save => send(out, ToEngine::Save),
             Hit::SaveAs => {
                 let name = self.save_as.text().trim().to_string();

@@ -90,6 +90,15 @@ pub enum PanelKind {
     // 1.6.2 folders
     /// TRACKS: every track in its folders, hide and show them.
     Tracks,
+    // 1.8.0 strips
+    /// STRIPS: a strip preset for `track` (None: a new track from one);
+    /// `save`: opened by SAVE STRIP AS... (the name field first).
+    Strips {
+        track: Option<u32>,
+        save: bool,
+    },
+    /// MASTER PRESETS: a target and characters on the master.
+    MasterPresets,
 }
 
 /// What a view of this package asks the frame for (beyond `Action`).
@@ -3271,6 +3280,19 @@ impl App {
                 let mut v = Vec::new();
                 super::panels::assist_outs(outs, &mut v);
                 self.panel_out(v);
+            }
+            if changed {
+                self.slots[0].full = true;
+            }
+        }
+        // 1.8.0 strips: a strip or master preset A/B measured or over.
+        if self.panels.strips.ab.is_some() {
+            let (changed, outs) = {
+                let st = &self.conn.st;
+                self.panels.strips.poll(&st.status, st.version)
+            };
+            if !outs.is_empty() {
+                self.panel_out(outs);
             }
             if changed {
                 self.slots[0].full = true;
