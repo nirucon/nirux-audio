@@ -411,6 +411,13 @@ pub trait Plugin: Send + 'static {
     fn hw_knob_taken(_shared: &Shared, _cc: u8) -> bool {
         false
     }
+    /// An effect played live with a MIDI controller (NIRURIG and a foot
+    /// controller): a host that plays a track's input live passes that
+    /// track's live MIDI to it (NIRUDAW: on an armed or monitored audio
+    /// track). Plugin hosts pass MIDI to every plugin with a note input.
+    fn live_midi() -> bool {
+        false
+    }
     /// Whether this plugin is also built as LV2 (plugins that load files
     /// are CLAP and VST3 only: LV2 keeps the editor and the sound apart).
     fn lv2() -> bool {

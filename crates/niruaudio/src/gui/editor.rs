@@ -97,6 +97,13 @@ pub struct AppMenuRow {
 pub type AppMenuFn = fn() -> Vec<AppMenuRow>;
 /// `EditorSpec::app_pick`: a row of `app_menu` was chosen.
 pub type AppPickFn = fn(u32);
+/// `EditorSpec::param_menu`: the plugin's own rows for a right click on
+/// the control of a parameter (MIDI LEARN), asked each time; empty: the
+/// kit's own right click (a knob's value entry).
+pub type ParamMenuFn = fn(&Shared, usize) -> Vec<AppMenuRow>;
+/// `EditorSpec::param_pick`: a row of `param_menu` was chosen for a
+/// parameter.
+pub type ParamPickFn = fn(&Shared, usize, u32);
 pub type LookFn = fn(u32, &Shared) -> u64;
 /// Draws a display's overlay (a playhead) over its cached content and
 /// returns the rectangles it covered (`Plugin::draw_display_overlay`).
@@ -274,6 +281,11 @@ pub struct EditorSpec {
     /// DARKNESS ..."), for plugins whose K controls are drawn in their
     /// own displays or spread over pages (zero width: no strip).
     pub hw_strip: R,
+    /// A right click on a knob, switch or toggle opens a menu of the
+    /// plugin's rows for its parameter (a knob's first row types a
+    /// value); None or no rows: as before.
+    pub param_menu: Option<ParamMenuFn>,
+    pub param_pick: Option<ParamPickFn>,
 }
 
 /// `EditorSpec::modal`.
@@ -371,6 +383,10 @@ enum Act {
     Search,
     /// Add the current preset to the favorites or remove it.
     Favorite,
+    /// Type a value for a parameter (a knob's right-click menu).
+    Value(usize),
+    /// A row of `EditorSpec::param_menu` for a parameter.
+    Param(usize, u32),
     None,
 }
 
@@ -1289,11 +1305,13 @@ impl Editor {
             Hit::Widget(i) => match self.spec.widgets[i].clone() {
                 Widget::Knob { param, .. } => {
                     if button == 3 {
-                        self.entry = Some(Entry::Value {
-                            param,
-                            text: String::new(),
-                        });
-                        self.want_focus = true;
+                        if !self.param_menu(i, param, true) {
+                            self.entry = Some(Entry::Value {
+                                param,
+                                text: String::new(),
+                            });
+                            self.want_focus = true;
+                        }
                     } else if button == 1 && double {
                         self.drag = None;
                         self.shared
@@ -1312,6 +1330,9 @@ impl Editor {
                         self.show_value(param);
                     }
                 }
+                Widget::Toggle { param, .. } if button == 3 => {
+                    self.param_menu(i, param, false);
+                }
                 Widget::Toggle { param, .. } => {
                     let v = if self.shared.get(param) >= 0.5 {
                         0.0
@@ -1326,6 +1347,9 @@ impl Editor {
             },
             Hit::Segment(i, seg) => {
                 if let Widget::Switch { param, .. } = self.spec.widgets[i] {
+                    if button == 3 && self.param_menu(i, param, false) {
+                        return;
+                    }
                     self.shared.edit(param, seg as f32, Gesture::Single);
                     self.show_value(param);
                 }
@@ -1969,6 +1993,35 @@ impl Editor {
         self.flash(if to == 0 { "SLOT A" } else { "SLOT B" });
     }
 
+    /// The plugin's right-click menu for `param` on widget `i` (with a
+    /// row to type a value for a knob): false when it has no rows.
+    fn param_menu(&mut self, i: usize, param: usize, value_row: bool) -> bool {
+        let Some(f) = self.spec.param_menu else {
+            return false;
+        };
+        let rows = f(&self.shared, param);
+        if rows.is_empty() {
+            return false;
+        }
+        let mut items = Vec::new();
+        if value_row {
+            items.push(row("Type a value", Act::Value(param)));
+        }
+        items.extend(rows.into_iter().map(|r| Item {
+            label: r.label,
+            header: r.header,
+            checked: r.checked,
+            act: if r.header {
+                Act::None
+            } else {
+                Act::Param(param, r.id)
+            },
+        }));
+        let anchor = dyn_rect(&self.spec.widgets[i]);
+        self.open_menu(items, anchor);
+        true
+    }
+
     fn open_menu(&mut self, items: Vec<Item>, anchor: R) {
         self.menu_presets = false;
         let w = items
@@ -2374,6 +2427,18 @@ impl Editor {
             Act::App(id) => {
                 if let Some(f) = self.spec.app_pick {
                     f(id);
+                }
+            }
+            Act::Value(param) => {
+                self.entry = Some(Entry::Value {
+                    param,
+                    text: String::new(),
+                });
+                self.want_focus = true;
+            }
+            Act::Param(param, id) => {
+                if let Some(f) = self.spec.param_pick {
+                    f(&self.shared, param, id);
                 }
             }
             Act::AppWindow(mode) => {
@@ -5321,5 +5386,68 @@ mod tests {
         );
         plain.open_settings_menu();
         assert_eq!(plain.menu.as_ref().unwrap().items[0].label, "SIZE");
+    }
+
+    static PARAM_PICKED: std::sync::Mutex<Vec<(usize, u32)>> = std::sync::Mutex::new(Vec::new());
+
+    fn param_rows(_: &Shared, param: usize) -> Vec<AppMenuRow> {
+        vec![AppMenuRow {
+            label: format!("MIDI LEARN {param}"),
+            header: false,
+            checked: false,
+            id: 7,
+        }]
+    }
+
+    fn param_pick(_: &Shared, param: usize, id: u32) {
+        PARAM_PICKED.lock().unwrap().push((param, id));
+    }
+
+    /// A right click on a knob opens the plugin's rows for its parameter
+    /// (after a row to type a value) and hands the pick back; without the
+    /// hook it types a value as before.
+    #[test]
+    fn a_right_click_on_a_knob_opens_the_plugins_rows() {
+        let knob = Widget::Knob {
+            param: 0,
+            x: 200.0,
+            y: 200.0,
+            size: 60.0,
+            label: "DRIVE",
+        };
+        let spec = EditorSpec {
+            width: 640.0,
+            height: 400.0,
+            widgets: vec![knob.clone()],
+            param_menu: Some(param_rows),
+            param_pick: Some(param_pick),
+            ..Default::default()
+        };
+        let mut e = Editor::new(spec, &INFO, &P, &[], Arc::new(Shared::new(&P)), 1.0);
+        e.mouse_down(3, 200.0, 200.0, false);
+        let items = e.menu.as_ref().expect("a menu").items.clone();
+        assert_eq!(items[0].label, "Type a value");
+        assert_eq!(items[1].label, "MIDI LEARN 0");
+        e.menu_pick(1, 1);
+        assert_eq!(*PARAM_PICKED.lock().unwrap(), vec![(0, 7)]);
+        e.mouse_down(3, 200.0, 200.0, false);
+        e.menu_pick(0, 1);
+        assert!(matches!(e.entry, Some(Entry::Value { param: 0, .. })));
+        let mut plain = Editor::new(
+            EditorSpec {
+                width: 640.0,
+                height: 400.0,
+                widgets: vec![knob],
+                ..Default::default()
+            },
+            &INFO,
+            &P,
+            &[],
+            Arc::new(Shared::new(&P)),
+            1.0,
+        );
+        plain.mouse_down(3, 200.0, 200.0, false);
+        assert!(plain.menu.is_none());
+        assert!(matches!(plain.entry, Some(Entry::Value { param: 0, .. })));
     }
 }
