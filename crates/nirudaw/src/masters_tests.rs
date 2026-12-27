@@ -10,7 +10,7 @@ fn master_plugins(p: &Project) -> Vec<String> {
 #[test]
 fn every_master_preset_builds_its_plugin() {
     assert_eq!(TARGETS.len(), 9);
-    assert_eq!(CHARACTERS.len(), 9);
+    assert_eq!(CHARACTERS.len(), OLD_CHARACTERS + RACK_CHARACTERS.len());
     for t in TARGETS {
         let st = target_state(t).unwrap_or_else(|| panic!("{}", t.name));
         let (name, _) = crate::ui::presets::state_preset(&st);
@@ -170,6 +170,8 @@ fn chain_of(p: &Project) -> Vec<TSlot> {
 /// target, no clipping and at most -1 dBTP. `--nocapture` prints tables.
 #[test]
 fn characters_and_targets_measure_sane() {
+    // No rack unit installed (as on CI): the outboard characters are dry.
+    let _rack = pc::rack_roots(None);
     let (nl, nr) = pc::pink(6.0, -20.0, 9);
     let (ml, mr) = pc::mix(6.0, -18.0);
     let (sl, sr) = pc::sine(3.0, 220.0, -12.0);
@@ -247,5 +249,149 @@ fn characters_and_targets_measure_sane() {
         }
     }
     let _ = m0;
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+// ---------------------------------------------------------------- 1.9.0 outboard
+
+/// The characters of 1.8.0 come first and stay as they were (their
+/// states at 0, 50 and 100 %, fingerprinted before NIRURACK came in).
+const OLD_CHARACTERS: usize = 9;
+const OLD_CHARACTERS_FNV: u64 = 0x735f_5a26_80dc_aa88;
+
+const RACK_CHARACTERS: &[&str] = &["REAL TAPE", "NEVE BUSS", "PULTEC AIR", "BIG SIX", "MANLEY"];
+
+fn old_characters_fnv() -> u64 {
+    let mut text = String::new();
+    for c in CHARACTERS.iter().take(OLD_CHARACTERS) {
+        for a in [0.0f32, 0.5, 1.0] {
+            let (st, maps) = character_state(c, 7, a).unwrap();
+            text.push_str(&format!("{}\n{st}\n{maps:?}\n", c.name));
+        }
+    }
+    pc::fnv(&text)
+}
+
+#[test]
+fn the_characters_of_1_8_are_unchanged() {
+    assert_eq!(CHARACTERS[OLD_CHARACTERS - 1].name, "CASSETTE");
+    for (c, want) in CHARACTERS.iter().skip(OLD_CHARACTERS).zip(RACK_CHARACTERS) {
+        assert_eq!(c.name, *want);
+        assert_eq!(c.plugin(), "nirurack");
+    }
+    let h = old_characters_fnv();
+    assert_eq!(h, OLD_CHARACTERS_FNV, "an old character changed: {h:#x}");
+}
+
+/// Each outboard character with the real pack (NIRURACK_TEST_PACKS, see
+/// `real_packs`) and without it: at AMOUNT 0 the master is untouched, at
+/// 50 and 100 % on the test mix sound, no clipping, the level within 3 dB
+/// and the same bits twice; with the pack the unit is heard and every
+/// target still holds -1 dBTP with it at 100 %. `--nocapture` prints.
+#[test]
+fn outboard_characters_play_with_and_without_the_pack() {
+    let real = pc::real_packs();
+    if real.is_none() {
+        println!("NIRURACK_TEST_PACKS not set: the outboard characters are checked without the pack only");
+    }
+    let mut runs = vec![None];
+    if let Some(r) = real.as_deref() {
+        runs.push(Some(r));
+    }
+    let (ml, mr) = pc::mix(6.0, -18.0);
+    let (pl, pr) = pc::pink(6.0, -20.0, 9);
+    let m0 = pc::num(&ml, &mr);
+    let p0 = pc::num(&pl, &pr);
+    let mut bad = Vec::new();
+    println!("| CHARACTER  | PACK | AMOUNT | MIX dB | NOISE dB | TILT dB | dBTP | UNIT dB |");
+    for packs in runs {
+        let _rack = pc::rack_roots(packs);
+        for name in RACK_CHARACTERS {
+            let c = character(name).unwrap();
+            let want: &[&str] = if packs.is_some() {
+                &[]
+            } else {
+                &["nirurack-outboard"]
+            };
+            assert_eq!(c.needs_packs(), want, "{name}");
+            let chain = |a: f32| {
+                vec![TSlot {
+                    plugin: c.plugin().into(),
+                    state: character_state(c, 1, a).unwrap().0,
+                    bypass: false,
+                }]
+            };
+            let zero = pc::render(&chain(0.0), &ml, &mr);
+            if !pc::same(&zero, &(ml.clone(), mr.clone())) {
+                bad.push(format!("{name}: AMOUNT 0 changes the master"));
+            }
+            for a in [0.5f32, 1.0] {
+                let out = pc::render(&chain(a), &ml, &mr);
+                let again = pc::render(&chain(a), &ml, &mr);
+                let noise = pc::render(&chain(a), &pl, &pr);
+                let m = pc::num(&out.0, &out.1);
+                let n = pc::num(&noise.0, &noise.1);
+                let diff: Vec<f32> = out.0.iter().zip(&ml).map(|(x, y)| x - y).collect();
+                let unit = pc::num(&diff, &diff).lufs - m.lufs;
+                println!(
+                    "| {:<10} | {:<4} | {:>5.0}% | {:>+6.1} | {:>+8.1} | {:>+7.1} | {:>4.1} | {:>7.1} |",
+                    name,
+                    if packs.is_some() { "yes" } else { "no" },
+                    a * 100.0,
+                    m.lufs - m0.lufs,
+                    n.lufs - p0.lufs,
+                    n.tilt - p0.tilt,
+                    m.tp,
+                    unit
+                );
+                if !pc::same(&out, &again) {
+                    bad.push(format!("{name} {a}: two renders differ"));
+                }
+                if !m.finite || m.lufs < -60.0 {
+                    bad.push(format!("{name} {a}: silent or broken"));
+                }
+                if (m.lufs - m0.lufs).abs() > 3.0 {
+                    bad.push(format!("{name} {a}: mix {:+.1} dB", m.lufs - m0.lufs));
+                }
+                if m.peak > 0.0 {
+                    bad.push(format!("{name} {a}: clips {:.1} dBFS", m.peak));
+                }
+                match packs {
+                    None if !pc::same(&out, &(ml.clone(), mr.clone())) => {
+                        bad.push(format!("{name} {a}: dry without the pack, but it is heard"))
+                    }
+                    Some(_) if unit < -40.0 => {
+                        bad.push(format!("{name} {a}: the unit adds nothing ({unit:.1} dB)"))
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if packs.is_none() {
+            continue;
+        }
+        // On the master with a target after it, at 100 %, the mix hot.
+        let (hl, hr) = pc::mix(6.0, -12.0);
+        for t in TARGETS {
+            let mut p = Project::new("M");
+            for name in RACK_CHARACTERS {
+                let (op, _) = character_op(&p, name, true).unwrap();
+                apply(&mut p, &op).unwrap();
+            }
+            let k = p.master.look.characters.len() - 1;
+            let op = amount_op(&p, k, 1.0).unwrap();
+            apply(&mut p, &op).unwrap();
+            let (op, _) = target_op(&p, Some(t.name)).unwrap();
+            apply(&mut p, &op).unwrap();
+            let (ol, or) = pc::render(&chain_of(&p), &hl, &hr);
+            let m = pc::num(&ol, &or);
+            if !m.finite || m.lufs < -60.0 || m.tp > -0.95 {
+                bad.push(format!(
+                    "{} with the outboard: {:.1} LUFS {:.2} dBTP",
+                    t.name, m.lufs, m.tp
+                ));
+            }
+        }
+    }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }

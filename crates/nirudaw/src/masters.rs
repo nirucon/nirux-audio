@@ -5,7 +5,8 @@
 //!   LOUD ...), one NIRUMASTER at the end of the master's effects, built
 //!   on its own presets; one at a time;
 //! * CHARACTERS (vintage colour: HEAT, SMOOTH, GLUE, SILK, IRON, TAPE,
-//!   CONSOLE, CASSETTE), each one plugin put before the target (so the
+//!   CONSOLE, CASSETTE; 1.9.0 captured outboard in NIRURACK: REAL TAPE,
+//!   NEVE BUSS, PULTEC AIR, BIG SIX, MANLEY), each one plugin put before the target (so the
 //!   target's limiter still holds the peaks), stacked in the order they
 //!   were turned on, each with an AMOUNT knob (a `macros::MacroMap` set,
 //!   kept in the project).
@@ -93,11 +94,23 @@ pub struct CharDef {
     preset: &'static str,
     set: &'static [(&'static str, f32)],
     maps: &'static [(&'static str, f32, f32, f32)],
+    /// Text slots over the base (1.9.0: NIRURACK's unit and setting).
+    strings: &'static [(&'static str, &'static str)],
 }
 
 impl CharDef {
     pub fn plugin(&self) -> &'static str {
         self.plugin
+    }
+
+    /// 1.9.0: the packs its NIRURACK unit comes in that are not here.
+    pub fn needs_packs(&self) -> Vec<String> {
+        if self.plugin != "nirurack" {
+            return Vec::new();
+        }
+        character_state(self, 0, START_AMOUNT)
+            .map(|(st, _)| crate::strips::rack_needs(&st))
+            .unwrap_or_default()
     }
 }
 
@@ -185,6 +198,7 @@ pub const CHARACTERS: &[CharDef] = &[
         preset: "Init",
         set: &[("sat_on", 1.0), ("sat_flavour", 1.0), ("sat_auto", 1.0)],
         maps: &[("sat_drive", 5.0, 70.0, 1.0)],
+        strings: &[],
     },
     CharDef {
         name: "SMOOTH",
@@ -203,6 +217,7 @@ pub const CHARACTERS: &[CharDef] = &[
             ("drive", 5.0, 30.0, 1.0),
             ("bias", 0.0, -35.0, 1.0),
         ],
+        strings: &[],
     },
     CharDef {
         name: "GLUE",
@@ -220,6 +235,7 @@ pub const CHARACTERS: &[CharDef] = &[
             ("glue_thresh", -6.0, -24.0, 1.0),
             ("glue_makeup", 0.0, 2.5, 1.0),
         ],
+        strings: &[],
     },
     CharDef {
         name: "SILK",
@@ -238,6 +254,7 @@ pub const CHARACTERS: &[CharDef] = &[
             ("low_atten", 0.0, 1.0, 1.0),
             ("drive", 0.0, 12.0, 1.0),
         ],
+        strings: &[],
     },
     CharDef {
         name: "IRON",
@@ -253,6 +270,7 @@ pub const CHARACTERS: &[CharDef] = &[
             ("auto_gain", 1.0),
         ],
         maps: &[("drive", 10.0, 70.0, 1.0), ("low_gain", 0.0, 2.0, 1.0)],
+        strings: &[],
     },
     CharDef {
         name: "TAPE 15 IPS",
@@ -271,6 +289,7 @@ pub const CHARACTERS: &[CharDef] = &[
             ("compression", 5.0, 30.0, 1.0),
             ("output", 0.0, 3.0, 1.0),
         ],
+        strings: &[],
     },
     CharDef {
         name: "TAPE 7.5 IPS",
@@ -291,6 +310,7 @@ pub const CHARACTERS: &[CharDef] = &[
             ("wow", 0.0, 4.0, 1.0),
             ("output", 0.5, 5.0, 1.0),
         ],
+        strings: &[],
     },
     CharDef {
         name: "CONSOLE",
@@ -305,6 +325,7 @@ pub const CHARACTERS: &[CharDef] = &[
             ("auto_gain", 1.0),
         ],
         maps: &[("drive", 10.0, 80.0, 1.0)],
+        strings: &[],
     },
     CharDef {
         name: "CASSETTE",
@@ -325,6 +346,86 @@ pub const CHARACTERS: &[CharDef] = &[
             ("hiss", 5.0, 40.0, 1.0),
             ("age", 10.0, 60.0, 1.0),
             ("output", 0.5, 3.0, 1.0),
+        ],
+        strings: &[],
+    },
+    // 1.9.0 outboard: NIRURACK playing one captured master unit from the
+    // pack nirurack-outboard, level calibrated (Auto gain). AMOUNT blends
+    // it in (MIX, the dry path delayed like the unit) and pushes it a
+    // little (DRIVE, taken back after the unit). Without the pack the rack
+    // passes the signal dry: the character is on, but adds nothing.
+    CharDef {
+        name: "REAL TAPE",
+        description: "A captured Studer A807 tape machine, a stereo pair: real tape weight",
+        plugin: "nirurack",
+        preset: "Init",
+        set: &[],
+        maps: &[
+            ("s1_mix", 0.0, 100.0, 1.0),
+            ("s1_drive", 0.0, 3.0, 1.0),
+            ("s1_output", 0.0, 3.0, 1.0),
+        ],
+        strings: &[
+            ("s1_unit", "studer-a807"),
+            ("s1_set", "studer-a807--studer-a807-l"),
+        ],
+    },
+    CharDef {
+        name: "NEVE BUSS",
+        description: "The Neve master bus processor's red silk, a stereo pair: thick and warm",
+        plugin: "nirurack",
+        preset: "Init",
+        set: &[],
+        maps: &[("s1_mix", 0.0, 100.0, 1.0), ("s1_drive", 0.0, 4.0, 1.0)],
+        strings: &[
+            ("s1_unit", "neve-mb-processor"),
+            ("s1_set", "neve-mb-processor--drive-silk-red-l"),
+        ],
+    },
+    CharDef {
+        name: "PULTEC AIR",
+        description: "A captured Pultec EQP-1 pair lifting 10 kHz: air and a valve sheen",
+        plugin: "nirurack",
+        preset: "Init",
+        set: &[],
+        maps: &[
+            ("s1_mix", 0.0, 100.0, 1.0),
+            ("s1_drive", 0.0, 3.0, 1.0),
+            ("s1_output", 0.0, 1.5, 1.0),
+        ],
+        strings: &[
+            ("s1_unit", "pultec-eqp1"),
+            (
+                "s1_set",
+                "pultec-eqp1--cps-100-lowboost-0-atten-0-kcs-10-highbo-b",
+            ),
+        ],
+    },
+    CharDef {
+        name: "BIG SIX",
+        description: "An SSL Big Six and Fusion chain: console punch and density",
+        plugin: "nirurack",
+        preset: "Init",
+        set: &[],
+        maps: &[("s1_mix", 0.0, 100.0, 1.0), ("s1_drive", 0.0, 6.0, 1.0)],
+        strings: &[
+            ("s1_unit", "ssl-bigsix-fusion"),
+            (
+                "s1_set",
+                "ssl-bigsix-fusion--ssl-big-six-fusion-warm-audio-analog-stu",
+            ),
+        ],
+    },
+    CharDef {
+        name: "MANLEY",
+        description: "A Manley Massive Passive pair, gentle weight: a broad, smooth valve EQ",
+        plugin: "nirurack",
+        preset: "Init",
+        set: &[],
+        maps: &[("s1_mix", 0.0, 100.0, 1.0), ("s1_drive", 0.0, 4.0, 1.0)],
+        strings: &[
+            ("s1_unit", "manley-mp"),
+            ("s1_set", "manley-mp--massive-passive-gentle-weight-ch1"),
         ],
     },
 ];
@@ -366,7 +467,7 @@ pub fn character_state(c: &CharDef, slot: u32, amount: f32) -> Option<(String, V
     for m in &maps {
         set.push((m.param.as_str(), m.value(amount)));
     }
-    let st = crate::strips::state_of(c.plugin, c.preset, &set)?;
+    let st = crate::strips::state_with(c.plugin, c.preset, &set, c.strings)?;
     Some((st, maps))
 }
 
