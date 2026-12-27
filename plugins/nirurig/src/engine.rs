@@ -68,7 +68,13 @@ pub const SC_SLOT_IR_SECS0: usize = SC_SLOT_IR0 + SLOTS;
 /// The post reverb's IR (space IR): its status and length.
 pub const SC_REV_IR: usize = SC_SLOT_IR_SECS0 + SLOTS;
 pub const SC_REV_IR_SECS: usize = SC_REV_IR + 1;
-pub const SCOPE_LEN: usize = SC_REV_IR_SECS + 1;
+/// Appended in 1.4: the DUAL alignment in use (side B's lag in samples,
+/// positive when B is later; B's polarity, 1 or -1).
+pub const SC_ALIGN_LAG: usize = SC_REV_IR_SECS + 1;
+pub const SC_ALIGN_SIGN: usize = SC_ALIGN_LAG + 1;
+/// The live layer's slots (`crate::live`), after the engine's.
+pub const SC_LIVE0: usize = SC_ALIGN_SIGN + 1;
+pub const SCOPE_LEN: usize = SC_LIVE0 + crate::live::SC_LIVE_LEN;
 /// The built-in amp the NAM Capture amp plays while its capture is
 /// missing or does not load (THAMES, on the preset's channel and knobs).
 pub const NAM_STAND_IN: usize = 0;
@@ -815,6 +821,9 @@ pub struct Engine {
     cab_hi_w: Sm,
     cab_designed: bool,
     primed: bool,
+    /// Lines the two sides of DUAL up (1.4).
+    align: crate::align::Aligner,
+    align_used: bool,
     // Tuner tap.
     tune_lp: f32,
     tune_lpk: f32,
@@ -957,6 +966,8 @@ impl Engine {
             cab_hi_w: Sm::new(sr, 10.0, 0.0),
             cab_designed: false,
             primed: false,
+            align: crate::align::Aligner::new(sr),
+            align_used: false,
             tune_lp: 0.0,
             tune_lpk: 1.0 - (-2.0 * std::f32::consts::PI * 1500.0 / sr).exp(),
             tune_dec: dec,
@@ -1024,6 +1035,7 @@ impl Engine {
         self.echo.reset();
         self.verb.reset();
         self.post_ir.reset();
+        self.align.reset();
     }
 
     /// The latency the host must compensate (a NAM capture at a rate
@@ -1890,6 +1902,25 @@ impl Engine {
                 }
             }
             self.cab_filters(&mut a, &mut b, n);
+        }
+        // ---- DUAL: the sides lined up (1.4) ---------------------------------------
+        if dual {
+            self.align.run(&mut a[..n], &mut b[..n], true);
+            self.align_used = true;
+            let al = self.align.current();
+            shared.scope[SC_ALIGN_LAG].set(al.lag as f32);
+            shared.scope[SC_ALIGN_SIGN].set(al.sign);
+        } else if self.align_used {
+            // DUAL went off: the sides fade back to as they are (no jump
+            // while the cabs ring), then the aligner stops.
+            self.align.release();
+            self.align.run(&mut a[..n], &mut b[..n], false);
+            if self.align.idle() {
+                self.align.reset();
+                self.align_used = false;
+            }
+            shared.scope[SC_ALIGN_LAG].set(0.0);
+            shared.scope[SC_ALIGN_SIGN].set(1.0);
         }
         l[..n].copy_from_slice(&a[..n]);
         r[..n].copy_from_slice(&b[..n]);

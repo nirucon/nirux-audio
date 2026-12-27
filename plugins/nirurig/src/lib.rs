@@ -4,12 +4,14 @@
 //! generated impulse responses, then modulation, delay, reverb and a room.
 //! Plays NAM captures and user impulse responses too; amps and cabs are
 //! data (TOML), and preset packs can add more. CLAP and VST3.
+pub mod align;
 pub mod amp;
 pub mod cabgen;
 pub mod delays;
 pub mod engine;
 pub mod fx;
 pub mod irverb;
+pub mod live;
 pub mod nampedal;
 pub mod packs;
 pub mod params;
