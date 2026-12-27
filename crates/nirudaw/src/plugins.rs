@@ -492,6 +492,35 @@ impl Entry {
     pub fn param(&self, key: &str) -> Option<usize> {
         self.params.iter().position(|p| p.key == key)
     }
+
+    /// The text slots presets set (NIRURACK's units and settings), as
+    /// `state` has them: (key, value).
+    pub fn strings_of(&self, state: &str) -> Vec<(&'static str, String)> {
+        let shared = (self.new_shared)();
+        if !state.is_empty() {
+            (self.load)(&shared, state);
+        }
+        (self.preset_strings)()
+            .into_iter()
+            .map(|(slot, key)| (key, shared.string(slot)))
+            .collect()
+    }
+
+    /// `state` with text slots `set` (by key) changed. A key presets do
+    /// not set is left out.
+    pub fn with_strings(&self, state: &str, set: &[(&str, &str)]) -> String {
+        let shared = (self.new_shared)();
+        if !state.is_empty() {
+            (self.load)(&shared, state);
+        }
+        let keys = (self.preset_strings)();
+        for (k, v) in set {
+            if let Some((slot, _)) = keys.iter().find(|(_, key)| key == k) {
+                shared.set_string(*slot, v);
+            }
+        }
+        (self.save)(&shared)
+    }
 }
 
 fn make<P: Plugin>(

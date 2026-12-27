@@ -401,3 +401,54 @@ pub fn thd(x: &[f32], hz: f32) -> f32 {
         .sum();
     (h.sqrt() / f0 * 100.0) as f32
 }
+
+// 1.9.0 outboard
+/// The tests that render NIRURACK take turns: the rack's catalog folders
+/// are one for the whole process.
+static RACK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The packs folder with the real `nirurack-outboard` pack for the tests
+/// that play it (`NIRURACK_TEST_PACKS`: a folder holding
+/// `nirurack-outboard/`, never in git). None: those tests say so and pass.
+pub fn real_packs() -> Option<std::path::PathBuf> {
+    let d = std::path::PathBuf::from(std::env::var_os("NIRURACK_TEST_PACKS")?);
+    d.join("nirurack-outboard")
+        .join("captures.toml")
+        .is_file()
+        .then_some(d)
+}
+
+/// Hold the rack's catalog for a test: the real packs (`packs`), or an
+/// empty folder (no unit installed, what CI sees). Every test that renders
+/// a NIRURACK takes this.
+pub fn rack_roots(packs: Option<&std::path::Path>) -> std::sync::MutexGuard<'static, ()> {
+    let g = RACK.lock().unwrap_or_else(|e| e.into_inner());
+    let empty = std::env::temp_dir().join(format!("nirudaw-no-rack-{}", std::process::id()));
+    nirurack::catalog::set_roots(nirurack::catalog::Roots {
+        packs: Some(
+            packs
+                .map(|p| p.to_path_buf())
+                .unwrap_or_else(|| empty.join("packs")),
+        ),
+        user: Some(empty.join("user")),
+    });
+    g
+}
+
+/// FNV-1a of `text` (a fingerprint the tests keep).
+pub fn fnv(text: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in text.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+/// The same audio, bit for bit.
+pub fn same(a: &(Vec<f32>, Vec<f32>), b: &(Vec<f32>, Vec<f32>)) -> bool {
+    let eq = |x: &[f32], y: &[f32]| {
+        x.len() == y.len() && x.iter().zip(y).all(|(p, q)| p.to_bits() == q.to_bits())
+    };
+    eq(&a.0, &b.0) && eq(&a.1, &b.1)
+}

@@ -273,11 +273,13 @@ fn signal_for(s: &StripPreset) -> ((Vec<f32>, Vec<f32>), f32, &'static str) {
         n if n.starts_with("VOCAL") => (pc::voice(secs, -20.0, false), 3.0, "voice"),
         n if n.starts_with("GUITAR") => (pc::guitar(secs, -18.0), 3.0, "guitar"),
         n if n.starts_with("BASS") => (pc::bass(secs, -18.0), 3.0, "bass"),
-        "KICK" => (pc::hit(secs, -18.0, false), 3.0, "kick"),
+        "KICK" | "KICK FATSO" => (pc::hit(secs, -18.0, false), 3.0, "kick"),
         // The gate closes on the ring between hits: quieter by design.
         "SNARE" => (pc::hit(secs, -18.0, true), 8.0, "snare"),
-        "ROOM" | "DRUM BUS" => (pc::drums(secs, -18.0), 3.5, "drums"),
-        "PAD" | "DRONE" | "SYNTH LEAD" => (pc::pad(secs, -20.0), 3.0, "pad"),
+        "ROOM" | "DRUM BUS" | "DRUM BUS FATSO" => (pc::drums(secs, -18.0), 3.5, "drums"),
+        "PAD" | "DRONE" | "SYNTH LEAD" | "KEYS SHELFORD" | "DRONE IRON" | "LO-FI CASSETTE" => {
+            (pc::pad(secs, -20.0), 3.0, "pad")
+        }
         // Fully wet returns: a reverb or delay is meant to sound other.
         "REVERB RETURN" | "DELAY RETURN" => (pc::voice(secs, -20.0, false), 9.0, "voice"),
         _ => (pc::mix(secs, -18.0), 3.0, "mix"),
@@ -289,6 +291,9 @@ fn signal_for(s: &StripPreset) -> ((Vec<f32>, Vec<f32>), f32, &'static str) {
 /// prints the table.
 #[test]
 fn factory_strips_keep_their_level_and_never_clip() {
+    // No rack unit installed (as on CI): the outboard strips' racks pass
+    // the signal dry.
+    let _rack = pc::rack_roots(None);
     let mut rows = Vec::new();
     let mut bad = Vec::new();
     for s in factory() {
@@ -318,6 +323,207 @@ fn factory_strips_keep_their_level_and_never_clip() {
     println!("| STRIP           | SIGNAL | IN LUFS | OUT LUFS | CHANGE | OUT dBTP | FADER |");
     for r in &rows {
         println!("{r}");
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+// ---------------------------------------------------------------- 1.9.0 outboard
+
+/// The strips 1.8.0 shipped, as they were then (a fingerprint of each,
+/// taken before NIRURACK came in): a new strip never changes an old one.
+const OLD_STRIPS: usize = 22;
+const OLD_STRIPS_FNV: u64 = 0x7f20_275d_9d6b_4a87;
+
+/// The outboard strips and the NIRURACK units they name.
+const RACK_STRIPS: &[&str] = &[
+    "VOCAL VINTAGE",
+    "VOCAL TUBE",
+    "GUITAR 610",
+    "BASS MOTOWN",
+    "BASS 4-710",
+    "KICK FATSO",
+    "DRUM BUS FATSO",
+    "KEYS SHELFORD",
+    "DRONE IRON",
+    "LO-FI CASSETTE",
+    "MIX BUS SSL",
+    "MIX BUS NEVE",
+];
+
+fn old_strips_fnv() -> u64 {
+    let text: String = factory()
+        .iter()
+        .take(OLD_STRIPS)
+        .map(|s| serde_json::to_string(s).unwrap())
+        .collect::<Vec<_>>()
+        .join("\n");
+    pc::fnv(&text)
+}
+
+#[test]
+fn the_strips_of_1_8_are_unchanged() {
+    let f = factory();
+    assert_eq!(
+        &f[OLD_STRIPS - 1].name,
+        "MIX BUS",
+        "the old strips come first"
+    );
+    assert_eq!(f.len(), OLD_STRIPS + RACK_STRIPS.len());
+    let h = old_strips_fnv();
+    assert_eq!(h, OLD_STRIPS_FNV, "an old strip changed: {h:#x}");
+}
+
+/// The units a strip's racks name: (unit, setting).
+fn rack_units(s: &StripPreset) -> Vec<(String, String)> {
+    let e = crate::plugins::find("nirurack").unwrap();
+    let mut v = Vec::new();
+    for f in s.fx.iter().filter(|f| f.plugin == "nirurack") {
+        let st = e.strings_of(&f.state);
+        for k in 0..4 {
+            let get = |key: String| {
+                st.iter()
+                    .find(|(x, _)| *x == key)
+                    .map(|(_, v)| v.clone())
+                    .unwrap_or_default()
+            };
+            let u = get(format!("s{}_unit", k + 1));
+            if !u.is_empty() {
+                v.push((u, get(format!("s{}_set", k + 1))));
+            }
+        }
+    }
+    v
+}
+
+#[test]
+fn outboard_strips_name_real_units_and_say_which_pack_is_missing() {
+    let _rack = pc::rack_roots(None);
+    let f = factory();
+    for name in RACK_STRIPS {
+        let s = f
+            .iter()
+            .find(|s| s.name == *name)
+            .unwrap_or_else(|| panic!("{name}"));
+        assert!(
+            s.fx.iter().any(|x| x.plugin == "nirurack"),
+            "{name}: a rack"
+        );
+        assert!(
+            s.fx.iter().any(|x| x.plugin != "nirurack"),
+            "{name}: more than the rack, so it works without the pack"
+        );
+        let units = rack_units(s);
+        assert!(!units.is_empty(), "{name}: the rack names its units");
+        for (u, set) in &units {
+            assert!(
+                nirurack::catalog::UNIT_NAMES.iter().any(|(x, _)| x == u),
+                "{name}: {u} is not an outboard unit"
+            );
+            assert!(set.starts_with(&format!("{u}--")), "{name}: {set}");
+        }
+        assert_eq!(s.needs_packs(), ["nirurack-outboard"], "{name}");
+        assert_eq!(
+            needs_note(&s.needs_packs()).as_deref(),
+            Some("NEEDS PACK nirurack-outboard")
+        );
+        assert_eq!(
+            s.bus,
+            name.contains(" BUS"),
+            "{name}: a bus strip makes a bus"
+        );
+    }
+    // The old strips need nothing.
+    for s in f.iter().take(OLD_STRIPS) {
+        assert!(s.needs_packs().is_empty(), "{}", s.name);
+    }
+    // Applied without the pack, the whole chain goes on.
+    let mut p = Project::new("S");
+    let vox = add(&mut p, TrackKind::Audio, "VOX");
+    let a = apply_ops(&p, vox, &find("VOCAL VINTAGE").unwrap(), Mode::Replace).unwrap();
+    apply(&mut p, &a.op).unwrap();
+    assert_eq!(plugins(&p, vox), ["nirurack", "nirueq", "nirucomp"]);
+    assert!(!a.say.contains("unknown"), "{}", a.say);
+}
+
+/// Every outboard strip with the real pack (and, as CI has it, without):
+/// sound, no clipping, the level within about 3 dB, the same bits twice,
+/// and with the pack the rack is heard. Set NIRURACK_TEST_PACKS to a
+/// folder holding nirurack-outboard/; without it the pack half is left
+/// out. `--nocapture` prints the table.
+#[test]
+fn outboard_strips_play_with_and_without_the_pack() {
+    let real = pc::real_packs();
+    if real.is_none() {
+        println!(
+            "NIRURACK_TEST_PACKS not set: the outboard strips are checked without the pack only"
+        );
+    }
+    let mut bad = Vec::new();
+    println!(
+        "| STRIP           | PACK | SIGNAL | IN LUFS | OUT LUFS | CHANGE | OUT dBTP | RACK dB |"
+    );
+    let mut runs = vec![None];
+    if let Some(r) = real.as_deref() {
+        runs.push(Some(r));
+    }
+    for packs in runs {
+        let _rack = pc::rack_roots(packs);
+        for name in RACK_STRIPS {
+            let s = find(name).unwrap();
+            if packs.is_some() {
+                assert!(s.needs_packs().is_empty(), "{name}: {:?}", s.needs_packs());
+            }
+            let ((l, r), tol, sig) = signal_for(&s);
+            let a = pc::num(&l, &r);
+            let out = pc::render(&s.fx, &l, &r);
+            let b = pc::num(&out.0, &out.1);
+            let again = pc::render(&s.fx, &l, &r);
+            if !pc::same(&out, &again) {
+                bad.push(format!("{name}: two renders differ"));
+            }
+            // What the rack adds: the chain with its racks bypassed.
+            let mut dry = s.fx.clone();
+            for x in dry.iter_mut().filter(|x| x.plugin == "nirurack") {
+                x.bypass = true;
+            }
+            let o2 = pc::render(&dry, &l, &r);
+            let diff: Vec<f32> = out.0.iter().zip(&o2.0).map(|(x, y)| x - y).collect();
+            let rack_db = pc::num(&diff, &diff).lufs - b.lufs;
+            println!(
+                "| {:<15} | {:<4} | {:<6} | {:>7.1} | {:>8.1} | {:>+6.1} | {:>8.1} | {:>7.1} |",
+                name,
+                if packs.is_some() { "yes" } else { "no" },
+                sig,
+                a.lufs,
+                b.lufs,
+                b.lufs - a.lufs,
+                b.tp,
+                rack_db
+            );
+            if !b.finite || b.lufs < -60.0 {
+                bad.push(format!("{name}: silent or broken ({:.1} LUFS)", b.lufs));
+            }
+            if b.peak > 0.0 || b.tp > 0.5 {
+                bad.push(format!(
+                    "{name}: clips ({:.1} dBFS, {:.1} dBTP)",
+                    b.peak, b.tp
+                ));
+            }
+            if (b.lufs - a.lufs).abs() > tol {
+                bad.push(format!("{name}: {:+.1} dB", b.lufs - a.lufs));
+            }
+            match packs {
+                // Without the pack the rack is a wire.
+                None if !pc::same(&out, &o2) => {
+                    bad.push(format!("{name}: the empty rack is heard"))
+                }
+                // With it, the units colour the sound.
+                Some(_) if rack_db < -40.0 => {
+                    bad.push(format!("{name}: the rack adds nothing ({rack_db:.1} dB)"))
+                }
+                _ => {}
+            }
+        }
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }

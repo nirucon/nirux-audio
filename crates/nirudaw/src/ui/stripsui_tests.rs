@@ -51,13 +51,13 @@ fn playing(lufs: f32) -> Status {
 fn the_rows_fold_search_and_follow_the_source() {
     let mut u = ui();
     let rows = u.rows("");
-    assert_eq!(rows[0], Row::Cat("VOCALS".into(), 5, true));
+    assert_eq!(rows[0], Row::Cat("VOCALS".into(), 7, true));
     assert!(matches!(rows[1], Row::Strip(_)));
     let cats = rows.iter().filter(|r| matches!(r, Row::Cat(..))).count();
     assert_eq!(cats, strips::CATEGORIES.len());
     u.fold("VOCALS", false);
     let rows = u.rows("");
-    assert_eq!(rows[0], Row::Cat("VOCALS".into(), 5, false));
+    assert_eq!(rows[0], Row::Cat("VOCALS".into(), 7, false));
     assert!(
         matches!(rows[1], Row::Cat(..)),
         "folded: no strips under it"

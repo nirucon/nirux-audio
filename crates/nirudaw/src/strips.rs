@@ -426,6 +426,71 @@ pub fn new_track_ops(
     ))
 }
 
+// 1.9.0 outboard
+/// The packs NIRURACK state `state` names units from that are not
+/// installed here (empty: everything plays, or it names none). Kept per
+/// state until the rack's catalog changes, so the lists can ask while
+/// they draw.
+pub fn rack_needs(state: &str) -> Vec<String> {
+    use std::collections::HashMap;
+    thread_local! {
+        static SEEN: std::cell::RefCell<(u64, HashMap<String, Vec<String>>)> =
+            std::cell::RefCell::new((0, HashMap::new()));
+    }
+    let (cat, gen) = nirurack::catalog::catalog();
+    SEEN.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.0 != gen {
+            *c = (gen, HashMap::new());
+        }
+        if let Some(v) = c.1.get(state) {
+            return v.clone();
+        }
+        let mut v: Vec<String> = Vec::new();
+        if let Some(e) = crate::plugins::find("nirurack") {
+            for (k, val) in e.strings_of(state) {
+                let id = nirurack::catalog::ref_of(&val);
+                if !k.ends_with("_unit") || id.is_empty() || cat.unit(&id).is_some() {
+                    continue;
+                }
+                let pack = nirurack::catalog::known_pack(&id)
+                    .unwrap_or("a rack pack")
+                    .to_string();
+                if !v.contains(&pack) {
+                    v.push(pack);
+                }
+            }
+        }
+        c.1.insert(state.to_string(), v.clone());
+        v
+    })
+}
+
+/// The packs the NIRURACK slots of `fx` need that are not here.
+pub fn needs_packs(fx: &[TSlot]) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    for f in fx.iter().filter(|f| f.plugin == "nirurack") {
+        for p in rack_needs(&f.state) {
+            if !v.contains(&p) {
+                v.push(p);
+            }
+        }
+    }
+    v
+}
+
+/// The short note a list shows for them ("NEEDS PACK nirurack-outboard").
+pub fn needs_note(packs: &[String]) -> Option<String> {
+    (!packs.is_empty()).then(|| format!("NEEDS PACK {}", packs.join(", ")))
+}
+
+impl StripPreset {
+    /// The packs its rack units come in that are not installed here.
+    pub fn needs_packs(&self) -> Vec<String> {
+        needs_packs(&self.fx)
+    }
+}
+
 /// A name a strip file can have (trimmed, upper case, at most 40).
 pub fn clean_name(name: &str) -> String {
     name.trim().to_uppercase().chars().take(40).collect()
@@ -538,11 +603,13 @@ pub const CATEGORIES: &[&str] = &[
     "RETURNS AND BUSSES",
 ];
 
-/// A plugin of a factory strip: a preset of it and values over it.
+/// A plugin of a factory strip: a preset of it, values over it and (1.9.0,
+/// NIRURACK's units) text slots over it.
 struct F {
     plugin: &'static str,
     preset: &'static str,
     set: &'static [(&'static str, f32)],
+    strings: &'static [(&'static str, &'static str)],
 }
 
 const fn f(plugin: &'static str, preset: &'static str, set: &'static [(&'static str, f32)]) -> F {
@@ -550,6 +617,26 @@ const fn f(plugin: &'static str, preset: &'static str, set: &'static [(&'static 
         plugin,
         preset,
         set,
+        strings: &[],
+    }
+}
+
+/// NIRURACK with its factory chain `preset` and values over it.
+const fn rack(preset: &'static str, set: &'static [(&'static str, f32)]) -> F {
+    f("nirurack", preset, set)
+}
+
+/// NIRURACK from INIT with units and settings named by id (`s1_unit`,
+/// `s1_set` ...), from the pack nirurack-outboard.
+const fn rack_units(
+    set: &'static [(&'static str, f32)],
+    strings: &'static [(&'static str, &'static str)],
+) -> F {
+    F {
+        plugin: "nirurack",
+        preset: "Init",
+        set,
+        strings,
     }
 }
 
@@ -585,6 +672,21 @@ pub fn state_of(slug: &str, preset: &str, set: &[(&str, f32)]) -> Option<String>
         }
         v
     }))
+}
+
+/// `state_of` with text slots `strings` over it (NIRURACK's units and
+/// settings by id). Without strings it is `state_of`.
+pub fn state_with(
+    slug: &str,
+    preset: &str,
+    set: &[(&str, f32)],
+    strings: &[(&str, &str)],
+) -> Option<String> {
+    let st = state_of(slug, preset, set)?;
+    if strings.is_empty() {
+        return Some(st);
+    }
+    Some(crate::plugins::find(slug)?.with_strings(&st, strings))
 }
 
 // Choice values are option indexes: nirueq lowcut_slope 3 is 24 dB/oct,
@@ -939,6 +1041,207 @@ const DEFS: &[Def] = &[
         volume: Some(0.0),
         pan: None,
     },
+    // 1.9.0 outboard: NIRURACK's captured analog units (the pack
+    // nirurack-outboard) in front of the suite's own effects. Without the
+    // pack the rack passes the signal dry and the rest still works.
+    Def {
+        name: "VOCAL VINTAGE",
+        category: "VOCALS",
+        description:
+            "Neve 1073 at line level into an LA-2A's colour, then presence and an even level",
+        fx: &[
+            rack("Vocal Vintage", &[]),
+            f(
+                "nirueq",
+                "Vocal Presence",
+                &[("lowcut_slope", 3.0), ("lowcut_freq", 90.0)],
+            ),
+            f("nirucomp", "Clean Vocal Level", &[]),
+        ],
+        sends: &[(Return::Reverb, -16.0), (Return::Delay, -22.0)],
+        volume: Some(0.0),
+        pan: Some(0.0),
+    },
+    Def {
+        name: "VOCAL TUBE",
+        category: "VOCALS",
+        description: "UA 610 valve preamp into the Tube-Tech CL 1B's voice: warm and round, a hall",
+        fx: &[
+            rack("Vocal Tube", &[]),
+            f(
+                "nirueq",
+                "Init",
+                &[("lowcut_slope", 3.0), ("lowcut_freq", 80.0)],
+            ),
+            f("nirucomp", "Clean Vocal Level", &[]),
+        ],
+        sends: &[(Return::Reverb, -14.0)],
+        volume: Some(0.0),
+        pan: Some(0.0),
+    },
+    Def {
+        name: "GUITAR 610",
+        category: "GUITARS",
+        description: "After NIRURIG: a UA 610 pushed and a silver face 1176's bite, mud tidied",
+        fx: &[
+            rack("Guitar 610", &[]),
+            f(
+                "nirueq",
+                "Init",
+                &[
+                    ("lowcut_slope", 3.0),
+                    ("lowcut_freq", 80.0),
+                    ("lm_freq", 380.0),
+                    ("lm_gain", -2.0),
+                    ("lm_q", 1.2),
+                ],
+            ),
+        ],
+        sends: &[],
+        volume: Some(0.0),
+        pan: None,
+    },
+    Def {
+        name: "BASS MOTOWN",
+        category: "BASS",
+        description: "A Motown DI into an 1176: round, forward bass, an even level",
+        fx: &[rack("Bass Motown", &[]), f("nirucomp", "Bass Even", &[])],
+        sends: &[],
+        volume: Some(0.0),
+        pan: Some(0.0),
+    },
+    Def {
+        name: "BASS 4-710",
+        category: "BASS",
+        description: "The UA 4-710D's P bass voice for weight and growl, low end held",
+        fx: &[
+            rack_units(
+                &[("s1_drive", 2.0), ("s1_output", 5.0)],
+                &[
+                    ("s1_unit", "ua-4710d"),
+                    ("s1_set", "ua-4710d--4-710d-p-bass"),
+                ],
+            ),
+            f("nirueq", "Bass Weight", &[]),
+            f("nirucomp", "Bass Even", &[]),
+        ],
+        sends: &[],
+        volume: Some(0.0),
+        pan: Some(0.0),
+    },
+    Def {
+        name: "KICK FATSO",
+        category: "DRUMS",
+        description: "Gated kick through the Fatso's kick setting: fat lows, a softened click",
+        fx: &[
+            f("nirugate", "Tight Industrial Kick", &[]),
+            rack("Kick Fatso", &[("s1_output", 1.5)]),
+            f("nirucomp", "Kick Punch", &[("output", -3.5)]),
+        ],
+        sends: &[],
+        volume: Some(0.0),
+        pan: Some(0.0),
+    },
+    Def {
+        name: "DRUM BUS FATSO",
+        category: "DRUMS",
+        description: "For the drum bus: the Fatso's bus focus, then parallel crush blended in",
+        fx: &[
+            rack("Drum Bus Fatso", &[("s1_output", 1.0)]),
+            f("nirucomp", "Parallel Drum Crush", &[]),
+        ],
+        sends: &[],
+        volume: Some(0.0),
+        pan: None,
+    },
+    Def {
+        name: "KEYS SHELFORD",
+        category: "SYNTHS AND PADS",
+        description: "Keys and pads through the Shelford's red silk: open top, fuller lows",
+        fx: &[
+            f(
+                "nirueq",
+                "Init",
+                &[("lowcut_slope", 3.0), ("lowcut_freq", 60.0)],
+            ),
+            rack("Keys Shelford", &[]),
+            f("nirucomp", "Pad Breathe", &[]),
+        ],
+        sends: &[(Return::Reverb, -14.0)],
+        volume: Some(-1.0),
+        pan: None,
+    },
+    Def {
+        name: "DRONE IRON",
+        category: "SYNTHS AND PADS",
+        description: "Drones and dark beds: EISEN iron tape and a LOMO pre for weight, darkened",
+        fx: &[
+            f("nirueq", "Drone Darkener", &[]),
+            rack_units(
+                &[("s1_drive", 4.0), ("s1_output", -1.0), ("s2_mix", 50.0)],
+                &[
+                    ("s1_unit", "eisen"),
+                    ("s1_set", "eisen--eisen-dbdspaudio-com-iron-transformer-ta"),
+                    ("s2_unit", "lomo-up27"),
+                    ("s2_set", "lomo-up27--30-gain"),
+                ],
+            ),
+            f("nirucomp", "Drone Glue", &[]),
+        ],
+        sends: &[(Return::Reverb, -14.0)],
+        volume: Some(-2.0),
+        pan: None,
+    },
+    Def {
+        name: "LO-FI CASSETTE",
+        category: "SYNTHS AND PADS",
+        description: "A Tascam 424 portastudio pushed, then an Onkyo deck: worn, dusty, narrow",
+        fx: &[
+            rack_units(
+                &[("s1_output", -3.0), ("s2_output", -5.0)],
+                &[
+                    ("s1_unit", "tascam-424"),
+                    ("s1_set", "tascam-424--tascam-424-dirty-preamp"),
+                    ("s2_unit", "onkyo-cassette"),
+                    ("s2_set", "onkyo-cassette--onkyotapesat-067-loudness-3-3db"),
+                ],
+            ),
+            f(
+                "nirueq",
+                "Init",
+                &[
+                    ("lowcut_slope", 3.0),
+                    ("lowcut_freq", 90.0),
+                    ("highcut_slope", 2.0),
+                    ("highcut_freq", 7000.0),
+                ],
+            ),
+        ],
+        sends: &[],
+        volume: Some(0.0),
+        pan: None,
+    },
+    Def {
+        name: "MIX BUS SSL",
+        category: "RETURNS AND BUSSES",
+        description: "For a mix bus: the GSSL bus compressor's colour, then gentle bus glue",
+        fx: &[rack("Mix Bus SSL", &[]), f("nirucomp", "Mix Bus Glue", &[])],
+        sends: &[],
+        volume: Some(0.0),
+        pan: None,
+    },
+    Def {
+        name: "MIX BUS NEVE",
+        category: "RETURNS AND BUSSES",
+        description: "For a mix bus: a Neve bus transformer and the 5059's silk, a kiss of tape",
+        fx: &[
+            rack("Mix Bus Neve", &[]),
+            f("nirutape", "Mix Bus Glue", &[]),
+        ],
+        sends: &[],
+        volume: Some(0.0),
+        pan: None,
+    },
 ];
 
 thread_local! {
@@ -968,7 +1271,7 @@ fn build_factory() -> Vec<StripPreset> {
                 .filter_map(|x| {
                     Some(TSlot {
                         plugin: x.plugin.into(),
-                        state: state_of(x.plugin, x.preset, x.set)?,
+                        state: state_with(x.plugin, x.preset, x.set, x.strings)?,
                         bypass: false,
                     })
                 })
@@ -986,7 +1289,9 @@ fn build_factory() -> Vec<StripPreset> {
             volume_db: d.volume,
             pan: d.pan,
             color: None,
-            bus: d.name.ends_with(" BUS") || d.name.ends_with(" RETURN"),
+            bus: d.name.ends_with(" BUS")
+                || d.name.ends_with(" RETURN")
+                || d.name.contains(" BUS "),
             factory: true,
         })
         .collect()
