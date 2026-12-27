@@ -73,9 +73,14 @@ fn the_click_accents_every_bar_across_meter_changes() {
     p.time.meter = vec![mp(0.0, 4, 4), mp(8.0, 3, 4), mp(17.0, 7, 8)];
     let (mut host, mut rt) = pair(48000.0, None);
     host.sync(&p, &d);
+    // 1.7.0 timing: the click is as late as the mix.
+    let md = host.mix_delay;
     host.send(Cmd::Play);
     let x = cue(&mut rt, &mut host, 1100, 480);
-    let got = onsets(&x[..520_000]);
+    let got: Vec<(usize, bool)> = onsets(&x[..520_000 + md])
+        .into_iter()
+        .map(|(i, a)| (i - md, a))
+        .collect();
     let mut want = Vec::new();
     // 4/4 at 120: a quarter is 24000 samples.
     for k in 0..8 {
@@ -113,6 +118,7 @@ fn a_count_in_counts_the_tempo_and_meter_where_recording_starts() {
         p.time.meter = vec![mp(0.0, 4, 4), mp(8.0, 3, 4)];
         let (mut host, mut rt) = pair(48000.0, None);
         host.sync(&p, &d);
+        assert_eq!(host.mix_delay, super::dsp::limiter_look(48000.0));
         // Beat 8 is 4 s in at 120 BPM.
         host.send(Cmd::Record(
             Box::new(RecordSet {
@@ -142,19 +148,21 @@ fn a_count_in_counts_the_tempo_and_meter_where_recording_starts() {
     // Three quarters at 90 BPM (32000 samples each) before sample
     // 192000: playing starts at 96000.
     assert_eq!(started, Some(192_000));
+    // 1.7.0 timing: the counts come out the mix delay late.
+    let md = super::dsp::limiter_look(48000.0);
     assert_eq!(
         onsets(&x),
-        vec![(0, true), (32_000, false), (64_000, false)]
+        vec![(md, true), (32_000 + md, false), (64_000 + md, false)]
     );
     // The voice counts "1 2 3" on those counts.
     let (v, _) = run(true);
     let diff: Vec<f32> = v.iter().zip(&x).map(|(a, b)| a - b).collect();
     for k in 0..3 {
-        let s = k * 32_000;
+        let s = k * 32_000 + md;
         let e: f32 = diff[s..s + 4800].iter().map(|x| x * x).sum();
         assert!(e > 0.05, "count {}: {e}", k + 1);
     }
-    let quiet: f32 = diff[96_000..].iter().map(|x| x * x).sum();
+    let quiet: f32 = diff[96_000 + md..].iter().map(|x| x * x).sum();
     assert!(quiet < 1e-6, "no words after the count-in: {quiet}");
     let _ = std::fs::remove_dir_all(d);
 }

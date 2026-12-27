@@ -851,60 +851,81 @@ fn render_on(
     workers: usize,
 ) -> (Vec<f32>, Vec<f32>) {
     let rate = p.sample_rate.max(1);
-    let (mut host, mut rt) = pair(rate as f32, None);
-    if workers > 0 && p.tracks.len() > 1 {
-        rt.set_pool(crate::engine::pool::Pool::new(workers, 0), true);
-    }
-    rt.offline = true;
-    host.only = only;
-    host.sync(p, dir);
-    host.send(Cmd::Locate(from));
-    host.send(Cmd::Play);
-    let lat = rt.latency();
-    let max_tail = if tail {
-        (TAIL_MAX_SECS * rate as f64) as usize
-    } else {
-        0
-    };
-    let main = frames + lat;
-    let mut l: Vec<f32> = Vec::with_capacity(main + if tail { rate as usize * 2 } else { 0 });
-    let mut r: Vec<f32> = Vec::with_capacity(l.capacity());
-    let mut cl = vec![0.0f32; BLOCK];
-    let mut cr = vec![0.0f32; BLOCK];
-    let mut quiet = 0usize;
-    let mut last_report = 0usize;
-    loop {
-        let at = l.len();
-        let n = if at < main {
-            BLOCK.min(main - at)
-        } else if tail && at < main + max_tail && quiet < rate as usize {
-            BLOCK.min(main + max_tail - at)
+    // 1.7.0 timing: started again (up to `RENDER_RETRIES` times) when a
+    // plugin's latency comes out other than it said when it was made, so
+    // it is compensated from the first sample.
+    let mut known = std::collections::HashMap::new();
+    let mut attempt = 0;
+    let (mut l, mut r, lat) = loop {
+        let (mut host, mut rt) = pair(rate as f32, None);
+        if workers > 0 && p.tracks.len() > 1 {
+            rt.set_pool(crate::engine::pool::Pool::new(workers, 0), true);
+        }
+        rt.offline = true;
+        host.only = only;
+        host.known_latency = std::mem::take(&mut known);
+        host.sync(p, dir);
+        host.send(Cmd::Locate(from));
+        host.send(Cmd::Play);
+        // 1.7.0 timing: the whole mix delay (the plugins' latency as well
+        // as the limiter's look-ahead), so the export is on the grid.
+        let lat = host.mix_delay.max(rt.latency());
+        let max_tail = if tail {
+            (TAIL_MAX_SECS * rate as f64) as usize
         } else {
-            break;
+            0
         };
-        l.resize(at + n, 0.0);
-        r.resize(at + n, 0.0);
-        rt.process(
-            &[],
-            [&mut l[at..], &mut r[at..], &mut cl[..n], &mut cr[..n]],
-        );
-        host.collect();
-        // Quiet counting starts with the tail (after the look-ahead).
-        for i in at..at + n {
-            if i < main {
-                continue;
-            }
-            if l[i].abs() < TAIL_FLOOR && r[i].abs() < TAIL_FLOOR {
-                quiet += 1;
+        let main = frames + lat;
+        let mut l: Vec<f32> = Vec::with_capacity(main + if tail { rate as usize * 2 } else { 0 });
+        let mut r: Vec<f32> = Vec::with_capacity(l.capacity());
+        let mut cl = vec![0.0f32; BLOCK];
+        let mut cr = vec![0.0f32; BLOCK];
+        let mut quiet = 0usize;
+        let mut last_report = 0usize;
+        let mut again = false;
+        loop {
+            let at = l.len();
+            let n = if at < main {
+                BLOCK.min(main - at)
+            } else if tail && at < main + max_tail && quiet < rate as usize {
+                BLOCK.min(main + max_tail - at)
             } else {
-                quiet = 0;
+                break;
+            };
+            l.resize(at + n, 0.0);
+            r.resize(at + n, 0.0);
+            rt.process(
+                &[],
+                [&mut l[at..], &mut r[at..], &mut cl[..n], &mut cr[..n]],
+            );
+            host.collect();
+            if host.latency_moved && attempt < crate::engine::host::RENDER_RETRIES {
+                again = true;
+                break;
+            }
+            // Quiet counting starts with the tail (after the look-ahead).
+            for i in at..at + n {
+                if i < main {
+                    continue;
+                }
+                if l[i].abs() < TAIL_FLOOR && r[i].abs() < TAIL_FLOOR {
+                    quiet += 1;
+                } else {
+                    quiet = 0;
+                }
+            }
+            if at + n - last_report >= rate as usize || at + n >= main {
+                last_report = at + n;
+                progress(((at + n) as f32 / main.max(1) as f32).min(1.0));
             }
         }
-        if at + n - last_report >= rate as usize || at + n >= main {
-            last_report = at + n;
-            progress(((at + n) as f32 / main.max(1) as f32).min(1.0));
+        if again {
+            attempt += 1;
+            known = host.latencies();
+            continue;
         }
-    }
+        break (l, r, lat);
+    };
     l.drain(..lat.min(l.len()));
     r.drain(..lat.min(r.len()));
     if tail {

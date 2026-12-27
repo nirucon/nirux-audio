@@ -685,6 +685,12 @@ pub enum Back {
     Reference(Box<RefClip>),
     Retro(Box<Retro>),
     Tuner(std::sync::Arc<super::tuner::TunerTap>),
+    // 1.7.0 timing
+    /// The plugin in slot `idx` reports another latency than before
+    /// (a capture loaded): the host compensates it at the next `sync`.
+    /// The last value is the plugin's `Shared` (its address), so a report
+    /// from a slot replaced meanwhile is not taken for the new one.
+    Latency(usize, u32, usize),
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -733,6 +739,9 @@ pub struct Rt {
     pub offline: bool,
     prog: Option<Box<Program>>,
     slots: Vec<Option<Box<dyn Slot>>>,
+    // 1.7.0 timing
+    /// The latency each slot reported last (`Back::Latency`).
+    slot_lat: Vec<u32>,
     tracks: Vec<Option<Box<TrackRt>>>,
     cmds: Rx<Cmd>,
     back: Tx<Back>,
@@ -779,6 +788,13 @@ pub struct Rt {
     pub(crate) master_quiet: usize,
     click: Click,
     click_buf: Vec<f32>,
+    // 1.7.0 timing
+    /// The click's delay line: the click (and the voice cues on it) comes
+    /// out `Program::mix_delay` late, as the mix does, so the two agree
+    /// at the outputs and a take lined up with the mix is lined up with
+    /// the click too.
+    click_ring: Vec<f32>,
+    click_w: usize,
     /// Voice cues (they ride on the click).
     voice: super::voice::Player,
     master_trim: f32,
@@ -933,6 +949,7 @@ impl Rt {
             offline: false,
             prog: None,
             slots: (0..MAX_SLOTS).map(|_| None).collect(),
+            slot_lat: vec![0; MAX_SLOTS],
             tracks: (0..MAX_TRACKS).map(|_| None).collect(),
             cmds,
             back,
@@ -965,6 +982,8 @@ impl Rt {
             master_quiet: 0,
             click: Click::new(rate),
             click_buf: vec![0.0; BLOCK],
+            click_ring: vec![0.0; CLICK_RING],
+            click_w: 0,
             voice: Default::default(),
             master_trim: 1.0,
             click_trim: 1.0,
@@ -1090,6 +1109,9 @@ impl Rt {
                     }
                 }
                 Cmd::Slot(i, s) => {
+                    if let Some(l) = self.slot_lat.get_mut(i) {
+                        *l = s.latency();
+                    }
                     if let Some(old) = self.slots.get_mut(i).and_then(|x| x.replace(s)) {
                         self.give_back(Back::Slot(old));
                     }
@@ -1524,6 +1546,7 @@ impl Rt {
                 }
             }
         }
+        self.latency_check();
         if self.nudge != 0 && self.playing {
             self.pos += self.nudge;
             self.nudge = 0;
@@ -1536,6 +1559,23 @@ impl Rt {
         let load = self.status.load.get();
         self.status.load.set(load + (spent / avail - load) * 0.1);
         self.status.load_peak.raise(spent / avail);
+    }
+
+    // 1.7.0 timing
+    /// Tell the host about plugins whose latency changed after they were
+    /// made (NIRURIG once its capture is in): plugin delay compensation
+    /// follows at its next `sync`.
+    fn latency_check(&mut self) {
+        for i in 0..self.slots.len() {
+            let Some(s) = self.slots[i].as_deref() else {
+                continue;
+            };
+            let l = s.latency();
+            let who = Arc::as_ptr(s.shared()) as usize;
+            if l != self.slot_lat[i] && self.back.push(Back::Latency(i, l, who)).is_ok() {
+                self.slot_lat[i] = l;
+            }
+        }
     }
 
     /// The device outputs follow `out_gain` towards `out_to`.
@@ -2240,6 +2280,19 @@ impl Rt {
             };
             self.voice.run(v, &b, click);
         }
+        // 1.7.0 timing: as late as the mix (its plugin latency, the
+        // master effects' and the limiter's look-ahead).
+        if !self.offline {
+            let md = prog.mix_delay.min(CLICK_RING - 1);
+            let mask = CLICK_RING - 1;
+            let mut w = self.click_w;
+            for c in click.iter_mut() {
+                self.click_ring[w] = *c;
+                *c = self.click_ring[(w + CLICK_RING - md) & mask];
+                w = (w + 1) & mask;
+            }
+            self.click_w = w;
+        }
         let (to_main, to_cue) = match prog.click_out {
             ClickOut::Main => (true, false),
             ClickOut::Cue => (false, true),
@@ -2455,6 +2508,11 @@ impl Rt {
         }
     }
 }
+
+// 1.7.0 timing
+/// The click's delay line (`Rt::click_ring`): a power of two, longer than
+/// any mix delay (2.7 s at 48 kHz).
+const CLICK_RING: usize = 1 << 17;
 
 /// The subdivision clicks' peak (the counts are 0.6): 6 dB under them.
 const CLICK_SUB_PEAK: f32 = 0.3;

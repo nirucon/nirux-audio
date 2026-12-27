@@ -52,3 +52,6 @@ mod folder_tests;
 // 1.6.4 click
 #[cfg(test)]
 mod click_tests;
+// 1.7.0 timing
+#[cfg(test)]
+mod timing_tests;

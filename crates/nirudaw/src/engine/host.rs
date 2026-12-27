@@ -66,6 +66,15 @@ pub struct Host {
     pub low_latency: bool,
     /// What the last `sync` left out for it: (track id, slot id).
     pub ll_bypassed: Vec<(u32, u32)>,
+    // 1.7.0 timing
+    /// A plugin's latency changed after it was made (`Back::Latency`):
+    /// the next `sync` compensates it. The control thread syncs at a
+    /// safe point (stopped), offline renders start again with it.
+    pub latency_moved: bool,
+    /// Latencies to count for slots (by id) from the start instead of
+    /// what a new instance reports before its first block (an offline
+    /// render that started again once they were known).
+    pub known_latency: HashMap<u32, u32>,
 }
 
 pub fn pair(rate: f32, midi: Option<niruio::midi::MidiReader>) -> (Host, Rt) {
@@ -97,6 +106,8 @@ pub fn pair(rate: f32, midi: Option<niruio::midi::MidiReader>) -> (Host, Rt) {
             retro_back: Vec::new(),
             low_latency: false,
             ll_bypassed: Vec::new(),
+            latency_moved: false,
+            known_latency: HashMap::new(),
         },
         rt,
     )
@@ -156,6 +167,19 @@ impl Host {
             match b {
                 Back::Record(r) => recs.push(r),
                 Back::Retro(r) => self.retro_back.push(r),
+                // 1.7.0 timing
+                Back::Latency(idx, l, who) => {
+                    if let Some(info) = self
+                        .slots
+                        .values_mut()
+                        .find(|s| s.idx == idx && Arc::as_ptr(&s.shared) as usize == who)
+                    {
+                        if info.latency != l {
+                            info.latency = l;
+                            self.latency_moved = true;
+                        }
+                    }
+                }
                 other => drop(other),
             }
         }
@@ -306,7 +330,11 @@ impl Host {
                         .or_else(|| self.free_slots.pop()),
                 ) {
                     let shared = st.slot.shared().clone();
-                    let latency = st.slot.latency();
+                    let latency = self
+                        .known_latency
+                        .get(id)
+                        .copied()
+                        .unwrap_or_else(|| st.slot.latency());
                     let state = if s.state.is_empty() {
                         entry.save(&shared)
                     } else {
@@ -349,7 +377,11 @@ impl Host {
                     };
                     let slot = entry.instantiate(&s.state, self.rate, BLOCK);
                     let shared = slot.shared().clone();
-                    let latency = slot.latency();
+                    let latency = self
+                        .known_latency
+                        .get(id)
+                        .copied()
+                        .unwrap_or_else(|| slot.latency());
                     let state = if s.state.is_empty() {
                         entry.save(&shared)
                     } else {
@@ -428,6 +460,12 @@ impl Host {
         out
     }
 
+    // 1.7.0 timing
+    /// Every slot's latency as last known (by slot id).
+    pub fn latencies(&self) -> HashMap<u32, u32> {
+        self.slots.iter().map(|(id, s)| (*id, s.latency)).collect()
+    }
+
     /// Whether the audio thread runs program `serial` (or a newer one).
     pub fn running(&self, serial: u64) -> bool {
         self.status
@@ -459,10 +497,15 @@ pub fn render_with(
     from: i64,
     frames: usize,
     block: usize,
-    prep: impl FnOnce(&mut Host),
+    prep: impl FnMut(&mut Host),
 ) -> (Vec<f32>, Vec<f32>) {
     render_threads(p, dir, rate, from, frames, block, 0, prep)
 }
+
+// 1.7.0 timing
+/// How many times an offline render starts again because a plugin's
+/// latency changed in its first blocks (`Host::known_latency`).
+pub const RENDER_RETRIES: usize = 3;
 
 /// `render_with` with `workers` worker threads processing the tracks
 /// (tests: the result is the same as with none).
@@ -475,48 +518,67 @@ pub fn render_threads(
     frames: usize,
     block: usize,
     workers: usize,
-    prep: impl FnOnce(&mut Host),
+    mut prep: impl FnMut(&mut Host),
 ) -> (Vec<f32>, Vec<f32>) {
-    let (mut host, mut rt) = pair(rate, None);
-    rt.set_pool(super::pool::Pool::new(workers, 0), true);
-    prep(&mut host);
-    rt.offline = true;
-    host.sync(p, dir);
-    host.send(Cmd::Locate(from));
-    host.send(Cmd::Play);
-    // The output is late by the limiter's look-ahead: render that much
-    // more and drop it from the front.
-    let lat = rt.latency();
-    let total = frames + lat;
-    let mut l = vec![0.0f32; total];
-    let mut r = vec![0.0f32; total];
-    let mut cl = vec![0.0f32; block];
-    let mut cr = vec![0.0f32; block];
-    let mut at = 0;
-    while at < total {
-        let n = block.min(total - at);
-        rt.process(
-            &[],
-            [
-                &mut l[at..at + n],
-                &mut r[at..at + n],
-                &mut cl[..n],
-                &mut cr[..n],
-            ],
+    let mut known = HashMap::new();
+    let mut attempt = 0;
+    loop {
+        let (mut host, mut rt) = pair(rate, None);
+        rt.set_pool(super::pool::Pool::new(workers, 0), true);
+        prep(&mut host);
+        host.known_latency = std::mem::take(&mut known);
+        rt.offline = true;
+        host.sync(p, dir);
+        host.send(Cmd::Locate(from));
+        host.send(Cmd::Play);
+        // The output is late by the mix delay (the limiter's look-ahead,
+        // 1.7.0: and the plugin latency compensated): render that much
+        // more and drop it from the front.
+        let lat = host.mix_delay.max(rt.latency());
+        let total = frames + lat;
+        let mut l = vec![0.0f32; total];
+        let mut r = vec![0.0f32; total];
+        let mut cl = vec![0.0f32; block];
+        let mut cr = vec![0.0f32; block];
+        let mut at = 0;
+        let mut again = false;
+        while at < total {
+            let n = block.min(total - at);
+            rt.process(
+                &[],
+                [
+                    &mut l[at..at + n],
+                    &mut r[at..at + n],
+                    &mut cl[..n],
+                    &mut cr[..n],
+                ],
+            );
+            host.collect();
+            at += n;
+            // 1.7.0 timing: a plugin's latency came out other than it
+            // said when it was made: start again, compensating it from
+            // the first sample (offline renders are exact).
+            if host.latency_moved && attempt < RENDER_RETRIES {
+                again = true;
+                break;
+            }
+        }
+        if again {
+            attempt += 1;
+            known = host.latencies();
+            continue;
+        }
+        l.drain(..lat);
+        r.drain(..lat);
+        assert!(
+            workers == 0
+                || rt
+                    .status
+                    .dsp_workers
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                    > 0,
+            "the workers were not used"
         );
-        host.collect();
-        at += n;
+        return (l, r);
     }
-    l.drain(..lat);
-    r.drain(..lat);
-    assert!(
-        workers == 0
-            || rt
-                .status
-                .dsp_workers
-                .load(std::sync::atomic::Ordering::Relaxed)
-                > 0,
-        "the workers were not used"
-    );
-    (l, r)
 }

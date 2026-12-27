@@ -8453,6 +8453,14 @@ impl Engine {
         self.poll_states();
         self.auto_tick();
         self.mirror_tick();
+        // 1.7.0 timing: a plugin's latency changed after it was made (a
+        // NIRURIG capture loaded): compensated at a safe point, while the
+        // transport is stopped (a jump in the delays while playing would
+        // click).
+        if self.host.latency_moved && !self.playing() && self.rec.is_none() {
+            self.host.latency_moved = false;
+            self.need_sync = true;
+        }
         if self.need_sync {
             self.need_sync = false;
             self.host.sync(&self.project, &self.dir);
