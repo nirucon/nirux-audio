@@ -375,7 +375,7 @@ fn follow_make(dir: &Path) {
     let frames = g.len() as u64;
     std::fs::write(
         dir.join("media/guitar.wav"),
-        niruaudio::wav::write(RATE, 24, false, &[g]),
+        niruaudio::wav::write(RATE, 32, true, &[g]),
     )
     .unwrap();
     let gid = p.next_id + 1;
