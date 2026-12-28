@@ -22,6 +22,23 @@
     NIRUTAPE's wow, flutter, hiss and wear, a dull top and MIX, with the
     presets CASSETTE DUB, 8-BIT, WORN VHS, RADIO and DEMO TAPE.
 
+- NIRUDAW 1.10.0, DENOISE and REMOVE HUM (PROCESS > CLEAN UP, and PROCESS
+  SELECTION):
+  - DENOISE learns a steady noise from the quietest part of the clip
+    (shown on the waveform) or from a selection (LEARN NOISE FROM
+    SELECTION, kept with the project for every take through the same amp)
+    and takes it out: AMOUNT 6 to 30 dB, SMOOTHING, LISTEN REMOVED. A 4096
+    point STFT at 48 kHz (75 % overlap, perfect reconstruction), the
+    gains smoothed over frequency and both directions of time against
+    musical noise, one gain for both channels, lined up to the sample.
+  - REMOVE HUM: 50 Hz, 60 Hz or AUTO, 1 to 16 harmonics or BUZZ (40),
+    AMOUNT. The fundamental is measured to 0.01 Hz and followed as it
+    drifts, each harmonic's level and phase measured along it and
+    subtracted: no notches and no phase shift, so a bass note at 49 or
+    55 Hz keeps its level (within 0.5 dB, tested) and its attack.
+  - Both render a new take in one undo step; a selection's result fades
+    in and out over 10 ms at its edges.
+
 ## 0.58.0 (2026-12-28)
 
 - NIRUDAW 1.9.0, hardware inserts:

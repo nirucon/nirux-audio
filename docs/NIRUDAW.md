@@ -679,13 +679,14 @@ the key that does the same, where there is one:
   STRETCH TO TEMPO, TEMPO FROM PLAYING, PITCH), ALIGN (VOCAL ALIGN,
   TIGHTEN DOUBLES, ALIGN PHASE), VOCAL (LOWER BREATHS, EVEN OUT VOCALS,
   TAME ESSES, TAME PLOSIVES, CLEAN VOCAL, SYNC LYRICS, TUNING CHECK, BEST
-  TAKE PER PHRASE), CLEAN UP (REMOVE CLICKS, CLEAN TOMS, CLEAR GAIN
-  ENVELOPE), MIDI AND INSTRUMENTS (MAKE AN INSTRUMENT, DRUMS TO MIDI),
-  TEXTURE (REVERSE REVERB, TAPE STOP, TAPE START, VARISPEED, FREEZE,
-  LOFI; see Clip effects),
+  TAKE PER PHRASE), CLEAN UP (REMOVE CLICKS, DENOISE, REMOVE HUM, CLEAN
+  TOMS, CLEAR GAIN ENVELOPE), MIDI AND INSTRUMENTS (MAKE AN INSTRUMENT,
+  DRUMS TO MIDI), TEXTURE (REVERSE REVERB, TAPE STOP, TAPE START,
+  VARISPEED, FREEZE, LOFI; see Clip effects),
   CHANNELS (the channels and POLARITY FLIPPED) and CROSSFADES (AUTO
   CROSSFADES, this clip's XFADE and LENGTH); see Audio tools. PROCESS
-  SELECTION uses the same groups.
+  SELECTION uses the same groups; its CLEAN UP also has LEARN NOISE FROM
+  SELECTION (for DENOISE).
 - TAKES: every take has its own row (play it, give it stars and a
   colour), then COMP LANES (`Alt+T`), SUGGEST A COMP..., TAKES TO TRACKS
   and DELETE UNUSED TAKES (see Take tools).
@@ -2031,6 +2032,54 @@ for sample. They work on the clip you chose only, not on the other
 tracks of an edit group: each microphone hears its own esses, pops and
 clicks, so a cut found on one would be wrong on another. A comped or
 looped clip has to be rendered first (RENDER CLIP).
+- DENOISE (in CLEAN UP): a steady noise (hiss, an amp's or a preamp's
+  floor, the air of a room) learned and taken out, the music left as it
+  was. NOISE FROM is QUIETEST PART (NIRUDAW finds the quietest half
+  second of the clip itself, leaving digital silence out, and shows it as
+  a NOISE mark on the waveform; the line under the preview says where it
+  is, how loud the noise is and how much lower it is afterwards) or
+  LEARNED: select a part with only the noise (the count-in, the gap
+  before the singing) and choose LEARN NOISE FROM SELECTION in the
+  selection's PROCESS SELECTION > CLEAN UP menu (one undo step). The
+  noise is kept with the project, so DENOISE can take it out of every
+  take recorded through the same amp or mic, at any sample rate; the
+  window starts on LEARNED when the project has one. AMOUNT is how far
+  the noise goes down (6 to 30 dB, 12 to start with: more sounds thinner
+  and can leave a watery edge), SMOOTHING evens out the reduction over
+  frequency and time (more: no twittering "birdies" in what is left,
+  softer attacks in the noise). It is NIRUREPAIR's method made for
+  offline work: a long frame (4096 samples at 44.1 and 48 kHz, 8192 at
+  96 kHz, about 12 Hz per bin, 75 % overlap) with a gain per bin from
+  the learned noise, smoothed in both directions of time, the same gain
+  for both channels (the stereo image stays). The new take lines up with
+  the original to the sample (nothing is delayed), and with AMOUNT at
+  nothing it would be the original. LISTEN REMOVED plays only what goes,
+  which should be noise and no music.
+- REMOVE HUM (in CLEAN UP): mains hum and buzz taken out. MAINS is 50 HZ
+  (Europe, to start with), 60 HZ or AUTO (NIRUDAW listens for both and
+  does nothing when neither is there). HARMONICS is how many (1 to 16,
+  8 to start with; the fundamental counts as one), BUZZ ON takes 40 (up
+  to 2 kHz, the buzz of a single coil pickup or a ground loop), AMOUNT
+  how much of the hum goes (100 %: all). NIRUDAW first measures the
+  fundamental to a hundredth of a hertz and follows it as it drifts
+  (49.9 to 50.1 Hz is common), then measures each harmonic's level and
+  phase along it, slowly, and subtracts exactly that. There is no notch
+  filter and no phase shift: a band about half a hertz wide that follows
+  each harmonic goes, everything else stays as it was, so the low end and
+  the attack of a bass are untouched. A bass note at 49 Hz (G) or 55 Hz
+  (A) is a hertz or more away from the hum and is kept within a few
+  tenths of a dB; while a note sounds in a harmonic's band it counts
+  little in the measurement, so the hum is not taken for the note. Only a
+  note held exactly on a harmonic for many seconds would go with it. The
+  line under the preview shows the hum found, for example `Hum 50.01 Hz
+  (49.93 to 50.08) · 8 harmonics, 6 stand out · -52 dBFS taken away`.
+
+DENOISE and REMOVE HUM work like the vocal tools (PLAY, LISTEN REMOVED,
+the wheel, a new take, one undo step, PROCESS SELECTION for a part) but
+change the whole range, not single hits: on a selection their result
+fades in from the original over 10 ms at each edge, so the new take
+joins the rest of the clip without a click. Run REMOVE HUM before DENOISE
+(the hum would be learned as noise).
 - MAKE AN INSTRUMENT: the clip becomes a NIRUSAMPLE track: NIRUDAW finds
   its root key and, when the sound is long enough and has a steady part,
   a loop with a seamless crossfade, so a held key sustains without a

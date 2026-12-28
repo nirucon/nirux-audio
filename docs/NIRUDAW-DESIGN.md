@@ -1354,6 +1354,62 @@ sends while it is open and stops the audition when it closes.
 of stereo vocal: TAME ESSES 0.5 s, TAME PLOSIVES 2.3 s, REMOVE CLICKS
 0.2 s, CLEAN VOCAL 5.0 s (`cargo test --release --lib vocal_time -- --ignored --nocapture`).
 
+### DENOISE and REMOVE HUM (1.10.0)
+
+`Tool::Denoise` and `Tool::Hum` are vocal-style dialogs (`is_vocal`):
+`VocalFx` got `denoise` and `hum`, `vocal::run` runs them first (hum,
+then noise, then the vocal steps) and `vocal::Done` carries their
+reports. Both change the whole range, so `vocal::edge_fade` fades their
+result in from the original over 10 ms at each edge (the first and last
+samples are the original's: a selection's new take joins the clip without
+a step). The engine path is the vocal tools' (`ToEngine::VocalFx`,
+`render_vocal`, one undo step).
+
+- `src/denoise.rs`: NIRUREPAIR's gain law (power subtraction, floored at
+  AMOUNT) offline. Frame 4096 at up to 50 kHz, 8192 up to 100 kHz, hop a
+  quarter, Hann in and out (sum 1.5: perfect reconstruction, zero delay,
+  the signal padded by a frame on each side). Two channels share one
+  complex FFT (left real, right imaginary; one real gain for bins k and
+  n - k keeps them apart), so the gain is linked. The power is smoothed
+  over 2 w + 1 bins and three frames, the gains over five frames (non
+  causal, from a ring of eight frames, so memory does not grow with the
+  clip). The over-subtraction grows with AMOUNT (`over`) so the noise's
+  own peaks reach the floor. The noise is a `Profile` (power density per
+  bin in dB, with its rate and frame, interpolated to another grid) from
+  `quietest` (the quietest 0.5 s of 10 ms blocks, digital silence left
+  out) or from `Project::noise`, set by `Op::SetNoise` from
+  `RangeFx::LearnNoise` (`control::learn_noise`, at most 30 s).
+- `src/dehum.rs`: no filter. Each harmonic is mixed down along a
+  frequency track (`Phase`, f64), through two running means of one mains
+  period (zeros at the other harmonics) and kept every half period
+  (`Bands`). The fundamental: a grid search within 0.4 Hz on 4 s Hann
+  windows, each harmonic and window counted as ln(1 + energy / floor),
+  the floor the median of the energy 1 to 6 Hz either side (so a bass
+  partial near the hum is not the floor). The track: the same search on
+  each 4 s window every second (within 0.2 Hz), a median of three, then
+  `refine` twice (how fast each strong harmonic's smoothed phasor still
+  turns, weighed by level and number, averaged over 3 s). The amplitude
+  of each harmonic: four centred running means (2 s for the first two
+  harmonics, 1.5 s up to the eighth, 1 s above), weighed again twice
+  against the median residual (Cauchy weights), so a note in the band
+  counts little. The hum is synthesised along the track and AMOUNT of it
+  subtracted. AUTO measures 50 and 60 and takes the clearer; without a
+  clear hum (two harmonics 8 dB over their floor or one 15 dB) it leaves
+  the audio as it is.
+- Measured (`cargo test --release --lib denoise:: dehum:: vocal:: --
+  --nocapture`): DENOISE takes white noise down by AMOUNT within 0.1 dB
+  (6, 12, 20 and 30 dB), and at 12 dB lifts a plucked guitar's SNR from
+  22 to 32 to 34 dB, correlation with the clean guitar 0.9997, at 44.1,
+  48 and 96 kHz, mono and stereo; with no reduction the output is the
+  input within 2e-6. REMOVE HUM on a hum drifting 49.9 to 50.1 Hz: 46 to
+  57 dB down per harmonic alone, 27 to 51 dB under a guitar; under a bass
+  playing 49 and 55 Hz (26 dB over the hum) the harmonics 2 to 8 come
+  down 32 to 40 dB and the fundamental 17 dB, the bass notes change by
+  -0.15 and -0.02 dB. BUZZ (30 harmonics): 29 to 65 dB.
+- Cost (othala, test profile, other builds running): five minutes of mono,
+  REMOVE HUM 6.3 s, DENOISE 3.0 s; a stereo clip's channels are dehummed
+  on two threads.
+
 ## 25. LYRICS SYNC (1.5.2)
 
 `lyricsync.rs`, `cliptools::Tool::Lyrics`, the lyrics lane and the comp
