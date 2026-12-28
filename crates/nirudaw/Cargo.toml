@@ -29,6 +29,7 @@ libc = "0.2"
 x11rb = { version = "0.13", features = ["shm", "randr", "xinput"] }
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
 niru4tdarkness = { path = "../../plugins/niru4tdarkness" }
+nirubass = { path = "../../plugins/nirubass" }
 nirubeat = { path = "../../plugins/nirubeat" }
 nirucomp = { path = "../../plugins/nirucomp" }
 nirudamb = { path = "../../plugins/nirudamb" }
