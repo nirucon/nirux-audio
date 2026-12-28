@@ -32,6 +32,9 @@ pub struct Album {
     pub release_date: String,
     pub publisher: String,
     pub p_line: String,
+    /// 0.60: "single", "ep" or "album" (empty: from the songs' lengths,
+    /// `flow::kind_for`).
+    pub kind: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -541,6 +544,11 @@ pub struct Project {
     pub style: String,
     /// 0.14: the reference match (tonal balance and loudness).
     pub matched: Match,
+    /// 0.60: the five-step flow's choices (`[flow]`), the versions
+    /// (`[[version]]`) and the comments at times (`[[feedback]]`).
+    pub flow: crate::flow::Flow,
+    pub versions: Vec<crate::versions::Version>,
+    pub feedback: Vec<crate::client::Note>,
 }
 
 /// A reference match (`refmatch`): the curve's gains at full amount, the
@@ -591,6 +599,9 @@ impl Default for Project {
             watch: String::new(),
             style: String::new(),
             matched: Match::default(),
+            flow: Default::default(),
+            versions: Vec::new(),
+            feedback: Vec::new(),
         }
     }
 }
@@ -698,6 +709,7 @@ impl Project {
             ("release_date", &a.release_date),
             ("publisher", &a.publisher),
             ("p_line", &a.p_line),
+            ("kind", &a.kind),
         ] {
             if !v.is_empty() {
                 o.push_str(&format!("{k} = {}\n", quote(v)));
@@ -930,6 +942,13 @@ impl Project {
                 o.push_str("selected = true\n");
             }
         }
+        o.push_str(&self.flow.to_toml());
+        for n in &self.feedback {
+            o.push_str(&n.to_toml());
+        }
+        for v in &self.versions {
+            o.push_str(&v.to_toml());
+        }
         o
     }
 
@@ -965,6 +984,7 @@ impl Project {
                 release_date: a.str("release_date"),
                 publisher: a.str("publisher"),
                 p_line: a.str("p_line"),
+                kind: a.str("kind"),
             };
         }
         if let Some(t) = doc.table("project") {
@@ -1088,6 +1108,9 @@ impl Project {
                     }
                 }
                 ("insert", true) => p.inserts.push(read_insert(t)),
+                ("flow", false) => p.flow = crate::flow::Flow::from_table(t),
+                ("version", true) => p.versions.push(crate::versions::Version::from_table(t)),
+                ("feedback", true) => p.feedback.push(crate::client::Note::from_table(t)),
                 ("snapshot", true) => {
                     let mut master = params::defaults();
                     read_params(t, &mut master);
@@ -1355,6 +1378,9 @@ impl Project {
         t.snapshots.clear();
         t.level_lock = None;
         t.watch.clear();
+        t.versions.clear();
+        t.feedback.clear();
+        t.flow = Default::default();
         let a = &mut t.album;
         a.title.clear();
         a.upc.clear();

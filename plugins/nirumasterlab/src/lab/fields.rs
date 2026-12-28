@@ -75,6 +75,8 @@ pub enum FieldId {
     /// 0.14: the loudness target (LUFS) and the reference match's amount (%).
     TargetLufs,
     MatchAmount,
+    /// 0.60: the newest version's note (Start, DELIVER).
+    VersionNote,
 }
 
 /// The field being edited.
@@ -386,6 +388,12 @@ pub fn current(f: FieldId) -> String {
         FieldId::MonDim => num(mon.dim_db.get() as f64),
         FieldId::TargetLufs => format!("{:.1}", a.shared.get(nirumasterlab_core::params::LOUDNESS)),
         FieldId::MatchAmount => format!("{:.0}", st.project.matched.amount * 100.0),
+        FieldId::VersionNote => st
+            .project
+            .versions
+            .last()
+            .map(|v| v.note.clone())
+            .unwrap_or_default(),
         FieldId::SnapshotName
         | FieldId::TemplateName
         | FieldId::PresetName
@@ -424,6 +432,13 @@ fn apply(f: FieldId, text: &str) {
         FieldId::MatchAmount => {
             if let Some(n) = n {
                 a.set_match_amount((n / 100.0) as f32);
+            }
+            return;
+        }
+        FieldId::VersionNote => {
+            let last = a.state().project.versions.last().map(|v| v.number);
+            if let Some(n) = last {
+                a.set_version_note(n, &v);
             }
             return;
         }

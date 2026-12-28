@@ -61,6 +61,8 @@ pub enum Pending {
     NewFromTemplate,
     /// A reference to match: a file, a folder of masters or a project.
     MatchSource,
+    /// 0.60: a client's filled-in feedback sheet.
+    Feedback,
 }
 
 /// Numbers of the selected track (adjusted with the wheel or typed).
@@ -826,6 +828,7 @@ impl App {
                 self.job(Job::Collect(dir));
             }
             Pending::MatchSource => self.job(Job::MatchSource(path)),
+            Pending::Feedback => self.import_feedback(&path),
             Pending::NewFromTemplate => match Project::from_template(&path) {
                 Ok(p) => {
                     self.set_project(p);
@@ -1134,6 +1137,9 @@ impl App {
             st.offers.clear();
             st.range = None;
         }
+        // 0.60: the five steps open where this project stands.
+        crate::lab::flow_ops::reset();
+        crate::lab::start::reset_focus();
         self.ctl.set_reference(None);
         self.ctl.set_ports(None);
         self.state().hosts.clear();
@@ -2842,10 +2848,14 @@ fn finish_render(app: &Arc<App>, res: Result<Outcome, String>) {
                 "Rendered in {:.0} s ({speed:.1}x realtime)",
                 o.wall_seconds
             ));
-            let mut st = app.state();
-            st.outcome = Some(o);
-            st.report_sel = 0;
-            st.report_scroll = 0;
+            {
+                let mut st = app.state();
+                st.outcome = Some(o);
+                st.report_sel = 0;
+                st.report_scroll = 0;
+            }
+            // 0.60: kept as a version; the folder opens after DELIVER's RENDER.
+            crate::lab::flow_ops::after_render(app);
         }
         Err(e) => app.status(&format!("Render failed: {e}")),
     }

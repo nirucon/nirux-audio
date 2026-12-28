@@ -55,6 +55,7 @@ const TL: &[usize] = &[PAGE_TIMELINE];
 const AL: &[usize] = &[PAGE_ALBUM];
 const AL_TL: &[usize] = &[PAGE_ALBUM, PAGE_TIMELINE];
 const DELIVER: &[usize] = &[PAGE_DELIVER];
+const ST: &[usize] = &[PAGE_START];
 use Scope::{All, Except, Only};
 
 /// Every key.
@@ -127,6 +128,41 @@ pub const BINDINGS: &[Binding] = &[
         "only what the codec changes",
         "Shift+X",
     ),
+    // The five steps (0.60).
+    b(
+        "Alt+Right",
+        Only(ST),
+        "the next step",
+        "Alt+Right / Alt+Left",
+    ),
+    b(
+        "Alt+Left",
+        Only(ST),
+        "the step before",
+        "Alt+Right / Alt+Left",
+    ),
+    b(
+        "Page Down",
+        Only(ST),
+        "the next step",
+        "Page Down / Page Up",
+    ),
+    b(
+        "Page Up",
+        Only(ST),
+        "the step before",
+        "Page Down / Page Up",
+    ),
+    b("Tab", Only(ST), "the next control", "Tab or Down"),
+    b("Down", Only(ST), "the next control", "Tab or Down"),
+    b(
+        "Shift+Tab",
+        Only(ST),
+        "the control before",
+        "Shift+Tab or Up",
+    ),
+    b("Up", Only(ST), "the control before", "Shift+Tab or Up"),
+    b("Enter", Only(ST), "press the control", "Enter (Start)"),
     // Album.
     b("Up", Only(AL), "select the track above", "Up / Down"),
     b("Down", Only(AL), "select the track below", "Up / Down"),

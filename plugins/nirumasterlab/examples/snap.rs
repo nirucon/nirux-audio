@@ -17,8 +17,11 @@
 //! (Report, LOUDNESS), stream (the streaming preview on Deezer), audition
 //! (variants made, two targets heard and level matched), listen (the same
 //! with the LISTEN side shown), measuring (a sound change being measured
-//! again), analysis (the live analysis on Master). Run it with a
-//! temporary HOME: pro writes the app's preferences.
+//! again), analysis (the live analysis on Master). 0.60, the Start page's
+//! five steps with the example EP's names: empty (a new project), files,
+//! what, tracks, sound (two complaints ticked), deliver (two renders kept
+//! as v1 and v2, the client's feedback read). Run it with a temporary
+//! HOME: pro writes the app's preferences.
 use nirumasterlab::lab::{self, app, player};
 use nirumasterlab::ui;
 use std::sync::atomic::Ordering;
@@ -51,6 +54,94 @@ fn main() {
         scale,
         a.get(3).map(String::as_str),
     );
+}
+
+/// The five steps with the example EP (generated audio, the brief's
+/// names): where the step stands for the picture.
+fn flow_state(app: &std::sync::Arc<app::App>, state: &str, dir: &std::path::Path) {
+    use nirumasterlab_core::flow::{Bother, Dest, Step};
+    if state == "empty" {
+        app.new_project();
+        return;
+    }
+    let titles = [
+        "The Hill of \u{10c}achtice",
+        "Blood for the Countess",
+        "Nacht und Nebel",
+        "The Black Mist",
+    ];
+    app.edit("Example", |p, _| {
+        p.tracks.truncate(4);
+        p.album.title = "Demo EP".into();
+        p.album.artist = "Funeral Curse".into();
+        p.album.genre = "Black Metal".into();
+        p.album.year = "2026".into();
+        for (t, name) in p.tracks.iter_mut().zip(titles) {
+            t.title = name.into();
+        }
+        p.tracks[1].gap = 0.0;
+        p.tracks[3].gap = 0.0;
+        p.tracks[3].crossfade = 3.0;
+        p.style.clear();
+        p.flow.release_on_set = true;
+        p.flow.release_on.clear();
+        for d in [Dest::Bandcamp, Dest::Vinyl12, Dest::Cassette] {
+            nirumasterlab_core::flow::set_destination(p, d, true);
+        }
+    });
+    let wait = |f: &dyn Fn() -> bool, secs: u64| {
+        let t = std::time::Instant::now();
+        while !f() && t.elapsed().as_secs() < secs {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    wait(&|| app.measured(), 300);
+    let step = match state {
+        "files" => Step::Files,
+        "what" => Step::What,
+        "tracks" => Step::Tracks,
+        "sound" => Step::Sound,
+        _ => Step::Deliver,
+    };
+    for s in [Step::What, Step::Tracks] {
+        if s < step {
+            app.state().project.flow.seen[s.index()] = true;
+        }
+    }
+    if step >= Step::Sound {
+        wait(&|| app.suggestion().is_some(), 120);
+        app.flow_go(Step::Sound);
+        app.state().project.flow.seen[Step::Sound.index()] = step > Step::Sound;
+    }
+    if step == Step::Tracks {
+        app.select(1);
+    }
+    if step == Step::Sound {
+        app.flow_bother(Bother::Harsh);
+        app.flow_bother(Bother::Sibilant);
+    }
+    if step == Step::Deliver {
+        let render = || {
+            app.rendering.store(true, Ordering::Relaxed);
+            app.job(app::Job::Render);
+            wait(&|| !app.rendering.load(Ordering::Relaxed), 600);
+        };
+        render();
+        app.set_version_note(1, "first master");
+        app.flow_bother(Bother::Harsh);
+        std::thread::sleep(Duration::from_secs(2));
+        wait(&|| app.measured(), 300);
+        render();
+        app.set_version_note(2, "less harsh, as the band asked");
+        let fb = dir.join("Feedback.txt");
+        let _ = std::fs::write(
+            &fb,
+            "[1] The Hill of Cachtice\n1:42 too loud\n0:04-0:09 bells too quiet\n[2]\n0:12 snare pokes out\n",
+        );
+        app.import_feedback(&fb);
+        app.ctl.playing.store(false, Ordering::Relaxed);
+    }
+    app.flow_go(step);
 }
 
 fn snap_app(
@@ -206,6 +297,11 @@ fn snap_app(
             app.job(app::Job::LoadRef(1));
             wait(&|| app.state().loaded_ref == Some(1), 60);
             lab::tonal_view::show_references(true);
+        }
+        // 0.60: the five steps.
+        "empty" | "files" | "what" | "tracks" | "sound" | "deliver" => {
+            flow_state(&app, state, &dir);
+            wait(&measured, 300);
         }
         "loudness" => lab::loudness_view::set(true),
         "stream" => lab::codec_view::set_platform(&shared, 6),

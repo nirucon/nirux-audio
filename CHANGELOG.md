@@ -46,6 +46,27 @@
   ALL and UNDO ALL. Amber marks on the Timeline's scan lane. The reports
   list the spots and the fixes made; `--render PROJECT --fix-spots` and
   `--batch ... --fix-spots` fix them before rendering.
+- NIRUMASTERLAB, five steps on the Start page: 1 FILES, 2 WHAT IS IT,
+  3 TRACKS AND JOINS, 4 SOUND, 5 DELIVER, each a plain question with big
+  controls; the steps along the top show where you are and what is
+  left, BACK and NEXT at the bottom, Alt+Left and Alt+Right (Page Up,
+  Page Down) step through them and Tab, Up, Down and Enter work every
+  control. WHAT IS IT has single, EP or album (AUTO from the lengths)
+  and WHERE DOES IT GO tick boxes (Bandcamp, streaming, CD, 12-inch and
+  7-inch vinyl, cassette) that make the matching deliverables.
+- NIRUMASTERLAB, WHAT BOTHERS YOU? on the SOUND step: ten plain
+  complaints (too boomy, muddy, thin, harsh, dull, sharp S sounds, too
+  quiet, squashed, too wide, too narrow) move the macros a little, heard
+  at once, with A/B without and with them at the same loudness.
+- NIRUMASTERLAB, versions: every render keeps the settings as v1, v2...
+  with a note; GO BACK to one, HEAR one or COMPARE A/B two at the same
+  loudness. Kept in the project file.
+- NIRUMASTERLAB, the client package: one click makes a folder and a .zip
+  with MP3 previews (320 or V0, plain ASCII names), a summary (text and
+  PDF: songs, times, loudness on each platform, what to listen for, the
+  version notes) and a feedback sheet. READ THE CLIENT'S FEEDBACK turns
+  its timed lines ("1:42 too loud", "0:24-0:31 bells too quiet") into
+  notes on DELIVER and amber flags on the Timeline.
 
 ## 0.59.1 (2026-12-28)
 
