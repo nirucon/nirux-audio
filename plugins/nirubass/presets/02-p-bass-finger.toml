@@ -1,0 +1,7 @@
+# Round and heavy: doom, sludge, rock.
+name = "P-Bass Finger"
+category = "Voices"
+tags = "bass, di"
+
+[params]
+voice = "P-Bass Finger"

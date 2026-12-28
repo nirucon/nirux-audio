@@ -1,0 +1,7 @@
+# Rasp and bite: drive, stoner.
+name = "Rickenbacker Pick"
+category = "Voices"
+tags = "bass, di"
+
+[params]
+voice = "Rickenbacker Pick"

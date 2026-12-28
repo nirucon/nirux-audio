@@ -1,0 +1,7 @@
+# Dark, thuddy and short: classic doom, the 70s.
+name = "P-Bass Flatwound"
+category = "Voices"
+tags = "bass, di"
+
+[params]
+voice = "P-Bass Flatwound"
