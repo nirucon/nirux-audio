@@ -1062,4 +1062,3 @@ fn the_low_notes_and_dead_below_controls_reach_the_bassist() {
         late(&note)
     );
 }
-
