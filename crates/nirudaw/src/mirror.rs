@@ -136,6 +136,7 @@ pub struct MediaInfo {
 /// One message between a leader and a follower.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)] // 1.10.0 quant: a clip's warps made Op larger; a message is short-lived
 pub enum Msg {
     /// The first message both ways.
     Hello {

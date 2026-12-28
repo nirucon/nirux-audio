@@ -80,6 +80,7 @@ pub mod variation;
 pub mod vault;
 pub mod views; // 1.6.2 sizes
 pub mod vocal;
+pub mod warp; // 1.10.0 quant
 
 /// Counts heap allocations per thread in tests, to prove the audio
 /// thread allocates nothing.

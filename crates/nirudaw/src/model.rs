@@ -388,6 +388,13 @@ pub struct AudioExt {
     /// The crossfade's shape (`FADE_CURVES`; None: SMOOTH).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub xcurve: Option<u8>,
+    // 1.10.0 quant
+    /// The warped takes of the clip (QUANTIZE AUDIO, warp markers): how
+    /// each was made from the take as recorded (`warp::Warp::file` is the
+    /// take's file), so a marker moved later renders it again from the
+    /// recording.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warps: Vec<crate::warp::Warp>,
 }
 
 impl AudioExt {

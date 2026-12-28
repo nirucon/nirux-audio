@@ -250,6 +250,13 @@ pub fn follow(c: &Clip, d: &Clip, p: &Clip) -> Option<Clip> {
             if ct.len() != pt.len() || dt.len() != ct.len() || cl != pl {
                 return None;
             }
+            // 1.10.0 quant: a warp is rendered for every track of its
+            // own (one undo step of their own), never followed; the
+            // partner keeps its warps.
+            if dx.warps != cx.warps {
+                return None;
+            }
+            nx.warps = px.warps.clone();
             for (k, t) in nt.iter_mut().enumerate() {
                 let moved = dt[k].src as i64 - ct[k].src as i64;
                 t.file = pt[k].file.clone();
