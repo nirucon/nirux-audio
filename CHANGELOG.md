@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.62.0 (2026-12-29)
 
 - NIRUDAW 1.12.0: BASS FOLLOW (the track menu, TOOLS > MIDI, COMMANDS,
   Ctrl+Alt+B): a bass line written as a MIDI clip on a NIRUBASS track,
