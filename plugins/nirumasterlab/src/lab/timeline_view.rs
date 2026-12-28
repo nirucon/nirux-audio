@@ -49,6 +49,14 @@ const REPLACE: u32 = 14;
 const SCAN_ONE: u32 = 15;
 const FOLLOW: u32 = 16;
 const CLEAR_RANGE: u32 = 17;
+// 0.60: track markers (songs inside a track), the join, NIRUDAW.
+const SONG_START: u32 = 18;
+const HEAR_JOIN: u32 = 19;
+const OPEN_DAW: u32 = 20;
+const SNAP_ATTACK: u32 = 21;
+const SNAP_QUIET: u32 = 22;
+const DELETE_MARKER: u32 = 23;
+const USE_OFFER: u32 = 24;
 // Picks.
 const CURVE_IN: u32 = 30;
 const CURVE_OUT: u32 = 31;
@@ -101,6 +109,11 @@ enum Drag {
         t: usize,
     },
     Index {
+        t: usize,
+        k: usize,
+    },
+    /// A track marker (0.60).
+    Song {
         t: usize,
         k: usize,
     },
@@ -508,7 +521,7 @@ pub fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
         }
         if x1 - x0 > 50.0 {
             let name = if p.clip == 0 {
-                format!("{} {}", p.track + 1, t.name())
+                format!("{} {}", st.project.song_number(p.track, 0), t.name())
             } else {
                 format!("{}.{}", p.track + 1, p.clip + 1)
             };
@@ -600,7 +613,7 @@ pub fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
             Align::Left,
             pal.lcd_bg,
             1.0,
-            &format!("{}", i + 1),
+            &format!("{}", st.project.song_number(i, 0)),
         );
         let t = &st.project.tracks[i];
         for (k, ix) in t.indexes.iter().enumerate() {
@@ -618,11 +631,57 @@ pub fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
             );
         }
     }
+    // Track markers (0.60): a new song inside a track, with its album
+    // number and title on the waveform.
+    for (i, s) in lay.tracks.iter().enumerate() {
+        let t = &st.project.tracks[i];
+        for (k, m) in t.markers.iter().enumerate() {
+            let x = tx(&v, &g, s.start + m.at);
+            if x < g.area.x - 300.0 || x > g.area.right() {
+                continue;
+            }
+            let selected = st.marker == Some((i, k));
+            let col = pal.accent;
+            c.polygon(
+                &[
+                    (x, g.marks.y + 12.0),
+                    (x + 8.0, g.marks.y + 16.5),
+                    (x, g.marks.y + 21.0),
+                ],
+                col,
+                1.0,
+            );
+            c.line(
+                x,
+                g.marks.y + 12.0,
+                x,
+                g.clips.bottom(),
+                col,
+                if selected { 1.0 } else { 0.85 },
+                if selected { 2.5 } else { 1.5 },
+            );
+            let n = st.project.song_number(i, k + 1);
+            let label = fit(c, &format!("{n} {}", t.song_title(k + 1)), 9.0, 220.0);
+            let lw = c.text_width(Face::Sans, 9.0, &label, 0.0) + 8.0;
+            let lr = R::new(x + 2.0, lane.y + 15.0, lw, 14.0);
+            c.rrect(lr, 2.0, col, if selected { 0.95 } else { 0.75 });
+            c.text(
+                Face::Sans,
+                9.0,
+                lr.x + 4.0,
+                lr.y + 1.5,
+                Align::Left,
+                pal.lcd_bg,
+                1.0,
+                &label,
+            );
+        }
+    }
     hit(
         ID_TIMELINE,
         g.marks,
         Act::Area(2),
-        "Drag a flag: CD track start (index 1); a small mark: an index",
+        "Drag a flag: CD track start (index 1); a small mark: an index; a triangle: a song start (track marker)",
     );
     // Loudness lane: the master's short-term loudness, the mix dimmed.
     let target = shared.get(LOUDNESS);
@@ -837,6 +896,22 @@ fn toolbar(c: &mut Canvas, rect: R, pal: &Palette, v: &View, h: &timeline::Histo
         START,
         "Track start (index 1) at the playhead (T)",
     );
+    b(
+        c,
+        "SONG START",
+        78.0,
+        false,
+        SONG_START,
+        "A new song starts at the playhead inside this mix: a track marker (Shift+M)",
+    );
+    b(
+        c,
+        "HEAR JOIN",
+        70.0,
+        false,
+        HEAR_JOIN,
+        "Play the last 5 s of the selected song and the first 5 s of the next (J)",
+    );
     b(c, "UNDO", 46.0, false, UNDO, "Undo (Ctrl+Z)");
     b(c, "REDO", 46.0, false, REDO, "Redo (Ctrl+Y)");
     b(
@@ -876,8 +951,20 @@ fn sidebar(
         .clip
         .or_else(|| (!st.project.tracks.is_empty()).then_some((st.selected, 0)));
     let mut y = r.y;
-    panel(c, R::new(r.x, y, r.w, 342.0), pal, "CLIP");
-    if let Some((ti, ci)) = sel {
+    let marker = st.marker.filter(|(t, k)| {
+        st.project
+            .tracks
+            .get(*t)
+            .is_some_and(|x| *k < x.markers.len())
+    });
+    if let Some((ti, k)) = marker {
+        song_panel(c, R::new(r.x, y, r.w, PANEL_H), pal, st, lay, ti, k);
+    } else {
+        panel(c, R::new(r.x, y, r.w, PANEL_H), pal, "CLIP");
+    }
+    if marker.is_some() {
+        // The song panel took the place of the clip's.
+    } else if let Some((ti, ci)) = sel {
         let t = &st.project.tracks[ti];
         let clips = t.all_clips();
         let cl = &clips[ci.min(clips.len() - 1)];
@@ -1153,11 +1240,57 @@ fn sidebar(
             Act::Cmd(REMOVE_CLIP),
             "Take this clip out (Delete)",
         );
+        // 0.60: songs, the join, NIRUDAW.
+        y += 24.0;
+        let offer = st.offers.iter().any(|o| o.0 == ti);
+        btn(
+            c,
+            id,
+            R::new(x, y, bw, 20.0),
+            pal,
+            "SONG START",
+            false,
+            Act::Cmd(SONG_START),
+            "A new song starts at the playhead inside this mix: a track marker (Shift+M)",
+        );
+        btn(
+            c,
+            id,
+            R::new(x + bw + 4.0, y, bw, 20.0),
+            pal,
+            "HEAR JOIN",
+            false,
+            Act::Cmd(HEAR_JOIN),
+            "Play the last 5 s of this song and the first 5 s of the next (J)",
+        );
+        if offer {
+            btn(
+                c,
+                id,
+                R::new(x + 2.0 * (bw + 4.0), y, bw, 20.0),
+                pal,
+                "USE NEW MIX",
+                true,
+                Act::Cmd(USE_OFFER),
+                "A new mix of this track came (NIRUDAW or the watch folder): use it, every setting kept",
+            );
+        } else {
+            btn(
+                c,
+                id,
+                R::new(x + 2.0 * (bw + 4.0), y, bw, 20.0),
+                pal,
+                "IN NIRUDAW",
+                !t.nirudaw.is_empty(),
+                Act::Cmd(OPEN_DAW),
+                "Open this mix in NIRUDAW (to add to it); export the mix there and it is offered here",
+            );
+        }
     } else {
         txt(c, x, y + 20.0, pal, 0.6, "Click a clip to edit it here.");
     }
     // History.
-    let hy = r.y + 348.0;
+    let hy = r.y + PANEL_H + 6.0;
     let list = st.history.list();
     let rows = ((r.bottom() - hy - 120.0) / 14.0).max(3.0) as usize;
     panel(
@@ -1232,6 +1365,145 @@ fn sidebar(
         );
     }
     let _ = a;
+}
+
+/// The height of the CLIP panel (and the song panel in its place).
+const PANEL_H: f32 = 366.0;
+
+/// The selected track marker (0.60): the song it starts, its title,
+/// artist, ISRC and time, the snap helpers, the join and delete.
+#[allow(clippy::too_many_arguments)]
+fn song_panel(
+    c: &mut Canvas,
+    r: R,
+    pal: &Palette,
+    st: &crate::lab::app::State,
+    lay: &Layout,
+    ti: usize,
+    k: usize,
+) {
+    let id = ID_TIMELINE;
+    let x = r.x + 8.0;
+    let w = r.w - 16.0;
+    let half = (w - 8.0) / 2.0;
+    let t = &st.project.tracks[ti];
+    let m = &t.markers[k];
+    let n = st.project.song_number(ti, k + 1);
+    panel(c, r, pal, &format!("SONG {n} (TRACK MARKER)"));
+    let mut y = r.y + 18.0;
+    let head = fit(
+        c,
+        &format!("Starts inside track {} {}", ti + 1, t.name()),
+        9.5,
+        w,
+    );
+    txt(c, x, y, pal, 1.0, &head);
+    y += 14.0;
+    let start = lay.tracks.get(ti).map(|s| s.start).unwrap_or(0.0);
+    let at = format!(
+        "{}:{:06.3} into the mix, {} on the timeline",
+        (m.at / 60.0) as u32,
+        m.at % 60.0,
+        msf(start + m.at)
+    );
+    c.text(Face::Sans, 9.0, x, y, Align::Left, ink(pal), 0.65, &at);
+    y += 18.0;
+    fields::field(
+        c,
+        id,
+        R::new(x, y, w, 30.0),
+        pal,
+        "TITLE",
+        FieldId::MarkerTitle,
+        &m.title,
+        "The song's title (tags, CD-Text, file names)",
+    );
+    y += 38.0;
+    fields::field(
+        c,
+        id,
+        R::new(x, y, half, 30.0),
+        pal,
+        "ARTIST",
+        FieldId::MarkerArtist,
+        &m.artist,
+        "Empty: the track's (or the album's) artist",
+    );
+    fields::field(
+        c,
+        id,
+        R::new(x + half + 8.0, y, half, 30.0),
+        pal,
+        "ISRC",
+        FieldId::MarkerIsrc,
+        &m.isrc,
+        "The song's ISRC (CC-XXX-YY-NNNNN)",
+    );
+    y += 38.0;
+    fields::field(
+        c,
+        id,
+        R::new(x, y, half, 30.0),
+        pal,
+        "STARTS AT",
+        FieldId::MarkerAt,
+        &format!("{}:{:06.3}", (m.at / 60.0) as u32, m.at % 60.0),
+        "Where the song starts in the mix (m:ss.mmm); or drag its triangle",
+    );
+    y += 40.0;
+    caption(c, x, y, pal, "PUT IT EXACTLY");
+    y += 12.0;
+    btn(
+        c,
+        id,
+        R::new(x, y, half, 20.0),
+        pal,
+        "BEFORE THE ATTACK",
+        false,
+        Act::Cmd(SNAP_ATTACK),
+        "10 ms before the first clear hit within a second (a count-in, a drum hit)",
+    );
+    btn(
+        c,
+        id,
+        R::new(x + half + 8.0, y, half, 20.0),
+        pal,
+        "QUIETEST POINT",
+        false,
+        Act::Cmd(SNAP_QUIET),
+        "The quietest moment within a quarter second",
+    );
+    y += 24.0;
+    btn(
+        c,
+        id,
+        R::new(x, y, half, 20.0),
+        pal,
+        "HEAR JOIN",
+        false,
+        Act::Cmd(HEAR_JOIN),
+        "Play the last 5 s before the marker and the first 5 s after it (J)",
+    );
+    btn(
+        c,
+        id,
+        R::new(x + half + 8.0, y, half, 20.0),
+        pal,
+        "DELETE",
+        false,
+        Act::Cmd(DELETE_MARKER),
+        "Remove this song start: the songs around it join (Delete)",
+    );
+    y += 30.0;
+    for line in [
+        "The mix is mastered as one piece; the songs are cut",
+        "from it when the files are written: sample exact and",
+        "gapless for digital, CD tracks on the nearest frame,",
+        "vinyl and tape sides kept whole.",
+    ] {
+        c.text(Face::Sans, 8.5, x, y, Align::Left, ink(pal), 0.6, line);
+        y += 12.0;
+    }
 }
 
 fn curve_row(c: &mut Canvas, x: f32, y: f32, w: f32, pal: &Palette, cur: Curve, kind: u32) {
@@ -1402,7 +1674,20 @@ pub fn mouse(ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) -> bool {
             if g.marks.contains(x, y) {
                 // The nearest flag or index mark.
                 let mut best: Option<(f32, Drag)> = None;
+                // Song starts first: they sit low in the lane.
                 for (i, s) in lay.tracks.iter().enumerate() {
+                    for (k, m) in proj.tracks[i].markers.iter().enumerate() {
+                        let d = (tx(&v, &g, s.start + m.at) + 3.0 - x).abs();
+                        if d < 8.0 && y > g.marks.y + 10.0 && best.is_none_or(|b| d < b.0) {
+                            best = Some((d, Drag::Song { t: i, k }));
+                        }
+                    }
+                }
+                let song_hit = best.is_some();
+                for (i, s) in lay.tracks.iter().enumerate() {
+                    if song_hit {
+                        break;
+                    }
                     let d = (tx(&v, &g, s.index1) + 7.0 - x).abs();
                     if d < 12.0 && best.is_none_or(|b| d < b.0) {
                         best = Some((d, Drag::Marker { t: i }));
@@ -1415,19 +1700,49 @@ pub fn mouse(ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) -> bool {
                     }
                 }
                 if let Some((_, d)) = best {
+                    if let Drag::Song { t, k } = d {
+                        let mut st = a.state();
+                        st.marker = Some((t, k));
+                        st.selected = t;
+                        st.clip = None;
+                    }
                     a.begin_gesture(match d {
                         Drag::Marker { .. } => "Move CD start",
+                        Drag::Song { .. } => "Move track marker",
                         _ => "Move index",
                     });
                     v.drag = Some(d);
                 }
+                a.changed();
                 return true;
+            }
+            // A song's label on the waveform: select and drag its marker.
+            let lane = g.clips.shrink(3.0);
+            if y >= lane.y + 13.0 && y <= lane.y + 31.0 {
+                for (i, s) in lay.tracks.iter().enumerate() {
+                    for (k, m) in proj.tracks[i].markers.iter().enumerate() {
+                        let xm = tx(&v, &g, s.start + m.at);
+                        if x >= xm - 4.0 && x <= xm + 120.0 {
+                            {
+                                let mut st = a.state();
+                                st.marker = Some((i, k));
+                                st.selected = i;
+                                st.clip = None;
+                            }
+                            a.begin_gesture("Move track marker");
+                            v.drag = Some(Drag::Song { t: i, k });
+                            a.changed();
+                            return true;
+                        }
+                    }
+                }
             }
             if let Some((ti, ci, part)) = clip_part(&v, &g, &lay, &proj, x, y) {
                 {
                     let mut st = a.state();
                     st.clip = Some((ti, ci));
                     st.selected = ti;
+                    st.marker = None;
                 }
                 if double {
                     a.seek_time(t.max(0.0));
@@ -1487,6 +1802,7 @@ pub fn mouse(ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) -> bool {
             }
             if g.clips.contains(x, y) {
                 a.state().clip = None;
+                a.state().marker = None;
                 a.seek_time(t.max(0.0));
                 return true;
             }
@@ -1625,6 +1941,12 @@ pub fn mouse(ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) -> bool {
                 }
                 Drag::Marker { t: ti } => {
                     a.edit_more(|p, lens| timeline::set_marker(p, lens, ti, snapped));
+                }
+                Drag::Song { t: ti, k } => {
+                    // Sample exact (no snapping to CD frames: the digital
+                    // files cut here; the CD rounds to its frames itself).
+                    let at = if v.grid > 0 { snapped } else { t };
+                    a.edit_more(|p, lens| timeline::move_track_marker(p, lens, ti, k, at));
                 }
                 Drag::Index { t: ti, k } => {
                     let st = a.state();
@@ -1836,6 +2158,31 @@ fn command(a: &App, cmd: u32, _shared: &Shared, g: &Geo) {
             }
         }
         CLEAR_RANGE => a.state().range = None,
+        SONG_START => a.add_track_marker(),
+        HEAR_JOIN => a.listen_join(),
+        SNAP_ATTACK => a.snap_marker(true),
+        SNAP_QUIET => a.snap_marker(false),
+        DELETE_MARKER => {
+            if !a.delete_track_marker() {
+                a.status("Select a track marker first (click its triangle)");
+            }
+        }
+        OPEN_DAW => {
+            let t = a.state().selected;
+            a.open_in_nirudaw(t);
+        }
+        USE_OFFER => {
+            let t = a.state().selected;
+            let path = a
+                .state()
+                .offers
+                .iter()
+                .find(|o| o.0 == t)
+                .map(|o| o.1.clone());
+            if let Some(p) = path {
+                a.replace_mix(t, 0, &p);
+            }
+        }
         REMOVE_CLIP => {
             let c = a.state().clip;
             match c {
@@ -1905,9 +2252,15 @@ pub fn key(ev: &KeyEvent, shared: &Shared) -> bool {
                 st.selected = pl.track;
             }
         }
-        (Some(Key::Delete), _) => command(a, REMOVE_CLIP, shared, &g),
+        (Some(Key::Delete), _) => {
+            if !a.delete_track_marker() {
+                command(a, REMOVE_CLIP, shared, &g)
+            }
+        }
         (_, Some('s')) => command(a, SPLIT, shared, &g),
+        (_, Some('m')) if ev.shift => command(a, SONG_START, shared, &g),
         (_, Some('m')) => command(a, INDEX, shared, &g),
+        (_, Some('j')) => command(a, HEAR_JOIN, shared, &g),
         (_, Some('t')) => command(a, START, shared, &g),
         (_, Some('+')) | (_, Some('=')) => command(a, ZOOM_IN, shared, &g),
         (_, Some('-')) => command(a, ZOOM_OUT, shared, &g),

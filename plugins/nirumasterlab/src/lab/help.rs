@@ -64,6 +64,11 @@ pub struct Entry {
 
 pub const GLOSSARY_ENTRIES: &[Entry] = &[
     Entry {
+        term: "Song start (track marker)",
+        text: "Where a new song starts inside one mix file that holds more than one (Shift+M or SONG START on the Timeline). The file is mastered as one piece, with no restart or level jump at the join; the songs are cut from it only when the files are written: their own numbers, titles and ISRCs, digital files that join gaplessly to the sample, CD tracks on the nearest CD frame, and vinyl and tape sides that keep the file whole. BEFORE THE ATTACK puts it 10 ms before the first clear hit (a count-in); J plays across the join.",
+        words: &["song start", "track marker"],
+    },
+    Entry {
         term: "LUFS",
         text: "Loudness Units relative to Full Scale: how loud a song sounds on average, measured as streaming services and broadcasters do (ITU BS.1770). -9 LUFS is louder than -14 LUFS. The loudness target and the meters use it.",
         words: &["lufs", "loudness", "target"],
@@ -344,6 +349,10 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Up / Down", "Select a track"),
             ("Enter", "Play from the selected track"),
             ("Delete", "Remove the selected track"),
+            (
+                "J",
+                "Hear the join after the selected track (5 s each side)",
+            ),
             ("Ctrl+C / Ctrl+V", "Copy / paste track settings"),
         ],
     ),
@@ -356,7 +365,12 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("S", "Split at the playhead"),
             ("M", "CD index mark at the playhead"),
             ("T", "Track start (index 1) at the playhead"),
-            ("Delete", "Join the selected clip to the one before"),
+            ("Shift+M", "Song start (track marker) at the playhead"),
+            ("J", "Hear the join: 5 s before and after it"),
+            (
+                "Delete",
+                "Delete the selected song start, else join the clip back",
+            ),
             ("+ / -", "Zoom in / out; 0: the whole album"),
             ("G", "Snap on or off (CD frames, edges, grid)"),
             ("L", "Play the selected range (loop off)"),
@@ -374,6 +388,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Drag a corner handle", "Fade in or out"),
             ("Drag the gain line", "Clip gain (Shift: fine)"),
             ("Drag a marker", "CD start, pregap or index mark"),
+            ("Drag a triangle", "Move a song start (or its label)"),
             ("Wheel / Shift+wheel", "Scroll / zoom"),
         ],
     ),

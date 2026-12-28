@@ -12,6 +12,7 @@ use niruaudio::gui::textfield::{caret_on, draw_text_field, EditResult, FieldStat
 use niruaudio::gui::theme::Palette;
 use niruaudio::shared::Shared;
 use nirumasterlab_core::cd;
+use nirumasterlab_core::timeline;
 use std::sync::Mutex;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -37,6 +38,12 @@ pub enum FieldId {
     TrackPublisher,
     TrackSide,
     TrackIndexes,
+    /// 0.60: the selected track marker's song: title, artist, ISRC and
+    /// where it starts (seconds in the track).
+    MarkerTitle,
+    MarkerArtist,
+    MarkerIsrc,
+    MarkerAt,
     Num(Num),
     /// The selected clip's gain (dB) and join fade (s).
     ClipGain,
@@ -125,6 +132,8 @@ fn is_cd_text(f: FieldId) -> bool {
             | FieldId::TrackTitle
             | FieldId::TrackArtist
             | FieldId::TrackComposer
+            | FieldId::MarkerTitle
+            | FieldId::MarkerArtist
     )
 }
 
@@ -132,7 +141,7 @@ fn is_cd_text(f: FieldId) -> bool {
 fn upper(f: FieldId) -> bool {
     matches!(
         f,
-        FieldId::TrackIsrc | FieldId::TrackSide | FieldId::TrackIswc
+        FieldId::TrackIsrc | FieldId::TrackSide | FieldId::TrackIswc | FieldId::MarkerIsrc
     )
 }
 
@@ -159,6 +168,7 @@ fn is_number(f: FieldId) -> bool {
             | FieldId::BurnSpeed
             | FieldId::TargetLufs
             | FieldId::MatchAmount
+            | FieldId::MarkerAt
     )
 }
 
@@ -214,7 +224,7 @@ pub fn validate(f: FieldId, text: &str) -> (Option<String>, Option<String>) {
     }
     let err = match f {
         _ if t.is_empty() => None,
-        FieldId::TrackIsrc => {
+        FieldId::TrackIsrc | FieldId::MarkerIsrc => {
             let n = cd::normalize_isrc(t);
             if cd::valid_isrc(&n) {
                 None
@@ -335,6 +345,17 @@ pub fn current(f: FieldId) -> String {
                 .join(", ")
         }),
         FieldId::Num(n) => tf(&|t| num(n.get(t))),
+        FieldId::MarkerTitle | FieldId::MarkerArtist | FieldId::MarkerIsrc | FieldId::MarkerAt => {
+            st.marker
+                .and_then(|(ti, k)| st.project.tracks.get(ti).and_then(|t| t.markers.get(k)))
+                .map(|m| match f {
+                    FieldId::MarkerTitle => m.title.clone(),
+                    FieldId::MarkerArtist => m.artist.clone(),
+                    FieldId::MarkerIsrc => m.isrc.clone(),
+                    _ => format!("{}:{:06.3}", (m.at / 60.0) as u32, m.at % 60.0),
+                })
+                .unwrap_or_default()
+        }
         FieldId::ClipGain => clip.map(|c| num(c.gain as f64)).unwrap_or_default(),
         FieldId::ClipJoin => clip.map(|c| num(c.fade)).unwrap_or_default(),
         FieldId::Denoise => clip
@@ -418,6 +439,7 @@ fn apply(f: FieldId, text: &str) {
     }
     let sel = a.state().selected;
     let clip = a.state().clip;
+    let marker = a.state().marker;
     let label = match f {
         FieldId::Num(n) => n.name().to_string(),
         _ => format!("{f:?}"),
@@ -437,6 +459,28 @@ fn apply(f: FieldId, text: &str) {
             FieldId::AlbumRelease => al.release_date = v.clone(),
             FieldId::AlbumPublisher => al.publisher = v.clone(),
             FieldId::AlbumComment => al.comment = v.clone(),
+            FieldId::MarkerTitle
+            | FieldId::MarkerArtist
+            | FieldId::MarkerIsrc
+            | FieldId::MarkerAt => {
+                let Some((ti, k)) = marker else { return };
+                if f == FieldId::MarkerAt {
+                    if let (Some(x), Some(s)) =
+                        (n, timeline::layout(p, lens).tracks.get(ti).copied())
+                    {
+                        timeline::move_track_marker(p, lens, ti, k, s.start + x);
+                    }
+                    return;
+                }
+                let Some(m) = p.tracks.get_mut(ti).and_then(|t| t.markers.get_mut(k)) else {
+                    return;
+                };
+                match f {
+                    FieldId::MarkerTitle => m.title = v.clone(),
+                    FieldId::MarkerArtist => m.artist = v.clone(),
+                    _ => m.isrc = cd::normalize_isrc(&v),
+                }
+            }
             FieldId::NameTemplate => {
                 p.deliver.name_template = if v.is_empty() {
                     nirumasterlab_core::project::DEFAULT_NAME_TEMPLATE.into()
@@ -555,7 +599,11 @@ pub fn commit(shared: &Shared) -> bool {
     // finish later (stored as typed, shown red).
     let store_anyway = matches!(
         ed.field,
-        FieldId::TrackIsrc | FieldId::AlbumUpc | FieldId::TrackIswc | FieldId::AlbumRelease
+        FieldId::TrackIsrc
+            | FieldId::AlbumUpc
+            | FieldId::TrackIswc
+            | FieldId::AlbumRelease
+            | FieldId::MarkerIsrc
     );
     if err.is_none() || store_anyway {
         if text != current(ed.field) {

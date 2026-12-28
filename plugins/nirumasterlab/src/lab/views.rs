@@ -2808,6 +2808,17 @@ pub fn album_key(ev: &niruaudio::gui::keys::KeyEvent, shared: &Shared) -> bool {
             a.ctl.playing.store(true, Ordering::Relaxed);
         }
         Some(Key::Delete) => command(a, Cmd::Remove, shared),
+        // 0.60: hear the join after the selected track.
+        _ if !ev.ctrl && !ev.alt && ev.ch().map(|c| c.to_ascii_lowercase()) == Some('j') => {
+            let last = {
+                let st = a.state();
+                st.project.tracks.get(sel).map(|t| t.songs() - 1)
+            };
+            if let Some(k) = last {
+                a.state().marker = None;
+                a.listen_join_at(sel, k);
+            }
+        }
         _ => return false,
     }
     a.changed();

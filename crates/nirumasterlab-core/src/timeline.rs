@@ -803,6 +803,51 @@ pub fn move_track_marker(p: &mut Project, lens: &Lengths, track: usize, k: usize
     }
 }
 
+/// One album track (song) on the timeline (0.60).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SongSpan {
+    pub track: usize,
+    /// The song of the track (0: before its first marker).
+    pub song: usize,
+    /// Where it starts and ends (seconds on the timeline).
+    pub start: f64,
+    pub end: f64,
+}
+
+/// Every song on the timeline in album order (0.60).
+pub fn song_spans(p: &Project, lay: &Layout) -> Vec<SongSpan> {
+    let mut v = Vec::new();
+    for (i, (t, s)) in p.tracks.iter().zip(&lay.tracks).enumerate() {
+        let mut starts = vec![s.start];
+        starts.extend(t.markers.iter().map(|m| s.start + m.at));
+        for k in 0..starts.len() {
+            v.push(SongSpan {
+                track: i,
+                song: k,
+                start: starts[k],
+                end: starts.get(k + 1).copied().unwrap_or(s.end),
+            });
+        }
+    }
+    v
+}
+
+/// The seconds to hear across the join after song `song` of `track`
+/// (0.60): its last `secs` seconds and the next song's first, with the
+/// gap between them; None for the album's last song.
+pub fn join_range(
+    p: &Project,
+    lay: &Layout,
+    track: usize,
+    song: usize,
+    secs: f64,
+) -> Option<(f64, f64)> {
+    let v = song_spans(p, lay);
+    let k = v.iter().position(|s| s.track == track && s.song == song)?;
+    let (a, b) = (v[k], *v.get(k + 1)?);
+    Some(((a.end - secs).max(a.start), (b.start + secs).min(b.end)))
+}
+
 /// Mono, first-differenced (the highs, where attacks are) energy in
 /// frames of 4 ms every 2 ms from frame `a` on.
 fn attack_energy(l: &[f32], r: &[f32], a: usize, b: usize, hop: usize) -> Vec<f64> {
@@ -1279,6 +1324,22 @@ mod tests {
         // The album numbers follow.
         assert_eq!(p.songs().len(), 4);
         assert_eq!(p.song_number(1, 2), 4);
+        // Songs on the timeline and the joins to listen across.
+        let lay = layout(&p, &lens);
+        let v = song_spans(&p, &lay);
+        assert_eq!(v.len(), 4);
+        assert_eq!((v[0].start, v[0].end), (0.0, 60.0));
+        let s2 = lay.tracks[1].start;
+        assert!(
+            (v[2].start - (s2 + 37.977)).abs() < 1e-9
+                && (v[3].end - lay.tracks[1].end).abs() < 1e-9
+        );
+        let (a, b) = join_range(&p, &lay, 1, 0, 5.0).unwrap();
+        assert!((a - (s2 + 32.977)).abs() < 1e-9 && (b - (s2 + 42.977)).abs() < 1e-9);
+        // Across a track change the gap is heard too.
+        let (a, b) = join_range(&p, &lay, 0, 0, 5.0).unwrap();
+        assert!((a - 55.0).abs() < 1e-9 && (b - (s2 + 5.0)).abs() < 1e-9);
+        assert_eq!(join_range(&p, &lay, 1, 2, 5.0), None);
     }
 
     /// The count-in of the owner's song (hi-hats while the chord before
