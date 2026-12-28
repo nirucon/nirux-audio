@@ -103,6 +103,209 @@ pub struct Analysis {
     /// the left to +1 at the right, row from mid (L+R)/2 = +1 at the top
     /// to -1 at the bottom. Frames of digital silence are not counted.
     pub vectorscope: Vec<u32>,
+    /// 0.60: the measurements over time, so a check can say where.
+    pub lanes: Lanes,
+}
+
+/// The time step of `Lanes` (seconds, rounded to whole frames).
+pub const LANE_SECS: f64 = 0.1;
+
+/// Measurements every 100 ms (0.60), for the checks to say where a
+/// problem happens. Every lane has one value per hop of `hop` seconds
+/// (the last hop may be shorter); NaN where a lane has nothing to say
+/// (too quiet).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Lanes {
+    /// The hop (seconds).
+    pub hop: f64,
+    /// The 4x true peak in the hop (dBTP).
+    pub tp: Vec<f32>,
+    /// Samples in runs at full scale (both channels; see
+    /// `Analysis::clipped_samples`).
+    pub clipped: Vec<u32>,
+    /// RMS of both channels (dBFS).
+    pub rms: Vec<f32>,
+    /// The correlation of the 400 ms from the hop on (NaN below
+    /// -60 dBFS RMS).
+    pub corr: Vec<f32>,
+    /// The correlation below 150 Hz of the 400 ms from the hop on (NaN
+    /// where the lows are below -50 dBFS RMS).
+    pub low_corr: Vec<f32>,
+    /// The loudest 20 ms of the 5 to 9 kHz band in the hop over the
+    /// band's average (dB; NaN in silence): `Analysis::sibilance_db`
+    /// over time.
+    pub sib: Vec<f32>,
+    /// Energy above 10 kHz relative to the total in the spectrum frame
+    /// around the hop (dB): `Analysis::hf_db` over time.
+    pub hf: Vec<f32>,
+    /// The larger channel mean over the 2 s around the hop (absolute).
+    pub dc: Vec<f32>,
+}
+
+/// One range of hops where a lane is bad: (start s, end s, worst value).
+pub type Range = (f64, f64, f32);
+
+impl Lanes {
+    /// The ranges where `bad` holds for a lane: hops `window` seconds
+    /// long (the lane's own window: 0.4 s for the correlations, else the
+    /// hop), merged when closer than `merge` seconds, the `keep` worst
+    /// (by `worse(a, b)`: a is worse than b) in time order.
+    pub fn ranges(
+        &self,
+        lane: &[f32],
+        window: f64,
+        bad: impl Fn(f32) -> bool,
+        worse: impl Fn(f32, f32) -> bool,
+        merge: f64,
+        keep: usize,
+    ) -> Vec<Range> {
+        let hop = self.hop;
+        if hop <= 0.0 {
+            return Vec::new();
+        }
+        let len = window.max(hop);
+        let mut out: Vec<Range> = Vec::new();
+        for (i, &v) in lane.iter().enumerate() {
+            if v.is_nan() || !bad(v) {
+                continue;
+            }
+            let (a, b) = (i as f64 * hop, i as f64 * hop + len);
+            match out.last_mut() {
+                Some(r) if a - r.1 <= merge => {
+                    r.1 = r.1.max(b);
+                    if worse(v, r.2) {
+                        r.2 = v;
+                    }
+                }
+                _ => out.push((a, b, v)),
+            }
+        }
+        if out.len() > keep {
+            let mut idx: Vec<usize> = (0..out.len()).collect();
+            idx.sort_by(|&x, &y| {
+                if worse(out[x].2, out[y].2) {
+                    std::cmp::Ordering::Less
+                } else if worse(out[y].2, out[x].2) {
+                    std::cmp::Ordering::Greater
+                } else {
+                    x.cmp(&y)
+                }
+            });
+            idx.truncate(keep);
+            idx.sort_unstable();
+            out = idx.into_iter().map(|k| out[k]).collect();
+        }
+        // The last hop may be short: never past the end.
+        let end = lane.len() as f64 * hop;
+        for r in out.iter_mut() {
+            r.1 = r.1.min(end.max(r.0));
+        }
+        out
+    }
+
+    /// Ranges of a lane above `limit` (the highest values first).
+    pub fn above(&self, lane: &[f32], window: f64, limit: f32, keep: usize) -> Vec<Range> {
+        self.ranges(lane, window, |v| v > limit, |a, b| a > b, 1.0, keep)
+    }
+
+    /// Ranges of a lane below `limit` (the lowest values first).
+    pub fn below(&self, lane: &[f32], window: f64, limit: f32, keep: usize) -> Vec<Range> {
+        self.ranges(lane, window, |v| v < limit, |a, b| a < b, 1.0, keep)
+    }
+}
+
+/// How many places a check names at most.
+pub const KEEP: usize = 5;
+
+/// Places as check spans, with `note` for the worst value of each.
+pub fn spans(ranges: Vec<Range>, note: impl Fn(f32) -> String) -> Vec<crate::checks::Span> {
+    ranges
+        .into_iter()
+        .map(|(a, b, v)| crate::checks::Span::new(a, b, v, note(v)))
+        .collect()
+}
+
+impl Analysis {
+    /// Where the true peak goes over `limit` (dBTP).
+    pub fn peaks_over(&self, limit: f32) -> Vec<crate::checks::Span> {
+        let l = &self.lanes;
+        spans(l.above(&l.tp, 0.0, limit, KEEP), |v| {
+            format!("true peak {v:+.2} dBTP")
+        })
+    }
+
+    /// Where samples sit at full scale in runs.
+    pub fn clipping(&self) -> Vec<crate::checks::Span> {
+        let l = &self.lanes;
+        let lane: Vec<f32> = l.clipped.iter().map(|&n| n as f32).collect();
+        spans(l.above(&lane, 0.0, 0.0, KEEP), |v| {
+            format!("{v:.0} clipped samples in 100 ms")
+        })
+    }
+
+    /// Where the stereo correlation drops below `limit`.
+    pub fn phase_below(&self, limit: f32) -> Vec<crate::checks::Span> {
+        let l = &self.lanes;
+        spans(l.below(&l.corr, 0.4, limit, KEEP), |v| {
+            format!(
+                "correlation down to {v:.2}{}",
+                if v < -0.5 { " (out of phase)" } else { "" }
+            )
+        })
+    }
+
+    /// Where the lows (below 150 Hz) are wide or out of phase.
+    pub fn low_wide_below(&self, limit: f32) -> Vec<crate::checks::Span> {
+        let l = &self.lanes;
+        spans(l.below(&l.low_corr, 0.4, limit, KEEP), |v| {
+            format!("low end correlation down to {v:.2}")
+        })
+    }
+
+    /// Where sibilance stands more than `limit` dB out.
+    pub fn sibilance_over(&self, limit: f32) -> Vec<crate::checks::Span> {
+        let l = &self.lanes;
+        spans(l.above(&l.sib, 0.0, limit, KEEP), |v| {
+            format!("sibilance {v:.1} dB over the band's average")
+        })
+    }
+
+    /// Where the share above 10 kHz is over `limit` dB.
+    pub fn bright_over(&self, limit: f32) -> Vec<crate::checks::Span> {
+        let l = &self.lanes;
+        spans(l.above(&l.hf, 0.0, limit, KEEP), |v| {
+            format!("{v:.1} dB above 10 kHz")
+        })
+    }
+
+    /// Where DC (2 s average) is over `limit`.
+    pub fn dc_over(&self, limit: f32) -> Vec<crate::checks::Span> {
+        let l = &self.lanes;
+        spans(l.above(&l.dc, 0.0, limit, KEEP), |v| format!("DC {v:.4}"))
+    }
+
+    /// The loudest top end (the level above 10 kHz, dBFS) within 3 dB of
+    /// its highest: where tape compresses the top first.
+    pub fn loudest_top(&self) -> Vec<crate::checks::Span> {
+        let l = &self.lanes;
+        let lane: Vec<f32> = l
+            .rms
+            .iter()
+            .zip(&l.hf)
+            .map(|(r, h)| if *r > -60.0 { r + h } else { f32::NAN })
+            .collect();
+        let top = lane
+            .iter()
+            .copied()
+            .filter(|v| v.is_finite())
+            .fold(f32::NEG_INFINITY, f32::max);
+        if !top.is_finite() {
+            return Vec::new();
+        }
+        spans(l.above(&lane, 0.0, top - 3.0, KEEP), |v| {
+            format!("the top end at {v:.1} dBFS")
+        })
+    }
 }
 
 fn threads() -> usize {
@@ -172,7 +375,7 @@ pub fn analyze(l: &[f32], r: &[f32], rate: u32) -> Analysis {
     let parts = threads();
     std::thread::scope(|s| {
         let loud = s.spawn(|| loudness(l, r, sr));
-        let peak = s.spawn(|| true_peak(l, r, parts));
+        let peak = s.spawn(|| true_peak(l, r, rate, parts));
         let basic = s.spawn(|| basic(l, r, rate));
         let low = s.spawn(|| low_end(l, r, sr));
         let sib = s.spawn(|| sibilance(l, r, sr));
@@ -183,7 +386,7 @@ pub fn analyze(l: &[f32], r: &[f32], rate: u32) -> Analysis {
         a.max_momentary = meter.max_momentary();
         a.max_short_term = meter.max_short_term();
         a.short_term_curve = curve;
-        let (tp, overs) = peak.join().unwrap();
+        let (tp, overs, tp_lane) = peak.join().unwrap();
         a.true_peak = gain_to_db(tp);
         a.inter_sample_overs = overs;
         a.plr = if a.integrated > SILENCE {
@@ -200,11 +403,50 @@ pub fn analyze(l: &[f32], r: &[f32], rate: u32) -> Analysis {
         a.worst_correlation = b.worst_correlation;
         a.clipped_samples = b.clipped;
         a.vectorscope = b.scope;
-        (a.low_correlation, a.low_side_db) = low.join().unwrap();
-        a.sibilance_db = sib.join().unwrap();
-        (a.spectrum, a.hf_db) = spec;
+        let (lc, ls, low_lane) = low.join().unwrap();
+        (a.low_correlation, a.low_side_db) = (lc, ls);
+        let (sd, sib_lane) = sib.join().unwrap();
+        a.sibilance_db = sd;
+        let (bands, hf, frames) = spec;
+        (a.spectrum, a.hf_db) = (bands, hf);
+        let hop = lane_hop(rate);
+        let hops = n.div_ceil(hop);
+        a.lanes = Lanes {
+            hop: hop as f64 / rate as f64,
+            tp: tp_lane.into_iter().map(gain_to_db).collect(),
+            clipped: b.lane_clipped,
+            rms: b.lane_rms,
+            corr: b.lane_corr,
+            low_corr: low_lane,
+            sib: sib_lane,
+            hf: hf_lane(&frames, hops, hop),
+            dc: b.lane_dc,
+        };
     });
     a
+}
+
+/// The lanes' hop in frames.
+pub fn lane_hop(rate: u32) -> usize {
+    ((rate as f64 * LANE_SECS).round() as usize).max(1)
+}
+
+/// The share above 10 kHz per hop from the spectrum frames (centre
+/// frame, hf energy, total energy): the frame nearest each hop's centre.
+fn hf_lane(frames: &[(usize, f64, f64)], hops: usize, hop: usize) -> Vec<f32> {
+    let mut out = Vec::with_capacity(hops);
+    let mut k = 0;
+    for h in 0..hops {
+        let c = h * hop + hop / 2;
+        while k + 1 < frames.len() && frames[k + 1].0.abs_diff(c) <= frames[k].0.abs_diff(c) {
+            k += 1;
+        }
+        out.push(match frames.get(k) {
+            Some(&(_, hf, tot)) if tot > 0.0 => ratio_db(hf, tot),
+            _ => f32::NAN,
+        });
+    }
+    out
 }
 
 /// The loudness meter over the whole signal and the short-term
@@ -226,13 +468,20 @@ fn loudness(l: &[f32], r: &[f32], sr: f32) -> (Meter, Vec<f32>) {
     (m, curve)
 }
 
-/// The largest 4x interval peak (linear) and the intervals over 0 dBTP.
-fn true_peak(l: &[f32], r: &[f32], parts: usize) -> (f32, usize) {
+/// The largest 4x interval peak (linear), the intervals over 0 dBTP and
+/// the largest per lane hop (linear; `lane_hop(rate)` frames).
+fn true_peak(l: &[f32], r: &[f32], rate: u32, parts: usize) -> (f32, usize, Vec<f32>) {
     let table = truepeak::interp_table();
     let lp = truepeak::padded(l);
     let rp = truepeak::padded(r);
     let total = truepeak::intervals(lp.len());
     let chunk = total.div_ceil(parts).max(1);
+    let hop = lane_hop(rate);
+    let hops = l.len().div_ceil(hop).max(1);
+    // Interval i lies between padded samples i + K - 1 and i + K: the
+    // sample i + K - 1 - TAPS of the signal.
+    let back = truepeak::TAPS + 1 - truepeak::K;
+    let hop_of = move |i: usize| (i.saturating_sub(back) / hop).min(hops - 1);
     std::thread::scope(|s| {
         let jobs: Vec<_> = (0..total)
             .step_by(chunk)
@@ -241,15 +490,37 @@ fn true_peak(l: &[f32], r: &[f32], parts: usize) -> (f32, usize) {
                 s.spawn(move || {
                     let to = (from + chunk).min(total);
                     let mut over = vec![false; to - from];
-                    let a = truepeak::scan(table, lp, from, to, |i, v| over[i - from] = v > 1.0);
-                    let b = truepeak::scan(table, rp, from, to, |i, v| over[i - from] |= v > 1.0);
-                    (a.max(b), over.iter().filter(|&&o| o).count())
+                    let h0 = hop_of(from);
+                    let mut lane = vec![0.0f32; hop_of(to.max(from + 1) - 1) + 1 - h0];
+                    let a = truepeak::scan(table, lp, from, to, |i, v| {
+                        over[i - from] = v > 1.0;
+                        let k = hop_of(i) - h0;
+                        lane[k] = lane[k].max(v);
+                    });
+                    let b = truepeak::scan(table, rp, from, to, |i, v| {
+                        over[i - from] |= v > 1.0;
+                        let k = hop_of(i) - h0;
+                        lane[k] = lane[k].max(v);
+                    });
+                    (a.max(b), over.iter().filter(|&&o| o).count(), h0, lane)
                 })
             })
             .collect();
-        jobs.into_iter()
-            .map(|j| j.join().unwrap())
-            .fold((0.0f32, 0usize), |(p, n), (q, m)| (p.max(q), n + m))
+        let mut lane = vec![0.0f32; hops];
+        let mut peak = 0.0f32;
+        let mut overs = 0usize;
+        for j in jobs {
+            let (p, n, h0, part) = j.join().unwrap();
+            peak = peak.max(p);
+            overs += n;
+            for (k, v) in part.into_iter().enumerate() {
+                if let Some(x) = lane.get_mut(h0 + k) {
+                    *x = x.max(v);
+                }
+            }
+        }
+        lane.truncate(l.len().div_ceil(hop));
+        (peak, overs, lane)
     })
 }
 
@@ -262,12 +533,18 @@ struct Basic {
     worst_correlation: f32,
     clipped: usize,
     scope: Vec<u32>,
+    lane_clipped: Vec<u32>,
+    lane_rms: Vec<f32>,
+    lane_corr: Vec<f32>,
+    lane_dc: Vec<f32>,
 }
 
 fn basic(l: &[f32], r: &[f32], rate: u32) -> Basic {
     let n = l.len();
-    let hop = ((rate as f64 * 0.1).round() as usize).max(1);
+    let hop = lane_hop(rate);
     let mut scope = vec![0u32; SCOPE * SCOPE];
+    let mut lane_clipped = Vec::with_capacity(n / hop + 1);
+    let mut means: Vec<[f64; 2]> = Vec::with_capacity(n / hop + 1);
     // Per 100 ms: sum(lr), sum(l^2), sum(r^2), per channel peak, length.
     let mut hops: Vec<([f64; 3], [f32; 2], usize)> = Vec::with_capacity(n / hop + 1);
     let mut sum = [0.0f64; 2];
@@ -277,11 +554,15 @@ fn basic(l: &[f32], r: &[f32], rate: u32) -> Basic {
     for (a, b) in l.chunks(hop).zip(r.chunks(hop)) {
         let mut acc = [0.0f64; 3];
         let mut pk = [0.0f32; 2];
+        let before = clipped;
+        let mut hsum = [0.0f64; 2];
         for (&x, &y) in a.iter().zip(b) {
             let (xd, yd) = (x as f64, y as f64);
             acc[0] += xd * yd;
             acc[1] += xd * xd;
             acc[2] += yd * yd;
+            hsum[0] += xd;
+            hsum[1] += yd;
             sum[0] += xd;
             sum[1] += yd;
             pk[0] = pk[0].max(x.abs());
@@ -305,6 +586,8 @@ fn basic(l: &[f32], r: &[f32], rate: u32) -> Basic {
                 scope[row * SCOPE + col] += 1;
             }
         }
+        means.push(hsum);
+        lane_clipped.push((clipped - before) as u32);
         hops.push((acc, pk, a.len()));
     }
     let tot = hops.iter().fold([0.0f64; 3], |t, (h, _, _)| {
@@ -314,9 +597,21 @@ fn basic(l: &[f32], r: &[f32], rate: u32) -> Basic {
         .iter()
         .fold(0.0f32, |m, (_, p, _)| m.max(p[0]).max(p[1]));
     let correlation = corr(tot[0], tot[1], tot[2]);
-    // Lowest correlation of 400 ms windows with signal.
+    // Lowest correlation of 400 ms windows with signal; the lanes.
     let mut worst: Option<f32> = None;
-    for w in hops.windows(4.min(hops.len())) {
+    let lane_rms: Vec<f32> = hops
+        .iter()
+        .map(|(h, _, n)| {
+            let ms = (h[1] + h[2]) / (2 * (*n).max(1)) as f64;
+            if ms > 0.0 {
+                (10.0 * ms.log10()) as f32
+            } else {
+                -180.0
+            }
+        })
+        .collect();
+    let mut lane_corr = vec![f32::NAN; hops.len()];
+    for (i, w) in hops.windows(4.min(hops.len())).enumerate() {
         let mut s = [0.0f64; 3];
         let mut len = 0usize;
         for (h, _, n) in w {
@@ -328,7 +623,26 @@ fn basic(l: &[f32], r: &[f32], rate: u32) -> Basic {
         if (s[1] + s[2]) / (2 * len) as f64 > 1e-6 {
             let c = corr(s[0], s[1], s[2]);
             worst = Some(worst.map_or(c, |m: f32| m.min(c)));
+            lane_corr[i] = c;
         }
+    }
+    // The tail of the correlation lane: the last full window's value.
+    if hops.len() >= 4 {
+        let last = lane_corr[hops.len() - 4];
+        for v in lane_corr[hops.len() - 3..].iter_mut() {
+            *v = last;
+        }
+    }
+    // DC: the channel means over the 2 s around each hop.
+    let mut lane_dc = Vec::with_capacity(hops.len());
+    for i in 0..hops.len() {
+        let (a, b) = (i.saturating_sub(10), (i + 10).min(hops.len()));
+        let len: usize = hops[a..b].iter().map(|h| h.2).sum();
+        let s = means[a..b]
+            .iter()
+            .fold([0.0f64; 2], |t, m| [t[0] + m[0], t[1] + m[1]]);
+        let d = (s[0].abs().max(s[1].abs()) / len.max(1) as f64) as f32;
+        lane_dc.push(d);
     }
     let rms = ((tot[1] + tot[2]) / (2 * n) as f64).sqrt();
     let crest = if rms > 0.0 {
@@ -368,36 +682,75 @@ fn basic(l: &[f32], r: &[f32], rate: u32) -> Basic {
         worst_correlation: worst.unwrap_or(correlation),
         clipped,
         scope,
+        lane_clipped,
+        lane_rms,
+        lane_corr,
+        lane_dc,
     }
 }
 
-/// Correlation and side to mid ratio below `LOW_HZ`.
-fn low_end(l: &[f32], r: &[f32], sr: f32) -> (f32, f32) {
+/// Correlation and side to mid ratio below `LOW_HZ`, and the low
+/// correlation lane.
+fn low_end(l: &[f32], r: &[f32], sr: f32) -> (f32, f32, Vec<f32>) {
     let mut fl = butterworth4(sr, LOW_HZ, false);
     let mut fr = butterworth4(sr, LOW_HZ, false);
     let (mut lr, mut ll, mut rr) = (0.0f64, 0.0f64, 0.0f64);
-    for (&a, &b) in l.iter().zip(r) {
-        let x = cascade(&mut fl, a as f64);
-        let y = cascade(&mut fr, b as f64);
-        lr += x * y;
-        ll += x * x;
-        rr += y * y;
+    let hop = lane_hop(sr as u32);
+    let mut hops: Vec<([f64; 3], usize)> = Vec::with_capacity(l.len() / hop + 1);
+    for (ca, cb) in l.chunks(hop).zip(r.chunks(hop)) {
+        let mut h = [0.0f64; 3];
+        for (&a, &b) in ca.iter().zip(cb) {
+            let x = cascade(&mut fl, a as f64);
+            let y = cascade(&mut fr, b as f64);
+            h[0] += x * y;
+            h[1] += x * x;
+            h[2] += y * y;
+            lr += x * y;
+            ll += x * x;
+            rr += y * y;
+        }
+        hops.push((h, ca.len()));
+    }
+    let mut lane = vec![f32::NAN; hops.len()];
+    for (i, w) in hops.windows(4.min(hops.len()).max(1)).enumerate() {
+        let mut s = [0.0f64; 3];
+        let mut len = 0usize;
+        for (h, n) in w {
+            for k in 0..3 {
+                s[k] += h[k];
+            }
+            len += n;
+        }
+        // The lows above -50 dBFS RMS.
+        if (s[1] + s[2]) / (2 * len.max(1)) as f64 > 1e-5 {
+            lane[i] = corr(s[0], s[1], s[2]);
+        }
+    }
+    if hops.len() >= 4 {
+        let last = lane[hops.len() - 4];
+        for v in lane[hops.len() - 3..].iter_mut() {
+            *v = last;
+        }
     }
     // mid = (l + r) / 2, side = (l - r) / 2.
     let mid = 0.25 * (ll + rr + 2.0 * lr);
     let side = 0.25 * (ll + rr - 2.0 * lr);
     // Below about -150 dB relative to the mid, the side is rounding.
     let side = if side < mid * 1e-15 { 0.0 } else { side };
-    (corr(lr, ll, rr), ratio_db(side, mid))
+    (corr(lr, ll, rr), ratio_db(side, mid), lane)
 }
 
-/// The sibilance figure (see `Analysis::sibilance_db`).
-fn sibilance(l: &[f32], r: &[f32], sr: f32) -> f32 {
+/// The sibilance figure (see `Analysis::sibilance_db`) and its lane.
+fn sibilance(l: &[f32], r: &[f32], sr: f32) -> (f32, Vec<f32>) {
     let mut hp = butterworth4(sr, SIBILANCE_HZ.0, true);
     let mut lp = butterworth4(sr, SIBILANCE_HZ.1.min(0.45 * sr), false);
     let win = ((sr * 0.02) as usize).max(1);
+    let hop = lane_hop(sr as u32);
+    let hops = l.len().div_ceil(hop);
     let mut band = Vec::with_capacity(l.len() / win + 1);
-    for (a, b) in l.chunks(win).zip(r.chunks(win)) {
+    // Per window with signal: (hop, energy).
+    let mut at: Vec<(usize, f64)> = Vec::with_capacity(l.len() / win + 1);
+    for (w, (a, b)) in l.chunks(win).zip(r.chunks(win)).enumerate() {
         let mut e = 0.0f64;
         let mut all = 0.0f64;
         for (&x, &y) in a.iter().zip(b) {
@@ -410,21 +763,32 @@ fn sibilance(l: &[f32], r: &[f32], sr: f32) -> f32 {
         // Windows with signal: RMS of the mid above -60 dBFS.
         if all / len > 1e-6 {
             band.push(e / len);
+            at.push(((w * win) / hop, e / len));
         }
     }
+    let mut lane = vec![f32::NAN; hops];
     if band.is_empty() {
-        return 0.0;
+        return (0.0, lane);
     }
     let avg = band.iter().sum::<f64>() / band.len() as f64;
+    if avg > 0.0 {
+        for (h, e) in at {
+            if let Some(v) = lane.get_mut(h) {
+                let d = ratio_db(e, avg).max(0.0);
+                *v = if v.is_nan() { d } else { v.max(d) };
+            }
+        }
+    }
     let top = (band.len() / 100).max(1);
     let k = band.len() - top;
     band.select_nth_unstable_by(k, |a, b| a.total_cmp(b));
     let peak = band[k..].iter().sum::<f64>() / top as f64;
-    if avg <= 0.0 {
+    let v = if avg <= 0.0 {
         0.0
     } else {
         ratio_db(peak, avg).max(0.0)
-    }
+    };
+    (v, lane)
 }
 
 /// The FFT size for a rate: about a third of a second.
@@ -434,8 +798,13 @@ fn fft_size(rate: u32) -> usize {
         .clamp(1024, 1 << 17)
 }
 
-/// 1/3 octave band levels and the share above 10 kHz.
-fn spectrum(l: &[f32], r: &[f32], rate: u32, parts: usize) -> (Vec<(f32, f32)>, f32) {
+/// Per spectrum frame: its centre (frame), the energy above 10 kHz and
+/// the total (bins 1 up).
+type Frames = Vec<(usize, f64, f64)>;
+
+/// 1/3 octave band levels, the share above 10 kHz, and that share's
+/// parts per frame.
+fn spectrum(l: &[f32], r: &[f32], rate: u32, parts: usize) -> (Vec<(f32, f32)>, f32, Frames) {
     let n = l.len();
     let size = fft_size(rate);
     let hop = size / 2;
@@ -443,8 +812,9 @@ fn spectrum(l: &[f32], r: &[f32], rate: u32, parts: usize) -> (Vec<(f32, f32)>, 
     let w = hann(size);
     let fft = Fft::new(size);
     let per = frames.div_ceil(parts).max(1);
+    let k10 = ((10000.0 / (rate as f64 / size as f64)).ceil() as usize).min(size / 2 + 1);
     // Power |L_k|^2 + |R_k|^2 for k = 0 .. size/2, summed over frames.
-    let psd = std::thread::scope(|s| {
+    let (psd, framed) = std::thread::scope(|s| {
         let jobs: Vec<_> = (0..frames)
             .step_by(per)
             .map(|f0| {
@@ -452,7 +822,9 @@ fn spectrum(l: &[f32], r: &[f32], rate: u32, parts: usize) -> (Vec<(f32, f32)>, 
                 s.spawn(move || {
                     let mut buf = vec![Complex::ZERO; size];
                     let mut acc = vec![0.0f64; size / 2 + 1];
+                    let mut framed = Vec::with_capacity(per);
                     for f in f0..(f0 + per).min(frames) {
+                        let (mut hf, mut tot) = (0.0f64, 0.0f64);
                         let start = f * hop;
                         for i in 0..size {
                             let j = start + i;
@@ -469,20 +841,31 @@ fn spectrum(l: &[f32], r: &[f32], rate: u32, parts: usize) -> (Vec<(f32, f32)>, 
                             let b = buf[(size - k) % size].conj();
                             let lk = Complex::new(0.5 * (a.re + b.re), 0.5 * (a.im + b.im));
                             let rk = Complex::new(0.5 * (a.im - b.im), -0.5 * (a.re - b.re));
-                            acc[k] += lk.norm_sqr() as f64 + rk.norm_sqr() as f64;
+                            let e = lk.norm_sqr() as f64 + rk.norm_sqr() as f64;
+                            acc[k] += e;
+                            if k >= 1 {
+                                tot += e;
+                                if k >= k10 {
+                                    hf += e;
+                                }
+                            }
                         }
+                        framed.push((f * hop + size.min(n) / 2, hf, tot));
                     }
-                    acc
+                    (acc, framed)
                 })
             })
             .collect();
         let mut psd = vec![0.0f64; size / 2 + 1];
+        let mut framed = Vec::with_capacity(frames);
         for j in jobs {
-            for (p, v) in psd.iter_mut().zip(j.join().unwrap()) {
+            let (acc, f) = j.join().unwrap();
+            for (p, v) in psd.iter_mut().zip(acc) {
                 *p += v;
             }
+            framed.extend(f);
         }
-        psd
+        (psd, framed)
     });
     let w2: f64 = w.iter().map(|&v| (v as f64) * (v as f64)).sum();
     // Mean square per channel of bin k (one-sided), then 2 * ms for dB.
@@ -500,10 +883,9 @@ fn spectrum(l: &[f32], r: &[f32], rate: u32, parts: usize) -> (Vec<(f32, f32)>, 
         let e: f64 = psd[lo..hi.max(lo + 1)].iter().sum::<f64>() * scale;
         bands.push((nominal, ratio_db(2.0 * e, 1.0)));
     }
-    let k10 = ((10000.0 / hz).ceil() as usize).min(size / 2 + 1);
     let total: f64 = psd[1..].iter().sum();
     let hf: f64 = psd[k10..].iter().sum();
-    (bands, ratio_db(hf, total))
+    (bands, ratio_db(hf, total), framed)
 }
 
 /// The edges of the `Live` band balance (Hz): low, low mid, high mid,

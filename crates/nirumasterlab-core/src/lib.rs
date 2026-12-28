@@ -61,6 +61,7 @@ pub mod report;
 pub mod restore;
 pub mod sendlist;
 pub mod solo;
+pub mod spots;
 pub mod src;
 pub mod suggest;
 pub mod timeline;
