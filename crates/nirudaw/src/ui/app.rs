@@ -181,8 +181,8 @@ enum TopHit {
     Rec,
     Loop,
     Click,
-    /// Low-latency recording (1.4.1).
-    LowLat,
+    /// 1.11.0 tools: the TOOLS menu (low latency moved into it).
+    Tools,
     /// 1.5.0 recmode: the REC MODE chip next to REC.
     RecMode,
     Lcd,
@@ -220,7 +220,8 @@ struct TopL {
     recmode: R,
     loop_: R,
     click: R,
-    lowlat: R,
+    /// 1.11.0 tools: the TOOLS menu, after the view tabs.
+    tools: R,
     lcd: R,
     /// 1.5.1 clock: the counter's second line.
     lcd_alt: R,
@@ -240,10 +241,12 @@ struct TopL {
 /// that drops or narrows the least needed parts so nothing ever overlaps:
 /// 2 the count-in and pre-roll cells, 3 the REC MODE chip to its mode's
 /// letter, 4 the meter cell and narrower tabs, 5 undo and redo (the keys
-/// stay) and the CPU number (the lamp stays), 6 the low-latency button
-/// and the tempo cell with narrower buttons. The project and device
+/// stay) and the CPU number (the lamp stays), 6 the tempo cell with
+/// narrower buttons and TOOLS as its icon alone, 7 narrower tabs and
+/// transport buttons still. (1.11.0 tools: the low-latency button is in
+/// TOOLS > RECORD, Ctrl+Alt+L and the status line's LOW LATENCY chip.) The project and device
 /// label takes what is left and is cut to fit.
-pub(crate) const TOP_LEVELS: u8 = 7;
+pub(crate) const TOP_LEVELS: u8 = 8;
 
 fn top_layout(wd: f32) -> TopL {
     let first = if wd < 1500.0 { 1 } else { 0 };
@@ -270,7 +273,8 @@ fn top_layout_at(wd: f32, level: u8) -> TopL {
         0 => 80.0,
         1..=3 => 66.0,
         4 => 56.0,
-        _ => 48.0,
+        5 | 6 => 48.0,
+        _ => 44.0,
     };
     let mut tabs = [R::default(); 4];
     let mut arrows = [R::default(); 4];
@@ -279,12 +283,31 @@ fn top_layout_at(wd: f32, level: u8) -> TopL {
         arrows[i] = R::new(x + tw - 15.0, y + 2.0, 13.0, 12.0);
         x += tw + 3.0;
     }
+    // 1.11.0 tools: TOOLS beside the views (its icon alone when narrow).
     x += match level {
-        0 => 26.0,
-        1..=4 => 12.0,
+        0 => 8.0,
+        1..=4 => 4.0,
+        _ => 2.0,
+    };
+    let tools_w = match level {
+        0 => 66.0,
+        1..=3 => 60.0,
+        4 | 5 => 52.0,
+        6 => 30.0,
+        _ => 26.0,
+    };
+    let tools = R::new(x, y, tools_w, h);
+    x = tools.right();
+    x += match level {
+        0 => 22.0,
+        1..=4 => 10.0,
         _ => 6.0,
     };
-    let bw = if level >= 6 { 28.0 } else { 32.0 };
+    let bw = match level {
+        0..=5 => 32.0,
+        6 => 28.0,
+        _ => 24.0,
+    };
     let b = |x: &mut f32| {
         let r = R::new(*x, y, bw, h);
         *x += bw + 3.0;
@@ -305,12 +328,7 @@ fn top_layout_at(wd: f32, level: u8) -> TopL {
     x = recmode.right() + 3.0;
     let loop_ = b(&mut x);
     let click = b(&mut x);
-    let lowlat = if level >= 6 {
-        R::new(x, y, 0.0, h)
-    } else {
-        b(&mut x)
-    };
-    x += if level >= 5 { 4.0 } else { 8.0 };
+    x += if level >= 5 { 1.0 } else { 5.0 };
     // The LCD: the position, then the cells that are kept.
     let pos_w = match level {
         0 => 170.0,
@@ -365,7 +383,7 @@ fn top_layout_at(wd: f32, level: u8) -> TopL {
         recmode,
         loop_,
         click,
-        lowlat,
+        tools,
         lcd,
         lcd_alt,
         tempo,
@@ -401,7 +419,7 @@ fn top_hit(l: &TopL, x: f32, y: f32) -> Option<TopHit> {
         (l.recmode, TopHit::RecMode),
         (l.loop_, TopHit::Loop),
         (l.click, TopHit::Click),
-        (l.lowlat, TopHit::LowLat),
+        (l.tools, TopHit::Tools),
         (l.tempo, TopHit::Tempo),
         (l.meter, TopHit::Meter),
         (l.count, TopHit::Count),
@@ -455,6 +473,10 @@ pub struct App {
     click_hover: Option<super::clickset::ClickHit>,
     /// A clip tool's dialog (PROCESS in the clip menu).
     tools: Option<super::cliptools::Dialog>,
+    // 1.11.0 tools
+    /// The TOOLS menu (the top bar's button, F10) and COMMANDS (Ctrl+K).
+    tools_menu: Option<super::menu::Menu<super::cmds::Run>>,
+    cmdpal: Option<super::cmdpal::CmdPalette>,
     top_edit: Option<(TopField, TextEdit)>,
     split: bool,
     prof: Option<Prof>,
@@ -591,6 +613,8 @@ impl App {
             help: false,
             chip_hits: Vec::new(),
             raw_key: false,
+            tools_menu: None,
+            cmdpal: None,
             new_clip: None,
             pending: Vec::new(),
             quit: false,
@@ -1436,6 +1460,7 @@ impl App {
                     self.hover,
                     &self.top_edit,
                     &self.cfg,
+                    self.tools_menu.is_some(),
                 );
                 if regions.is_empty() {
                     let area = R::new(0.0, TOP, size.0, size.1 - TOP - STATUS);
@@ -1470,6 +1495,14 @@ impl App {
                     let ctx = ctx!(self);
                     let area = R::new(0.0, TOP, size.0, (size.1 - TOP - STATUS).max(0.0));
                     d.draw(&mut c, area, &ctx);
+                }
+                // 1.11.0 tools
+                if let Some(m) = &self.tools_menu {
+                    m.draw(&mut c, &pal);
+                }
+                if let Some(p) = &mut self.cmdpal {
+                    let area = R::new(0.0, TOP, size.0, (size.1 - TOP - STATUS).max(0.0));
+                    p.draw(&mut c, area, &pal);
                 }
                 if self.help {
                     let v = regions.last().map(|(v, _)| *v).or(self.main_view);
@@ -1852,6 +1885,15 @@ impl App {
             self.slots[0].full = true;
             return;
         }
+        // 1.11.0 tools: COMMANDS and the TOOLS menu take every key.
+        if is_main && self.cmdpal.is_some() {
+            self.cmdpal_key(&k);
+            return;
+        }
+        if is_main && self.tools_menu.is_some() {
+            self.tools_menu_key(&k);
+            return;
+        }
         // A clip tool's dialog takes every key.
         if is_main && self.tools.is_some() {
             let done = {
@@ -2034,7 +2076,23 @@ impl App {
             }
             return;
         }
+        // 1.11.0 tools: TOOLS (F10), COMMANDS (Ctrl+K, Ctrl+Shift+P).
+        if k.sym == F1 + 9 && !k.ctrl && !k.alt && !k.shift {
+            self.toggle_tools_menu(true);
+            return;
+        }
         match (k.key, ch) {
+            (_, Some('k')) if k.ctrl && !k.alt && !k.shift => self.open_palette(),
+            (_, Some('p')) if k.ctrl && k.shift && !k.alt => self.open_palette(),
+            (_, Some('s')) if k.alt && k.shift && !k.ctrl => {
+                self.all_tracks_off(|t| t.solo, TrackField::Solo(false), "soloed", "unsoloed")
+            }
+            (_, Some('u')) if k.alt && k.shift && !k.ctrl => {
+                self.all_tracks_off(|t| t.mute, TrackField::Mute(false), "muted", "unmuted")
+            }
+            (_, Some('a')) if k.alt && k.shift && !k.ctrl => {
+                self.all_tracks_off(|t| t.arm, TrackField::Arm(false), "armed", "disarmed")
+            }
             (Some(Key::Escape), _) if k.ctrl => {
                 self.conn.send(&ToEngine::Panic);
                 self.say("Panic: all notes off", false);
@@ -2442,6 +2500,299 @@ impl App {
         }
     }
 
+    // ------------------------------------------------------------ 1.11.0 tools
+
+    /// The commands there are now (COMMANDS) or the TOOLS menu's rows.
+    fn all_cmds(&self) -> Vec<super::cmds::Cmd> {
+        let ctx = ctx!(self);
+        let h = super::cmds::Here {
+            ctx: &ctx,
+            can_undo: self.conn.st.can_undo,
+            can_redo: self.conn.st.can_redo,
+        };
+        super::cmds::all(&h)
+    }
+
+    /// TOOLS opened (or closed): under its button; `keys`: the first kind
+    /// highlighted (F10), so the arrows go on from there.
+    fn toggle_tools_menu(&mut self, keys: bool) {
+        self.slots[0].full = true;
+        if self.tools_menu.take().is_some() {
+            return;
+        }
+        let size = self
+            .d
+            .win(self.main_id())
+            .map(|w| w.size())
+            .unwrap_or_default();
+        let rows = {
+            let ctx = ctx!(self);
+            let h = super::cmds::Here {
+                ctx: &ctx,
+                can_undo: self.conn.st.can_undo,
+                can_redo: self.conn.st.can_redo,
+            };
+            super::cmds::tools_rows(&h)
+        };
+        let l = top_layout(size.0);
+        let room = R::new(0.0, TOP, size.0, (size.1 - TOP - STATUS).max(0.0));
+        super::menu::set_room(Some(room));
+        let mut m = super::menu::Menu::open(rows, l.tools.x, TOP - 1.0, room);
+        if keys {
+            let _ = m.key(&KeyEvent {
+                key: Some(Key::Down),
+                ..Default::default()
+            });
+        }
+        self.perf.pin = false;
+        self.click_pop.open = false;
+        self.help = false;
+        self.tools_menu = Some(m);
+    }
+
+    fn tools_menu_key(&mut self, k: &KeyEvent) {
+        use super::menu::Out;
+        self.slots[0].full = true;
+        let Some(mut m) = self.tools_menu.take() else {
+            return;
+        };
+        // F10 again closes it.
+        if k.sym == F1 + 9 && !k.ctrl && !k.alt && !k.shift {
+            return;
+        }
+        match m.key(k) {
+            Out::Keep => self.tools_menu = Some(m),
+            Out::Close => {}
+            Out::Pick(r) => self.run_cmd(r),
+        }
+    }
+
+    /// The mouse while TOOLS is open: true when the menu took it (a press
+    /// outside closes it and goes no further).
+    fn tools_menu_mouse(&mut self, m: &Mouse, size: (f32, f32)) -> bool {
+        use super::menu::Out;
+        let Some(mut menu) = self.tools_menu.take() else {
+            return false;
+        };
+        match m.ev {
+            MouseEv::Down { .. } => {
+                self.slots[0].full = true;
+                let on_button =
+                    m.y < TOP && top_hit(&top_layout(size.0), m.x, m.y) == Some(TopHit::Tools);
+                if on_button || !menu.contains(m.x, m.y) {
+                    return true;
+                }
+                match menu.click(m.x, m.y) {
+                    Out::Keep => self.tools_menu = Some(menu),
+                    Out::Close => {}
+                    Out::Pick(r) => self.run_cmd(r),
+                }
+                true
+            }
+            MouseEv::Move => {
+                if menu.hover_at(m.x, m.y) {
+                    self.slots[0].full = true;
+                }
+                let over = menu.contains(m.x, m.y);
+                self.tools_menu = Some(menu);
+                over
+            }
+            MouseEv::Wheel { dy, .. } => {
+                if menu.wheel(m.x, m.y, dy) {
+                    self.slots[0].full = true;
+                }
+                let over = menu.contains(m.x, m.y);
+                self.tools_menu = Some(menu);
+                over
+            }
+            _ => {
+                self.tools_menu = Some(menu);
+                true
+            }
+        }
+    }
+
+    /// COMMANDS: the search field over every action.
+    fn open_palette(&mut self) {
+        let cmds = self.all_cmds();
+        self.tools_menu = None;
+        self.perf.pin = false;
+        self.click_pop.open = false;
+        self.help = false;
+        self.cmdpal = Some(super::cmdpal::CmdPalette::new(cmds, &self.cfg.recent_cmds));
+        self.slots[0].full = true;
+    }
+
+    fn cmdpal_out(&mut self, p: super::cmdpal::CmdPalette, o: super::cmdpal::Out) {
+        use super::cmdpal::Out;
+        match o {
+            Out::Keep => self.cmdpal = Some(p),
+            Out::Close => {}
+            Out::Run(c) => self.run_cmd(c.run),
+            Out::Why(w) => {
+                self.say(&w, true);
+                self.cmdpal = Some(p);
+            }
+        }
+        self.slots[0].full = true;
+    }
+
+    fn cmdpal_key(&mut self, k: &KeyEvent) {
+        if let Some(mut p) = self.cmdpal.take() {
+            let o = p.key(k);
+            self.cmdpal_out(p, o);
+        }
+    }
+
+    fn cmdpal_mouse(&mut self, m: &Mouse) {
+        if let Some(mut p) = self.cmdpal.take() {
+            let before = p.hover();
+            let o = p.mouse(m);
+            let moved = matches!(m.ev, MouseEv::Move) && p.hover() == before;
+            self.cmdpal_out(p, o);
+            if moved {
+                // Nothing changed under a plain move.
+                self.slots[0].full = false;
+            }
+        }
+    }
+
+    /// Run a command of TOOLS or COMMANDS (and keep it among the recently
+    /// used).
+    fn run_cmd(&mut self, r: super::cmds::Run) {
+        use super::cmds::{AppCmd, Run};
+        super::cmds::remember(&mut self.cfg.recent_cmds, &super::cmds::run_id(&r), 12);
+        let _ = self.cfg.save();
+        match r {
+            Run::Key(id) => self.run_key_action(id),
+            Run::Open(kind) => self.open_panel(kind),
+            Run::App(AppCmd::ClickMenu) => {
+                self.click_pop.open = true;
+                self.perf.pin = false;
+            }
+            Run::App(AppCmd::Tempo) => self.top_mouse(
+                TopHit::Tempo,
+                &Mouse {
+                    ev: MouseEv::Down {
+                        button: 1,
+                        double: false,
+                    },
+                    x: 0.0,
+                    y: 0.0,
+                    mods: Default::default(),
+                },
+            ),
+            Run::App(AppCmd::Meter) => self.top_mouse(
+                TopHit::Meter,
+                &Mouse {
+                    ev: MouseEv::Down {
+                        button: 1,
+                        double: false,
+                    },
+                    x: 0.0,
+                    y: 0.0,
+                    mods: Default::default(),
+                },
+            ),
+            Run::App(AppCmd::IoSettings) => {
+                super::panels::settings_tab(super::panels::IO_TAB);
+                self.open_panel(PanelKind::Settings);
+            }
+            Run::Clip(a) => {
+                self.record_shown();
+                let mut out = Vec::new();
+                {
+                    let ctx = ctx!(self);
+                    self.views.record.pick_clip_act(a, &ctx, &mut out);
+                }
+                self.act(out);
+            }
+            Run::Track(it) => {
+                self.record_shown();
+                let mut out = Vec::new();
+                {
+                    let ctx = ctx!(self);
+                    self.views.record.pick_track_item(it, &ctx, &mut out);
+                }
+                self.act(out);
+            }
+        }
+        self.all_full();
+    }
+
+    /// Record in sight (the main window or its own) for a clip or track
+    /// menu row.
+    fn record_shown(&mut self) {
+        let split = self.split_on() && self.main_view == Some(ViewId::Record);
+        if self.detached(ViewId::Record).is_none()
+            && self.main_view != Some(ViewId::Record)
+            && !split
+        {
+            self.show(ViewId::Record);
+        }
+        self.ui.view = ViewId::Record;
+    }
+
+    /// A keymap action run by its default key, in the view it works in
+    /// (shown first when it is not in sight), as a learned controller
+    /// does it.
+    fn run_key_action(&mut self, id: &'static str) {
+        use super::keymap::Scope;
+        let Some(d) = super::keymap::find(id) else {
+            return;
+        };
+        let Some(k) = super::keymap::Keymap::press(id) else {
+            return;
+        };
+        let mut win = self.main_id();
+        if let Scope::View(v) = d.scope {
+            if let Some(w) = self.detached(v) {
+                win = w;
+            } else {
+                let in_split = self.split_on()
+                    && matches!(v, ViewId::Record | ViewId::Edit)
+                    && matches!(self.main_view, Some(ViewId::Record | ViewId::Edit));
+                if self.main_view != Some(v) && !in_split {
+                    self.show(v);
+                }
+                self.ui.view = v;
+            }
+        }
+        self.raw_key = true;
+        self.key(win, k);
+        self.raw_key = false;
+    }
+
+    /// Every track that `on` holds for gets `field` (one undo step), and
+    /// the status line says how many.
+    fn all_tracks_off(
+        &mut self,
+        on: impl Fn(&crate::model::Track) -> bool,
+        field: TrackField,
+        was: &str,
+        now: &str,
+    ) {
+        let ops: Vec<Op> = self
+            .conn
+            .st
+            .project
+            .tracks
+            .iter()
+            .filter(|t| on(t))
+            .map(|t| Op::SetTrack {
+                id: t.id,
+                field: field.clone(),
+            })
+            .collect();
+        let n = ops.len();
+        if n == 0 {
+            self.say(&format!("No track is {was}"), false);
+            return;
+        }
+        self.op(Op::Batch { ops });
+        self.say(&format!("{n} track(s) {now}"), false);
+    }
+
     fn open_panel(&mut self, kind: PanelKind) {
         for m in self.panels.show(kind, false) {
             self.conn.send(&m);
@@ -2523,6 +2874,14 @@ impl App {
             self.all_full();
             return;
         }
+        // 1.11.0 tools: COMMANDS and the TOOLS menu over the views.
+        if kind == Kind::Main && self.cmdpal.is_some() {
+            self.cmdpal_mouse(&m);
+            return;
+        }
+        if kind == Kind::Main && self.tools_menu.is_some() && self.tools_menu_mouse(&m, size) {
+            return;
+        }
         match m.ev {
             // 1.6.2 folders: the HIDDEN chip opens the TRACKS panel.
             MouseEv::Down { .. }
@@ -2535,6 +2894,20 @@ impl App {
                         .any(|(r, t)| t.starts_with("HIDDEN") && r.contains(m.x, m.y)) =>
             {
                 self.open_panel(PanelKind::Tracks);
+            }
+            // 1.11.0 tools: the LOW LATENCY chip turns it off (its button
+            // moved into TOOLS > RECORD).
+            MouseEv::Down { .. }
+                if kind == Kind::Main
+                    && !self.panels.modal()
+                    && m.y >= size.1 - STATUS
+                    && self
+                        .chip_hits
+                        .iter()
+                        .any(|(r, t)| t.starts_with("LOW LATENCY") && r.contains(m.x, m.y)) =>
+            {
+                self.conn.send(&ToEngine::LowLatency { on: false });
+                self.say("Low latency off (Ctrl+Alt+L, TOOLS > RECORD)", false);
             }
             MouseEv::Down { .. } => {
                 let t = self.target_at(slot, size, m.x, m.y);
@@ -2803,9 +3176,7 @@ impl App {
                 c.on = !c.on;
                 self.op(Op::SetClick { click: c });
             }
-            TopHit::LowLat => self.conn.send(&ToEngine::LowLatency {
-                on: !st.low_latency,
-            }),
+            TopHit::Tools => self.toggle_tools_menu(false),
             TopHit::RecMode => self.rec_mode_cycle(button == 3),
             // In the punch modes the two cells are the punch's pre-roll
             // and post-roll; from the cursor the count-in and PRE (the
@@ -3815,6 +4186,7 @@ fn draw_top(
     hover: Option<TopHit>,
     edit: &Option<(TopField, TextEdit)>,
     _cfg: &UiConfig,
+    tools_open: bool,
 ) {
     let st = &conn.st.status;
     let p = &conn.st.project;
@@ -4039,17 +4411,7 @@ fn draw_top(
         p.click.on,
         pal.accent,
     );
-    if l.lowlat.w > 0.0 {
-        w::glyph_button(
-            c,
-            l.lowlat,
-            pal,
-            Glyph::Bolt,
-            hover == Some(TopHit::LowLat),
-            st.low_latency,
-            pal.warn,
-        );
-    }
+    draw_tools_button(c, l.tools, pal, hover == Some(TopHit::Tools), tools_open);
     // The LCD's glass; the numbers are drawn each frame (draw_lcd).
     w::lcd(c, l.lcd, pal);
     for r in [l.tempo, l.meter, l.count, l.pre] {
@@ -4251,6 +4613,45 @@ fn draw_top(
 
 /// 1.6.5 ui: where menus may go in a window: between the top bar (or a
 /// detached view's dock strip) and the status line.
+// 1.11.0 tools
+/// The TOOLS button: three lines (a menu) and TOOLS with its arrow when
+/// there is room; lit while the menu is open.
+fn draw_tools_button(c: &mut Canvas, r: R, pal: &Palette, hover: bool, open: bool) {
+    if r.w <= 0.0 {
+        return;
+    }
+    w::button(c, r, pal, "", hover, open);
+    let col = if open { pal.accent } else { pal.text };
+    let wide = r.w >= 48.0;
+    let ix = if wide { r.x + 8.0 } else { r.cx() - 6.0 };
+    for k in 0..3 {
+        c.rect(
+            R::new(ix, r.cy() - 5.0 + k as f32 * 4.0, 12.0, 2.0),
+            col,
+            0.95,
+        );
+    }
+    if wide {
+        c.text_spaced(
+            Face::Sans,
+            9.0,
+            ix + 17.0,
+            r.cy() - 6.0,
+            Align::Left,
+            col,
+            1.0,
+            "TOOLS",
+            0.6,
+        );
+        let (ax, ay) = (r.right() - 8.0, r.cy() + 1.0);
+        c.polygon(
+            &[(ax - 3.0, ay - 2.0), (ax + 3.0, ay - 2.0), (ax, ay + 2.0)],
+            pal.label,
+            0.9,
+        );
+    }
+}
+
 fn menu_room(kind: Kind, size: (f32, f32)) -> R {
     match kind {
         Kind::Main => R::new(0.0, TOP, size.0, (size.1 - TOP - STATUS).max(0.0)),
@@ -5147,7 +5548,7 @@ mod tests {
         // Nothing overlaps and the project name keeps some room.
         assert!(l.tabs[3].right() < l.back.x);
         assert!(l.click.right() < l.lcd.x);
-        assert!(l.lowlat.right() < l.lcd.x);
+        assert!(l.tabs[3].right() < l.tools.x && l.tools.right() < l.back.x);
         assert!(l.redo.right() < l.project.x);
         assert!(l.project.w > 120.0, "project room {}", l.project.w);
         assert!(l.gear.right() <= 1366.0);
@@ -5173,7 +5574,7 @@ mod tests {
                 ("recmode", l.recmode),
                 ("loop", l.loop_),
                 ("click", l.click),
-                ("lowlat", l.lowlat),
+                ("tools", l.tools),
                 ("lcd", l.lcd),
                 ("undo", l.undo),
                 ("redo", l.redo),
@@ -5216,6 +5617,7 @@ mod tests {
                 ("rec", l.rec),
                 ("loop", l.loop_),
                 ("click", l.click),
+                ("tools", l.tools),
                 ("lcd", l.lcd),
                 ("cpu", l.cpu),
                 ("gear", l.gear),
@@ -5255,6 +5657,15 @@ mod tests {
             top_hit(&l, l.tabs[1].x + 5.0, l.tabs[1].cy()),
             Some(TopHit::Tab(1))
         );
+        // 1.11.0 tools: TOOLS after the tabs at every width, with room
+        // for its name from a laptop up.
+        assert_eq!(top_hit(&l, l.tools.cx(), l.tools.cy()), Some(TopHit::Tools));
+        assert!(l.tools.w >= 48.0);
+        for wd in [640.0, 860.0, 1100.0, 1366.0, 1920.0] {
+            let l = top_layout(wd);
+            assert!(l.tools.w >= 26.0, "{wd}");
+            assert_eq!(top_hit(&l, l.tools.cx(), l.tools.cy()), Some(TopHit::Tools));
+        }
     }
 }
 

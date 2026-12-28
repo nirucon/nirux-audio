@@ -32,6 +32,14 @@ mod stack;
 
 /// The ruler's height (the rows above the tracks: ui/lanes.rs).
 const RULER: f32 = 26.0;
+// 1.11.0 tools
+/// F10's keysym (Shift+F10: the selection's menu).
+const F10: u32 = 0xffbe + 9;
+/// How much taller a track gets for each step of Alt+plus, the zoom
+/// group's button and Ctrl+Alt+wheel.
+const TRACKS_STEP: f32 = 1.15;
+/// A clip or track (its id) and where its menu opens.
+type Anchor = (u32, f32, f32);
 /// A shape being drawn: its start, end and points (beats, normalised).
 type ShapeDraw = (f64, f64, Vec<(f64, f32)>);
 
@@ -5057,6 +5065,7 @@ impl RecordView {
         // The rows above (ui/lanes.rs).
         self.draw_stack(c, &g, ctx);
         self.draw_tool(c, &g, ctx);
+        self.draw_zoom_group(c, &g, ctx);
         self.draw_lyrics(c, &g, ctx);
         // Part, marker or track rename field on top.
         let clip_field = match &self.rename {
@@ -5417,7 +5426,11 @@ impl RecordView {
                 }
                 // 1.6.2 sizes: Ctrl+Alt+wheel zooms the tracks' heights.
                 if m.mods.ctrl && m.mods.alt && dy != 0.0 {
-                    let f = if dy > 0.0 { 1.15 } else { 1.0 / 1.15 };
+                    let f = if dy > 0.0 {
+                        TRACKS_STEP
+                    } else {
+                        1.0 / TRACKS_STEP
+                    };
                     self.zoom_tracks(&g, f, m.y, ctx, out);
                     return true;
                 }
@@ -5500,6 +5513,7 @@ impl RecordView {
                 let tip = if self.drag.is_none() {
                     self.header_tip(&g, ctx, m.x, m.y)
                         .or_else(|| self.tool_tip(&g, m.x, m.y))
+                        .or_else(|| self.zoom_tip(&g, ctx, m.x, m.y))
                         .or_else(|| self.stack_tip(&g, ctx, m.x, m.y))
                         .or_else(|| self.handle_tip(&g, ctx, m.x, m.y))
                         .or_else(|| self.tune_tip(&g, ctx, m.x, m.y))
@@ -5554,6 +5568,24 @@ impl RecordView {
             self.menu = None;
             out.push(Action::Redraw);
             return true;
+        }
+        // 1.11.0 tools: Shift+F10 opens the selection's menu; Alt+plus and
+        // Alt+minus make every track taller or shorter (Ctrl+Alt+wheel).
+        if k.shift && !k.ctrl && !k.alt && k.sym == F10 {
+            self.context_menu(ctx, out);
+            return true;
+        }
+        if k.alt && !k.ctrl {
+            let f = match k.ch() {
+                Some('+') | Some('=') => Some(TRACKS_STEP),
+                Some('-') => Some(1.0 / TRACKS_STEP),
+                _ => None,
+            };
+            if let Some(f) = f {
+                let g = self.geo(self.last_r.get(), ctx);
+                self.zoom_tracks(&g, f, g.body.y, ctx, out);
+                return true;
+            }
         }
         // 1.6.2 sizes: the size keys and the views (F5 to F8).
         if let Some(act) = self.size_key(k) {
@@ -6480,6 +6512,132 @@ impl RecordView {
         out.push(Action::Redraw);
     }
 
+    // 1.11.0 tools
+    /// Where the selected clip is on screen (its header's left, kept in
+    /// the timeline), and the track row of the selected track.
+    fn sel_anchor(&self, ctx: &Ctx) -> (Option<Anchor>, Option<Anchor>) {
+        let g = self.geo(self.last_r.get(), ctx);
+        let tl = g.tl();
+        let keep = |x: f32, y: f32| {
+            (
+                x.clamp(tl.x + 4.0, (tl.right() - 40.0).max(tl.x + 4.0)),
+                y.clamp(tl.y + 4.0, (tl.bottom() - 40.0).max(tl.y + 4.0)),
+            )
+        };
+        let clip = ctx.ui.clips.iter().find_map(|id| {
+            let (t, c) = ctx.project.find_clip(*id)?;
+            let ti = ctx.project.track_index(t.id)?;
+            let row = g.rows.iter().find(|r| r.kind == RowKind::Track(ti));
+            let (x, y) = match row {
+                Some(row) => {
+                    let cr = self.clip_rect(&g, row, c, ctx.tm);
+                    (cr.x + 12.0, cr.y + 14.0)
+                }
+                None => (tl.x + 40.0, tl.y + 20.0),
+            };
+            let (x, y) = keep(x, y);
+            Some((c.id, x, y))
+        });
+        let track = ctx.ui.track.and_then(|id| {
+            let ti = ctx.project.track_index(id)?;
+            let y = g
+                .rows
+                .iter()
+                .find(|r| r.kind == RowKind::Track(ti))
+                .map(|r| r.y + 20.0)
+                .unwrap_or(g.body.y + 20.0)
+                .clamp(g.body.y + 4.0, (g.body.bottom() - 40.0).max(g.body.y + 4.0));
+            Some((id, g.body.x + 40.0, y))
+        });
+        (clip, track)
+    }
+
+    /// Shift+F10 (and TOOLS > EDIT > MENU OF THE SELECTION): the selected
+    /// clip's menu at the clip, else the selected track's at its header.
+    pub fn context_menu(&mut self, ctx: &Ctx, out: &mut Vec<Action>) {
+        match self.sel_anchor(ctx) {
+            (Some((id, x, y)), _) => {
+                if let Some((_, c)) = ctx.project.find_clip(id) {
+                    let c = (**c).clone();
+                    self.open_clip_menu_at(&c, x, y, None, ctx, out);
+                }
+            }
+            (None, Some((id, x, y))) => {
+                if let Some(t) = ctx.project.track(id).cloned() {
+                    self.open_track_menu(&t, x, y, ctx, out);
+                }
+            }
+            (None, None) => out.push(Action::Say("Select a clip or a track first".into())),
+        }
+    }
+
+    /// A row of the selected clip's menu run from TOOLS or COMMANDS, as
+    /// if picked in the clip's menu.
+    pub fn pick_clip_act(&mut self, a: super::clipmenu::ClipAct, ctx: &Ctx, out: &mut Vec<Action>) {
+        match self.sel_anchor(ctx).0 {
+            Some((id, x, y)) => self.clip_pick(id, a, (x, y), ctx, out),
+            None => out.push(Action::Say("Select a clip in Record first".into())),
+        }
+    }
+
+    /// A row of the selected track's menu run from TOOLS or COMMANDS: the
+    /// track menu opens at the header and takes the pick there (a row
+    /// with a page shows the page).
+    pub fn pick_track_item(
+        &mut self,
+        it: super::trackmenu::Item,
+        ctx: &Ctx,
+        out: &mut Vec<Action>,
+    ) {
+        let Some((id, x, y)) = self.sel_anchor(ctx).1 else {
+            out.push(Action::Say("Select a track first".into()));
+            return;
+        };
+        let Some(t) = ctx.project.track(id).cloned() else {
+            return;
+        };
+        self.open_track_menu(&t, x, y, ctx, out);
+        if let Some(mut tm) = self.track_menu.take() {
+            let o = tm.choose_item(it);
+            self.track_menu_out(tm, o, ctx, out);
+        }
+    }
+
+    /// The zoom group at the right end of the ruler (1.11.0 tools, for
+    /// laptops without a wheel, `zoomgroup`): zoom out, zoom in, FIT, SEL,
+    /// then every track shorter and taller. None when the ruler is narrow.
+    fn zoom_group(&self, g: &Geo) -> Option<Vec<R>> {
+        super::zoomgroup::layout(g.ruler, &super::zoomgroup::RECORD)
+    }
+
+    fn draw_zoom_group(&self, c: &mut Canvas, g: &Geo, ctx: &Ctx) {
+        let Some(b) = self.zoom_group(g) else {
+            return;
+        };
+        let hover = self
+            .hover
+            .and_then(|(x, y)| super::zoomgroup::hit(&b, x, y));
+        super::zoomgroup::draw(c, g.ruler, &b, &super::zoomgroup::RECORD, ctx.pal, hover);
+    }
+
+    /// A zoom group button pressed: its action's key, as if typed.
+    fn zoom_button(&mut self, i: usize, ctx: &Ctx, out: &mut Vec<Action>) {
+        if let Some(k) = super::zoomgroup::RECORD
+            .get(i)
+            .and_then(super::zoomgroup::press)
+        {
+            <Self as View>::key(self, &k, ctx, out);
+        }
+        out.push(Action::Redraw);
+    }
+
+    fn zoom_tip(&self, g: &Geo, ctx: &Ctx, x: f32, y: f32) -> Option<(String, R)> {
+        let b = self.zoom_group(g)?;
+        let i = super::zoomgroup::hit(&b, x, y)?;
+        let text = super::zoomgroup::tip(&ctx.ui.keys, &super::zoomgroup::RECORD[i]);
+        Some((text, b[i]))
+    }
+
     /// The track menu's rectangle while it is open (it stays on top).
     pub fn track_menu_rect(&self) -> Option<R> {
         self.track_menu.as_ref().map(|m| m.at)
@@ -6547,7 +6705,6 @@ impl RecordView {
         ctx: &Ctx,
         out: &mut Vec<Action>,
     ) {
-        use super::clipmenu::Local;
         use super::menu::Out;
         let a = match o {
             Out::Keep => {
@@ -6561,6 +6718,21 @@ impl RecordView {
             }
             Out::Pick(a) => a,
         };
+        self.clip_pick(clip, a, (cm.at.x, cm.at.y), ctx, out);
+    }
+
+    /// A row of the clip menu picked (the menu, TOOLS or COMMANDS) for
+    /// `clip` (and the selection it is in); `at`: where a menu that
+    /// follows opens.
+    fn clip_pick(
+        &mut self,
+        clip: u32,
+        a: super::clipmenu::ClipAct,
+        at: (f32, f32),
+        ctx: &Ctx,
+        out: &mut Vec<Action>,
+    ) {
+        use super::clipmenu::Local;
         // The pick works on the selection as the menu showed it.
         let mut ui = ctx.ui.clone();
         if !ui.clips.contains(&clip) {
@@ -6603,8 +6775,8 @@ impl RecordView {
                     self.track_menu = Some(super::trackmenu::TrackMenu::export_clips(
                         t,
                         &clips,
-                        cm.at.x,
-                        cm.at.y,
+                        at.0,
+                        at.1,
                         self.last_r.get(),
                     ));
                 }
@@ -7151,6 +7323,14 @@ impl RecordView {
                 }
             }
             out.push(Action::Redraw);
+            return true;
+        }
+        // 1.11.0 tools: the zoom group at the ruler's right end.
+        if let Some(i) = self
+            .zoom_group(g)
+            .and_then(|b| super::zoomgroup::hit(&b, x, y))
+        {
+            self.zoom_button(i, ctx, out);
             return true;
         }
         // Toolbar.
@@ -12652,6 +12832,11 @@ mod sizes_tests {
 #[cfg(test)]
 #[path = "record_shots.rs"]
 mod record_shots;
+
+// 1.11.0 tools
+#[cfg(test)]
+#[path = "record_tools_tests.rs"]
+mod record_tools_tests;
 
 // 1.7.0 timing
 #[cfg(test)]
