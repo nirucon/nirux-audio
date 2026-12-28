@@ -58,6 +58,7 @@ const PLUGINS: &[&str] = &[
     "nirusvartsynth",
     "nirurig",
     "nirurack",
+    "nirubass",
 ];
 
 fn root() -> PathBuf {
@@ -210,6 +211,18 @@ fn bundle(out: &Path) {
                 .unwrap_or_else(|e| panic!("{}: {e}", src.display()));
         }
     }
+    // The NIRUBASS sounds as REAPER FX chains (written by NIRUDAW, which
+    // has every plugin and its states).
+    let chains = out.join("reaper-fxchains/NIRUBASS");
+    let ok = Command::new(out.join("apps/nirudaw"))
+        .arg("bass-sounds")
+        .arg("--reaper")
+        .arg(&chains)
+        .env("NIRUAUDIO_SIMD", "sse2")
+        .stdout(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    assert!(ok, "nirudaw bass-sounds --reaper failed");
 }
 
 /// Helper programs an app starts, installed next to the apps in

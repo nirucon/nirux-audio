@@ -1,0 +1,6 @@
+# A clean start: the P-Bass with fingers in E standard, a plain DI.
+name = "Init"
+category = "Start"
+tags = "bass, di"
+
+[params]

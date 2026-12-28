@@ -178,6 +178,8 @@ fn status_slots() -> impl Iterator<Item = usize> {
         SC_PACK_AMP,
         SC_PACK_CAB,
         SC_NAM_FALLBACK,
+        SC_STAND_IN,
+        SC_STAND_IN_DB,
         SC_REV_IR,
         SC_REV_IR_SECS,
     ]

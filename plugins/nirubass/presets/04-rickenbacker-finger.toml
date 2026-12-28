@@ -1,0 +1,7 @@
+# Growly treble: the 70s, prog, Lemmy-like.
+name = "Rickenbacker Finger"
+category = "Voices"
+tags = "bass, di"
+
+[params]
+voice = "Rickenbacker Finger"

@@ -613,6 +613,7 @@ macro_rules! registry {
 registry!(
     nirudrone::NiruDrone,
     nirusvartsynth::NiruSvartSynth,
+    nirubass::NiruBass,
     nirupulse::NiruPulse,
     nirusoundscapes::NiruSoundscapes,
     nirusynth::NiruSynth,
@@ -800,13 +801,18 @@ mod tests {
     #[test]
     fn every_plugin_is_there_once() {
         let all = all();
-        assert_eq!(all.len(), 39);
+        assert_eq!(all.len(), 40);
         let mut slugs: Vec<&str> = all.iter().map(|e| e.slug).collect();
         slugs.sort();
         slugs.dedup();
-        assert_eq!(slugs.len(), 39);
-        assert!(instruments().count() >= 12);
+        assert_eq!(slugs.len(), 40);
+        assert!(instruments().count() >= 13);
         assert!(find("niruomen").unwrap().note_output);
+        // NIRUBASS is built in, an instrument, with its keyswitch names.
+        let bass = find("nirubass").unwrap();
+        assert!(instruments().any(|e| e.slug == "nirubass"));
+        assert!(bass.params.iter().any(|p| p.key == "low_notes"));
+        assert!(bass.note_names.iter().any(|n| n.1 == "PALM MUTE"));
     }
 
     #[test]

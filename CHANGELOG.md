@@ -2,6 +2,64 @@
 
 ## 0.61.0 (2026-12-28)
 
+- NIRUBASS 0.1.0: a modelled electric bass (CLAP, VST3, built into
+  NIRUDAW). Seven voices (P-BASS FINGER, P-BASS PICK, RICKENBACKER
+  FINGER, RICKENBACKER PICK, JAZZ BASS, P-BASS FLATWOUND, FRETLESS) in E,
+  B and F# standard with 4 or 5 strings, each strung for the tuning.
+  Waveguide strings with stiffness from the gauges, a fret barrier (slack
+  F# and B strings clank and sag on hard notes), pluck and pickup
+  position, the coils, the Rickenbacker's growl, the fretless mwah;
+  hammer-ons, pull-offs, fret-stepped slides, slide out, harmonics, dead
+  notes, palm mute, release and hand noises from CC0 DI sets (credited
+  in the notes). Controls: Voice, Tuning, Strings, Wound, Tone, Pickup,
+  Pluck, Age, Mute, Noise, Humanize, Dynamics, Bend Range, Dead Below,
+  A4, Legato, Low Notes, LOW END, Low Cut, Output; a neck display shows
+  the fretted notes. Measured against the CC0 recordings (pitch, B,
+  decays, spectral envelope) in `plugins/nirubass/NOTES.md`; 2.4 % of a
+  core with five strings re-plucked.
+- NIRUBASS 0.1.0: the bassist (`play.rs`) turns MIDI into string events
+  the way a bass player plays: the lowest sensible position with the least
+  hand movement and open strings where natural, the same string chokes and
+  other strings ring, overlapping notes in reach become hammer-on,
+  pull-off or slide (chords and fourths, fifths and octaves stay double
+  stops), letting go of a hammered note pulls off back to the one held,
+  dead notes below velocity 8, notes under the lowest string an octave up
+  or skipped, humanized timing (only later), velocity and pluck position
+  with alternating fingers or pick strokes. Keyswitches from C6 up (PALM
+  MUTE, DEAD NOTE, HARMONIC, HAMMER / PULL, SLIDE IN, SLIDE OUT, SLIDE,
+  PLUCK, LET RING, STRING 1 to 5), CC 20 string lock, CC 21 palm mute,
+  CC 64 let ring. Order-independent at equal times and deterministic.
+- NIRUBASS 0.1.0: 20 sounds, ready bass channels from extreme doom to
+  ambient: FUNERAL WALL, SLUDGE PICK, RICK GROWL, BLACK DOOM DRIVE,
+  STONER FUZZ, POST-METAL GRIND, ABYSS, SWEDISH SAW, DRONE BETA, CLASSIC
+  DOOM FLATS, MOTOWN FLATS, B-15 WARM, POST-ROCK JAZZ, FRETLESS DRONE,
+  AMBIENT SUB, PROG RICK, GOTH PICK, STUDIO DI, DEEP CLEAN F# and ORANGE
+  ROUND. Each is a voice, tuning, settings and LOW END with a NIRURIG
+  bass amp (Ampeg SVT and B-15, Sunn Model T and Beta Bass, Orange AD200,
+  Marshall Super Bass and Matamp captures from the NIRURIG packs, or
+  LEVIATHAN), NIRUEQ, NIRUCOMP, NIRUSTRIP or NIRUTAPE, and sends, levelled
+  to the same loudness (-20 LUFS on the test riff, with and without the
+  captures). A capture missing here falls back to the same capture in
+  another pack, then to LEVIATHAN at the capture's level. For REAPER the
+  installer puts them in `FXChains/NIRUBASS` (and
+  `~/.local/share/nirux-audio/reaper-fxchains/NIRUBASS`).
+- NIRUDAW 1.12.0: NEW TRACK's BASS tab has SOUND beside the voices (DI
+  ONLY or one of the 20 sounds; Page Up/Down, click or wheel): the voice,
+  tuning and strings follow the sound, and Enter adds NIRUBASS, NIRURIG,
+  the effects, sends and returns in one undo step; NEEDS PACK in the
+  warning colour when LEVIATHAN stands in. `nirudaw bass-sounds [--reaper
+  DIR]` lists the sounds and what plays here, or writes the FX chains.
+- NIRURIG: the text slot `stand_in` names the built-in amp, with its
+  level, that plays for a missing capture (`"Leviathan -2.3"`); presets
+  carry it. Empty is THAMES at 0 dB, as before.
+- NIRUDAW 1.12.0: NIRUBASS tracks. NEW TRACK has a BASS tab (tuning E,
+  B or F#, 4 or 5 strings, the seven voices; Enter adds the track in one
+  undo step), also as NEW BASS TRACK (NIRUBASS)... in Record's empty room.
+  Edit shows each note's string and fret as NIRUBASS plays it (`E|5 H`,
+  `PM`, `X`, `<>`, `/`, `8VA`, TOO LOW), names the keyswitch rows, opens a
+  bass clip on the bass's range, and the note menu has ARTICULATION, which
+  writes the keyswitches over the selected notes in one undo step (and
+  holds the note before into a HAMMER or SLIDE).
 - NIRUDAW 1.11.0: COMMANDS (Ctrl+K or Ctrl+Shift+P, every view): a search
   field over every action (the keys' actions, the TOOLS rows, PROCESS
   tools, the selected clip's and track's menus, panels). Word starts weigh

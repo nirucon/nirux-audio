@@ -1,0 +1,7 @@
+# Bridge pickup growl: post-rock.
+name = "Jazz Bass"
+category = "Voices"
+tags = "bass, di"
+
+[params]
+voice = "Jazz Bass"

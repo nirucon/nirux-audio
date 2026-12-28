@@ -116,9 +116,22 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+/// A packs folder for the whole process that wins over the usual one
+/// (nirux-audio 0.62.0: NIRUDAW's tests of the NIRUBASS sounds, with or
+/// without the real packs). None: `$XDG_DATA_HOME/nirux-audio/packs`.
+static ROOT: std::sync::RwLock<Option<PathBuf>> = std::sync::RwLock::new(None);
+
+/// Set (or with None clear) the process-wide packs folder.
+pub fn set_packs_root(r: Option<PathBuf>) {
+    *ROOT.write().unwrap_or_else(|e| e.into_inner()) = r;
+}
+
 pub fn packs_root() -> Option<PathBuf> {
     #[cfg(test)]
     if let Some(r) = TEST_ROOT.with(|t| t.borrow().clone()) {
+        return Some(r);
+    }
+    if let Some(r) = ROOT.read().unwrap_or_else(|e| e.into_inner()).clone() {
         return Some(r);
     }
     data_root().map(|d| d.join("packs"))

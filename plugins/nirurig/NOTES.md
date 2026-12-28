@@ -106,6 +106,13 @@ or does not load, **THAMES stands in** on the preset's channel and knobs
 (the face says so) and the latency is 0; when the capture turns up the
 amp changes to it under the switch fade.
 
+Since nirux-audio 0.62.0 (for the NIRUBASS sounds) the text slot `stand_in` names the
+built-in amp that stands in instead, with its level in dB after it:
+`stand_in = "Leviathan -3.5"` plays LEVIATHAN, 3.5 dB down on Amp Level,
+so a bass preset falls back to a bass amp at the capture's loudness.
+Presets carry it (and clear it when they have none); empty, or a name
+that is not a built-in amp, is THAMES at 0 dB as before.
+
 FJORD's Hot and Hotter channels are the "Metal Z" sound: tight low end,
 aggressive upper mids, saturated but articulate. They were voiced from the
 owner's description of the hot channels of a Swedish boutique 120 W head;

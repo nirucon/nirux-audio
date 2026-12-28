@@ -1,0 +1,7 @@
+# Click and drive: sludge, post-metal.
+name = "P-Bass Pick"
+category = "Voices"
+tags = "bass, di"
+
+[params]
+voice = "P-Bass Pick"

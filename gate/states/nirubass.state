@@ -1,0 +1,27 @@
+format = "nirux-audio-state 1"
+plugin = "io.github.nirucon.nirubass"
+version = "0.60.0"
+preset = "Init"
+modified = "1"
+
+[params]
+voice = "P-Bass Flatwound"
+tuning = "F#"
+strings = "4"
+wound = "Roundwound"
+tone = 40.745678
+pickup = 77.72759
+position = 67.80315
+mute = 74.47768
+noise = 12.233509
+humanize = 79.89729
+dynamics = 99.703545
+age = 12.080542
+low_end = 72.12827
+low_cut = 81.93551
+output = 0.71609277
+bend_range = "7 st"
+a4 = 439.4823
+legato = "On"
+dead_below = "24"
+low_notes = "Skip"

@@ -6,7 +6,7 @@ your desktop theme. Made for dark, heavy music (doom, death, dark ambient,
 death industrial, ritual percussion) and just as much at home on ordinary
 tracks and mixes.
 
-**Status: 0.61.0 (NIRUDAW 1.11.0: TOOLS, COMMANDS, QUICK MASTER, groove quantize, NIRURACK 1.0.1 and NIRURIG 1.4.1), thirty-nine plugins, the NIRUDAW app and the NIRUMASTERLAB, NIRURACK, NIRUDAMB, NIRU 4T DARKNESS, NIRUPULSE, NIRUDRONE and NIRUSVARTSYNTH apps** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
+**Status: 0.61.0 (NIRUDAW 1.11.0: TOOLS, COMMANDS, QUICK MASTER, groove quantize, NIRURACK 1.0.1 and NIRURIG 1.4.1), forty plugins, the NIRUDAW app and the NIRUMASTERLAB, NIRURACK, NIRUDAMB, NIRU 4T DARKNESS, NIRUPULSE, NIRUDRONE and NIRUSVARTSYNTH apps** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
 
 ![NIRUVERB in Niru Noir](docs/screenshots/niruverb.png)
 
@@ -51,6 +51,7 @@ tracks and mixes.
 | [NIRUOMEN](#niruomen) | Slow generative composer: dark melodies, voice-led chords, a bass line and a pedal tone in a key, as MIDI on four channels, seeded and reproducible | CLAP, VST3 (MIDI effect) |
 | [NIRUPULSE](#nirupulse) | Big ambient percussion: every hit a small soundscape (up to twelve players, near or far across a valley, a swell that lands on the beat), eight pads of synthesized skins, metal, wood, bone, earth, weather and noir or your own samples, in a DAW or as a standalone app | App, CLAP, VST3 (instrument) |
 | [NIRUSVARTSYNTH](#nirusvartsynth) | Dark instrument where the room is the instrument: eight impossible resonating objects struck, bowed, scraped or breathed, a bed and a melody part, a shadow of noise with the notes carved out of it, a ghost that plays your phrases back half forgotten, in a DAW or as a standalone app | App, CLAP, VST3 (instrument) |
+| [NIRUBASS](#nirubass) | Modelled electric bass: P-Bass (fingers, pick, flatwounds), Rickenbacker (fingers, pick), Jazz Bass and fretless in E, B and F# standard with four or five strings, played from MIDI by a bassist that chooses strings and frets; a clean DI for NIRURIG | CLAP, VST3 (instrument) |
 | [NIRUDAW](#nirudaw) | The lean DAW of the suite: record, edit, mix and play live with every plugin above hosted inside it; piano roll, mixer, automation, stems, REAPER export, and a Live view for the stage | App |
 
 Every plugin has presets grouped by use, A/B compare, your own presets, and
@@ -1166,6 +1167,49 @@ the other apps, SETUP for the output, buffer and MIDI input. The first
 start opens Lanternless Descent.
 
 ![NIRUSVARTSYNTH, the app](docs/screenshots/nirusvartsynth-app.png)
+
+## NIRUBASS
+
+![NIRUBASS](docs/screenshots/nirubass.png)
+
+A modelled electric bass for everything from the slowest, heaviest doom
+to clean ambient lines. Seven basses: **P-Bass** with fingers, a pick or
+flatwounds, **Rickenbacker** with fingers or a pick (its growl and
+clank), **Jazz Bass** and **Fretless** (its mwah and glides). Each comes
+in **E, B or F# standard** with **four or five strings** (F#0 B0 E1 A1,
+or with D2 on top), strung for the tuning: heavier, slacker low strings
+in the lower tunings, which clank on the frets and sag in pitch on hard
+notes as real ones do.
+
+Every note is a string model (stiffness, frets, pluck and pickup
+position, the pickups' coils), not a sample; the attacks and the noises
+of the hands come from CC0 DI recordings. A bassist plays your MIDI: it
+chooses the string and fret a player would, plays overlapping notes as
+hammer-ons, pull-offs and slides, very soft notes as dead notes, and
+keyswitches from C6 up add palm mute, harmonics, slides and a chosen
+string (see NIRUDAW's NIRUBASS tracks in [the manual](docs/NIRUDAW.md)).
+
+Controls: **Voice**, **Tuning**, **Strings**, **Wound** (flats or rounds
+on any bass), **Tone**, **Pickup** (neck to bridge), **Pluck** (bridge to
+neck), **Age** (fresh to dead strings), **Mute**, **Noise**,
+**Humanize**, **Dynamics**, **Bend** range, **Dead Below**, **A4**,
+**Legato**, **Low Notes** (octave up or skip), **LOW END** (overtones so
+F#0 reads on small speakers), **Low Cut** and **Output**. The output is
+a dry DI: put NIRURIG (or any amp) after it, or NIRUSTRIP for a clean
+DI sound.
+
+**Sounds.** 20 ready bass channels pair a voice, tuning and settings
+with a NIRURIG bass amp, EQ and compression, levelled to the same
+loudness: from FUNERAL WALL (F#, a Sunn Model T with fuzz), SLUDGE PICK,
+RICK GROWL, BLACK DOOM DRIVE, STONER FUZZ and ABYSS to MOTOWN FLATS, B-15
+WARM, POST-ROCK JAZZ, FRETLESS DRONE and AMBIENT SUB. In NIRUDAW they are
+the SOUND list of NEW TRACK's BASS tab; for REAPER the installer puts them
+in `FXChains/NIRUBASS` (FX > Add FX chain). The amps are captures from
+the NIRURIG packs; on a machine without a pack, NIRURIG's LEVIATHAN
+stands in at the same level until the pack is synced in. `nirudaw
+bass-sounds` lists them and says what plays on this machine.
+
+[Notes](plugins/nirubass/NOTES.md)
 
 ## NIRUDAW
 

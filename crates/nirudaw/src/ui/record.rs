@@ -458,6 +458,8 @@ enum MenuAct {
     /// and PASTE STRIP as a new track.
     NewTrack(super::newtrack::Fresh),
     FromTemplate,
+    /// 1.12.0 bass: the new track panel on BASS.
+    NewBass,
     PasteStrip,
     // 1.8.0 strips
     /// NEW TRACK FROM STRIP...: the strip picker for a new track.
@@ -6836,6 +6838,7 @@ impl RecordView {
                     "NEW TRACK WITH NIRURIG".into(),
                     MenuAct::NewTrack(super::newtrack::Fresh::Rig),
                 ),
+                ("NEW BASS TRACK (NIRUBASS)...".into(), MenuAct::NewBass),
                 (
                     "NEW BUS".into(),
                     MenuAct::NewTrack(super::newtrack::Fresh::Bus),
@@ -6888,6 +6891,10 @@ impl RecordView {
             }
             MenuAct::FromTemplate => {
                 super::panels::new_track_tab(3);
+                self.reqs.borrow_mut().push(Req::Open(PanelKind::NewTrack));
+            }
+            MenuAct::NewBass => {
+                super::panels::new_track_tab(4);
                 self.reqs.borrow_mut().push(Req::Open(PanelKind::NewTrack));
             }
             MenuAct::FromStrip => self.reqs.borrow_mut().push(Req::Open(PanelKind::Strips {
@@ -7711,6 +7718,7 @@ impl RecordView {
                             it.1,
                             MenuAct::NewTrack(_)
                                 | MenuAct::FromTemplate
+                                | MenuAct::NewBass
                                 | MenuAct::PasteStrip
                                 | MenuAct::FromStrip
                         )

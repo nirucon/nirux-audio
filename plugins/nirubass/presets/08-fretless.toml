@@ -1,0 +1,7 @@
+# Mwah and glides: ambient, drone.
+name = "Fretless"
+category = "Voices"
+tags = "bass, di"
+
+[params]
+voice = "Fretless"

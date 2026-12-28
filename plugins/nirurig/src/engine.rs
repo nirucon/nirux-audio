@@ -74,10 +74,30 @@ pub const SC_ALIGN_LAG: usize = SC_REV_IR_SECS + 1;
 pub const SC_ALIGN_SIGN: usize = SC_ALIGN_LAG + 1;
 /// The live layer's slots (`crate::live`), after the engine's.
 pub const SC_LIVE0: usize = SC_ALIGN_SIGN + 1;
-pub const SCOPE_LEN: usize = SC_LIVE0 + crate::live::SC_LIVE_LEN;
+/// Appended in nirux-audio 0.62.0: the built-in amp that stands in for a
+/// missing capture (the `stand_in` text, as `params::stand_in_amp` reads
+/// it), set by the loader.
+pub const SC_STAND_IN: usize = SC_LIVE0 + crate::live::SC_LIVE_LEN;
+/// Its level (dB, on Amp Level) while it stands in.
+pub const SC_STAND_IN_DB: usize = SC_STAND_IN + 1;
+pub const SCOPE_LEN: usize = SC_STAND_IN_DB + 1;
 /// The built-in amp the NAM Capture amp plays while its capture is
-/// missing or does not load (THAMES, on the preset's channel and knobs).
+/// missing or does not load, unless the `stand_in` text names another
+/// (THAMES, on the preset's channel and knobs).
 pub const NAM_STAND_IN: usize = 0;
+
+/// Put what a `stand_in` text says in the scope slots (the loader, or
+/// offline the block that needs it).
+fn set_stand_in(shared: &Shared, text: &str) {
+    let (a, db) = crate::params::stand_in_amp(text);
+    shared.scope[SC_STAND_IN].set(a as f32);
+    shared.scope[SC_STAND_IN_DB].set(db);
+}
+
+/// The stand-in amp `shared` says (THAMES unless `stand_in` names one).
+pub fn stand_in_of(shared: &Shared) -> usize {
+    (shared.scope[SC_STAND_IN].get().max(0.0) as usize).min(BUILTIN_AMPS - 1)
+}
 
 /// The status a capture's error shows (2 failed, 3 missing).
 fn status_of(e: &CaptureError) -> f32 {
@@ -579,6 +599,7 @@ pub fn spawn(base: Arc<Shared>, sr: f32, mail: Arc<Mail>, first: CabKey) -> Load
             let nam_missing = shared.scope[SC_NAM].get() >= 3.0;
             if g != seen_gen || (again && nam_missing) {
                 seen_gen = g;
+                set_stand_in(shared, &shared.string(STR_STAND_IN));
                 let path = amp_capture_ref(&strings);
                 if path != nam_path || (again && nam_missing) {
                     nam_path = path.clone();
@@ -887,12 +908,12 @@ fn voicing_of(
     pack: &Option<Box<PackAmp>>,
     pack_gen: u64,
     a: usize,
-    fallback: bool,
+    fallback: Option<usize>,
 ) -> Option<(&AmpVoicing, u64)> {
     if a < BUILTIN_AMPS {
         Some((&builtin_amps()[a], a as u64))
-    } else if a == AMP_NAM && fallback {
-        Some((&builtin_amps()[NAM_STAND_IN], NAM_STAND_IN as u64))
+    } else if let (AMP_NAM, Some(s)) = (a, fallback) {
+        Some((&builtin_amps()[s], s as u64))
     } else if a == AMP_PACK {
         pack.as_ref().map(|p| (&p.v, pack_gen))
     } else {
@@ -1111,7 +1132,12 @@ impl Engine {
     }
 
     fn voicing(&self, a: usize) -> Option<(&AmpVoicing, u64)> {
-        voicing_of(&self.pack_amp, self.pack_gen, a, self.nam_fallback)
+        voicing_of(&self.pack_amp, self.pack_gen, a, self.stand_in())
+    }
+
+    /// The amp standing in for the capture, while it does.
+    fn stand_in(&self) -> Option<usize> {
+        self.nam_fallback.then(|| stand_in_of(&self.shared))
     }
 
     /// Tests: put a model in slot `s`'s NAM pedal now.
@@ -1368,6 +1394,7 @@ impl Engine {
             uses(values[AMP]) == AMP_NAM || (values[DUAL] > 0.5 && uses(values[AMP_B]) == AMP_NAM);
         if wants_nam {
             let strings = |i: usize| shared.string(i);
+            set_stand_in(&self.shared, &strings(STR_STAND_IN));
             let path = amp_capture_ref(&strings);
             if path.is_empty() {
                 self.nam_fallback = false;
@@ -1634,8 +1661,11 @@ impl Engine {
             }
             let off = if side == 1 { values[GAIN_B] } else { 0.0 };
             let mut k = Engine::knobs(values, off);
-            let level = values[AMP_LEVEL];
-            let Some((v, gen)) = voicing_of(&self.pack_amp, self.pack_gen, a, self.nam_fallback)
+            let mut level = values[AMP_LEVEL];
+            if a == AMP_NAM && self.nam_fallback {
+                level += self.shared.scope[SC_STAND_IN_DB].get();
+            }
+            let Some((v, gen)) = voicing_of(&self.pack_amp, self.pack_gen, a, self.stand_in())
             else {
                 continue;
             };
