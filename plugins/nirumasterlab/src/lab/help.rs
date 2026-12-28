@@ -230,6 +230,11 @@ pub const GLOSSARY_ENTRIES: &[Entry] = &[
         words: &["restore", "over-limited", "declip"],
     },
     Entry {
+        term: "Problem spots",
+        text: "Places in the mixes that need a mastering decision, found against each song's own balance: lows piling up (double kicks getting boomy), a harsh top, sharp S sounds, out of phase moments, level jumps, quiet passages a limiter would pump, clipping. On the Ready page (Problem spots): PLAY loops the place, B compares before and after at equal loudness, FIX works only at that place (the rest of the song stays as it was) and UNDO takes it away; both are one step. The places are amber marks on the Timeline's scan lane, and the reports list them with their times.",
+        words: &["problem spot", "only at those places", "only where it is", "only here", "where it happens"],
+    },
+    Entry {
         term: "Codec listening",
         text: "The loop encoded and decoded with a real encoder (MP3, AAC, Opus) and played in place of the master, sample aligned. X switches between codec and master at once, Shift+X plays only what the codec changes. On the Deliver page.",
         words: &["listen through", "hear it as", "what the codec changes", "codec's difference", "as a codec"],

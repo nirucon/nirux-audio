@@ -214,6 +214,9 @@ pub struct Info {
     pub tonal: Vec<(f32, f32)>,
     /// The error scan of the mix (seconds from the track's start).
     pub findings: Vec<nirumasterlab_core::errorscan::Finding>,
+    /// 0.60: the problem spots of this composed mix (under a track's
+    /// key: with its spot fixes; under `raw_key`: without them).
+    pub spots: Option<Vec<nirumasterlab_core::spots::Spot>>,
     pub scanned: bool,
     /// Whether a probe or measure job is queued.
     pub queued: bool,
@@ -404,7 +407,21 @@ pub fn track_key(p: &Project, t: &Track) -> String {
             i.state
         ));
     }
+    for f in &t.spot_fixes {
+        k.push_str(&format!("S{};", f.to_text()));
+    }
     k
+}
+
+/// A track's content without its spot fixes (0.60): where its problem
+/// spots are found, so a fix does not make its own row go away.
+pub fn raw_key(p: &Project, t: &Track) -> String {
+    if t.spot_fixes.is_empty() {
+        return track_key(p, t);
+    }
+    let mut x = t.clone();
+    x.spot_fixes.clear();
+    track_key(p, &x)
 }
 
 /// The master's values as a measurement sees them: the listening
@@ -2129,13 +2146,16 @@ fn measure_mix(app: &Arc<App>, i: usize) {
         Ok((l, r, rate)) => {
             let an = nirumasterlab_core::analysis::analyze(&l, &r, rate);
             let peaks = peaks_of(&l, &r);
+            let spots = nirumasterlab_core::spots::find(&l, &r, rate);
             {
                 let mut st = app.state();
                 let inf = st.store.entry(key).or_default();
                 inf.mix = Some(an);
                 inf.rate = rate;
                 inf.peaks = Arc::new(peaks);
+                inf.spots = Some(spots);
             }
+            measure_raw_spots(app, &p, i);
             app.program_dirty.store(true, Ordering::Release);
             // The master too, from the same audio, unless the settings
             // are still moving (then the loop measures it once they rest).
@@ -2159,6 +2179,31 @@ fn measure_mix(app: &Arc<App>, i: usize) {
     }
     app.state().measuring = None;
     app.changed();
+}
+
+/// The problem spots of track `i` without its spot fixes, when not known
+/// yet (a project opened with fixes).
+fn measure_raw_spots(app: &Arc<App>, p: &Project, i: usize) {
+    let Some(t) = p.tracks.get(i) else { return };
+    if t.spot_fixes.is_empty() {
+        return;
+    }
+    let raw = raw_key(p, t);
+    if app
+        .state()
+        .store
+        .get(&raw)
+        .is_some_and(|x| x.spots.is_some())
+    {
+        return;
+    }
+    let mut q = p.clone();
+    q.tracks[i].spot_fixes.clear();
+    if let Ok((l, r, rate)) = compose(&q, i) {
+        let spots = nirumasterlab_core::spots::find(&l, &r, rate);
+        app.state().store.entry(raw).or_default().spots = Some(spots);
+        app.changed();
+    }
 }
 
 fn run_job(app: &Arc<App>, job: Job) {

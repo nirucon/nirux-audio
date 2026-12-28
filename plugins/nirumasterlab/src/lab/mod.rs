@@ -35,6 +35,7 @@ pub mod prefs;
 pub mod refs;
 pub mod sound;
 pub mod sound_undo;
+pub mod spots_view;
 pub mod start;
 pub mod summary;
 pub mod tabs;
@@ -772,8 +773,11 @@ fn usage() {
         "NIRUMASTERLAB {}: mastering lab for albums and deliverables
 
   nirumasterlab [PROJECT.nmlab | MIX FILES...]   open the app
-  nirumasterlab --render PROJECT.nmlab           render every deliverable, no window
-  nirumasterlab --batch DIR --style NAME --target Dynamic|Balanced|Loud --bundle NAME [--out DIR]
+  nirumasterlab --render PROJECT.nmlab [--fix-spots]
+                                                 render every deliverable, no window
+                                                 (--fix-spots: fix the problem spots
+                                                 first, only where they are)
+  nirumasterlab --batch DIR --style NAME --target Dynamic|Balanced|Loud --bundle NAME [--out DIR] [--fix-spots]
                                                  master every audio file in DIR on its
                                                  own, no window (--batch --help: more)
   nirumasterlab --send LIST                      make or update a project from a send
@@ -883,7 +887,8 @@ pub fn main() {
                 usage();
                 std::process::exit(2);
             };
-            std::process::exit(cli_render(Path::new(path)));
+            let fix = args.iter().skip(2).any(|a| a == "--fix-spots");
+            std::process::exit(cli_render(Path::new(path), fix));
         }
         _ => {}
     }
@@ -1611,14 +1616,30 @@ fn smoke_test(a: &Arc<App>, dir: &Path, stop: &AtomicBool) -> bool {
     ok && reload
 }
 
-fn cli_render(path: &Path) -> i32 {
-    let p = match Project::load(path) {
+fn cli_render(path: &Path, fix_spots: bool) -> i32 {
+    let mut p = match Project::load(path) {
         Ok(p) => p,
         Err(e) => {
             eprintln!("{e}");
             return 2;
         }
     };
+    // 0.60: the problem spots fixed first, only where they are (the
+    // project file is not changed).
+    if fix_spots {
+        match nirumasterlab_core::spots::fix_project(&mut p) {
+            Ok(v) => {
+                for (t, f) in &v {
+                    eprintln!("spot fix, track {}: {}", t + 1, f.line());
+                }
+                eprintln!("{} places fixed", v.len());
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                return 2;
+            }
+        }
+    }
     let prog = Arc::new(nirumasterlab_core::render::Progress::default());
     let pr = prog.clone();
     let done = Arc::new(AtomicBool::new(false));

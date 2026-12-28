@@ -56,6 +56,8 @@ const CURVE_JOIN: u32 = 32;
 const HUM: u32 = 33;
 const HISTORY: u32 = 34;
 const FINDING: u32 = 35;
+/// 0.60: a problem spot on the SCAN lane.
+const SPOT: u32 = 36;
 
 const GRIDS: [f64; 5] = [0.0, 0.1, 0.5, 1.0, 5.0];
 
@@ -683,6 +685,31 @@ pub fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
                 let x = tx(&v, &g, s.start + k as f64 * crate::lab::app::TP_STEP);
                 let w = (crate::lab::app::TP_STEP * v.zoom).max(1.0) as f32;
                 c.rect(R::new(x, g.tp.y + 2.0, w, g.tp.h - 4.0), col, a2);
+            }
+        }
+        // 0.60: problem spots (the mix without its spot fixes), above
+        // the findings; a fixed one dim.
+        let t = &st.project.tracks[i];
+        if let Some(spots) = st
+            .store
+            .get(&crate::lab::app::raw_key(&st.project, t))
+            .and_then(|x| x.spots.as_ref())
+        {
+            for (k, sp) in spots.iter().enumerate() {
+                let x = tx(&v, &g, s.start + sp.start);
+                let w = (((sp.end - sp.start) * v.zoom) as f32).max(3.0);
+                let fixed = t.spot_fixes.iter().any(|f| f.covers(sp));
+                c.rect(
+                    R::new(x, g.scan.y + 1.0, w, 4.0),
+                    crate::lab::views::AMBER,
+                    if fixed { 0.35 } else { 0.95 },
+                );
+                hit(
+                    ID_TIMELINE,
+                    R::new(x - 2.0, g.scan.y, w + 4.0, 6.0),
+                    Act::Row(SPOT, i * 10_000 + k),
+                    "A problem spot: click to loop it (B: before and after); FIX on Ready, PROBLEM SPOTS",
+                );
             }
         }
         // Error scan findings.
@@ -1354,6 +1381,24 @@ pub fn mouse(ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) -> bool {
                     }
                     Act::Row(HISTORY, n) => {
                         a.history_jump(n);
+                        return true;
+                    }
+                    Act::Row(SPOT, code) => {
+                        let (i, k) = (code / 10_000, code % 10_000);
+                        let span = {
+                            let st = a.state();
+                            st.project.tracks.get(i).and_then(|t| {
+                                st.store
+                                    .get(&crate::lab::app::raw_key(&st.project, t))
+                                    .and_then(|x| x.spots.as_ref())
+                                    .and_then(|v| v.get(k))
+                                    .map(|sp| (sp.start, sp.end))
+                            })
+                        };
+                        if let Some((s0, s1)) = span {
+                            a.play_place(i, s0, s1);
+                        }
+                        a.changed();
                         return true;
                     }
                     Act::Row(FINDING, code) => {
