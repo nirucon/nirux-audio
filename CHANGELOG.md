@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+- NIRUDAW 1.10.0, texture clip effects (CLIP EFFECTS: Alt+right-click a
+  clip or Alt+X; also PROCESS, TEXTURE and PROCESS SELECTION), each with
+  a window (settings, a preview drawn over the original, PLAY), a new
+  take, one undo step, on a whole clip or only a selection:
+  - REVERSE REVERB: NIRUVERB backwards, a swell of 1 to 8 s (or 1 beat
+    to 2 bars) into every sound; SPACE, TONE (dark to bright), DRY. The
+    clip grows to the left so the hit stays on its beat.
+  - TAPE STOP and TAPE START: speed and pitch ramp to a stop at the end
+    or up from one at the start (0.2 to 4 s or 1/4 bar to 2 bars), with
+    an INERTIA, LINEAR or QUICK curve, band-limited (no zipper). A start
+    keeps the timing after the ramp, or starts from the first sound.
+  - VARISPEED: 25 % to 200 % (-24 to +12 semitones and cents), pitch and
+    length together; on MIDI clips the notes stretch and move.
+  - FREEZE: a moment (the clip start, the play position or the
+    selection) held as a steady spectral texture or a grain cloud of any
+    length, with SMEAR and a slow pitch DRIFT.
+  - LOFI: bits, rate (with or without anti-alias), NIRULOFI's media,
+    NIRUTAPE's wow, flutter, hiss and wear, a dull top and MIX, with the
+    presets CASSETTE DUB, 8-BIT, WORN VHS, RADIO and DEMO TAPE.
+
 ## 0.58.0 (2026-12-28)
 
 - NIRUDAW 1.9.0, hardware inserts:

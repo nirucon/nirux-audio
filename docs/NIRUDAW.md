@@ -681,6 +681,8 @@ the key that does the same, where there is one:
   TAME ESSES, TAME PLOSIVES, CLEAN VOCAL, SYNC LYRICS, TUNING CHECK, BEST
   TAKE PER PHRASE), CLEAN UP (REMOVE CLICKS, CLEAN TOMS, CLEAR GAIN
   ENVELOPE), MIDI AND INSTRUMENTS (MAKE AN INSTRUMENT, DRUMS TO MIDI),
+  TEXTURE (REVERSE REVERB, TAPE STOP, TAPE START, VARISPEED, FREEZE,
+  LOFI; see Clip effects),
   CHANNELS (the channels and POLARITY FLIPPED) and CROSSFADES (AUTO
   CROSSFADES, this clip's XFADE and LENGTH); see Audio tools. PROCESS
   SELECTION uses the same groups.
@@ -1763,11 +1765,77 @@ the takes) and **Ctrl+Z** takes the effect back. An effect works on the
 take that plays. The result can be up to 30 minutes long. On a MIDI
 clip the same effects apply to the notes at once (reverse, longer, or
 moved in pitch).
+
+### Texture effects
+
+Below those, CLIP EFFECTS has the texture effects, for lofi, dark
+ambient and lofi black metal (they are also in the clip menu's PROCESS,
+TEXTURE, and in PROCESS SELECTION for a part of a clip). Each opens a
+small window like the audio tools: the settings, a preview of the result
+drawn over the original (the first 20 seconds; the end for TAPE STOP),
+PLAY (or `Space`) to hear the preview, `Return` or APPLY to render it,
+`Escape` to close. The settings move like the audio tools' (drag, `-`/`+`,
+the wheel, the arrow keys, `Shift` for fine steps, a double click for the
+default).
+
+The result is a new take, rendered with the same progress line as the
+other clip effects, one undo step, up to 30 minutes. With several clips
+selected (Alt+X, or Alt+right-click one of them) the window shows the
+clip you clicked and APPLY does the same to all of them. On a selection
+inside a clip (PROCESS SELECTION) only the selection gets the new take.
+Where the new audio starts or ends abruptly it gets a fade of a few
+milliseconds (no clicks), and the level stays within 3 dB of the
+original's peak. Renders are the same every time.
+
+- REVERSE REVERB: the classic swell into every note or hit. The audio is
+  played backwards through NIRUVERB's reverb, and the reverb backwards
+  again, so it rises into each sound, which follows dry and on time.
+  LENGTH (1 to 8 s) or IN BEATS (1 or 2 beats, 1 or 2 bars; this wins
+  when it is on), SPACE (PLATE, HALL, CATHEDRAL, CAVE, ABYSS), TONE (dark
+  to bright) and DRY (the level of the audio itself; 0 % leaves only the
+  swell). The swell starts before the sound: on a whole clip the clip
+  grows that much to the left (it starts earlier, the audio stays on its
+  beat; at the project's start the swell is cut short). On a selection
+  the swell is laid over the clip's own audio before the selection.
+- TAPE STOP: speed and pitch fall together to a stop at the clip's end
+  (or the selection's), like a tape machine whose motor is cut. TIME
+  (0.2 to 4 s) or IN BEATS (1/4 bar to 2 bars), CURVE: INERTIA (a heavy
+  reel, slows gently, then stops; the default), LINEAR, QUICK (drops at
+  once, then a long low growl). The length stays; the last moment fades
+  as the tape stops.
+- TAPE START: the same backwards: from a stop up to speed at the start.
+  AFTER THE RAMP: IN TIME (the audio after the ramp is where it was; the
+  ramp starts a little way in) or DELAYED (it starts from the very first
+  sound, the rest comes that much later and the clip grows).
+- VARISPEED: any speed from 25 % to 200 %, set in SEMITONES (-24 to +12)
+  and CENTS: pitch and length change together, like tape. The summary
+  says the speed in per cent and the new length. On a MIDI clip it is
+  in the menu too: the notes get longer (or shorter) and move by whole
+  semitones.
+- FREEZE: a moment turned into an endless, steady texture. MODE:
+  SPECTRAL (the moment's spectrum held with new phases, slowly wandering
+  through the moment) or GRAINS (a dense cloud of grains read from it).
+  LENGTH (1 to 300 s) or IN BEATS (1 to 16 bars), SMEAR (more blur and a
+  stiller sound; longer, softer grains), DRIFT (a slow pitch drift, in
+  cents). On a whole clip GRAB says how long the moment is (50 ms to 2 s)
+  and FROM where it is: the CLIP START or the PLAY POSITION (when it is in
+  the clip). On a selection the selection is the moment (up to 60 s).
+  The clip becomes the texture (as long as LENGTH); on a selection the
+  rest of the clip moves to after it.
+- LOFI: wear and tear in one window. PRESET: CASSETTE DUB, 8-BIT, WORN
+  VHS, RADIO, DEMO TAPE (moving a row makes it CUSTOM). BITS (off, 16
+  down to 4), RATE (4 to 44 kHz; 44 kHz is off), ANTI-ALIAS (GRIT: none,
+  the held samples alias; VINTAGE; CLEAN), MEDIUM (NIRULOFI's VINYL, AM
+  RADIO, VHS or FILM), WOW & FLUTTER, HISS and WEAR (NIRUTAPE's worn
+  cassette: an unsteady, dull top), TOP (a low pass, 20 kHz is open) and
+  MIX (against the dry sound, lined up to the sample).
+
+On a MIDI clip only VARISPEED is offered; the others are for audio.
 ## Audio tools
 
 The PROCESS submenu of an audio clip's menu holds the tools for audio,
 in groups (TIME AND PITCH, ALIGN, VOCAL, CLEAN UP, MIDI AND INSTRUMENTS,
-CHANNELS, CROSSFADES).
+TEXTURE, CHANNELS, CROSSFADES; TEXTURE is described under Clip effects).
 The ones with settings open a small window over NIRUDAW: it listens to
 the clip once, then shows what the settings would do on the clip's
 waveform at once while you change them (drag a slider, click `-`/`+`,
