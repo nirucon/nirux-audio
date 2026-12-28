@@ -386,6 +386,21 @@ pub struct Panels {
     sends: Vec<ToEngine>,
 }
 
+/// 1.10.0 console: the track the FX panel shows: a track, or for id 0
+/// the master (as a bus named MASTER holding the master's effects), so
+/// "+N MORE" on the master opens it like a channel's.
+pub fn chain_track(
+    p: &crate::model::Project,
+    id: u32,
+) -> Option<std::borrow::Cow<'_, crate::model::Track>> {
+    if id == 0 {
+        let mut t = crate::model::Track::new(0, "MASTER", TrackKind::Bus);
+        t.fx = p.master.fx.clone();
+        return Some(std::borrow::Cow::Owned(t));
+    }
+    p.track(id).map(|t| std::borrow::Cow::Borrowed(&**t))
+}
+
 /// The rows of the FX panel: the instrument first, then the effects.
 fn chain_slots(t: &crate::model::Track) -> Vec<&crate::model::Slot> {
     t.slots().collect()
@@ -3731,7 +3746,7 @@ impl Panels {
 
     fn draw_chain(&mut self, c: &mut Canvas, b: R, track: u32, ctx: &Ctx) {
         let pal = ctx.pal;
-        let Some(t) = ctx.project.track(track).cloned() else {
+        let Some(t) = chain_track(ctx.project, track).map(|t| t.into_owned()) else {
             c.text(
                 Face::Sans,
                 10.0,
@@ -3860,7 +3875,8 @@ impl Panels {
             );
             // 1.6.1 route: an effect with a key input shows where its key
             // comes from; a click lists the tracks and busses.
-            let keyable = !is_inst && e.is_some_and(|e| e.sidechain);
+            // 1.10.0 console: the master has no key input.
+            let keyable = !is_inst && track != 0 && e.is_some_and(|e| e.sidechain);
             if keyable {
                 let from =
                     t.x.keys
@@ -4646,11 +4662,11 @@ impl Panels {
                 if let (Some((from, to)), Some(PanelKind::Chain { track })) =
                     (self.chain_drag.take(), self.open.clone())
                 {
-                    if let Some(t) = ctx.project.track(track) {
+                    if let Some(t) = chain_track(ctx.project, track) {
                         if let Some(index) =
                             chain_drop(t.instrument.is_some(), t.fx.len(), from, to)
                         {
-                            let slots = chain_slots(t);
+                            let slots = chain_slots(&t);
                             out.push(PanelOut::Op(Op::MoveSlot {
                                 id: slots[from].id,
                                 index,
@@ -4872,9 +4888,7 @@ impl Panels {
                 .unwrap_or(0),
             PanelKind::Picker { instrument, .. } => self.picker_items(*instrument).len(),
             PanelKind::Presets { plugin, .. } => self.preset_rows(plugin).len(),
-            PanelKind::Chain { track } => ctx
-                .project
-                .track(*track)
+            PanelKind::Chain { track } => chain_track(ctx.project, *track)
                 .map(|t| t.slots().count())
                 .unwrap_or(0),
             PanelKind::Setlist => st.setlist.songs.len(),
@@ -5694,8 +5708,8 @@ impl Panels {
             Hit::Row(k) => self.sel = k,
             Hit::Bypass(k) | Hit::OpenSlot(k) | Hit::Remove(k) => {
                 if let Some(PanelKind::Chain { track }) = self.open.clone() {
-                    if let Some(t) = ctx.project.track(track) {
-                        if let Some(sl) = chain_slots(t).get(k) {
+                    if let Some(t) = chain_track(ctx.project, track) {
+                        if let Some(sl) = chain_slots(&t).get(k) {
                             self.sel = k;
                             match h {
                                 Hit::Bypass(_) => out.push(PanelOut::Op(Op::BypassSlot {
@@ -6538,6 +6552,64 @@ mod tests {
         assert!(row.x >= r.x);
         click(&mut p, &fx, row.x + 120.0, row.cy());
         assert_eq!(p.chain_drag, Some((1, 1)));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// 1.10.0 console: the FX panel shows the master (track 0): its
+    /// effects, bypass, remove, add; no KEY, no RENDER.
+    #[test]
+    fn the_fx_panel_shows_the_master() {
+        let (mut fx, d) = fixture("panels-chain-master");
+        for (i, plug) in ["nirurack", "nirucomp", "nirumaster"].iter().enumerate() {
+            fx.p.master.fx.push(Slot {
+                id: 950 + i as u32,
+                plugin: plug.to_string(),
+                state: String::new(),
+                bypass: false,
+            });
+        }
+        let st = EngineState::default();
+        let mut p = Panels::new();
+        p.show(PanelKind::Chain { track: 0 }, false);
+        drawn(&mut p, &fx, &st);
+        let at = |p: &Panels, want: &Hit| {
+            p.hits
+                .iter()
+                .find(|(_, h)| h == want)
+                .map(|(r, _)| (r.cx(), r.cy()))
+        };
+        for k in 0..3 {
+            assert!(at(&p, &Hit::OpenSlot(k)).is_some(), "row {k}");
+        }
+        assert!(at(&p, &Hit::OpenSlot(3)).is_none());
+        // NIRUCOMP has a key input on a track, not on the master.
+        assert!(at(&p, &Hit::Key(1)).is_none());
+        assert!(at(&p, &Hit::Render(false)).is_none());
+        let (x, y) = at(&p, &Hit::Bypass(1)).unwrap();
+        let out = click(&mut p, &fx, x, y);
+        assert!(
+            out.iter()
+                .any(|o| matches!(o, PanelOut::Op(Op::BypassSlot { id: 951, on: true }))),
+            "{out:?}"
+        );
+        let (x, y) = at(&p, &Hit::Remove(2)).unwrap();
+        let out = click(&mut p, &fx, x, y);
+        assert!(
+            out.iter()
+                .any(|o| matches!(o, PanelOut::Op(Op::RemoveSlot { id: 952 }))),
+            "{out:?}"
+        );
+        let (x, y) = at(&p, &Hit::AddFx).unwrap();
+        click(&mut p, &fx, x, y);
+        assert_eq!(
+            p.open,
+            Some(PanelKind::Picker {
+                track: 0,
+                instrument: false,
+                index: None
+            })
+        );
+        assert_eq!(chain_track(&fx.p, 0).unwrap().fx.len(), 3);
         let _ = std::fs::remove_dir_all(d);
     }
 
