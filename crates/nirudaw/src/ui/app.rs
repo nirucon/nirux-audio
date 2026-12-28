@@ -4623,7 +4623,16 @@ fn draw_tools_button(c: &mut Canvas, r: R, pal: &Palette, hover: bool, open: boo
     w::button(c, r, pal, "", hover, open);
     let col = if open { pal.accent } else { pal.text };
     let wide = r.w >= 48.0;
-    let ix = if wide { r.x + 8.0 } else { r.cx() - 6.0 };
+    let tw = c.text_width(Face::Sans, 9.0, "TOOLS", 0.6);
+    // The arrow only where it clears the name.
+    let arrow = r.w >= 6.0 + 12.0 + 5.0 + tw + 12.0;
+    let ix = if !wide {
+        r.cx() - 6.0
+    } else if arrow {
+        r.x + 6.0
+    } else {
+        r.x + (r.w - (12.0 + 5.0 + tw)) / 2.0
+    };
     for k in 0..3 {
         c.rect(
             R::new(ix, r.cy() - 5.0 + k as f32 * 4.0, 12.0, 2.0),
@@ -4643,6 +4652,8 @@ fn draw_tools_button(c: &mut Canvas, r: R, pal: &Palette, hover: bool, open: boo
             "TOOLS",
             0.6,
         );
+    }
+    if wide && arrow {
         let (ax, ay) = (r.right() - 8.0, r.cy() + 1.0);
         c.polygon(
             &[(ax - 3.0, ay - 2.0), (ax + 3.0, ay - 2.0), (ax, ay + 2.0)],

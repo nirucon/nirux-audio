@@ -756,6 +756,7 @@ pub fn all(h: &Here) -> Vec<Cmd> {
         // Greyed rows are commands too (they say why).
         greyed(&list, kind, "", h, &mut out);
     }
+    templates(h, &mut out);
     for d in keymap::ACTIONS {
         let label = d.label.to_uppercase();
         push(
@@ -769,6 +770,48 @@ pub fn all(h: &Here) -> Vec<Cmd> {
         );
     }
     out
+}
+
+/// With no clip or no track selected, their menus' rows are still found,
+/// greyed with what to select (read from the project's first audio and
+/// MIDI clip and its first track), so "normalize" says how to get it.
+fn templates(h: &Here, out: &mut Vec<Cmd>) {
+    let ctx = h.ctx;
+    let mut more = Vec::new();
+    if sel_clip(ctx).is_none() {
+        let clips = || ctx.project.tracks.iter().flat_map(|t| t.clips.iter());
+        let firsts = [
+            clips().find(|c| !c.is_midi()),
+            clips().find(|c| c.is_midi()),
+        ];
+        for c in firsts.into_iter().flatten() {
+            let menu = map_rows(super::clipmenu::rows(c, ctx), &Run::Clip);
+            flatten(&menu, "EDIT", "SELECTED CLIP", h, &mut more);
+            let tools = super::cliptools::rows(c, ctx, ClipAct::Tool);
+            let tools = map_rows(tools, &Run::Clip);
+            flatten(&tools, "AUDIO", "PROCESS SELECTED CLIP", h, &mut more);
+        }
+        for c in &mut more {
+            c.off = Some("Select a clip in Record first".into());
+        }
+    }
+    if sel_track(ctx).is_none() {
+        if let Some(t) = ctx.project.tracks.first() {
+            let n = more.len();
+            for i in track_items(t, ctx) {
+                let run = Run::Track(i);
+                push(&mut more, "TRACKS", "SELECTED TRACK", i.label(), "", run, h);
+            }
+            for c in &mut more[n..] {
+                c.off = Some("Select a track first".into());
+            }
+        }
+    }
+    for c in more {
+        if !out.iter().any(|o| o.id == c.id) {
+            out.push(c);
+        }
+    }
 }
 
 /// The layout's keymap actions, panels and frame things (the greyed
@@ -800,21 +843,32 @@ fn greyed(list: &[T], kind: &str, path: &str, h: &Here, out: &mut Vec<Cmd>) {
 /// found at the start of a word weighs most, then inside a word, then
 /// its letters in order (fuzzy), the label above the rest.
 pub fn score(query: &str, c: &Cmd) -> Option<i32> {
+    score_and_close(query, c).map(|x| x.0)
+}
+
+/// `score`, and whether every word was found whole (at a word start,
+/// inside a word or as initials) rather than only letter by letter.
+fn score_and_close(query: &str, c: &Cmd) -> Option<(i32, bool)> {
     let q = query.trim().to_lowercase();
     if q.is_empty() {
-        return Some(0);
+        return Some((0, true));
     }
     let label = c.label.to_lowercase();
     let rest = format!("{} {} {}", c.kind, c.words, c.key).to_lowercase();
     let mut total = 0;
+    let mut close = true;
     for tok in q.split_whitespace() {
-        let a = word_score(tok, &label).map(|s| s * 2);
+        let a = word_score(tok, &label);
         let b = word_score(tok, &rest);
-        total += a.into_iter().chain(b).max()?;
+        close &= a.into_iter().chain(b).max()? >= CLOSE;
+        total += a.map(|s| s * 2).into_iter().chain(b).max()?;
     }
     // Shorter labels first among equals.
-    Some(total * 4 - label.len() as i32 / 8)
+    Some((total * 4 - label.len() as i32 / 8, close))
 }
+
+/// `word_score` from here up: the word itself was found.
+const CLOSE: i32 = 60;
 
 fn word_starts(text: &str) -> Vec<usize> {
     let b = text.as_bytes();
@@ -862,11 +916,18 @@ fn word_score(tok: &str, text: &str) -> Option<i32> {
 /// after the ones that can run when they score the same.
 pub fn find(cmds: &[Cmd], query: &str, recent: &[String]) -> Vec<usize> {
     let rank = |c: &Cmd| recent.iter().position(|r| *r == c.id);
+    // Letters in order only count when no command has the words: "norm"
+    // finds NORMALIZE, not "NO STARS FOR THE TAKE UNDER THE MOUSE".
+    let scored: Vec<Option<(i32, bool)>> = cmds.iter().map(|c| score_and_close(query, c)).collect();
+    let any_close = scored.iter().flatten().any(|x| x.1);
     let mut v: Vec<(i32, usize)> = cmds
         .iter()
         .enumerate()
         .filter_map(|(i, c)| {
-            let s = score(query, c)?;
+            let (s, close) = scored[i]?;
+            if any_close && !close {
+                return None;
+            }
             let bonus = match rank(c) {
                 Some(r) if query.trim().is_empty() => 100_000 - r as i32 * 100,
                 Some(r) => 60 - (r as i32 * 5).min(55),
@@ -1072,6 +1133,26 @@ mod tests {
             assert_eq!(why("play_stop"), None);
             assert_eq!(why("zoom_in"), None);
             assert!(why_not(&Run::Clip(ClipAct::Normalize), &h).is_some());
+            // Nothing selected: the clip's and track's rows are still
+            // found, greyed with what to select; "norm" finds NORMALIZE
+            // and not the letters spread over other names.
+            let cmds = all(&h);
+            let f = find(&cmds, "norm", &[]);
+            let first = &cmds[f[0]];
+            assert_eq!(first.run, Run::Clip(ClipAct::Normalize));
+            assert_eq!(first.off.as_deref(), Some("Select a clip in Record first"));
+            assert!(f
+                .iter()
+                .all(|&i| cmds[i].label.to_lowercase().contains("norm")
+                    || cmds[i].words.to_lowercase().contains("norm")));
+            let f = find(&cmds, "duplicate track", &[]);
+            assert!(f.iter().any(|&i| cmds[i].run
+                == Run::Track(super::super::trackmenu::Item::Duplicate)
+                || cmds[i].run == Run::Key("duplicate_track")));
+            let dup = cmds
+                .iter()
+                .find(|c| c.run == Run::Track(super::super::trackmenu::Item::Duplicate));
+            assert!(dup.is_none_or(|c| c.off.as_deref() == Some("Select a track first")));
         }
         // Notes tools on an audio clip in Edit say so; on MIDI they run.
         fx.ui.edit_clip = Some(AUDIO);
