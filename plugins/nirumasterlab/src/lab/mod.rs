@@ -5,6 +5,7 @@
 //! The window is the kit's editor in a top-level window. `LabUi` gives
 //! it the app's pages; it is a `Plugin` only to describe the editor (it
 //! never processes audio: the player does).
+pub mod ai_view;
 pub mod app;
 pub mod assist;
 pub mod batch;
@@ -71,7 +72,7 @@ pub const MIN_HEIGHT: f32 = 726.0;
 /// (`tabs`): the everyday pages, the rest under More or in Pro mode.
 pub const PAGES: &[&str] = &[
     "Album", "Timeline", "Master", "Advanced", "Tonal", "Inserts", "Deliver", "Disc", "Report",
-    "Help", "Start", "Ready", "Bands", "Output",
+    "Help", "Start", "Ready", "Bands", "Output", "AI",
 ];
 pub const PAGE_ALBUM: usize = 0;
 pub const PAGE_TIMELINE: usize = 1;
@@ -88,6 +89,9 @@ pub const PAGE_READY: usize = 11;
 /// Advanced's sub-pages (0.15, the detail layer: `crate::detail`).
 pub const PAGE_BANDS: usize = 12;
 pub const PAGE_OUTPUT: usize = 13;
+/// 0.60: AI ASSIST (optional AI help: briefs, feedback, explanations,
+/// replies), in the MORE menu and on Ctrl+Alt+A.
+pub const PAGE_AI: usize = 14;
 
 pub struct LabUi;
 
@@ -279,6 +283,7 @@ pub fn widgets_for(w: f32, h: f32) -> (Vec<Widget>, Vec<u8>, R) {
     add(vec![disp(help::ID_HELP, p)], PAGE_HELP as u8, &mut wd);
     add(vec![disp(start::ID_START, p)], PAGE_START as u8, &mut wd);
     add(vec![disp(summary::ID_READY, p)], PAGE_READY as u8, &mut wd);
+    add(vec![disp(ai_view::ID_AI, p)], PAGE_AI as u8, &mut wd);
     add(
         vec![
             disp(views::ID_TRANSPORT, f.transport),
@@ -345,6 +350,8 @@ pub fn set_page(shared: &Shared, k: usize) {
 
 /// The page shown before the help, for F1 to go back.
 static BEFORE_HELP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// The page Ctrl+Alt+A came from (it goes back there).
+static BEFORE_AI: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(PAGE_MASTER);
 
 impl Plugin for LabUi {
     fn info() -> &'static PluginInfo {
@@ -388,6 +395,7 @@ impl Plugin for LabUi {
             summary::ID_SUMMARY => summary::draw_bar(c, rect, shared, pal),
             summary::ID_READY => summary::draw_ready(c, rect, shared, pal),
             start::ID_START => start::draw(c, rect, shared, pal),
+            ai_view::ID_AI => ai_view::draw(c, rect, shared, pal),
             listen_view::ID_VARIANTS => listen_view::draw_strip(c, rect, shared, pal),
             tonal_view::ID_TONAL => tonal_view::draw(c, rect, shared, pal),
             codec_view::ID_STREAM => codec_view::draw_stream(c, rect, shared, pal),
@@ -417,6 +425,7 @@ impl Plugin for LabUi {
             summary::ID_SUMMARY => summary::look(id, shared) ^ tabs::look(shared).rotate_left(7),
             summary::ID_READY | start::ID_START => summary::look(id, shared),
             help::ID_HELP => help::look(),
+            ai_view::ID_AI => ai_view::look(shared),
             codec_view::ID_STREAM => codec_view::look_stream(shared),
             listen_view::ID_VARIANTS => listen_view::look(shared),
             views::ID_DDP => views::look(id, shared) ^ burn_view::look(),
@@ -491,6 +500,7 @@ impl Plugin for LabUi {
             tabs::ID_TABS => tabs::mouse(ev, ax, ay, rect, shared),
             summary::ID_SUMMARY | summary::ID_READY => summary::mouse(id, ev, ax, ay, rect, shared),
             start::ID_START => start::mouse(ev, ax, ay, rect, shared),
+            ai_view::ID_AI => ai_view::mouse(ev, ax, ay, rect, shared),
             listen_view::ID_VARIANTS => listen_view::strip_mouse(ev, ax, ay, rect, shared),
             tonal_view::ID_TONAL => tonal_view::mouse(ev, ax, ay, rect, shared),
             codec_view::ID_STREAM => codec_view::mouse_stream(ev, ax, ay, shared),
@@ -542,6 +552,9 @@ impl Plugin for LabUi {
     }
     fn display_key(ev: &KeyEvent, shared: &Shared) -> bool {
         if fields::key(ev, shared) {
+            return true;
+        }
+        if page(shared) == PAGE_AI && ai_view::key(ev, shared) {
             return true;
         }
         shortcut(ev, shared)
@@ -611,6 +624,18 @@ pub fn shortcut(ev: &KeyEvent, shared: &Shared) -> bool {
             a.recall_variant(d as usize - '1' as usize);
             return true;
         }
+    }
+    // Ctrl+Alt+A: AI ASSIST (its page shows SETTINGS while it is off).
+    if ev.ctrl && ev.alt && ch == Some('a') {
+        tabs::close_menu();
+        if pg == PAGE_AI {
+            set_page(shared, BEFORE_AI.load(Ordering::Relaxed));
+        } else {
+            BEFORE_AI.store(pg, Ordering::Relaxed);
+            set_page(shared, PAGE_AI);
+        }
+        a.changed();
+        return true;
     }
     if ev.ctrl {
         match ch {

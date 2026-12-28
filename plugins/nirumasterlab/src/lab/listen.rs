@@ -330,6 +330,13 @@ impl App {
         self.note(label, &before);
     }
 
+    /// Log what plays now as a candidate called `label` (the A of an AI
+    /// ASSIST card's A/B), so it is level matched with what comes next.
+    pub fn log_sound(&self, label: &str) {
+        let now = self.sound_now();
+        self.note(label, &now);
+    }
+
     /// Log what plays now as `label` and say what changed from `before`.
     fn note(&self, label: &str, before: &[f32]) {
         let after = self.sound_now();

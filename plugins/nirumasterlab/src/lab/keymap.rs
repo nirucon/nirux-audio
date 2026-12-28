@@ -55,6 +55,7 @@ const TL: &[usize] = &[PAGE_TIMELINE];
 const AL: &[usize] = &[PAGE_ALBUM];
 const AL_TL: &[usize] = &[PAGE_ALBUM, PAGE_TIMELINE];
 const DELIVER: &[usize] = &[PAGE_DELIVER];
+const AI: &[usize] = &[PAGE_AI];
 use Scope::{All, Except, Only};
 
 /// Every key.
@@ -80,6 +81,20 @@ pub const BINDINGS: &[Binding] = &[
     b("Ctrl+O", All, "open a project", "Ctrl+O / Ctrl+N"),
     b("Ctrl+N", All, "new project", "Ctrl+O / Ctrl+N"),
     b("Ctrl+R", All, "render", "Ctrl+R"),
+    // AI ASSIST (0.60).
+    b("Ctrl+Alt+A", All, "AI ASSIST", "Ctrl+Alt+A"),
+    b(
+        "Ctrl+V",
+        Only(AI),
+        "paste the client's e-mail",
+        "Ctrl+V (AI ASSIST)",
+    ),
+    b(
+        "Ctrl+Enter",
+        Only(AI),
+        "send what will be sent",
+        "Ctrl+Enter",
+    ),
     b(
         "Ctrl+C",
         Only(AL_TL),
