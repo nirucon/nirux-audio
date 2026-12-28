@@ -42,6 +42,9 @@ const HELP: &str = "nirudaw: the lean DAW of the NIRUX audio suite
   nirudaw tempo-from DIR --tracks 'A,B' [--range BEAT:BEAT]... [--songs A,B]
                      [--smooth BARS] [--edges outside|inside] [--apply]
                              the tempo map from the playing on those tracks
+  nirudaw bass-sounds [--reaper DIR]
+                             the NIRUBASS sounds, their chains and the captures
+                             they play here; --reaper: as REAPER FX chains in DIR
   nirudaw --bench [DIR] [--json]
                              how NIRUDAW runs here: processor, DSP load per
                              track, UI frame times, start (DIR: that project)
@@ -102,6 +105,7 @@ fn main() {
         Some("timing") => nirudaw::timingcli::timing(&rest),
         Some("quantize") => nirudaw::timingcli::quantize(&rest),
         Some("tempo-from") => nirudaw::timingcli::tempo_from(&rest),
+        Some("bass-sounds") => nirudaw::bass_sounds::cli(&rest), // 1.12.0 bass sounds
         Some("ctl") => control::ctl(&rest),
         Some("mcp") => nirudaw::assist::mcp::run(&rest),
         Some("assist") => nirudaw::assist::cli::run(&rest), // 1.6.0 core

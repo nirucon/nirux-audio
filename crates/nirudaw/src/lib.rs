@@ -7,6 +7,7 @@ pub mod audioedit;
 pub mod audiotools;
 pub mod autowrite;
 pub mod bass; // 1.12.0 bass
+pub mod bass_sounds; // 1.12.0 bass sounds
 pub mod capture; // 1.9.0 hw
 pub mod ccshape;
 pub mod clipfx;
