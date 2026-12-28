@@ -152,6 +152,24 @@ pub enum Ctl {
     FxAdd,
     /// 1.6.5 ui: more inserts than the channel shows ("+2": the FX panel).
     FxMore,
+    // 1.10.0 console
+    /// The INSERTS title: the FX panel (every insert, KEY, RENDER).
+    FxPanel,
+    /// An instrument track's instrument (the first INSERTS row): the name
+    /// opens it ("+ INSTRUMENT" picks one), the light bypasses it.
+    Inst,
+    InstBypass,
+    /// An insert's macro knob (its main control, as DEFAULT's), on the
+    /// right of its row.
+    Macro(usize),
+    /// The master: a master character's AMOUNT knob on its row.
+    Amount(usize),
+    /// The master's limiter ceiling.
+    Ceiling,
+    /// The wide channel: the track's trim (before every effect).
+    Trim,
+    /// A folder channel's open/close arrow (for the pointer only).
+    Fold,
 }
 
 /// Cap colours.
@@ -334,7 +352,9 @@ const WIDE_ROWS: &[Row] = &[
             (Ctl::Send(2), SEND),
         ],
     ),
-    ("PAN", None, &[(Ctl::Pan, WHITE)]),
+    // 1.10.0 console: the track's trim (before every effect, as
+    // DEFAULT's) beside the pan.
+    ("TRIM  PAN", None, &[(Ctl::Trim, GREY), (Ctl::Pan, WHITE)]),
 ];
 
 /// A wide channel's side column under the knobs: rows this high.
@@ -387,6 +407,21 @@ const INS_ROW: f32 = 15.0;
 /// bypass light, "+" on the title line to add one, "+N" when there are
 /// more than it shows.
 pub fn strip_layout_ins(x: f32, wd: f32, body: R, wide: bool, fx: usize, ins: bool) -> StripL {
+    strip_layout_full(x, wd, body, wide, fx, ins, false)
+}
+
+/// 1.10.0 console: a channel's layout; `inst`: an instrument track, whose
+/// instrument is the first INSERTS row (and the wide channel's first
+/// insert), as it is DEFAULT's first slot.
+pub fn strip_layout_full(
+    x: f32,
+    wd: f32,
+    body: R,
+    wide: bool,
+    fx: usize,
+    ins: bool,
+    inst: bool,
+) -> StripL {
     let ins = ins && !wide;
     let all = R::new(x, body.y, wd, body.h);
     let bh = bridge_h(body.h);
@@ -446,11 +481,27 @@ pub fn strip_layout_ins(x: f32, wd: f32, body: R, wide: bool, fx: usize, ins: bo
                 R::new(all.right() - 22.0, y - 1.0, 16.0, 10.0),
                 WHITE,
             ));
+            // 1.10.0 console: the title opens the FX panel.
+            ctls.push((
+                Ctl::FxPanel,
+                R::new(x + 4.0, y - 2.0, wd - 30.0, 10.0),
+                WHITE,
+            ));
             y += 11.0;
             let iw = wd - 12.0;
-            let shown = if fx > ins_rows { ins_rows - 1 } else { fx };
+            // 1.10.0 console: an instrument track's instrument first (not
+            // when a single row is all there is room for).
+            let inst = inst && ins_rows >= 2;
+            if inst {
+                ctls.push((Ctl::InstBypass, R::new(x + 6.0, y + 2.0, 10.0, 10.0), WHITE));
+                ctls.push((Ctl::Inst, R::new(x + 19.0, y, iw - 13.0, 14.0), WHITE));
+            }
+            // The effects' rows, under the instrument's.
+            let fy = y + inst as usize as f32 * INS_ROW;
+            let fx_rows = ins_rows - inst as usize;
+            let shown = if fx > fx_rows { fx_rows - 1 } else { fx };
             for i in 0..shown {
-                let ry = y + i as f32 * INS_ROW;
+                let ry = fy + i as f32 * INS_ROW;
                 ctls.push((
                     Ctl::FxBypass(i),
                     R::new(x + 6.0, ry + 2.0, 10.0, 10.0),
@@ -458,11 +509,11 @@ pub fn strip_layout_ins(x: f32, wd: f32, body: R, wide: bool, fx: usize, ins: bo
                 ));
                 ctls.push((Ctl::Fx(i), R::new(x + 19.0, ry, iw - 13.0, 14.0), WHITE));
             }
-            if fx > ins_rows {
-                let ry = y + shown as f32 * INS_ROW;
+            if fx > fx_rows {
+                let ry = fy + shown as f32 * INS_ROW;
                 ctls.push((Ctl::FxMore, R::new(x + 6.0, ry, iw, 14.0), WHITE));
             } else if fx == 0 {
-                ctls.push((Ctl::FxAdd, R::new(x + 6.0, y, iw, 14.0), WHITE));
+                ctls.push((Ctl::FxAdd, R::new(x + 6.0, fy, iw, 14.0), WHITE));
             }
             y += ins_rows as f32 * INS_ROW + 2.0;
         }
@@ -550,7 +601,13 @@ pub fn strip_layout_ins(x: f32, wd: f32, body: R, wide: bool, fx: usize, ins: bo
         sy += 20.0 + 10.0;
         ctls.push((Ctl::Output, R::new(sx, sy, sw, 14.0), WHITE));
         sy += 20.0 + 10.0;
-        let rows_fit = ((fader.bottom() - sy) / SIDE_ROW).floor().max(0.0) as usize;
+        let mut rows_fit = ((fader.bottom() - sy) / SIDE_ROW).floor().max(0.0) as usize;
+        if inst && rows_fit > 0 {
+            ctls.push((Ctl::InstBypass, R::new(sx, sy + 2.0, 11.0, 11.0), WHITE));
+            ctls.push((Ctl::Inst, R::new(sx + 14.0, sy, sw - 14.0, 14.0), WHITE));
+            sy += SIDE_ROW;
+            rows_fit -= 1;
+        }
         for i in 0..fx.min(rows_fit) {
             let ry = sy + i as f32 * SIDE_ROW;
             ctls.push((Ctl::FxBypass(i), R::new(sx, ry + 2.0, 11.0, 11.0), WHITE));
@@ -591,9 +648,45 @@ pub struct MasterL {
     // 1.8.0 master
     /// MASTER...: the master presets (beside EXPORT).
     pub presets: R,
+    // 1.10.0 console
+    /// The loudness line under the meters (M, S, I, true peak).
+    pub lcd: R,
+    /// The limiter's ceiling, beside LIMITER.
+    pub ceiling: R,
+    /// The INSERTS title's line (y).
+    pub ins_y: f32,
+    /// The INSERTS block: the master's effects as on a channel (`Fx`,
+    /// `FxBypass`, `FxAdd`, `FxMore`, `FxPanel`; index into its effects).
+    pub ins: Vec<(Ctl, R)>,
 }
 
+/// 1.10.0 console: the master's INSERTS rows for a desk this high (the
+/// master is wide, so more than a channel's where the desk is tall).
+pub fn master_insert_rows(body_h: f32) -> usize {
+    if body_h >= 1200.0 {
+        8
+    } else if body_h >= 900.0 {
+        6
+    } else if body_h >= 640.0 {
+        4
+    } else if body_h >= 600.0 {
+        3
+    } else if body_h >= 540.0 {
+        2
+    } else {
+        1
+    }
+}
+
+/// 1.10.0 console: the master's INSERTS rows are this high.
+const MASTER_ROW: f32 = 16.0;
+
 pub fn master_layout(x: f32, body: R) -> MasterL {
+    master_layout_ins(x, body, 0)
+}
+
+/// The master section with `fx` effects in its INSERTS block.
+pub fn master_layout_ins(x: f32, body: R, fx: usize) -> MasterL {
     let all = R::new(x, body.y, MASTER_W, body.h);
     let bh = bridge_h(body.h);
     let vw = (MASTER_W - 12.0) / 2.0;
@@ -601,7 +694,8 @@ pub fn master_layout(x: f32, body: R) -> MasterL {
         R::new(x + 4.0, body.y + 4.0, vw, bh - 8.0),
         R::new(x + 8.0 + vw, body.y + 4.0, vw, bh - 8.0),
     ];
-    let mut y = body.y + bh + 8.0;
+    let lcd = R::new(x + 8.0, body.y + bh + 4.0, MASTER_W - 16.0, 13.0);
+    let mut y = body.y + bh + 21.0;
     let desk = R::new(x + 10.0, y, MASTER_W - 20.0, 20.0);
     y += 24.0;
     let all_strips = R::new(x + 10.0, y, MASTER_W - 20.0, 16.0);
@@ -617,11 +711,40 @@ pub fn master_layout(x: f32, body: R) -> MasterL {
     let noise = R::new(x + 10.0, y, bw, 18.0);
     let xtalk = R::new(x + 16.0 + bw, y, bw, 18.0);
     let compare = R::new(x + 22.0 + 2.0 * bw, y, bw, 18.0);
-    y += 28.0;
+    y += 30.0;
+    // 1.10.0 console: INSERTS, as on every channel.
+    let rows = master_insert_rows(body.h);
+    let ins_y = y;
+    let iw = MASTER_W - 20.0;
+    let mut ins = vec![
+        (Ctl::FxAdd, R::new(all.right() - 26.0, y - 1.0, 16.0, 10.0)),
+        (
+            Ctl::FxPanel,
+            R::new(x + 8.0, y - 2.0, MASTER_W - 40.0, 10.0),
+        ),
+    ];
+    y += 11.0;
+    let shown = if fx > rows { rows - 1 } else { fx };
+    for i in 0..shown {
+        let ry = y + i as f32 * MASTER_ROW;
+        ins.push((Ctl::FxBypass(i), R::new(x + 10.0, ry + 2.0, 11.0, 11.0)));
+        ins.push((
+            Ctl::Fx(i),
+            R::new(x + 24.0, ry, iw - 14.0, MASTER_ROW - 2.0),
+        ));
+    }
+    if fx > rows {
+        let ry = y + shown as f32 * MASTER_ROW;
+        ins.push((Ctl::FxMore, R::new(x + 10.0, ry, iw, MASTER_ROW - 2.0)));
+    } else if fx == 0 {
+        ins.push((Ctl::FxAdd, R::new(x + 10.0, y, iw, MASTER_ROW - 2.0)));
+    }
+    y += rows as f32 * MASTER_ROW + 6.0;
     let half = (MASTER_W - 26.0) * 0.5;
     let presets = R::new(x + 10.0, all.bottom() - 30.0, half, 24.0);
     let export = R::new(x + 16.0 + half, all.bottom() - 30.0, half, 24.0);
-    let limiter = R::new(x + 10.0, export.y - 26.0, MASTER_W - 20.0, 18.0);
+    let limiter = R::new(x + 10.0, export.y - 26.0, half, 18.0);
+    let ceiling = R::new(x + 16.0 + half, export.y - 26.0, half, 18.0);
     let fader = R::new(all.cx() - 30.0, y, 60.0, (limiter.y - 22.0 - y).max(40.0));
     let db = R::new(fader.x - 10.0, fader.bottom() + 2.0, fader.w + 20.0, 11.0);
     MasterL {
@@ -640,7 +763,26 @@ pub fn master_layout(x: f32, body: R) -> MasterL {
         db,
         export,
         presets,
+        lcd,
+        ceiling,
+        ins_y,
+        ins,
     }
+}
+
+/// 1.10.0 console: an insert row's macro knob (or a master character's
+/// AMOUNT knob), at its right end; None when the row is too narrow.
+pub fn row_knob(row: R) -> Option<R> {
+    (row.w >= 46.0).then(|| R::new(row.right() - row.h, row.y, row.h - 1.0, row.h - 1.0))
+}
+
+/// 1.10.0 console: where `Op::MoveSlot` puts the master's effect `k` to
+/// land at place `to` (0 to `n`): None when it stays.
+pub fn master_move_index(n: usize, k: usize, to: usize) -> Option<usize> {
+    if k >= n || to == k || to == k + 1 {
+        return None;
+    }
+    Some(if to > k { to - 1 } else { to }.min(n - 1))
 }
 
 /// A needle that moves like a real VU (a damped spring: about 300 ms to
@@ -720,6 +862,31 @@ enum Drag {
         to: usize,
         moved: bool,
     },
+    // 1.10.0 console
+    /// A master character's AMOUNT (its index in `Master::look`).
+    Amount {
+        index: usize,
+        y0: f32,
+        v0: f32,
+    },
+    /// An insert's macro knob (parameter `i` of slot `slot`).
+    Macro {
+        slot: u32,
+        i: usize,
+        y0: f32,
+        n0: f32,
+    },
+    /// The limiter's ceiling.
+    Ceiling {
+        y0: f32,
+        v0: f32,
+    },
+    /// The wide channel's trim.
+    Trim {
+        track: u32,
+        y0: f32,
+        v0: f32,
+    },
 }
 
 pub struct Console {
@@ -748,6 +915,14 @@ pub struct Console {
     /// A menu the desk opened (an insert's, an empty send's), taken by
     /// the Mix view, which shows it.
     pub menu_req: Option<super::menu::Menu<super::inserts::MixAct>>,
+    // 1.10.0 console
+    /// The insert clicked last (Delete removes it, Enter opens it, as in
+    /// DEFAULT).
+    pub sel_slot: Option<u32>,
+    /// The macro knobs: slot -> (state hash, values), and values just set
+    /// by hand (shown until the state has them).
+    macro_vals: RefCell<HashMap<u32, (u64, Vec<f32>)>>,
+    macro_over: RefCell<HashMap<u32, (f32, Instant)>>,
 }
 
 // 1.6.6 tracks
@@ -835,6 +1010,72 @@ impl Console {
             leds: RefCell::new(HashMap::new()),
             clipboard: None,
             menu_req: None,
+            sel_slot: None,
+            macro_vals: RefCell::new(HashMap::new()),
+            macro_over: RefCell::new(HashMap::new()),
+        }
+    }
+
+    // 1.10.0 console
+    /// An insert's macro knob: its parameter and value (0..1); None when
+    /// the plugin has no main control.
+    fn macro_of(&self, s: &Slot) -> Option<(usize, f32)> {
+        let e = crate::plugins::find(&s.plugin)?;
+        let i = super::mix::macro_param(e)?;
+        if let Some((v, at)) = self.macro_over.borrow().get(&s.id) {
+            if at.elapsed().as_millis() < 2500 {
+                return Some((i, e.params[i].to_normalized(*v)));
+            }
+        }
+        let h = hash(&s.state);
+        let mut cache = self.macro_vals.borrow_mut();
+        let ent = cache.entry(s.id).or_insert((h ^ 1, Vec::new()));
+        if ent.0 != h {
+            *ent = (h, niruaudio::preset::parse(e.params, &s.state).1);
+        }
+        let v = ent.1.get(i).copied().unwrap_or(e.params[i].default);
+        Some((i, e.params[i].to_normalized(v)))
+    }
+
+    /// Turn slot `slot`'s macro (parameter `i`) to `n` (0..1).
+    fn set_macro(
+        &self,
+        p: &Project,
+        slot: u32,
+        i: usize,
+        n: f32,
+        g: ParamGesture,
+        out: &mut Vec<Action>,
+    ) {
+        let Some(e) = p.slot(slot).and_then(|s| crate::plugins::find(&s.plugin)) else {
+            return;
+        };
+        let q = &e.params[i];
+        let v = q.from_normalized(n.clamp(0.0, 1.0));
+        self.macro_over
+            .borrow_mut()
+            .insert(slot, (v, Instant::now()));
+        out.push(Action::Send(ToEngine::SetParam {
+            slot,
+            param: q.key.into(),
+            value: v,
+            gesture: g,
+        }));
+        out.push(Action::Say(format!(
+            "{} {}: {}",
+            e.name,
+            q.name,
+            q.format(v)
+        )));
+    }
+
+    /// The effects of track `track` the INSERTS rows list (0: the
+    /// master's, all of them; a channel's but its desk strip).
+    fn ins_of(p: &Project, track: u32) -> Vec<&Slot> {
+        if track == 0 {
+            p.master.fx.iter().collect()
+        } else {
+            p.track(track).map(|t| inserts(t)).unwrap_or_default()
         }
     }
 
@@ -948,13 +1189,14 @@ impl Console {
                 let wide = self.big == Some(t.id);
                 out.push((
                     i,
-                    strip_layout_ins(
+                    strip_layout_full(
                         x,
                         *wd,
                         body,
                         wide,
                         inserts(t).len(),
                         t.kind != TrackKind::Vca,
+                        t.kind == TrackKind::Instrument,
                     ),
                 ));
             }
@@ -981,10 +1223,17 @@ impl Console {
     /// An insert (its name or its light) is at (x, y): it has its own
     /// right click menu.
     pub fn chip_at(&self, r: R, ctx: &Ctx, x: f32, y: f32) -> bool {
-        matches!(
-            self.hit(r, ctx, x, y),
-            Some((_, Ctl::Fx(_) | Ctl::FxBypass(_), _))
-        )
+        // 1.10.0 console: the instrument, a macro knob and a used send
+        // have their own menus too.
+        match self.hit(r, ctx, x, y) {
+            Some((_, Ctl::Fx(_) | Ctl::FxBypass(_) | Ctl::Macro(_), _)) => true,
+            Some((id, Ctl::Inst | Ctl::InstBypass, _)) => ctx
+                .project
+                .track(id)
+                .is_some_and(|t| t.instrument.is_some()),
+            Some((id, Ctl::Send(k), _)) => ctx.project.track(id).is_some_and(|t| k < t.sends.len()),
+            _ => false,
+        }
     }
 
     /// The track whose channel is at (x, y).
@@ -1085,7 +1334,7 @@ impl Console {
 
     fn master(&self, r: R, ctx: &Ctx) -> MasterL {
         let c = if ctx.ui.wood.is_some() { CHEEK } else { 0.0 };
-        master_layout(r.right() - c - MASTER_W, r)
+        master_layout_ins(r.right() - c - MASTER_W, r, ctx.project.master.fx.len())
     }
 
     // ------------------------------------------------------------ drawing
@@ -1112,7 +1361,8 @@ impl Console {
             self.draw_strip(c, &g, &t, ctx);
             // 1.6.2 folders
             if t.x.folder || t.x.parent.is_some() {
-                console_fold_mark(c, g.all, &t, ctx);
+                let hot = self.hover == Some((t.id, Ctl::Fold));
+                console_fold_mark(c, g.all, &t, ctx, hot);
             }
         }
         // 1.6.3 edmix: where the desk has no channels, one blanking
@@ -1411,6 +1661,13 @@ impl Console {
             name_r.x += tw + 2.0;
             name_r.w -= tw + 2.0;
         }
+        // 1.10.0 console: the VCA fader it follows on the right end, as
+        // DEFAULT's V1 tag.
+        if let Some(v) = w::vca_label(t, ctx.project) {
+            let tw = c.text_width(Face::Sans, 7.5, &v, 0.8) + 8.0;
+            w::vca_tag(c, tape.right() - 3.0 - tw, tape.cy(), &v, pal);
+            name_r.w -= tw + 2.0;
+        }
         w::text_in(
             c,
             name_r,
@@ -1448,7 +1705,9 @@ impl Console {
                 Ctl::Strip(i)
                     if matches!(p[i].kind, Kind::Toggle | Kind::Choice(_)) && r.h < 14.0 =>
                 {
-                    let on = v[i] > 0.5;
+                    // 1.10.0 console: Ø shows the channel's phase as heard:
+                    // the strip's and the track's own (DEFAULT's Ø) together.
+                    let on = (v[i] > 0.5) != (i == sp::PHASE && t.phase);
                     let (label, col) = match i {
                         sp::PHASE => ("Ø", Rgb(230, 70, 50)),
                         sp::AUTO_GAIN => ("AUTO", Rgb(236, 168, 52)),
@@ -1670,7 +1929,7 @@ impl Console {
                         let moving = matches!(&self.drag,
                             Some(Drag::Fx { track, k: dk, .. }) if *track == t.id && *dk == k);
                         c.rrect(*r, 2.0, Rgb::BLACK, if hot || moving { 0.5 } else { 0.32 });
-                        if moving {
+                        if moving || self.sel_slot == Some(sl.id) {
                             c.rrect_stroke(*r, 2.0, ink_hi, 0.8, 1.0);
                         }
                         // 1.6.6 mix: what kind of effect it is.
@@ -1683,9 +1942,18 @@ impl Console {
                         } else {
                             super::record::short_plugin_name(&full).to_string()
                         };
+                        // 1.10.0 console: the macro knob (the plugin's main
+                        // control) at the row's right end.
+                        let mut tw = r.w - 8.0;
+                        if let (Some(kr), Some((_, n))) = (row_knob(*r), self.macro_of(sl)) {
+                            let hk = self.hover == Some((t.id, Ctl::Macro(k)))
+                                || matches!(&self.drag, Some(Drag::Macro { slot, .. }) if *slot == sl.id);
+                            w::small_knob(c, kr.cx(), kr.cy(), kr.w, n, false, pal, hk);
+                            tw -= kr.w + 1.0;
+                        }
                         w::text_in(
                             c,
-                            R::new(r.x + 6.0, r.y + 2.0, r.w - 8.0, r.h - 4.0),
+                            R::new(r.x + 6.0, r.y + 2.0, tw, r.h - 4.0),
                             Face::Sans,
                             7.5,
                             Align::Left,
@@ -1753,8 +2021,99 @@ impl Console {
                         }
                     }
                 }
+                // 1.10.0 console: the instrument, first of the inserts.
+                Ctl::Inst => {
+                    let open =
+                        matches!(t.instrument.as_ref(), Some(sl) if self.sel_slot == Some(sl.id));
+                    c.rrect(
+                        *r,
+                        2.0,
+                        pal.accent.mix(Rgb::BLACK, 0.55),
+                        if hot { 0.95 } else { 0.8 },
+                    );
+                    if open {
+                        c.rrect_stroke(*r, 2.0, ink_hi, 0.8, 1.0);
+                    }
+                    let (label, alpha) = match &t.instrument {
+                        Some(sl) => {
+                            let full = crate::plugins::slot_name(sl).to_uppercase();
+                            let name = if g.wide {
+                                full.clone()
+                            } else {
+                                super::record::short_plugin_name(&full).to_string()
+                            };
+                            (name, if sl.bypass { 0.45 } else { 0.95 })
+                        }
+                        None => ("+ INSTRUMENT".to_string(), if hot { 0.95 } else { 0.6 }),
+                    };
+                    w::text_in(
+                        c,
+                        R::new(r.x + 4.0, r.y + 2.0, r.w - 6.0, r.h - 4.0),
+                        Face::Sans,
+                        7.5,
+                        Align::Left,
+                        Rgb(236, 230, 214),
+                        alpha,
+                        &label,
+                    );
+                }
+                Ctl::InstBypass => {
+                    if let Some(sl) = &t.instrument {
+                        c.rrect(*r, 2.0, Rgb::BLACK, 0.5);
+                        let col = if sl.bypass {
+                            Rgb(236, 168, 52)
+                        } else {
+                            Rgb(64, 142, 86)
+                        };
+                        c.rrect(r.shrink(1.5), 1.5, col, 0.9);
+                    }
+                }
+                Ctl::Trim => {
+                    let busy =
+                        matches!(&self.drag, Some(Drag::Trim { track, .. }) if *track == t.id);
+                    self.knob(
+                        c,
+                        *r,
+                        *cap,
+                        (t.gain_db + 24.0) / 48.0,
+                        true,
+                        false,
+                        (ink_hi, ink_lo),
+                        hot || busy,
+                    );
+                    c.text(
+                        Face::Sans,
+                        KNOB_LABEL,
+                        r.cx(),
+                        r.bottom() + 0.5,
+                        Align::Center,
+                        ink_hi,
+                        1.0,
+                        "Trim",
+                    );
+                }
+                Ctl::FxPanel => {
+                    if hot {
+                        c.rect(R::new(r.x + 2.0, r.bottom() + 0.5, 30.0, 1.0), ink_hi, 0.8);
+                    }
+                }
+                Ctl::Macro(_) | Ctl::Amount(_) | Ctl::Ceiling | Ctl::Fold => {}
                 Ctl::Tape | Ctl::Meter => {}
             }
+        }
+        // 1.10.0 console: a modulator moves the fader (or the pan): "~" in
+        // the fader's top corner, as DEFAULT's.
+        if let Some(mark) = super::mix::mod_text(t, ctx) {
+            c.text(
+                Face::Sans,
+                9.0,
+                g.fader.x + 3.0,
+                g.fader.y + 1.0,
+                Align::Left,
+                pal.accent,
+                1.0,
+                mark,
+            );
         }
         // 1.6.5 ui: where a dragged insert lands.
         if let Some(Drag::Fx {
@@ -1831,8 +2190,24 @@ impl Console {
         // Hover: the value on a little label above the control.
         if let Some((tid, ctl)) = self.hover {
             if tid == t.id {
-                if let Some((_, r, _)) = g.ctls.iter().find(|(k, _, _)| *k == ctl) {
+                // A macro knob is part of its insert's row.
+                let anchor = match ctl {
+                    Ctl::Macro(k) => g
+                        .ctls
+                        .iter()
+                        .find(|(c2, _, _)| *c2 == Ctl::Fx(k))
+                        .and_then(|(_, rr, _)| row_knob(*rr))
+                        .map(|rr| (ctl, rr, WHITE)),
+                    Ctl::Fold => Some((ctl, console_fold_r(g.all), WHITE)),
+                    _ => g.ctls.iter().find(|(k, _, _)| *k == ctl).copied(),
+                };
+                if let Some((_, r, _)) = anchor.as_ref() {
                     let text = match ctl {
+                        Ctl::Strip(i) if i == sp::PHASE && t.phase => format!(
+                            "{} {} · the track's own phase is flipped too (DEFAULT's Ø): lit is what you hear",
+                            p[i].name,
+                            value_text(&p[i], v[i])
+                        ),
                         Ctl::Strip(i) => format!("{} {}", p[i].name, value_text(&p[i], v[i])),
                         Ctl::Pan => format!("Pan {:.0}", t.pan * 100.0),
                         Ctl::Send(k) => t
@@ -1846,6 +2221,7 @@ impl Console {
                                     if s.pre { "post" } else { "pre" }
                                 )
                             })
+                            .map(|t| format!("{t} · right-click: PRE, REMOVE"))
                             .unwrap_or_else(|| {
                                 "Click: a new reverb or delay return, or a bus".into()
                             }),
@@ -1875,16 +2251,30 @@ impl Console {
                         Ctl::Output => "Output: click for the next bus".into(),
                         Ctl::Fx(k) => inserts(t)
                             .get(k)
-                            .map(|sl| {
-                                format!(
-                                    "{}: click to open, drag to move, right-click: menu{}",
-                                    crate::plugins::find(&sl.plugin)
-                                        .map(|e| e.name)
-                                        .unwrap_or("Insert"),
-                                    if sl.bypass { " (bypassed)" } else { "" }
-                                )
-                            })
+                            .map(|sl| insert_tip(sl, false))
                             .unwrap_or_default(),
+                        Ctl::Macro(k) => inserts(t)
+                            .get(k)
+                            .and_then(|sl| macro_tip(sl, self.macro_of(sl)))
+                            .unwrap_or_default(),
+                        Ctl::Inst => match &t.instrument {
+                            Some(sl) => format!(
+                                "{}: click to open, right-click: menu{}",
+                                crate::plugins::slot_name(sl),
+                                if sl.bypass { " (bypassed)" } else { "" }
+                            ),
+                            None => "Pick an instrument for this track".into(),
+                        },
+                        Ctl::InstBypass => "Bypass the instrument".into(),
+                        Ctl::Trim => format!(
+                            "Trim {} dB, before every effect: drag, wheel, double-click 0",
+                            w::db_text(t.gain_db)
+                        ),
+                        Ctl::FxPanel => {
+                            "The FX panel: every insert, KEY (sidechain), RENDER, FREEZE".into()
+                        }
+                        Ctl::Fold => fold_tip(ctx.project, t),
+                        Ctl::Amount(_) | Ctl::Ceiling => String::new(),
                         Ctl::FxBypass(_) => "Bypass the insert".into(),
                         Ctl::FxAdd => "Add an insert".into(),
                         Ctl::FxMore => "Every insert of this channel (the FX panel)".into(),
@@ -2042,6 +2432,29 @@ impl Console {
         self.cap_button(c, m.noise, h.noise, Rgb(230, 190, 80), "NOISE");
         self.cap_button(c, m.xtalk, h.crosstalk, Rgb(230, 190, 80), "XTALK");
         self.cap_button(c, m.compare, self.compare, Rgb(110, 200, 240), "A/B");
+        // 1.10.0 console: the loudness line's window (the overlay writes
+        // the values), INSERTS and the limiter's ceiling.
+        c.rrect(m.lcd, 2.5, Rgb(12, 14, 12), 0.92);
+        c.rrect_stroke(m.lcd, 2.5, Rgb::BLACK, 0.6, 1.0);
+        self.draw_master_ins(c, m, ctx, (ink_hi, ink_lo));
+        let busy = matches!(&self.drag, Some(Drag::Ceiling { .. }));
+        let hot = busy || self.hover == Some((0, Ctl::Ceiling));
+        c.rrect(m.ceiling, 2.5, Rgb::BLACK, if hot { 0.6 } else { 0.42 });
+        c.rrect_stroke(m.ceiling, 2.5, ink_lo, 0.5, 1.0);
+        w::text_in(
+            c,
+            m.ceiling.shrink(2.0),
+            Face::Sans,
+            7.5,
+            Align::Center,
+            if ms.limiter {
+                Rgb(226, 222, 210)
+            } else {
+                Rgb(140, 138, 130)
+            },
+            0.95,
+            &format!("CEIL {:.1} dB", ms.ceiling_db),
+        );
         // The master fader and the limiter.
         let hot = matches!(&self.drag, Some(Drag::MasterFader { .. }));
         desk_fader(c, m.fader, ms.volume_db, (ink_hi, ink_lo), hot);
@@ -2059,6 +2472,240 @@ impl Console {
         self.cap_button(c, m.limiter, ms.limiter, pal.accent, "LIMITER");
         w::button(c, m.export, pal, "EXPORT", false, false);
         w::button(c, m.presets, pal, "MASTER...", false, !ms.look.is_empty());
+        // The pointer's tooltip.
+        if let Some((0, ctl)) = self.hover {
+            let fx = &ms.fx;
+            let row = |k: usize| {
+                m.ins
+                    .iter()
+                    .find(|(c2, _)| *c2 == Ctl::Fx(k))
+                    .map(|(_, rr)| *rr)
+            };
+            let tip = match ctl {
+                Ctl::Fx(k) => fx
+                    .get(k)
+                    .zip(row(k))
+                    .map(|(sl, rr)| (rr, insert_tip(sl, true))),
+                Ctl::FxBypass(k) => row(k).map(|rr| (rr, "Bypass the insert".to_string())),
+                Ctl::Macro(k) => fx
+                    .get(k)
+                    .zip(row(k).and_then(row_knob))
+                    .and_then(|(sl, rr)| macro_tip(sl, self.macro_of(sl)).map(|t| (rr, t))),
+                Ctl::Amount(k) => fx
+                    .get(k)
+                    .zip(row(k).and_then(row_knob))
+                    .and_then(|(sl, rr)| {
+                        let i = ms.look.character_of(sl.id)?;
+                        let ch = &ms.look.characters[i];
+                        Some((
+                            rr,
+                            format!(
+                                "{} AMOUNT {:.0}%: drag, wheel, double-click 50%",
+                                ch.name,
+                                ch.amount * 100.0
+                            ),
+                        ))
+                    }),
+                Ctl::FxAdd => m
+                    .ins
+                    .iter()
+                    .find(|(c2, _)| *c2 == Ctl::FxAdd)
+                    .map(|(_, rr)| (*rr, "Add an effect to the master".to_string())),
+                Ctl::FxMore | Ctl::FxPanel => {
+                    m.ins.iter().find(|(c2, _)| *c2 == ctl).map(|(_, rr)| {
+                        (*rr, "Every effect on the master (the FX panel)".to_string())
+                    })
+                }
+                Ctl::Ceiling => Some((
+                    m.ceiling,
+                    "The limiter's ceiling: drag, wheel, double-click -1.0 dB".to_string(),
+                )),
+                _ => None,
+            };
+            if let Some((rr, t)) = tip {
+                w::tooltip(c, rr, m.all, pal, &t);
+            }
+        }
+    }
+
+    // 1.10.0 console
+    /// The master's INSERTS block: a row per effect with its kind mark,
+    /// bypass light and name; a master character reads `HEAT 50%` with an
+    /// AMOUNT knob, another effect has its macro knob.
+    fn draw_master_ins(
+        &self,
+        c: &mut Canvas,
+        m: &MasterL,
+        ctx: &Ctx,
+        (ink_hi, ink_lo): (Rgb, Rgb),
+    ) {
+        let pal = ctx.pal;
+        let ms = &ctx.project.master;
+        let a = m.all;
+        c.rect(
+            R::new(a.x + 6.0, m.ins_y + 4.0, a.w - 12.0, 1.0),
+            ink_lo,
+            0.35,
+        );
+        c.text_spaced(
+            Face::Sans,
+            7.0,
+            a.x + 8.0,
+            m.ins_y - 1.0,
+            Align::Left,
+            ink_hi,
+            0.9,
+            "INSERTS",
+            0.8,
+        );
+        let hot = |ctl: Ctl| self.hover == Some((0, ctl));
+        for (ctl, r) in &m.ins {
+            match *ctl {
+                Ctl::FxAdd if r.h < 12.0 => {
+                    c.rrect(*r, 2.0, Rgb::BLACK, if hot(*ctl) { 0.55 } else { 0.35 });
+                    c.text(
+                        Face::Sans,
+                        9.0,
+                        r.cx(),
+                        r.y - 1.5,
+                        Align::Center,
+                        ink_hi,
+                        0.95,
+                        "+",
+                    );
+                }
+                Ctl::FxAdd => {
+                    c.rrect_stroke(*r, 2.0, ink_lo, if hot(*ctl) { 0.8 } else { 0.4 }, 1.0);
+                    w::text_in(
+                        c,
+                        r.shrink(2.0),
+                        Face::Sans,
+                        7.5,
+                        Align::Center,
+                        ink_hi,
+                        if hot(*ctl) { 0.9 } else { 0.55 },
+                        "+ INSERT",
+                    );
+                }
+                Ctl::FxPanel => {
+                    if hot(*ctl) {
+                        c.rect(R::new(r.x, r.bottom() + 0.5, 32.0, 1.0), ink_hi, 0.8);
+                    }
+                }
+                Ctl::FxMore => {
+                    let shown = m
+                        .ins
+                        .iter()
+                        .filter(|(c2, _)| matches!(c2, Ctl::Fx(_)))
+                        .count();
+                    c.rrect(*r, 2.0, Rgb::BLACK, if hot(*ctl) { 0.5 } else { 0.32 });
+                    w::text_in(
+                        c,
+                        r.shrink(2.0),
+                        Face::Sans,
+                        7.5,
+                        Align::Center,
+                        Rgb(226, 222, 210),
+                        0.9,
+                        &format!("+{} MORE", ms.fx.len().saturating_sub(shown)),
+                    );
+                }
+                Ctl::FxBypass(k) => {
+                    if let Some(sl) = ms.fx.get(k) {
+                        c.rrect(*r, 2.0, Rgb::BLACK, 0.5);
+                        let col = if sl.bypass {
+                            Rgb(236, 168, 52)
+                        } else {
+                            Rgb(64, 142, 86)
+                        };
+                        c.rrect(r.shrink(1.5), 1.5, col, 0.9);
+                    }
+                }
+                Ctl::Fx(k) => {
+                    let Some(sl) = ms.fx.get(k) else {
+                        continue;
+                    };
+                    let moving = matches!(&self.drag,
+                        Some(Drag::Fx { track: 0, k: dk, .. }) if *dk == k);
+                    c.rrect(
+                        *r,
+                        2.0,
+                        Rgb::BLACK,
+                        if hot(*ctl) || moving { 0.5 } else { 0.32 },
+                    );
+                    if moving || self.sel_slot == Some(sl.id) {
+                        c.rrect_stroke(*r, 2.0, ink_hi, 0.8, 1.0);
+                    }
+                    super::inserts::draw_slot_mark(c, *r, sl);
+                    let mut tw = r.w - 8.0;
+                    // 1.8.0 master: a character shows its AMOUNT.
+                    let (label, col) = match ms.look.character_of(sl.id) {
+                        Some(i) => {
+                            let ch = &ms.look.characters[i];
+                            if let Some(kr) = row_knob(*r) {
+                                let hk = hot(Ctl::Amount(k))
+                                    || matches!(&self.drag, Some(Drag::Amount { index, .. }) if *index == i);
+                                w::small_knob(c, kr.cx(), kr.cy(), kr.w, ch.amount, false, pal, hk);
+                                tw -= kr.w + 1.0;
+                            }
+                            (
+                                format!("{} {:.0}%", ch.name, ch.amount * 100.0),
+                                pal.accent.mix(Rgb::WHITE, 0.25),
+                            )
+                        }
+                        None => {
+                            if let (Some(kr), Some((_, n))) = (row_knob(*r), self.macro_of(sl)) {
+                                let hk = hot(Ctl::Macro(k))
+                                    || matches!(&self.drag, Some(Drag::Macro { slot, .. }) if *slot == sl.id);
+                                w::small_knob(c, kr.cx(), kr.cy(), kr.w, n, false, pal, hk);
+                                tw -= kr.w + 1.0;
+                            }
+                            (
+                                crate::plugins::slot_name(sl).to_uppercase(),
+                                Rgb(226, 222, 210),
+                            )
+                        }
+                    };
+                    w::text_in(
+                        c,
+                        R::new(r.x + 6.0, r.y + 2.0, tw, r.h - 4.0),
+                        Face::Sans,
+                        8.0,
+                        Align::Left,
+                        col,
+                        if sl.bypass { 0.45 } else { 0.95 },
+                        &label,
+                    );
+                }
+                _ => {}
+            }
+        }
+        // Where a dragged effect lands.
+        if let Some(Drag::Fx {
+            track: 0,
+            to,
+            moved: true,
+            ..
+        }) = &self.drag
+        {
+            let rows: Vec<R> = m
+                .ins
+                .iter()
+                .filter(|(c2, _)| matches!(c2, Ctl::Fx(_)))
+                .map(|(_, rr)| *rr)
+                .collect();
+            if let (Some(first), Some(last)) = (rows.first(), rows.last()) {
+                let ly = rows
+                    .get(*to)
+                    .map(|rr| rr.y - 1.5)
+                    .unwrap_or(last.bottom() + 0.5);
+                c.rect(
+                    R::new(first.x - 14.0, ly, last.right() - first.x + 14.0, 2.0),
+                    Rgb(236, 168, 52),
+                    0.95,
+                );
+            }
+        }
     }
 
     /// The needles (VU per channel, the master pair, GR).
@@ -2148,6 +2795,51 @@ impl Console {
             vu_needle(c, m.vu[k], n.pos, peak);
             out.push(m.vu[k]);
         }
+        // 1.10.0 console: the loudness line (as DEFAULT's LCD).
+        let st = ctx.status;
+        let lr = m.lcd.shrink(1.5);
+        c.rect(lr, Rgb(12, 14, 12), 1.0);
+        let fmt = |v: f32| {
+            if v <= -69.0 || !v.is_finite() {
+                "--.-".to_string()
+            } else {
+                format!("{v:.1}")
+            }
+        };
+        let tp = crate::model::gain_to_db(st.true_peak);
+        let line = if st.reduction > 0.1 {
+            format!(
+                "S {}  I {}  TP {}  GR {:.1}",
+                fmt(st.lufs_s),
+                fmt(st.lufs_i),
+                fmt(tp),
+                st.reduction
+            )
+        } else {
+            format!(
+                "M {}  S {}  I {}  TP {}",
+                fmt(st.lufs_m),
+                fmt(st.lufs_s),
+                fmt(st.lufs_i),
+                fmt(tp)
+            )
+        };
+        let warn = tp > -1.0 && st.true_peak > 0.0;
+        w::text_in(
+            c,
+            R::new(lr.x + 3.0, lr.y + 0.5, lr.w - 6.0, lr.h - 1.0),
+            Face::Mono,
+            7.5,
+            Align::Center,
+            if warn {
+                Rgb(240, 120, 70)
+            } else {
+                Rgb(120, 220, 140)
+            },
+            0.95,
+            &line,
+        );
+        out.push(m.lcd);
         out
     }
 
@@ -2182,12 +2874,142 @@ impl Console {
                 }
                 let grow = if matches!(ctl, Ctl::Fader) { 0.0 } else { 3.0 };
                 if cr.grow(grow).contains(x, y) {
+                    // 1.10.0 console: an insert's macro knob on its row.
+                    if let Ctl::Fx(k) = ctl {
+                        let t = &ctx.project.tracks[i];
+                        if let (Some(kr), Some(sl)) = (row_knob(*cr), inserts(t).get(*k)) {
+                            if kr.grow(1.0).contains(x, y) && self.macro_of(sl).is_some() {
+                                return Some((id, Ctl::Macro(*k), kr));
+                            }
+                        }
+                    }
                     return Some((id, *ctl, *cr));
                 }
             }
             return None;
         }
         None
+    }
+
+    // 1.10.0 console
+    /// The master section's control under (x, y) that the pointer and
+    /// the INSERTS block know (the rest answer in `master_down`).
+    fn master_hit(&self, g: &MasterL, ctx: &Ctx, x: f32, y: f32) -> Option<Ctl> {
+        if g.ceiling.contains(x, y) {
+            return Some(Ctl::Ceiling);
+        }
+        let ms = &ctx.project.master;
+        for (ctl, r) in &g.ins {
+            if !r.grow(1.0).contains(x, y) {
+                continue;
+            }
+            if let Ctl::Fx(k) = ctl {
+                if let (Some(sl), Some(kr)) = (ms.fx.get(*k), row_knob(*r)) {
+                    if kr.grow(1.0).contains(x, y) {
+                        if ms.look.character_of(sl.id).is_some() {
+                            return Some(Ctl::Amount(*k));
+                        }
+                        if self.macro_of(sl).is_some() {
+                            return Some(Ctl::Macro(*k));
+                        }
+                    }
+                }
+            }
+            return Some(*ctl);
+        }
+        None
+    }
+
+    /// A folder channel's arrow under (x, y): the folder.
+    fn fold_at(&self, r: R, ctx: &Ctx, x: f32, y: f32) -> Option<u32> {
+        self.strips(r, ctx).into_iter().find_map(|(i, g)| {
+            let t = &ctx.project.tracks[i];
+            (t.x.folder && console_fold_hit(g.all).contains(x, y)).then_some(t.id)
+        })
+    }
+
+    /// A press on a macro knob: a drag turns it, a double-click sets the
+    /// plugin's default.
+    fn macro_down(&mut self, sl: &Slot, double: bool, y: f32, ctx: &Ctx, out: &mut Vec<Action>) {
+        let Some((i, n)) = self.macro_of(sl) else {
+            return;
+        };
+        self.sel_slot = Some(sl.id);
+        if double {
+            let d = crate::plugins::find(&sl.plugin)
+                .map(|e| e.params[i].to_normalized(e.params[i].default))
+                .unwrap_or(n);
+            self.set_macro(ctx.project, sl.id, i, d, ParamGesture::Single, out);
+        } else {
+            self.set_macro(ctx.project, sl.id, i, n, ParamGesture::Begin, out);
+            self.drag = Some(Drag::Macro {
+                slot: sl.id,
+                i,
+                y0: y,
+                n0: n,
+            });
+        }
+        out.push(Action::Redraw);
+    }
+
+    /// The wheel on the master section: the fader, HEAT's knobs, the
+    /// ceiling, an AMOUNT or a macro knob. None: not over one of them.
+    fn master_wheel(
+        &mut self,
+        m: &Mouse,
+        dy: f32,
+        g: &MasterL,
+        ctx: &Ctx,
+        out: &mut Vec<Action>,
+    ) -> Option<()> {
+        let ms = &ctx.project.master;
+        let fine = if m.mods.ctrl { 0.2 } else { 1.0 };
+        let (x, y) = (m.x, m.y);
+        let mut h = ms.heat;
+        if g.fader.grow(6.0).contains(x, y) {
+            let db = (ms.volume_db.max(-60.0) + dy * 0.5 * fine).clamp(-60.0, 6.0);
+            out.push(Action::Op(Op::SetMaster {
+                field: MasterField::Volume(db),
+            }));
+        } else if g.heat.grow(6.0).contains(x, y) {
+            h.amount = (h.amount + dy * 0.02 * fine).clamp(0.0, 1.0);
+            out.push(Self::heat_op(h));
+        } else if g.tone.grow(4.0).contains(x, y) {
+            h.tone = (h.tone + dy * 0.04 * fine).clamp(-1.0, 1.0);
+            out.push(Self::heat_op(h));
+        } else if g.drift.grow(4.0).contains(x, y) {
+            h.drift = (h.drift + dy * 0.02 * fine).clamp(0.0, 1.0);
+            out.push(Self::heat_op(h));
+        } else {
+            match self.master_hit(g, ctx, x, y)? {
+                Ctl::Ceiling => out.push(Action::Op(Op::SetMaster {
+                    field: MasterField::Ceiling(
+                        (ms.ceiling_db + dy.signum() * 0.1).clamp(-6.0, 0.0),
+                    ),
+                })),
+                Ctl::Amount(k) => {
+                    let i = ms.fx.get(k).and_then(|s| ms.look.character_of(s.id))?;
+                    let d = if m.mods.ctrl { 0.01 } else { 0.05 };
+                    let v = ms.look.characters[i].amount + dy.signum() * d;
+                    super::mix::MixView::set_amount(i, (v * 100.0).round() / 100.0, ctx, out);
+                }
+                Ctl::Macro(k) => {
+                    let sl = ms.fx.get(k)?;
+                    let (i, n) = self.macro_of(sl)?;
+                    self.set_macro(
+                        ctx.project,
+                        sl.id,
+                        i,
+                        n + dy * 0.02 * fine,
+                        ParamGesture::Single,
+                        out,
+                    );
+                }
+                _ => return None,
+            }
+        }
+        out.push(Action::Redraw);
+        Some(())
     }
 
     fn strip_value(&self, ctx: &Ctx, track: u32, i: usize) -> f32 {
@@ -2255,22 +3077,39 @@ impl Console {
                         moved,
                         ..
                     }) => {
-                        if let Some(t) = ctx.project.track(track) {
-                            let ins = inserts(t);
-                            if !moved {
-                                if let Some(sl) = ins.get(k) {
-                                    out.push(Action::Send(ToEngine::OpenEditor {
-                                        slot: sl.id,
-                                        toggle: true,
-                                    }));
-                                }
-                            } else if let Some(index) = insert_move_index(&t.fx, k, to) {
+                        let ins = Self::ins_of(ctx.project, track);
+                        if !moved {
+                            if let Some(sl) = ins.get(k) {
+                                out.push(Action::Send(ToEngine::OpenEditor {
+                                    slot: sl.id,
+                                    toggle: true,
+                                }));
+                            }
+                        } else {
+                            // 1.10.0 console: the master's effects too.
+                            let index = if track == 0 {
+                                master_move_index(ins.len(), k, to)
+                            } else {
+                                ctx.project
+                                    .track(track)
+                                    .and_then(|t| insert_move_index(&t.fx, k, to))
+                            };
+                            if let Some(index) = index {
                                 out.push(Action::Op(Op::MoveSlot {
                                     id: ins[k].id,
                                     index,
                                 }));
                             }
                         }
+                    }
+                    Some(Drag::Macro { slot, i, .. }) => {
+                        let n = ctx
+                            .project
+                            .slot(slot)
+                            .and_then(|s| self.macro_of(s))
+                            .map(|(_, n)| n)
+                            .unwrap_or(0.0);
+                        self.set_macro(ctx.project, slot, i, n, ParamGesture::End, out);
                     }
                     Some(Drag::MasterFader { .. }) => out.push(Action::Send(ToEngine::Touch {
                         slot: 0,
@@ -2283,6 +3122,14 @@ impl Console {
                 true
             }
             MouseEv::Wheel { dx, dy } => {
+                // 1.10.0 console: the master section's controls.
+                let ms = self.master(r, ctx);
+                if ms.all.contains(m.x, m.y) {
+                    if dy != 0.0 && !m.mods.shift {
+                        let _ = self.master_wheel(m, dy, &ms, ctx, out);
+                    }
+                    return true;
+                }
                 if dy != 0.0 && !m.mods.shift {
                     if let Some((track, ctl, _)) = self.hit(r, ctx, m.x, m.y) {
                         let fine = if m.mods.ctrl { 0.2 } else { 1.0 };
@@ -2323,6 +3170,53 @@ impl Console {
                                     return true;
                                 }
                             }
+                            // 1.10.0 console: sends, the trim and a macro
+                            // knob turn on the wheel too.
+                            Ctl::Send(k) => {
+                                if let Some(s) =
+                                    ctx.project.track(track).and_then(|t| t.sends.get(k))
+                                {
+                                    out.push(Action::Op(Op::SetSend {
+                                        track,
+                                        index: k,
+                                        level_db: (s.level_db.max(-60.0) + dy * 0.5 * fine)
+                                            .clamp(-60.0, 6.0),
+                                        pre: s.pre,
+                                    }));
+                                    return true;
+                                }
+                            }
+                            Ctl::Trim => {
+                                if let Some(t) = ctx.project.track(track) {
+                                    out.push(Action::Op(Op::SetTrack {
+                                        id: track,
+                                        field: TrackField::Gain(
+                                            (t.gain_db + dy * 0.5 * fine).clamp(-24.0, 24.0),
+                                        ),
+                                    }));
+                                    return true;
+                                }
+                            }
+                            Ctl::Macro(k) => {
+                                let sl = ctx
+                                    .project
+                                    .track(track)
+                                    .and_then(|t| inserts(t).get(k).map(|s| (*s).clone()));
+                                if let Some((sl, (i, n))) =
+                                    sl.and_then(|s| self.macro_of(&s).map(|v| (s, v)))
+                                {
+                                    self.set_macro(
+                                        ctx.project,
+                                        sl.id,
+                                        i,
+                                        n + dy * 0.02 * fine,
+                                        ParamGesture::Single,
+                                        out,
+                                    );
+                                    out.push(Action::Redraw);
+                                    return true;
+                                }
+                            }
                             _ => {}
                         }
                     }
@@ -2333,7 +3227,14 @@ impl Console {
                 true
             }
             MouseEv::Move => {
-                let h = self.hit(r, ctx, m.x, m.y).map(|(t, c, _)| (t, c));
+                // 1.10.0 console: the folder arrow, then the channels,
+                // then the master section (track 0).
+                let ms = self.master(r, ctx);
+                let h = self
+                    .fold_at(r, ctx, m.x, m.y)
+                    .map(|id| (id, Ctl::Fold))
+                    .or_else(|| self.hit(r, ctx, m.x, m.y).map(|(t, c, _)| (t, c)))
+                    .or_else(|| self.master_hit(&ms, ctx, m.x, m.y).map(|c| (0, c)));
                 if h != self.hover {
                     self.hover = h;
                     out.push(Action::Redraw);
@@ -2370,6 +3271,12 @@ impl Console {
         }
         let ms = self.master(r, ctx);
         if ms.all.contains(x, y) {
+            // 1.10.0 console: the INSERTS block and the ceiling first.
+            if let Some(ctl) = self.master_hit(&ms, ctx, x, y) {
+                self.master_ins_down(ctl, button, double, x, y, r, ctx, out);
+                out.push(Action::Redraw);
+                return true;
+            }
             return self.master_down(m, double, &ms, ctx, out);
         }
         // 1.6.3 edmix: + TRACK and + BUS on the free plate.
@@ -2385,16 +3292,17 @@ impl Console {
         // 1.6.2 folders: a folder channel's arrow shows or hides its
         // tracks' channels.
         if button == 1 {
-            for (i, g) in self.strips(r, ctx) {
-                let t = &ctx.project.tracks[i];
-                if t.x.folder && console_fold_r(g.all).contains(x, y) {
-                    out.push(Action::Op(Op::SetTrack {
-                        id: t.id,
-                        field: crate::ops::TrackField::MixCollapsed(!t.x.mix_closed),
-                    }));
-                    out.push(Action::Redraw);
-                    return true;
-                }
+            // 1.10.0 console: a few pixels around the arrow answer too.
+            if let Some(t) = self
+                .fold_at(r, ctx, x, y)
+                .and_then(|id| ctx.project.track(id))
+            {
+                out.push(Action::Op(Op::SetTrack {
+                    id: t.id,
+                    field: crate::ops::TrackField::MixCollapsed(!t.x.mix_closed),
+                }));
+                out.push(Action::Redraw);
+                return true;
             }
         }
         let Some((track, ctl, _)) = self.hit(r, ctx, x, y) else {
@@ -2429,26 +3337,58 @@ impl Console {
         };
         // 1.6.6 mix: an insert's menu.
         if button == 3 {
-            if let Ctl::Fx(k) | Ctl::FxBypass(k) = ctl {
-                if let Some(sl) = inserts(t).get(k) {
-                    self.menu_req = Some(super::inserts::chip_menu(
+            let sl = match ctl {
+                Ctl::Fx(k) | Ctl::FxBypass(k) | Ctl::Macro(k) => inserts(t).get(k).copied(),
+                // 1.10.0 console: the instrument's menu too.
+                Ctl::Inst | Ctl::InstBypass => t.instrument.as_ref(),
+                _ => None,
+            };
+            if let Some(sl) = sl {
+                self.sel_slot = Some(sl.id);
+                self.menu_req = Some(super::inserts::chip_menu(
+                    ctx.project,
+                    track,
+                    sl,
+                    &ctx.ui.picked(),
+                    (x, y),
+                    r,
+                ));
+                self.hover = None;
+                return true;
+            }
+            if matches!(
+                ctl,
+                Ctl::Fx(_) | Ctl::FxBypass(_) | Ctl::Macro(_) | Ctl::Inst | Ctl::InstBypass
+            ) {
+                return true;
+            }
+            // 1.10.0 console: a send's menu (PRE, back to -12 dB, REMOVE).
+            if let Ctl::Send(k) = ctl {
+                if k < t.sends.len() {
+                    self.menu_req = Some(super::inserts::send_edit_menu(
                         ctx.project,
-                        track,
-                        sl,
-                        &ctx.ui.picked(),
-                        (x, y),
+                        t,
+                        k,
+                        (x, y + 8.0),
                         r,
                     ));
                     self.hover = None;
+                    return true;
                 }
-                return true;
             }
         }
         // A frozen channel's strip sleeps: say so, never a dead knob.
         if t.frozen.is_some()
             && matches!(
                 ctl,
-                Ctl::Strip(_) | Ctl::Model | Ctl::Desk | Ctl::EqCurve | Ctl::FxBypass(_)
+                Ctl::Strip(_)
+                    | Ctl::Model
+                    | Ctl::Desk
+                    | Ctl::EqCurve
+                    | Ctl::FxBypass(_)
+                    | Ctl::InstBypass
+                    | Ctl::Macro(_)
+                    | Ctl::Trim
             )
         {
             out.push(Action::Say(crate::strip::FROZEN.into()));
@@ -2497,7 +3437,8 @@ impl Console {
             Ctl::Fx(k) => {
                 // Opened when let go without a drag (1.6.5 ui: a drag
                 // moves it).
-                if k < inserts(t).len() {
+                if let Some(sl) = inserts(t).get(k) {
+                    self.sel_slot = Some(sl.id);
                     self.drag = Some(Drag::Fx {
                         track,
                         k,
@@ -2512,10 +3453,46 @@ impl Console {
                 instrument: false,
                 index: None,
             })),
-            Ctl::FxMore => self
+            Ctl::FxMore | Ctl::FxPanel => self
                 .reqs
                 .borrow_mut()
                 .push(Req::Open(PanelKind::Chain { track })),
+            // 1.10.0 console: the instrument (or a pick of one).
+            Ctl::Inst | Ctl::InstBypass => match &t.instrument {
+                Some(sl) if ctl == Ctl::InstBypass => out.push(Action::Op(Op::BypassSlot {
+                    id: sl.id,
+                    on: !sl.bypass,
+                })),
+                Some(sl) => {
+                    self.sel_slot = Some(sl.id);
+                    out.push(Action::Send(ToEngine::OpenEditor {
+                        slot: sl.id,
+                        toggle: !double,
+                    }));
+                }
+                None => self.reqs.borrow_mut().push(Req::Open(PanelKind::Picker {
+                    track,
+                    instrument: true,
+                    index: None,
+                })),
+            },
+            Ctl::Macro(k) => {
+                if let Some(sl) = inserts(t).get(k).map(|s| (*s).clone()) {
+                    self.macro_down(&sl, double, y, ctx, out);
+                }
+            }
+            Ctl::Trim => {
+                if double {
+                    out.push(set(TrackField::Gain(0.0)));
+                } else {
+                    self.drag = Some(Drag::Trim {
+                        track,
+                        y0: y,
+                        v0: t.gain_db,
+                    });
+                }
+            }
+            Ctl::Amount(_) | Ctl::Ceiling | Ctl::Fold => {}
             Ctl::FxBypass(k) => {
                 if let Some(sl) = inserts(t).get(k) {
                     out.push(Action::Op(Op::BypassSlot {
@@ -2657,6 +3634,101 @@ impl Console {
             }
         }
         true
+    }
+
+    // 1.10.0 console
+    /// A press in the master's INSERTS block (or on the ceiling): as on a
+    /// channel's INSERTS; a character's knob turns its AMOUNT.
+    #[allow(clippy::too_many_arguments)]
+    fn master_ins_down(
+        &mut self,
+        ctl: Ctl,
+        button: u8,
+        double: bool,
+        x: f32,
+        y: f32,
+        r: R,
+        ctx: &Ctx,
+        out: &mut Vec<Action>,
+    ) {
+        let p = ctx.project;
+        let ms = &p.master;
+        if button == 3 {
+            if let Ctl::Fx(k) | Ctl::FxBypass(k) | Ctl::Amount(k) | Ctl::Macro(k) = ctl {
+                if let Some(sl) = ms.fx.get(k) {
+                    self.sel_slot = Some(sl.id);
+                    self.menu_req = Some(super::inserts::chip_menu(p, 0, sl, &[], (x, y), r));
+                    self.hover = None;
+                }
+                return;
+            }
+        }
+        match ctl {
+            Ctl::FxBypass(k) => {
+                if let Some(sl) = ms.fx.get(k) {
+                    out.push(Action::Op(Op::BypassSlot {
+                        id: sl.id,
+                        on: !sl.bypass,
+                    }));
+                }
+            }
+            Ctl::Fx(k) => {
+                if let Some(sl) = ms.fx.get(k) {
+                    self.sel_slot = Some(sl.id);
+                    self.drag = Some(Drag::Fx {
+                        track: 0,
+                        k,
+                        y0: y,
+                        to: k,
+                        moved: false,
+                    });
+                }
+            }
+            Ctl::Amount(k) => {
+                let Some(sl) = ms.fx.get(k) else {
+                    return;
+                };
+                if let Some(i) = ms.look.character_of(sl.id) {
+                    self.sel_slot = Some(sl.id);
+                    if double {
+                        super::mix::MixView::set_amount(i, crate::masters::START_AMOUNT, ctx, out);
+                    } else {
+                        self.drag = Some(Drag::Amount {
+                            index: i,
+                            y0: y,
+                            v0: ms.look.characters[i].amount,
+                        });
+                    }
+                }
+            }
+            Ctl::Macro(k) => {
+                if let Some(sl) = ms.fx.get(k).cloned() {
+                    self.macro_down(&sl, double, y, ctx, out);
+                }
+            }
+            Ctl::FxAdd => self.reqs.borrow_mut().push(Req::Open(PanelKind::Picker {
+                track: 0,
+                instrument: false,
+                index: None,
+            })),
+            Ctl::FxMore | Ctl::FxPanel => self
+                .reqs
+                .borrow_mut()
+                .push(Req::Open(PanelKind::Chain { track: 0 })),
+            Ctl::Ceiling => {
+                if double {
+                    out.push(Action::Op(Op::SetMaster {
+                        field: MasterField::Ceiling(-1.0),
+                    }));
+                } else {
+                    self.drag = Some(Drag::Ceiling {
+                        y0: y,
+                        v0: ms.ceiling_db,
+                    });
+                }
+            }
+            _ => {}
+        }
     }
 
     fn master_down(
@@ -2857,27 +3929,32 @@ impl Console {
                 moved,
             } => {
                 let moved = moved || (m.y - y0).abs() > 4.0;
-                // The place between the rows nearest the pointer.
-                let rows: Vec<R> = self
-                    .strips(r, ctx)
-                    .into_iter()
-                    .find(|(i, _)| ctx.project.tracks[*i].id == track)
-                    .map(|(_, g)| {
-                        g.ctls
-                            .iter()
-                            .filter(|(c2, _, _)| matches!(c2, Ctl::Fx(_)))
-                            .map(|(_, rr, _)| *rr)
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                // The place between the rows nearest the pointer (1.10.0
+                // console: the master's rows for track 0).
+                let rows: Vec<R> = if track == 0 {
+                    self.master(r, ctx)
+                        .ins
+                        .iter()
+                        .filter(|(c2, _)| matches!(c2, Ctl::Fx(_)))
+                        .map(|(_, rr)| *rr)
+                        .collect()
+                } else {
+                    self.strips(r, ctx)
+                        .into_iter()
+                        .find(|(i, _)| ctx.project.tracks[*i].id == track)
+                        .map(|(_, g)| {
+                            g.ctls
+                                .iter()
+                                .filter(|(c2, _, _)| matches!(c2, Ctl::Fx(_)))
+                                .map(|(_, rr, _)| *rr)
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                };
                 let mut nto = rows.iter().filter(|rr| rr.cy() < m.y).count();
                 // Past the last row shown: after every insert.
                 if nto == rows.len() {
-                    nto = ctx
-                        .project
-                        .track(track)
-                        .map(|t| inserts(t).len())
-                        .unwrap_or(nto);
+                    nto = Self::ins_of(ctx.project, track).len();
                 }
                 if moved && nto != to {
                     out.push(Action::Redraw);
@@ -2889,6 +3966,30 @@ impl Console {
                     to: nto,
                     moved,
                 });
+            }
+            // 1.10.0 console
+            Drag::Amount { index, y0, v0 } => {
+                let v = (v0 + (y0 - m.y) * 0.004 * fine).clamp(0.0, 1.0);
+                super::mix::MixView::set_amount(index, (v * 100.0).round() / 100.0, ctx, out);
+                out.push(Action::Redraw);
+            }
+            Drag::Macro { slot, i, y0, n0 } => {
+                let n = n0 + (y0 - m.y) * 0.005 * fine;
+                self.set_macro(ctx.project, slot, i, n, ParamGesture::Drag, out);
+                out.push(Action::Redraw);
+            }
+            Drag::Ceiling { y0, v0 } => {
+                let v = (v0 + (y0 - m.y) * 0.05 * fine).clamp(-6.0, 0.0);
+                out.push(Action::Op(Op::SetMaster {
+                    field: MasterField::Ceiling((v * 10.0).round() / 10.0),
+                }));
+            }
+            Drag::Trim { track, y0, v0 } => {
+                let v = (v0 + (y0 - m.y) * 0.2 * fine).clamp(-24.0, 24.0);
+                out.push(Action::Op(Op::SetTrack {
+                    id: track,
+                    field: TrackField::Gain((v * 10.0).round() / 10.0),
+                }));
             }
             Drag::Bar { x0, s0 } => {
                 let a = self.area(r, ctx.ui.wood.is_some());
@@ -2918,25 +4019,104 @@ impl Console {
 }
 
 // 1.6.2 folders
-/// A folder channel's open/close arrow (top right of its panel).
+/// A folder channel's open/close arrow (top right of its panel). 1.10.0
+/// console: a little larger, and it answers a few pixels around it.
 fn console_fold_r(all: R) -> R {
-    R::new(all.right() - 17.0, all.y + 3.0, 14.0, 14.0)
+    R::new(all.right() - 20.0, all.y + 3.0, 17.0, 17.0)
+}
+
+/// Where a press or the pointer finds the folder arrow.
+fn console_fold_hit(all: R) -> R {
+    console_fold_r(all).grow(4.0)
 }
 
 /// A folder channel's arrow and band; the folder's colour along the
-/// top of each channel in it.
-fn console_fold_mark(c: &mut Canvas, all: R, t: &Track, ctx: &Ctx) {
+/// top of each channel in it. 1.10.0 console: the arrow lights under the
+/// pointer, and a closed folder says how many channels it holds (+5), as
+/// in DEFAULT and COMPACT.
+fn console_fold_mark(c: &mut Canvas, all: R, t: &Track, ctx: &Ctx, hot: bool) {
     let pal = ctx.pal;
     let band = R::new(all.x + 1.0, all.y, all.w - 2.0, 2.0);
     if let Some(f) = t.x.parent.and_then(|f| ctx.project.track(f)) {
         c.rect(band, super::widgets::track_color(f.color, pal), 0.9);
     }
     if t.x.folder {
-        c.rect(band, super::widgets::track_color(t.color, pal), 1.0);
+        let col = super::widgets::track_color(t.color, pal);
+        c.rect(band, col, 1.0);
         let r = console_fold_r(all);
-        c.rrect(r, 3.0, Rgb::BLACK, 0.45);
-        super::folders_ui::arrow(c, r.cx(), r.cy(), !t.x.mix_closed, Rgb(226, 222, 210));
+        c.rrect(r.grow(0.5), 3.5, Rgb::BLACK, 0.6);
+        c.rrect(
+            r,
+            3.0,
+            if hot {
+                col.mix(Rgb::BLACK, 0.35)
+            } else {
+                Rgb(30, 28, 26)
+            },
+            0.95,
+        );
+        c.rrect_stroke(r, 3.0, col, if hot { 1.0 } else { 0.6 }, 1.0);
+        super::folders_ui::arrow(c, r.cx(), r.cy(), !t.x.mix_closed, Rgb(236, 232, 220));
+        if t.x.mix_closed {
+            let n = format!("+{}", ctx.project.descendants(t.id).len());
+            let tw = c.text_width(Face::Sans, 7.5, &n, 0.0) + 8.0;
+            let pr = R::new(r.x - tw - 2.0, r.y + 2.5, tw, 12.0);
+            c.rrect(pr, 3.0, Rgb(30, 28, 26), 0.95);
+            c.rrect_stroke(pr, 3.0, col, 0.6, 1.0);
+            c.text(
+                Face::Sans,
+                7.5,
+                pr.cx(),
+                pr.y + 1.5,
+                Align::Center,
+                Rgb(236, 232, 220),
+                1.0,
+                &n,
+            );
+        }
     }
+}
+
+/// The folder arrow's tooltip.
+fn fold_tip(p: &Project, t: &Track) -> String {
+    let n = p.descendants(t.id).len();
+    if t.x.mix_closed {
+        format!("Show the folder's {n} channels")
+    } else {
+        format!("Hide the folder's {n} channels: only the folder channel stays")
+    }
+}
+
+/// An insert row's tooltip; a hardware insert says how it is (1.9.0 hw).
+fn insert_tip(sl: &Slot, master: bool) -> String {
+    let name = crate::plugins::find(&sl.plugin)
+        .map(|e| e.name.to_string())
+        .unwrap_or_else(|| crate::plugins::slot_name(sl));
+    if sl.plugin == crate::hwinsert::SLUG {
+        let name = crate::plugins::slot_name(sl);
+        return match super::inserts::hw_note(sl) {
+            Some(n) => format!("{name}: {n} · click: its panel"),
+            None => format!("{name}: your gear · click: its panel · right-click: PING, REARM"),
+        };
+    }
+    format!(
+        "{name}: click to open, drag to move, right-click: menu{}{}",
+        if master { " (MASTER PRESETS...)" } else { "" },
+        if sl.bypass { " (bypassed)" } else { "" }
+    )
+}
+
+/// A macro knob's tooltip: the parameter and its value.
+fn macro_tip(sl: &Slot, v: Option<(usize, f32)>) -> Option<String> {
+    let (i, n) = v?;
+    let e = crate::plugins::find(&sl.plugin)?;
+    let q = &e.params[i];
+    Some(format!(
+        "{} {}: {} · drag, wheel, double-click: default",
+        e.name,
+        q.name,
+        q.format(q.from_normalized(n))
+    ))
 }
 
 /// The wide channel's EQ curve: the strip's filters and bands as the
@@ -3519,6 +4699,590 @@ mod tests {
                 assert_eq!(got, Some(*ctl), "track {id}: {ctl:?} at {cr:?}");
             }
         }
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    // 1.10.0 console
+    fn press(x: f32, y: f32, button: u8, double: bool) -> Mouse {
+        Mouse {
+            x,
+            y,
+            ev: MouseEv::Down { button, double },
+            mods: Default::default(),
+        }
+    }
+
+    fn at(x: f32, y: f32, ev: MouseEv) -> Mouse {
+        Mouse {
+            x,
+            y,
+            ev,
+            mods: Default::default(),
+        }
+    }
+
+    /// The Mix body of a screen: the frame's bars and Mix's header off.
+    fn body_of(w: f32, h: f32) -> R {
+        R::new(0.0, 41.0 + 26.0, w, h - 65.0 - 26.0)
+    }
+
+    /// 1.10.0 console: the master's INSERTS block fits a laptop and grows
+    /// on large screens; the fader stays usable; "+N MORE" when there are
+    /// more than it shows, "+ INSERT" when there are none.
+    #[test]
+    fn the_master_inserts_fit_every_screen() {
+        for (w, h, rows) in [
+            (1366.0, 768.0, 4),
+            (1920.0, 1080.0, 6),
+            (3440.0, 1440.0, 8),
+            (1280.0, 680.0, 2),
+        ] {
+            let body = body_of(w, h);
+            assert_eq!(master_insert_rows(body.h), rows, "{w}x{h}");
+            for n in 0..12 {
+                let m = master_layout_ins(w - MASTER_W, body, n);
+                assert!(m.fader.h >= 100.0, "{w}x{h} {n}: fader {}", m.fader.h);
+                assert!(m.db.bottom() <= m.limiter.y, "{w}x{h}");
+                for (_, r) in &m.ins {
+                    assert!(m.all.x <= r.x && r.right() <= m.all.right(), "{r:?}");
+                    assert!(
+                        r.y >= m.compare.bottom() && r.bottom() <= m.fader.y,
+                        "{w}x{h} {n} {r:?}"
+                    );
+                }
+                let has = |c: Ctl| m.ins.iter().any(|x| x.0 == c);
+                let shown = m.ins.iter().filter(|x| matches!(x.0, Ctl::Fx(_))).count();
+                match n {
+                    0 => assert!(has(Ctl::FxAdd) && shown == 0 && !has(Ctl::FxMore)),
+                    n if n <= rows => assert!(shown == n && !has(Ctl::FxMore), "{n}"),
+                    _ => assert!(shown == rows - 1 && has(Ctl::FxMore), "{n}"),
+                }
+                // Rows never overlap; a row's knob sits inside it.
+                let fx: Vec<R> = m
+                    .ins
+                    .iter()
+                    .filter(|x| matches!(x.0, Ctl::Fx(_)))
+                    .map(|x| x.1)
+                    .collect();
+                for pair in fx.windows(2) {
+                    assert!(pair[0].bottom() <= pair[1].y);
+                }
+                for r in &fx {
+                    let k = row_knob(*r).expect("a knob fits a master row");
+                    assert!(k.x >= r.x && k.right() <= r.right() && k.bottom() <= r.bottom());
+                }
+                // The loudness line and the ceiling have their own places.
+                assert!(m.lcd.bottom() <= m.desk.y && m.lcd.y >= m.vu[0].bottom());
+                assert!(m.ceiling.x >= m.limiter.right() && m.ceiling.right() <= m.all.right());
+            }
+        }
+        // Moving the master's effects: the index Op::MoveSlot wants.
+        assert_eq!(master_move_index(3, 0, 3), Some(2), "first to the end");
+        assert_eq!(master_move_index(3, 2, 0), Some(0), "last to the top");
+        assert_eq!(master_move_index(3, 1, 1), None);
+        assert_eq!(master_move_index(3, 1, 2), None);
+        assert_eq!(master_move_index(3, 5, 0), None);
+    }
+
+    /// A project with NIRURACK and a HEAT character on the master.
+    fn master_fx(tag: &str) -> (std::path::PathBuf, crate::ui::edit_tests::Fx, u32, u32) {
+        let d = crate::ui::edit_tests::tmpdir(tag);
+        let mut fx = crate::ui::edit_tests::demo(&d);
+        crate::ops::apply(
+            &mut fx.p,
+            &Op::AddSlot {
+                track: 0,
+                plugin: "nirurack".into(),
+                instrument: false,
+                index: None,
+                state: String::new(),
+            },
+        )
+        .unwrap();
+        let (op, _) = crate::masters::character_op(&fx.p, "HEAT", true).unwrap();
+        crate::ops::apply(&mut fx.p, &op).unwrap();
+        let rack = fx.p.master.fx[0].id;
+        let heat = *fx.p.master.look.characters[0].slots.first().unwrap();
+        (d, fx, rack, heat)
+    }
+
+    /// 1.10.0 console: the master's INSERTS answer as a channel's do: a
+    /// click opens, the light bypasses, a drag moves, `+` adds, a right
+    /// click gives the menu with MASTER PRESETS..., and a character's row
+    /// reads HEAT 50% with an AMOUNT knob that turns it.
+    #[test]
+    fn the_master_inserts_work_like_a_channels() {
+        let (d, fx, rack, heat) = master_fx("console-master-ins");
+        let ctx = fx.ctx();
+        let reqs: Reqs = Default::default();
+        let mut cs = Console::new(reqs.clone());
+        let r = body_of(1366.0, 768.0);
+        let m = cs.master(r, &ctx);
+        let rect = |c: Ctl| m.ins.iter().find(|x| x.0 == c).unwrap().1;
+        let ms = &fx.p.master;
+        let k_rack = ms.fx.iter().position(|s| s.id == rack).unwrap();
+        let k_heat = ms.fx.iter().position(|s| s.id == heat).unwrap();
+        // A click (no drag) opens NIRURACK's window.
+        let fr = rect(Ctl::Fx(k_rack));
+        let mut out = Vec::new();
+        cs.mouse(&press(fr.x + 10.0, fr.cy(), 1, false), r, &ctx, &mut out);
+        cs.mouse(
+            &at(fr.x + 10.0, fr.cy(), MouseEv::Up { button: 1 }),
+            r,
+            &ctx,
+            &mut out,
+        );
+        assert!(
+            out.iter().any(|a| matches!(a,
+            Action::Send(ToEngine::OpenEditor { slot, .. }) if *slot == rack)),
+            "{out:?}"
+        );
+        assert_eq!(cs.sel_slot, Some(rack));
+        // The light bypasses it.
+        let br = rect(Ctl::FxBypass(k_rack));
+        let mut out = Vec::new();
+        cs.mouse(&press(br.cx(), br.cy(), 1, false), r, &ctx, &mut out);
+        assert!(
+            out.iter().any(|a| matches!(a,
+            Action::Op(Op::BypassSlot { id, on: true }) if *id == rack)),
+            "{out:?}"
+        );
+        // A drag to the end moves it there.
+        let last = rect(Ctl::Fx(ms.fx.len() - 1));
+        let mut out = Vec::new();
+        cs.mouse(&press(fr.x + 10.0, fr.cy(), 1, false), r, &ctx, &mut out);
+        cs.mouse(
+            &at(fr.x + 10.0, last.bottom() + 6.0, MouseEv::Drag),
+            r,
+            &ctx,
+            &mut out,
+        );
+        cs.mouse(
+            &at(fr.x + 10.0, last.bottom() + 6.0, MouseEv::Up { button: 1 }),
+            r,
+            &ctx,
+            &mut out,
+        );
+        assert!(
+            out.iter().any(|a| matches!(a,
+            Action::Op(Op::MoveSlot { id, index }) if *id == rack && *index == ms.fx.len() - 1)),
+            "{out:?}"
+        );
+        // A right click: the insert menu with MASTER PRESETS...
+        let mut out = Vec::new();
+        cs.mouse(&press(fr.x + 10.0, fr.cy(), 3, false), r, &ctx, &mut out);
+        let menu = cs.menu_req.take().expect("the insert menu");
+        let labels: Vec<String> = menu
+            .rows
+            .iter()
+            .filter_map(|r| match r {
+                super::super::menu::Row::Item { label, .. } => Some(label.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            labels.iter().any(|l| l == "MASTER PRESETS..."),
+            "{labels:?}"
+        );
+        assert!(labels.iter().any(|l| l == "REPLACE..."), "{labels:?}");
+        // + adds an effect to the master (the plugin list).
+        let plus = m
+            .ins
+            .iter()
+            .find(|x| x.0 == Ctl::FxAdd && x.1.h < 12.0)
+            .unwrap()
+            .1;
+        let mut out = Vec::new();
+        cs.mouse(&press(plus.cx(), plus.cy(), 1, false), r, &ctx, &mut out);
+        assert!(reqs.borrow().contains(&Req::Open(PanelKind::Picker {
+            track: 0,
+            instrument: false,
+            index: None
+        })));
+        // The title opens the FX panel of the master.
+        let title = rect(Ctl::FxPanel);
+        cs.mouse(
+            &press(title.x + 8.0, title.cy(), 1, false),
+            r,
+            &ctx,
+            &mut out,
+        );
+        assert!(reqs
+            .borrow()
+            .contains(&Req::Open(PanelKind::Chain { track: 0 })));
+        // HEAT's AMOUNT knob: a drag up turns it up, the wheel steps 5 %,
+        // a double-click is 50 %.
+        let hr = row_knob(rect(Ctl::Fx(k_heat))).unwrap();
+        assert_eq!(
+            cs.master_hit(&m, &ctx, hr.cx(), hr.cy()),
+            Some(Ctl::Amount(k_heat))
+        );
+        let mut out = Vec::new();
+        cs.mouse(&press(hr.cx(), hr.cy(), 1, false), r, &ctx, &mut out);
+        cs.mouse(
+            &at(hr.cx(), hr.cy() - 50.0, MouseEv::Drag),
+            r,
+            &ctx,
+            &mut out,
+        );
+        assert!(
+            out.iter().any(|a| matches!(a,
+            Action::Op(Op::SetAmount { index: 0, amount, .. }) if (*amount - 0.7).abs() < 1e-3)),
+            "{out:?}"
+        );
+        cs.mouse(
+            &at(hr.cx(), hr.cy() - 50.0, MouseEv::Up { button: 1 }),
+            r,
+            &ctx,
+            &mut out,
+        );
+        let mut out = Vec::new();
+        cs.mouse(
+            &at(hr.cx(), hr.cy(), MouseEv::Wheel { dx: 0.0, dy: 1.0 }),
+            r,
+            &ctx,
+            &mut out,
+        );
+        assert!(
+            out.iter().any(|a| matches!(a,
+            Action::Op(Op::SetAmount { index: 0, amount, .. }) if (*amount - 0.55).abs() < 1e-3)),
+            "{out:?}"
+        );
+        let mut out = Vec::new();
+        cs.mouse(&press(hr.cx(), hr.cy(), 1, true), r, &ctx, &mut out);
+        assert!(
+            out.iter().any(|a| matches!(a,
+            Action::Op(Op::SetAmount { index: 0, amount, .. }) if (*amount - 0.5).abs() < 1e-3)),
+            "{out:?}"
+        );
+        // The wheel on the master fader moves it (it scrolled the desk).
+        let mut out = Vec::new();
+        let scroll = cs.scroll;
+        cs.mouse(
+            &at(
+                m.fader.cx(),
+                m.fader.cy(),
+                MouseEv::Wheel { dx: 0.0, dy: 1.0 },
+            ),
+            r,
+            &ctx,
+            &mut out,
+        );
+        assert!(out.iter().any(|a| matches!(a,
+            Action::Op(Op::SetMaster { field: MasterField::Volume(v) }) if (*v - 0.5).abs() < 1e-4)), "{out:?}");
+        assert_eq!(cs.scroll, scroll);
+        // The ceiling: double-click is -1 dB, the wheel steps 0.1.
+        let mut out = Vec::new();
+        cs.mouse(
+            &at(
+                m.ceiling.cx(),
+                m.ceiling.cy(),
+                MouseEv::Wheel { dx: 0.0, dy: -1.0 },
+            ),
+            r,
+            &ctx,
+            &mut out,
+        );
+        let c0 = fx.p.master.ceiling_db;
+        assert!(out.iter().any(|a| matches!(a,
+            Action::Op(Op::SetMaster { field: MasterField::Ceiling(v) }) if (*v - (c0 - 0.1).max(-6.0)).abs() < 1e-4)), "{out:?}");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// 1.10.0 console: the channels' new parts: the instrument first in
+    /// INSERTS, a send's menu on its right click, the folder arrow's
+    /// larger place, the wide channel's trim and the macro knobs.
+    #[test]
+    fn the_channels_have_what_default_has() {
+        let d = crate::ui::edit_tests::tmpdir("console-gaps");
+        let mut fx = crate::ui::edit_tests::demo(&d);
+        let inst =
+            fx.p.tracks
+                .iter()
+                .find(|t| t.kind == TrackKind::Instrument && t.instrument.is_some())
+                .map(|t| t.id)
+                .expect("the demo has an instrument track");
+        crate::ops::apply(
+            &mut fx.p,
+            &Op::AddTrack {
+                kind: TrackKind::Bus,
+                name: "VERB".into(),
+                plugin: None,
+                index: None,
+            },
+        )
+        .unwrap();
+        let bus =
+            fx.p.tracks
+                .iter()
+                .find(|t| t.kind == TrackKind::Bus)
+                .map(|t| t.id)
+                .unwrap();
+        // The instrument track sends to the bus and has NIRUCOMP.
+        for op in [
+            Op::AddSend {
+                track: inst,
+                to: bus,
+                level_db: -6.0,
+                pre: false,
+            },
+            Op::AddSlot {
+                track: inst,
+                plugin: "nirucomp".into(),
+                instrument: false,
+                index: None,
+                state: String::new(),
+            },
+        ] {
+            crate::ops::apply(&mut fx.p, &op).unwrap();
+        }
+        let ctx = fx.ctx();
+        let reqs: Reqs = Default::default();
+        let mut cs = Console::new(reqs.clone());
+        let r = body_of(1366.0, 768.0);
+        let g = cs
+            .strips(r, &ctx)
+            .into_iter()
+            .find(|(i, _)| fx.p.tracks[*i].id == inst)
+            .map(|x| x.1)
+            .unwrap();
+        let rect = |c: Ctl| g.ctls.iter().find(|x| x.0 == c).map(|x| x.1);
+        // The instrument is the first INSERTS row; a click opens it.
+        let ir = rect(Ctl::Inst).expect("an instrument row");
+        let f0 = rect(Ctl::Fx(0)).expect("the effect under it");
+        assert!(ir.bottom() <= f0.y);
+        let islot = fx.p.track(inst).unwrap().instrument.as_ref().unwrap().id;
+        let mut out = Vec::new();
+        cs.mouse(&press(ir.cx(), ir.cy(), 1, false), r, &ctx, &mut out);
+        assert!(
+            out.iter().any(|a| matches!(a,
+            Action::Send(ToEngine::OpenEditor { slot, .. }) if *slot == islot)),
+            "{out:?}"
+        );
+        assert!(cs.chip_at(r, &ctx, ir.cx(), ir.cy()), "its own menu");
+        // A used send has a menu: PRE FADER, BACK TO -12 DB, REMOVE SEND.
+        let sr = rect(Ctl::Send(0)).unwrap();
+        assert!(cs.chip_at(r, &ctx, sr.cx(), sr.cy()));
+        let mut out = Vec::new();
+        cs.mouse(&press(sr.cx(), sr.cy(), 3, false), r, &ctx, &mut out);
+        let menu = cs.menu_req.take().expect("the send's menu");
+        let acts: Vec<super::super::inserts::MixAct> = menu
+            .rows
+            .iter()
+            .filter_map(|r| match r {
+                super::super::menu::Row::Item { act, .. } => act.clone(),
+                _ => None,
+            })
+            .collect();
+        assert!(acts.contains(&super::super::inserts::MixAct::RemoveSend {
+            track: inst,
+            index: 0
+        }));
+        assert!(acts.contains(&super::super::inserts::MixAct::SendPre {
+            track: inst,
+            index: 0,
+            pre: true
+        }));
+        // An empty send is no menu target (its click offers a return).
+        if let Some(e) = rect(Ctl::Send(1)) {
+            assert!(!cs.chip_at(r, &ctx, e.cx(), e.cy()));
+        }
+        // NIRUCOMP's row has its macro knob.
+        let kr = row_knob(f0).expect("a knob fits a channel row");
+        assert_eq!(
+            cs.hit(r, &ctx, kr.cx(), kr.cy()).map(|h| h.1),
+            Some(Ctl::Macro(0))
+        );
+        let mut out = Vec::new();
+        cs.mouse(&press(kr.cx(), kr.cy(), 1, false), r, &ctx, &mut out);
+        cs.mouse(
+            &at(kr.cx(), kr.cy() - 40.0, MouseEv::Drag),
+            r,
+            &ctx,
+            &mut out,
+        );
+        cs.mouse(
+            &at(kr.cx(), kr.cy() - 40.0, MouseEv::Up { button: 1 }),
+            r,
+            &ctx,
+            &mut out,
+        );
+        let sets: Vec<_> = out
+            .iter()
+            .filter_map(|a| match a {
+                Action::Send(ToEngine::SetParam { gesture, .. }) => Some(*gesture),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sets.first(), Some(&ParamGesture::Begin), "{out:?}");
+        assert_eq!(sets.last(), Some(&ParamGesture::End), "{out:?}");
+        assert!(sets.contains(&ParamGesture::Drag));
+        // The wide channel: the trim (drag, double-click 0).
+        cs.big = Some(inst);
+        let g = cs
+            .strips(r, &ctx)
+            .into_iter()
+            .find(|(i, _)| fx.p.tracks[*i].id == inst)
+            .map(|x| x.1)
+            .unwrap();
+        let tr = g.ctls.iter().find(|x| x.0 == Ctl::Trim).unwrap().1;
+        let mut out = Vec::new();
+        cs.mouse(&press(tr.cx(), tr.cy(), 1, false), r, &ctx, &mut out);
+        cs.mouse(
+            &at(tr.cx(), tr.cy() - 10.0, MouseEv::Drag),
+            r,
+            &ctx,
+            &mut out,
+        );
+        assert!(out.iter().any(|a| matches!(a,
+            Action::Op(Op::SetTrack { id, field: TrackField::Gain(v) }) if *id == inst && (*v - 2.0).abs() < 1e-4)), "{out:?}");
+        assert!(
+            g.ctls.iter().any(|x| x.0 == Ctl::Inst),
+            "the wide channel lists it too"
+        );
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// 1.10.0 console: the folder arrow answers a few pixels around it and
+    /// lights under the pointer; a closed folder says how many it holds.
+    #[test]
+    fn the_folder_arrow_is_easy_to_hit() {
+        let d = crate::ui::edit_tests::tmpdir("console-fold");
+        let mut fx = crate::ui::edit_tests::demo(&d);
+        let ids: Vec<u32> = fx.p.tracks.iter().take(2).map(|t| t.id).collect();
+        crate::ops::apply(
+            &mut fx.p,
+            &Op::NewFolder {
+                name: "DRUMS".into(),
+                ids: ids.clone(),
+                index: None,
+            },
+        )
+        .unwrap();
+        let folder = fx.p.tracks.iter().find(|t| t.x.folder).unwrap().id;
+        let ctx = fx.ctx();
+        let mut cs = Console::new(Default::default());
+        let r = body_of(1366.0, 768.0);
+        let g = cs
+            .strips(r, &ctx)
+            .into_iter()
+            .find(|(i, _)| fx.p.tracks[*i].id == folder)
+            .map(|x| x.1)
+            .unwrap();
+        let ar = console_fold_r(g.all);
+        assert!(ar.w >= 16.0);
+        // Just outside the drawn box still toggles it.
+        let mut out = Vec::new();
+        cs.mouse(
+            &press(ar.x - 3.0, ar.bottom() + 3.0, 1, false),
+            r,
+            &ctx,
+            &mut out,
+        );
+        assert!(out.iter().any(|a| matches!(a,
+            Action::Op(Op::SetTrack { id, field: TrackField::MixCollapsed(true) }) if *id == folder)), "{out:?}");
+        let mut out = Vec::new();
+        cs.mouse(&at(ar.cx(), ar.cy(), MouseEv::Move), r, &ctx, &mut out);
+        assert_eq!(cs.hover, Some((folder, Ctl::Fold)));
+        assert!(fold_tip(&fx.p, fx.p.track(folder).unwrap()).contains("2 channels"));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// Pictures of CONSOLE with the master's inserts (`NIRUDAW_SHOTS`):
+    /// a laptop, full HD and an ultrawide, the AMOUNT row and the menu.
+    #[test]
+    fn console_master_pictures() {
+        let Some(out) = std::env::var_os("NIRUDAW_SHOTS") else {
+            return;
+        };
+        let out = std::path::PathBuf::from(out);
+        std::fs::create_dir_all(&out).unwrap();
+        let (d, mut fx, _, _) = master_fx("console-master-shots");
+        // A busy master: a target too, and a folder to show its arrow.
+        let (op, _) = crate::masters::target_op(&fx.p, Some("STREAMING -14 LUFS")).unwrap();
+        crate::ops::apply(&mut fx.p, &op).unwrap();
+        let ids: Vec<u32> = fx.p.tracks.iter().skip(1).take(2).map(|t| t.id).collect();
+        crate::ops::apply(
+            &mut fx.p,
+            &Op::NewFolder {
+                name: "BED".into(),
+                ids,
+                index: None,
+            },
+        )
+        .unwrap();
+        fx.st.lufs_m = -15.2;
+        fx.st.lufs_s = -14.6;
+        fx.st.lufs_i = -14.1;
+        fx.st.true_peak = 0.84;
+        for (w, h, tag) in [
+            (1366.0, 768.0, "1366x768"),
+            (1920.0, 1080.0, "1920x1080"),
+            (3440.0, 1440.0, "3440x1440"),
+        ] {
+            let mut mv = super::super::mix::MixView::new(Default::default());
+            mv.mode = super::super::mix::MixMode::Console;
+            super::super::edmix_tests::shot(
+                &mut mv,
+                &fx,
+                w,
+                h,
+                1.0,
+                &out.join(format!("console-master-{tag}.png")),
+            );
+        }
+        // The enlarged channel: its trim beside the pan.
+        {
+            let inst =
+                fx.p.tracks
+                    .iter()
+                    .find(|t| t.kind == TrackKind::Instrument && t.instrument.is_some())
+                    .unwrap()
+                    .id;
+            let mut mv = super::super::mix::MixView::new(Default::default());
+            mv.mode = super::super::mix::MixMode::Console;
+            mv.console.big = Some(inst);
+            super::super::edmix_tests::shot(
+                &mut mv,
+                &fx,
+                1366.0,
+                768.0,
+                1.0,
+                &out.join("console-wide-1366x768.png"),
+            );
+        }
+        // The menu of the master's first insert, and a closed folder.
+        let fid = fx.p.tracks.iter().find(|t| t.x.folder).unwrap().id;
+        crate::ops::apply(
+            &mut fx.p,
+            &Op::SetTrack {
+                id: fid,
+                field: TrackField::MixCollapsed(true),
+            },
+        )
+        .unwrap();
+        let mut mv = super::super::mix::MixView::new(Default::default());
+        mv.mode = super::super::mix::MixMode::Console;
+        let full = R::new(0.0, 41.0, 1366.0, 768.0 - 65.0);
+        let body = R::new(0.0, 41.0 + 26.0, 1366.0, 768.0 - 65.0 - 26.0);
+        let m = mv.console.master(body, &fx.ctx());
+        let fr = m.ins.iter().find(|x| x.0 == Ctl::Fx(0)).unwrap().1;
+        let mut o = Vec::new();
+        View::mouse(
+            &mut mv,
+            &press(fr.x + 10.0, fr.cy(), 3, false),
+            full,
+            &fx.ctx(),
+            &mut o,
+        );
+        super::super::edmix_tests::shot(
+            &mut mv,
+            &fx,
+            1366.0,
+            768.0,
+            1.0,
+            &out.join("console-master-menu-1366x768.png"),
+        );
         let _ = std::fs::remove_dir_all(d);
     }
 }

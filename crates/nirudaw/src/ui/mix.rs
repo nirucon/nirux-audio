@@ -1043,6 +1043,11 @@ impl MixView {
         }
         if self.mode == MixMode::Console {
             let taken = self.console.mouse(m, body, ctx, out);
+            // 1.10.0 console: the insert clicked there is the one Delete
+            // removes and Enter opens, as in DEFAULT.
+            if self.console.sel_slot.is_some() {
+                self.slot_sel = self.console.sel_slot;
+            }
             // 1.6.6 mix: a menu the desk opened (an insert's, a send's).
             if let Some(mm) = self.console.menu_req.take() {
                 self.menu = Some(mm);
@@ -2023,7 +2028,7 @@ impl MixView {
     }
 
     /// AMOUNT of master character `index` to `v`, with what to say.
-    fn set_amount(index: usize, v: f32, ctx: &Ctx, out: &mut Vec<Action>) {
+    pub(super) fn set_amount(index: usize, v: f32, ctx: &Ctx, out: &mut Vec<Action>) {
         let p = ctx.project;
         if let Some(op) = crate::masters::amount_op(p, index, v) {
             let name = p.master.look.characters[index].name.clone();
@@ -2364,6 +2369,7 @@ impl MixView {
     fn body_key(&mut self, k: &KeyEvent, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
         match k.key {
             Some(Key::Delete) | Some(Key::Backspace) => {
+                self.console.sel_slot = None;
                 if let Some(id) = self.slot_sel.take() {
                     if ctx.project.slot(id).is_some() {
                         out.push(Action::Op(Op::RemoveSlot { id }));
@@ -3136,6 +3142,14 @@ impl MixView {
             }
         } else if g.slots.contains(x, y) {
             let k = ((y - g.slots.y) / SLOT_H).floor() as usize;
+            // 1.10.0 console: "+N more" opens the FX panel (the master's
+            // effects), not the hidden fourth one.
+            if k == 3 && ms.fx.len() > 4 {
+                self.reqs
+                    .borrow_mut()
+                    .push(Req::Open(PanelKind::Chain { track: 0 }));
+                return true;
+            }
             match ms.fx.get(k) {
                 // 1.6.6 mix: the insert's menu.
                 Some(s) if button == 3 => {
@@ -3324,21 +3338,29 @@ impl MixView {
     }
 }
 
-/// 1.6.1 mod: a "~" at the top of a fader a modulator moves (and its
-/// pan: "~P").
-fn mod_mark(c: &mut Canvas, fader: R, t: &crate::model::Track, ctx: &Ctx) {
+/// 1.6.1 mod: the mark of a track a modulator moves: "~" its fader,
+/// "~P" its pan (1.10.0 console: shared with the desk).
+pub(super) fn mod_text(t: &crate::model::Track, ctx: &Ctx) -> Option<&'static str> {
     use crate::model::Target;
     let p = ctx.project;
     if p.mods.is_empty() {
-        return;
+        return None;
     }
     let vol = crate::modulate::moved(p, t.id, &Target::Volume);
     let pan = crate::modulate::moved(p, t.id, &Target::Pan);
-    let mark = match (vol, pan) {
-        (true, true) => "~ ~P",
-        (true, false) => "~",
-        (false, true) => "~P",
-        _ => return,
+    match (vol, pan) {
+        (true, true) => Some("~ ~P"),
+        (true, false) => Some("~"),
+        (false, true) => Some("~P"),
+        _ => None,
+    }
+}
+
+/// 1.6.1 mod: a "~" at the top of a fader a modulator moves (and its
+/// pan: "~P").
+fn mod_mark(c: &mut Canvas, fader: R, t: &crate::model::Track, ctx: &Ctx) {
+    let Some(mark) = mod_text(t, ctx) else {
+        return;
     };
     c.text(
         Face::Sans,
@@ -3461,6 +3483,47 @@ mod tests {
         // Members carry the tag.
         let t = fx.p.track(members[0]).unwrap();
         assert_eq!(w::vca_label(t, &fx.p).as_deref(), Some("V1"));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    // 1.10.0 console
+    /// DEFAULT's "+N more" on the master opens the FX panel of the master
+    /// (it used to act on the hidden fourth effect).
+    #[test]
+    fn the_masters_more_row_opens_its_fx_panel() {
+        use super::super::view::{Mouse, MouseEv};
+        let d = crate::ui::edit_tests::tmpdir("mix-master-more");
+        let mut fx = crate::ui::edit_tests::demo(&d);
+        for i in 0..5u32 {
+            fx.p.master.fx.push(Slot {
+                id: 960 + i,
+                plugin: "nirucomp".into(),
+                state: String::new(),
+                bypass: false,
+            });
+        }
+        let reqs: Reqs = Default::default();
+        let mut mv = MixView::new(reqs.clone());
+        let r = R::new(0.0, 67.0, 1366.0, 677.0);
+        let g = mv.master(r);
+        let y = g.slots.y + 3.0 * SLOT_H + 5.0;
+        let m = Mouse {
+            x: g.slots.cx(),
+            y,
+            ev: MouseEv::Down {
+                button: 1,
+                double: false,
+            },
+            mods: Default::default(),
+        };
+        let mut out = Vec::new();
+        let ctx = fx.ctx();
+        mv.down(&m, 1, false, r, &ctx, &mut out);
+        assert!(reqs
+            .borrow()
+            .contains(&Req::Open(PanelKind::Chain { track: 0 })));
+        assert!(!out.iter().any(|a| matches!(a, Action::Op(_))), "{out:?}");
+        assert!(mv.drag.is_none());
         let _ = std::fs::remove_dir_all(d);
     }
 }

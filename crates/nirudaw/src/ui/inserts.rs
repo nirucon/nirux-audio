@@ -211,6 +211,21 @@ pub enum MixAct {
     // 1.9.0 hw
     /// A hardware insert: PING, REARM, PRINT.
     Hw(crate::ipc::HwCmd),
+    // 1.10.0 console
+    /// A send's menu: pre or post fader, back to -12 dB, remove it.
+    SendPre {
+        track: u32,
+        index: usize,
+        pre: bool,
+    },
+    SendReset {
+        track: u32,
+        index: usize,
+    },
+    RemoveSend {
+        track: u32,
+        index: usize,
+    },
 }
 
 /// The tracks COPY TO SELECTED CHANNELS copies an insert of `from` to:
@@ -358,6 +373,44 @@ pub fn send_menu(p: &Project, t: &Track, (x, y): (f32, f32), bounds: R) -> Menu<
         rows.extend(busses);
     }
     Menu::titled("SEND TO", rows, x, y, bounds)
+}
+
+// 1.10.0 console
+/// The menu of send `index` of track `t` (CONSOLE's right click on a send
+/// knob): PRE FADER (ticked when it is), BACK TO -12 DB and REMOVE SEND.
+pub fn send_edit_menu(
+    p: &Project,
+    t: &Track,
+    index: usize,
+    (x, y): (f32, f32),
+    bounds: R,
+) -> Menu<MixAct> {
+    let s = &t.sends[index.min(t.sends.len().saturating_sub(1))];
+    let to = p
+        .track(s.to)
+        .map(|b| super::widgets::track_name(b))
+        .unwrap_or_else(|| "?".into());
+    let rows = vec![
+        Row::item(
+            "PRE FADER",
+            MixAct::SendPre {
+                track: t.id,
+                index,
+                pre: !s.pre,
+            },
+        )
+        .ticked(s.pre),
+        Row::item("BACK TO -12 DB", MixAct::SendReset { track: t.id, index }),
+        Row::Sep,
+        Row::item("REMOVE SEND", MixAct::RemoveSend { track: t.id, index }),
+    ];
+    Menu::titled(
+        &format!("SEND TO {}", to.to_uppercase()),
+        rows,
+        x,
+        y,
+        bounds,
+    )
 }
 
 /// The busses track `t` can send to and does not yet.
@@ -520,6 +573,33 @@ pub fn act(a: &MixAct, p: &Project, reqs: &super::app::Reqs, out: &mut Vec<Actio
         })),
         MixAct::MasterPresets => reqs.borrow_mut().push(Req::Open(PanelKind::MasterPresets)),
         MixAct::Hw(cmd) => out.push(Action::Send(ToEngine::Hw { cmd: cmd.clone() })),
+        MixAct::SendPre { track, index, pre } => {
+            if let Some(s) = p.track(*track).and_then(|t| t.sends.get(*index)) {
+                out.push(Action::Op(Op::SetSend {
+                    track: *track,
+                    index: *index,
+                    level_db: s.level_db,
+                    pre: *pre,
+                }));
+            }
+        }
+        MixAct::SendReset { track, index } => {
+            if let Some(s) = p.track(*track).and_then(|t| t.sends.get(*index)) {
+                out.push(Action::Op(Op::SetSend {
+                    track: *track,
+                    index: *index,
+                    level_db: -12.0,
+                    pre: s.pre,
+                }));
+            }
+        }
+        MixAct::RemoveSend { track, index } => {
+            out.push(Action::Op(Op::RemoveSend {
+                track: *track,
+                index: *index,
+            }));
+            out.push(Action::Say("Send removed (Ctrl+Z brings it back)".into()));
+        }
     }
     out.push(Action::Redraw);
 }
@@ -681,6 +761,62 @@ mod tests {
         assert_eq!(
             labels,
             vec!["NEW REVERB RETURN", "NEW DELAY RETURN", "REVERB"]
+        );
+    }
+
+    // 1.10.0 console
+    #[test]
+    fn a_sends_menu_sets_pre_resets_and_removes() {
+        let mut p = project();
+        let gtr = p.tracks[0].id;
+        let bus = p.tracks[2].id;
+        apply(
+            &mut p,
+            &Op::AddSend {
+                track: gtr,
+                to: bus,
+                level_db: -3.0,
+                pre: false,
+            },
+        )
+        .unwrap();
+        let t = p.track(gtr).unwrap().clone();
+        let m = send_edit_menu(&p, &t, 0, (10.0, 10.0), R::new(0.0, 0.0, 800.0, 600.0));
+        assert_eq!(m.title, "SEND TO REVERB");
+        let acts: Vec<MixAct> = m
+            .rows
+            .iter()
+            .filter_map(|r| match r {
+                super::super::menu::Row::Item { act, .. } => act.clone(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(acts.len(), 3);
+        let reqs: super::super::app::Reqs = Default::default();
+        let run = |a: &MixAct| {
+            let mut out = Vec::new();
+            act(a, &p, &reqs, &mut out);
+            out
+        };
+        let out = run(&acts[0]);
+        assert!(
+            out.iter().any(|a| matches!(a,
+            Action::Op(Op::SetSend { track, index: 0, level_db, pre: true })
+                if *track == gtr && (*level_db + 3.0).abs() < 1e-6)),
+            "{out:?}"
+        );
+        let out = run(&acts[1]);
+        assert!(
+            out.iter().any(|a| matches!(a,
+            Action::Op(Op::SetSend { index: 0, level_db, pre: false, .. })
+                if (*level_db + 12.0).abs() < 1e-6)),
+            "{out:?}"
+        );
+        let out = run(&acts[2]);
+        assert!(
+            out.iter().any(|a| matches!(a,
+            Action::Op(Op::RemoveSend { track, index: 0 }) if *track == gtr)),
+            "{out:?}"
         );
     }
 }
