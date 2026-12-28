@@ -2393,14 +2393,20 @@ impl RecordView {
 
     /// The time selection (Ctrl+drag over audio) in beats.
     fn selection_span(&self, ctx: &Ctx) -> Option<(f64, f64)> {
+        self.time_selection(ctx.project, ctx.tm)
+    }
+
+    /// 1.11.0 export: the time selection (Ctrl+drag over audio) in beats,
+    /// for Export's SELECTION.
+    pub fn time_selection(&self, p: &crate::model::Project, tm: &TempoMap) -> Option<(f64, f64)> {
         let mut span: Option<(f64, f64)> = None;
         for s in self.sels() {
-            let Some((_, c)) = ctx.project.find_clip(s.clip) else {
+            let Some((_, c)) = p.find_clip(s.clip) else {
                 continue;
             };
-            let s0 = ctx.tm.beat_to_sample(c.start);
-            let a = ctx.tm.sample_to_beat(s0 + s.f0.min(s.f1) as f64);
-            let b = ctx.tm.sample_to_beat(s0 + s.f0.max(s.f1) as f64);
+            let s0 = tm.beat_to_sample(c.start);
+            let a = tm.sample_to_beat(s0 + s.f0.min(s.f1) as f64);
+            let b = tm.sample_to_beat(s0 + s.f0.max(s.f1) as f64);
             span = Some(match span {
                 Some((x, y)) => (x.min(a), y.max(b)),
                 None => (a, b),
@@ -2763,7 +2769,11 @@ impl RecordView {
                 let (x, y) = self.hover.unwrap_or((r.cx(), r.cy()));
                 self.open_color_menu(ColorOf::Song(id), x, y, out);
             }
-            SongMenu::Album => self.reqs.borrow_mut().push(Req::Open(PanelKind::Export)),
+            SongMenu::Album => {
+                // 1.11.0 export: Export opens on SONGS.
+                super::panels::open_on_songs();
+                self.reqs.borrow_mut().push(Req::Open(PanelKind::Export))
+            }
         }
     }
 

@@ -30,6 +30,7 @@ mod mod_page;
 mod tracks_page;
 // 1.6.0 ui
 mod assist_page;
+mod export_page; // 1.11.0 export
 #[cfg(test)]
 mod hw_shots;
 mod io_page; // 1.6.5 io
@@ -37,7 +38,8 @@ mod strips_page; // 1.8.0 strips
 #[cfg(test)]
 mod strips_shots; // 1.8.0 strips // 1.9.0 hw
 pub use assist_page::{assist_outs, AHit};
-pub use strips_page::SHit;
+pub use export_page::open_on_songs;
+pub use strips_page::SHit; // 1.11.0 export
 
 /// What a panel wants done.
 #[derive(Clone, Debug, PartialEq)]
@@ -80,9 +82,6 @@ enum Field {
     /// HARDWARE INSERT: its name.
     HwName,
 }
-
-/// Export REGION's range index of song 0 (parts count from 0).
-const SONG_RANGE: usize = 1000;
 
 #[derive(Clone, Debug, PartialEq)]
 enum Hit {
@@ -180,10 +179,11 @@ enum Hit {
     What(ExportWhat),
     Format(ExportFormat),
     Norm(Option<f32>),
-    Tail,
     /// EXPORT ALBUM: the gap after each song (steps 0, 2, 4 s).
     Gap,
-    Range(Option<usize>),
+    // 1.11.0 export
+    /// The export panel's RANGE, TAIL, RATE, LEVEL, bundles, CHECK.
+    Ex(export_page::EHit),
     /// Export stems: a track in or out, or every track in again.
     Stem(u32),
     StemsAll,
@@ -338,9 +338,9 @@ pub struct Panels {
     what: ExportWhat,
     format: ExportFormat,
     norm: Option<f32>,
-    tail: bool,
-    /// Region: None the loop, Some(i) part i, Some(SONG_RANGE + i) song i.
-    range: Option<usize>,
+    // 1.11.0 export
+    /// The export panel's RANGE, TAIL, rate, dither, LEVEL SONGS.
+    ex: export_page::ExportUi,
     /// EXPORT ALBUM: seconds of silence after each song.
     gap: f32,
     /// The setlist page's ADD THIS PROJECT row (for the songs button).
@@ -621,8 +621,7 @@ impl Panels {
             what: ExportWhat::Mix,
             format: ExportFormat::Wav24,
             norm: None,
-            tail: true,
-            range: None,
+            ex: Default::default(),
             gap: 0.0,
             setlist_add_y: None,
             stems_off: Default::default(),
@@ -777,6 +776,10 @@ impl Panels {
         } else if let Some(t) = NEXT_TAB.with(|c| c.take()) {
             self.tab = t;
             self.focus = None;
+        }
+        // 1.11.0 export: EXPORT ALBUM opens on SONGS.
+        if matches!(kind, PanelKind::Export) {
+            self.export_opened();
         }
         if matches!(kind, PanelKind::NewTrack) {
             if let Some(k) = NEXT_NEW_KIND.with(|c| c.take()) {
@@ -3186,365 +3189,6 @@ impl Panels {
         }
     }
 
-    fn draw_export(&mut self, c: &mut Canvas, b: R, st: &EngineState, ctx: &Ctx) {
-        let pal = ctx.pal;
-        let mut y = b.y;
-        let row = |s: &mut Self, c: &mut Canvas, y: f32, items: Vec<(String, bool, Hit)>| {
-            let bw = ((b.w - 6.0 * (items.len() as f32 - 1.0)) / items.len() as f32).min(130.0);
-            for (k, (l, lit, h)) in items.into_iter().enumerate() {
-                s.btn(
-                    c,
-                    R::new(b.x + k as f32 * (bw + 6.0), y, bw, 26.0),
-                    pal,
-                    &l,
-                    lit,
-                    h,
-                );
-            }
-        };
-        Self::section(c, b.x, y, pal, "What");
-        y += 16.0;
-        row(
-            self,
-            c,
-            y,
-            vec![
-                (
-                    "MIX".into(),
-                    self.what == ExportWhat::Mix,
-                    Hit::What(ExportWhat::Mix),
-                ),
-                (
-                    "REGION".into(),
-                    self.what == ExportWhat::Region,
-                    Hit::What(ExportWhat::Region),
-                ),
-                (
-                    "STEMS".into(),
-                    self.what == ExportWhat::Stems,
-                    Hit::What(ExportWhat::Stems),
-                ),
-                (
-                    "ALBUM".into(),
-                    self.what == ExportWhat::Album,
-                    Hit::What(ExportWhat::Album),
-                ),
-            ],
-        );
-        y += 32.0;
-        let note = match self.what {
-            ExportWhat::Mix => "the whole song through the master".to_string(),
-            ExportWhat::Region => "the loop range or a part".to_string(),
-            ExportWhat::Stems => {
-                "stems: tracks and busses, one file each (before the master)".to_string()
-            }
-            ExportWhat::Album => match ctx.project.songs.len() {
-                0 => "album: no songs yet (double-click the SONGS row in Record)".to_string(),
-                1 => "album: the 1 song as its own file".to_string(),
-                n => format!("album: {n} songs, one numbered file each"),
-            },
-        };
-        c.text(Face::Sans, 9.0, b.x, y, Align::Left, pal.label, 1.0, &note);
-        y += 20.0;
-        if self.what == ExportWhat::Stems {
-            // Which tracks: every one lit at first; a click leaves one out.
-            let tracks: Vec<(u32, String)> = ctx
-                .project
-                .tracks
-                .iter()
-                .filter(|t| !t.mute)
-                .map(|t| (t.id, w::track_name(t)))
-                .collect();
-            let per = 3usize;
-            let bw = ((b.w - 6.0 * (per as f32 - 1.0)) / per as f32).min(130.0);
-            let shown = tracks.len().min(17);
-            for (k, (id, name)) in tracks.iter().take(shown).enumerate() {
-                let r = R::new(
-                    b.x + (k % per) as f32 * (bw + 6.0),
-                    y + (k / per) as f32 * 24.0,
-                    bw,
-                    20.0,
-                );
-                let on = !self.stems_off.contains(id);
-                self.btn(c, r, pal, name, on, Hit::Stem(*id));
-            }
-            let k = shown;
-            let r = R::new(
-                b.x + (k % per) as f32 * (bw + 6.0),
-                y + (k / per) as f32 * 24.0,
-                bw,
-                20.0,
-            );
-            let all = if self.stems_off.is_empty() {
-                format!("ALL {}", tracks.len())
-            } else {
-                format!(
-                    "{} OF {}: ALL",
-                    tracks.len() - self.stems_off.len(),
-                    tracks.len()
-                )
-            };
-            self.btn(c, r, pal, &all, self.stems_off.is_empty(), Hit::StemsAll);
-            y += (k / per + 1) as f32 * 24.0 + 8.0;
-        }
-        if self.what == ExportWhat::Region {
-            let p = ctx.project;
-            let mut items = vec![("LOOP".to_string(), self.range.is_none(), Hit::Range(None))];
-            for (i, part) in p.parts.iter().enumerate().take(5) {
-                items.push((
-                    part.name.clone(),
-                    self.range == Some(i),
-                    Hit::Range(Some(i)),
-                ));
-            }
-            // Songs take the places the parts leave (6 at most in all).
-            let room = 6usize.saturating_sub(items.len());
-            for (i, song) in p.songs.iter().enumerate().take(room) {
-                let k = SONG_RANGE + i;
-                items.push((
-                    song.name.clone(),
-                    self.range == Some(k),
-                    Hit::Range(Some(k)),
-                ));
-            }
-            row(self, c, y, items);
-            y += 34.0;
-        }
-        Self::section(c, b.x, y, pal, "Format");
-        y += 16.0;
-        row(
-            self,
-            c,
-            y,
-            vec![
-                (
-                    "WAV 24".into(),
-                    self.format == ExportFormat::Wav24,
-                    Hit::Format(ExportFormat::Wav24),
-                ),
-                (
-                    "WAV 32 FLOAT".into(),
-                    self.format == ExportFormat::Wav32f,
-                    Hit::Format(ExportFormat::Wav32f),
-                ),
-                (
-                    "FLAC 24".into(),
-                    self.format == ExportFormat::Flac24,
-                    Hit::Format(ExportFormat::Flac24),
-                ),
-            ],
-        );
-        y += 32.0;
-        // MP3 through the system's libmp3lame: greyed when it is missing.
-        let mp3 = crate::mp3::available();
-        let bw = ((b.w - 12.0) / 3.0).min(130.0);
-        for (k, (label, f)) in [
-            ("MP3 320", ExportFormat::Mp3Cbr320),
-            ("MP3 V0", ExportFormat::Mp3V0),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let r = R::new(b.x + k as f32 * (bw + 6.0), y, bw, 26.0);
-            if mp3 {
-                self.btn(c, r, pal, label, self.format == f, Hit::Format(f));
-            } else {
-                w::button(c, r, pal, label, false, false);
-                c.rrect(r, 3.0, pal.panel, 0.6);
-                self.hit(r, Hit::NoMp3);
-            }
-        }
-        y += 32.0;
-        if !mp3 {
-            c.text(
-                Face::Sans,
-                9.0,
-                b.x,
-                y,
-                Align::Left,
-                pal.label,
-                1.0,
-                crate::mp3::MISSING_HINT,
-            );
-            y += 20.0;
-        } else if self.format.is_mp3() {
-            if !self.artist_seeded {
-                self.artist_seeded = true;
-                if self.artist.is_empty() {
-                    self.artist.set_text(&st.artist);
-                }
-            }
-            c.text(
-                Face::Sans,
-                9.0,
-                b.x,
-                y + 6.0,
-                Align::Left,
-                pal.label,
-                1.0,
-                "ARTIST",
-            );
-            self.field(
-                c,
-                R::new(b.x + 56.0, y, b.w - 56.0, 24.0),
-                pal,
-                Field::Artist,
-            );
-            y += 28.0;
-            c.text(
-                Face::Sans,
-                9.0,
-                b.x,
-                y,
-                Align::Left,
-                pal.label,
-                1.0,
-                if self.what == ExportWhat::Album {
-                    "Album: the project; titles: the songs, numbered. Masters stay WAV or FLAC."
-                } else {
-                    "Title: the project name. For listening; masters stay WAV or FLAC."
-                },
-            );
-            y += 20.0;
-        }
-        y += 8.0;
-        Self::section(c, b.x, y, pal, "Loudness");
-        y += 16.0;
-        let norms: [(Option<f32>, &str); 5] = [
-            (None, "AS IT IS"),
-            (Some(-23.0), "-23"),
-            (Some(-16.0), "-16"),
-            (Some(-14.0), "-14"),
-            (Some(-9.0), "-9"),
-        ];
-        row(
-            self,
-            c,
-            y,
-            norms
-                .iter()
-                .map(|(v, l)| (l.to_string(), self.norm == *v, Hit::Norm(*v)))
-                .collect(),
-        );
-        y += 32.0;
-        c.text(
-            Face::Sans,
-            9.0,
-            b.x,
-            y,
-            Align::Left,
-            pal.label,
-            1.0,
-            "LUFS integrated; the true peak stays under -1 dBTP.",
-        );
-        y += 24.0;
-        self.btn(
-            c,
-            R::new(b.x, y, 200.0, 26.0),
-            pal,
-            if self.tail {
-                "TAIL: RING OUT"
-            } else {
-                "TAIL: CUT AT THE END"
-            },
-            self.tail,
-            Hit::Tail,
-        );
-        if self.what == ExportWhat::Album {
-            let gap = if self.gap > 0.0 {
-                format!("GAP: {:.0} S", self.gap)
-            } else {
-                "GAP: NONE".to_string()
-            };
-            let gw = (b.w - 210.0).clamp(60.0, 140.0);
-            self.btn(
-                c,
-                R::new(b.x + 210.0, y, gw, 26.0),
-                pal,
-                &gap,
-                self.gap > 0.0,
-                Hit::Gap,
-            );
-        }
-        y += 36.0;
-        // 1.9.0 hw: a hardware insert that plays makes it real time.
-        let gear: Vec<String> = st
-            .hw
-            .inserts
-            .iter()
-            .filter(|i| i.on && ctx.project.slot(i.slot).is_some_and(|s| !s.bypass))
-            .filter_map(|i| ctx.project.slot(i.slot).map(crate::plugins::slot_name))
-            .collect();
-        if !gear.is_empty() {
-            w::text_in(
-                c,
-                R::new(b.x, y, b.w, 14.0),
-                Face::Sans,
-                9.5,
-                Align::Left,
-                pal.accent,
-                1.0,
-                &format!(
-                    "REAL TIME: {} on, so it plays through the hardware as long as the song \
-                     (Escape cancels). Bypass it for a fast export.",
-                    gear.join(", ")
-                ),
-            );
-        }
-        y += 8.0;
-        let busy = st.progress.as_ref().is_some_and(|p| p.1 < 1.0);
-        self.btn(
-            c,
-            R::new(b.x, y, b.w, 34.0),
-            pal,
-            if busy { "EXPORTING ..." } else { "EXPORT" },
-            true,
-            Hit::Go,
-        );
-        y += 44.0;
-        if let Some((what, done)) = &st.progress {
-            let pr = R::new(b.x, y, b.w, 12.0);
-            c.rrect(pr, 3.0, Rgb::BLACK, 0.5);
-            c.rrect(
-                R::new(pr.x, pr.y, pr.w * done.clamp(0.0, 1.0), pr.h),
-                3.0,
-                pal.accent,
-                1.0,
-            );
-            c.text(
-                Face::Sans,
-                9.0,
-                b.x,
-                y + 16.0,
-                Align::Left,
-                pal.label,
-                1.0,
-                &format!("{what}: {:.0} %", done * 100.0),
-            );
-            y += 40.0;
-        }
-        y = y.max(b.bottom() - 60.0);
-        Self::section(c, b.x, y, pal, "For other programs");
-        y += 16.0;
-        let half = ((b.w - 8.0) / 2.0).floor().min(240.0);
-        self.btn(
-            c,
-            R::new(b.x, y, half, 26.0),
-            pal,
-            "REAPER PROJECT (.RPP)",
-            false,
-            Hit::Rpp,
-        );
-        self.btn(
-            c,
-            R::new(b.x + half + 8.0, y, half, 26.0),
-            pal,
-            "MIDI FILE (.MID)",
-            false,
-            Hit::MidiFile,
-        );
-    }
-
     /// The preset rows shown (name, section, favorite).
     fn preset_rows(&self, plugin: &str) -> Vec<(String, String, bool)> {
         let Some(e) = crate::plugins::find(plugin) else {
@@ -5565,7 +5209,6 @@ impl Panels {
             Hit::Format(f) => self.format = f,
             Hit::NoMp3 => out.push(PanelOut::Say(crate::mp3::MISSING_HINT.into(), true)),
             Hit::Norm(n) => self.norm = n,
-            Hit::Tail => self.tail = !self.tail,
             Hit::Gap => {
                 self.gap = match self.gap as u32 {
                     0 => 2.0,
@@ -5573,80 +5216,14 @@ impl Panels {
                     _ => 0.0,
                 }
             }
-            Hit::Range(r) => self.range = r,
+            Hit::Ex(h) => self.export_hit(h, st, ctx, out),
             Hit::Stem(id) => {
                 if !self.stems_off.remove(&id) {
                     self.stems_off.insert(id);
                 }
             }
             Hit::StemsAll => self.stems_off.clear(),
-            Hit::Go if self.what == ExportWhat::Stems && !self.stems_off.is_empty() => {
-                let tracks: Vec<u32> = ctx
-                    .project
-                    .tracks
-                    .iter()
-                    .filter(|t| !t.mute && !self.stems_off.contains(&t.id))
-                    .map(|t| t.id)
-                    .collect();
-                send(
-                    out,
-                    ToEngine::ExportTracks {
-                        spec: ExportSpec {
-                            what: ExportWhat::Stems,
-                            format: self.format,
-                            range: None,
-                            normalize: self.norm,
-                            tail: self.tail,
-                            dir: None,
-                            gap: 0.0,
-                            artist: self
-                                .format
-                                .is_mp3()
-                                .then(|| self.artist.text().trim().to_string()),
-                        },
-                        job: crate::ipc::TrackJob {
-                            tracks,
-                            ..Default::default()
-                        },
-                    },
-                );
-            }
-            Hit::Go => {
-                let range = match self.what {
-                    ExportWhat::Region => match self.range {
-                        None => Some((ctx.project.looping.start, ctx.project.looping.end)),
-                        Some(i) if i >= SONG_RANGE => ctx
-                            .project
-                            .songs
-                            .get(i - SONG_RANGE)
-                            .map(|s| (s.start, s.end)),
-                        Some(i) => ctx.project.parts.get(i).map(|p| (p.start, p.end)),
-                    },
-                    _ => None,
-                };
-                send(
-                    out,
-                    ToEngine::Export {
-                        spec: ExportSpec {
-                            what: self.what,
-                            format: self.format,
-                            range,
-                            normalize: self.norm,
-                            tail: self.tail,
-                            dir: None,
-                            artist: self
-                                .format
-                                .is_mp3()
-                                .then(|| self.artist.text().trim().to_string()),
-                            gap: if self.what == ExportWhat::Album {
-                                self.gap
-                            } else {
-                                0.0
-                            },
-                        },
-                    },
-                );
-            }
+            Hit::Go => self.export_go(None, ctx, out),
             Hit::Rpp => send(out, ToEngine::ExportRpp),
             Hit::MidiFile => send(out, ToEngine::ExportMidi { clips: Vec::new() }),
             Hit::Kind(k) => {

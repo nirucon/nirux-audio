@@ -31,6 +31,8 @@ pub struct EngineState {
     pub projects: Vec<ProjectInfo>,
     /// Export progress: (what, 0..1).
     pub progress: Option<(String, f32)>,
+    /// 1.11.0 export: the last RELEASE CHECK (before or after export).
+    pub export_check: Option<crate::ipc::ReleaseCheck>,
     /// The last line for the status bar (text, error).
     pub message: Option<(String, bool)>,
     /// Media files whose overview changed since the UI last looked.
@@ -106,6 +108,7 @@ impl Default for EngineState {
             io: None,
             projects: Vec::new(),
             progress: None,
+            export_check: None,
             message: None,
             media: Vec::new(),
             peers: None,
@@ -248,6 +251,10 @@ impl EngineState {
             }
             FromEngine::Templates { list } => {
                 self.templates = Some(list);
+                ch.other = true;
+            }
+            FromEngine::ExportCheck { check } => {
+                self.export_check = Some(check);
                 ch.other = true;
             }
             FromEngine::Progress { what, done } => {

@@ -210,12 +210,113 @@ pub enum ExportFormat {
     Mp3Cbr320,
     /// MP3 VBR V0.
     Mp3V0,
+    // 1.11.0 export
+    /// WAV 16-bit, TPDF dithered (noise shaped with `ExportSpec::shaped`).
+    Wav16,
+    /// FLAC 16-bit, dithered as WAV 16.
+    Flac16,
 }
 
 impl ExportFormat {
     pub fn is_mp3(self) -> bool {
         matches!(self, ExportFormat::Mp3Cbr320 | ExportFormat::Mp3V0)
     }
+
+    /// 1.11.0 export: the file name extension.
+    pub fn ext(self) -> &'static str {
+        match self {
+            ExportFormat::Flac24 | ExportFormat::Flac16 => "flac",
+            ExportFormat::Mp3Cbr320 | ExportFormat::Mp3V0 => "mp3",
+            _ => "wav",
+        }
+    }
+
+    /// 1.11.0 export: 16-bit (dithered to 16 bits).
+    pub fn is_16(self) -> bool {
+        matches!(self, ExportFormat::Wav16 | ExportFormat::Flac16)
+    }
+}
+
+// 1.11.0 export
+/// QUICK MASTER bundles: several files for one purpose in one folder,
+/// in one click (docs/NIRUDAW.md, Export).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Bundle {
+    /// WAV 24 (or FLAC 24 when FLAC is chosen) at the project rate, and
+    /// MP3 320, in folders of their own.
+    Bandcamp,
+    /// WAV 16-bit 44.1 kHz dithered, -14 LUFS, -1 dBTP, songs leveled.
+    Streaming,
+    /// WAV 16-bit 44.1 kHz with the album's gaps (2 s when none is set).
+    Cd,
+    /// MP3 320.
+    Demo,
+}
+
+impl Bundle {
+    pub const ALL: [Bundle; 4] = [
+        Bundle::Bandcamp,
+        Bundle::Streaming,
+        Bundle::Cd,
+        Bundle::Demo,
+    ];
+
+    /// The button and folder name.
+    pub fn name(self) -> &'static str {
+        match self {
+            Bundle::Bandcamp => "BANDCAMP",
+            Bundle::Streaming => "STREAMING",
+            Bundle::Cd => "CD",
+            Bundle::Demo => "DEMO",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Bundle> {
+        Bundle::ALL
+            .into_iter()
+            .find(|b| b.name().eq_ignore_ascii_case(s.trim()))
+    }
+}
+
+/// 1.11.0 export: RELEASE CHECK, one file's numbers (before export: what
+/// the file will be; after: what was written, before encoding).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct FileCheck {
+    /// The file name (without the folder).
+    pub name: String,
+    pub seconds: f64,
+    /// Integrated loudness (LUFS, BS.1770).
+    pub lufs: f32,
+    /// The highest true peak (dBTP).
+    pub true_peak: f32,
+    /// Loudness range (LU, EBU Tech 3342).
+    pub lra: f32,
+    /// Peak to loudness ratio (true peak minus integrated loudness, dB).
+    pub plr: f32,
+    /// Samples at or over full scale (0 dBFS).
+    pub clipped: u64,
+    /// The most the final limiter took off (dB; LEVEL SONGS), 0: none.
+    #[serde(default)]
+    pub limited_db: f32,
+    /// Plain warnings for this file.
+    #[serde(default)]
+    pub warnings: Vec<String>,
+}
+
+/// 1.11.0 export: RELEASE CHECK of an export (or of what it would write).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ReleaseCheck {
+    pub files: Vec<FileCheck>,
+    /// Warnings about the files together ("the songs differ by 5 LU").
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    /// The files were written (else a check before export).
+    #[serde(default)]
+    pub written: bool,
+    /// Every file written (all formats of a bundle), for NIRUMASTERLAB.
+    #[serde(default)]
+    pub paths: Vec<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -241,6 +342,60 @@ pub struct ExportSpec {
     /// EXPORT ALBUM: seconds of silence after each song but the last.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub gap: f32,
+    // 1.11.0 export
+    /// SONGS: these songs (indices into `Project::songs`), one file each
+    /// in an album folder; empty with `what` Album: every song.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub songs: Vec<usize>,
+    /// PARTS: these parts (indices into `Project::parts`), one file each
+    /// ("01 Verse.wav") in a parts folder.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<usize>,
+    /// TAIL fixed: this many seconds after the end (with `tail`); None:
+    /// AUTO (until the mix is silent, at most 30 s).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tail_secs: Option<f32>,
+    /// The files' sample rate (44100, 48000); None: the project's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate: Option<u32>,
+    /// 16-bit formats: noise shaped dither (else plain TPDF).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub shaped: bool,
+    /// LEVEL SONGS: every file reaches the loudness target (or, AS
+    /// MIXED, the songs' average) through a final true-peak limiter at
+    /// the ceiling, instead of a gain that stops at the ceiling.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub level: bool,
+    /// The true peak ceiling (dBTP); None: -1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ceiling: Option<f32>,
+    /// A QUICK MASTER bundle (several formats in one folder).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle: Option<Bundle>,
+}
+
+impl Default for ExportSpec {
+    /// The mix of the whole project as WAV 24 with its tail, as it is.
+    fn default() -> Self {
+        ExportSpec {
+            what: ExportWhat::Mix,
+            format: ExportFormat::Wav24,
+            range: None,
+            normalize: None,
+            tail: true,
+            dir: None,
+            artist: None,
+            gap: 0.0,
+            songs: Vec::new(),
+            parts: Vec::new(),
+            tail_secs: None,
+            rate: None,
+            shaped: false,
+            level: false,
+            ceiling: None,
+            bundle: None,
+        }
+    }
 }
 
 fn is_zero(x: &f32) -> bool {
@@ -824,6 +979,12 @@ pub enum ToEngine {
         spec: ExportSpec,
         job: TrackJob,
     },
+    // 1.11.0 export
+    /// RELEASE CHECK before export: render what `spec` would write and
+    /// answer with `FromEngine::ExportCheck` (nothing is written).
+    ExportCheck {
+        spec: ExportSpec,
+    },
     /// Render track `track` (or only its `clips`) to a new audio track
     /// under it, with its effects (`fx`) or the instrument alone; the
     /// source (or those clips) is muted and kept. One undo step.
@@ -1294,6 +1455,11 @@ pub enum FromEngine {
         what: String,
         /// 0..1, 1 = done.
         done: f32,
+    },
+    // 1.11.0 export
+    /// RELEASE CHECK of an export, or of a check before it.
+    ExportCheck {
+        check: ReleaseCheck,
     },
     /// A line for the status bar ("error" lines are shown in red).
     Message {

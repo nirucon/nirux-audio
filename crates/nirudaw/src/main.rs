@@ -2,7 +2,7 @@
 //! (`--engine`) and headless commands for scripts and tests.
 use nirudaw::control;
 use nirudaw::engine::{host, media};
-use nirudaw::ipc::{ExportFormat, ExportSpec, ExportWhat, Template};
+use nirudaw::ipc::Template;
 use nirudaw::project;
 use nirudaw::tempo::TempoMap;
 use std::path::{Path, PathBuf};
@@ -18,6 +18,11 @@ const HELP: &str = "nirudaw: the lean DAW of the NIRUX audio suite
                              opens it, or one starts with it) and the DAW
   nirudaw render DIR OUT.wav [--from BEAT] [--to BEAT]
   nirudaw export DIR [--midi|--stems|--album [--gap SECS]] [--flac|--wav32|--mp3|--mp3-v0] [--artist NAME] [--normalize LUFS]
+                 [--range project|loop|BEAT:BEAT] [--songs all|1,3] [--parts all|1,2] [--tail auto|off|SECS]
+                 [--wav16|--flac16 [--shaped]] [--rate 44100|48000] [--level-songs] [--ceiling DBTP]
+                 [--bundle bandcamp|streaming|cd|demo] [--check]
+                             the mix, a range, songs or parts one file each, stems,
+                             QUICK MASTER bundles; --check: RELEASE CHECK only
   nirudaw rpp DIR            REAPER project (DIR/NAME.RPP)
   nirudaw info DIR
   nirudaw disk DIR           what takes the project folder's space
@@ -135,7 +140,22 @@ fn positional(args: &[String]) -> Vec<&str> {
         if a.starts_with("--") {
             skip = matches!(
                 a.as_str(),
-                "--template" | "--from" | "--to" | "--normalize" | "--audio" | "--dir"
+                "--template"
+                    | "--from"
+                    | "--to"
+                    | "--normalize"
+                    | "--audio"
+                    | "--dir"
+                    | "--artist"
+                    | "--gap"
+                    // 1.11.0 export
+                    | "--range"
+                    | "--songs"
+                    | "--parts"
+                    | "--tail"
+                    | "--rate"
+                    | "--bundle"
+                    | "--ceiling"
             );
             continue;
         }
@@ -319,36 +339,14 @@ fn cmd_export(args: &[String]) -> i32 {
             Err(e) => fail(e.to_string()),
         };
     }
-    let spec = ExportSpec {
-        what: if has("--stems") {
-            ExportWhat::Stems
-        } else if has("--album") {
-            ExportWhat::Album
-        } else {
-            ExportWhat::Mix
-        },
-        format: if has("--flac") {
-            ExportFormat::Flac24
-        } else if has("--mp3") {
-            ExportFormat::Mp3Cbr320
-        } else if has("--mp3-v0") {
-            ExportFormat::Mp3V0
-        } else if has("--wav32") {
-            ExportFormat::Wav32f
-        } else {
-            ExportFormat::Wav24
-        },
-        range: None,
-        normalize: opt(args, "--normalize").and_then(|v| v.parse().ok()),
-        tail: true,
-        dir: None,
-        artist: opt(args, "--artist")
-            .map(|s| s.to_string())
-            .or_else(|| Some(nirudaw::devices::Settings::load().artist)),
-        gap: opt(args, "--gap")
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0.0),
+    // 1.11.0 export: ranges, tails, 16-bit, rates, bundles, leveling.
+    let mut spec = match nirudaw::export::spec_from_args(args, &p) {
+        Ok(s) => s,
+        Err(e) => return fail(e),
     };
+    if spec.artist.is_none() {
+        spec.artist = Some(nirudaw::devices::Settings::load().artist);
+    }
     let mut last = -1i32;
     let mut progress = |f: f32| {
         let pc = (f * 100.0) as i32;
@@ -357,12 +355,25 @@ fn cmd_export(args: &[String]) -> i32 {
             eprint!("\rexport {pc:3}%");
         }
     };
+    if has("--check") {
+        return match nirudaw::export::check_only(&p, &dir, &spec, &mut progress) {
+            Ok(c) => {
+                eprintln!();
+                print!("{}", nirudaw::export::check_text(&c));
+                0
+            }
+            Err(e) => fail(e),
+        };
+    }
     match nirudaw::export::export_report(&p, &dir, &spec, &mut progress) {
         Ok(r) => {
             eprintln!();
             println!("{}", r.message());
             for f in &r.files {
                 println!("{}", f.display());
+            }
+            if let Some(c) = &r.check {
+                print!("{}", nirudaw::export::check_text(c));
             }
             0
         }

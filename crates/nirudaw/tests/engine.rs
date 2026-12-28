@@ -1947,6 +1947,7 @@ fn the_mix_exports_as_mp3_when_lame_is_here() {
             dir: None,
             artist: Some("Ensamverk".into()),
             gap: 0.0,
+            ..Default::default()
         },
     });
     let text = c.wait(90.0, |m| match m {
@@ -2372,6 +2373,7 @@ fn three_nirusample_tracks_make_one_kit_that_sounds_the_same() {
         dir: None,
         artist: None,
         gap: 0.0,
+        ..Default::default()
     };
     c.send(ToEngine::Export { spec: spec.clone() });
     exported(&mut c);
@@ -4049,6 +4051,7 @@ fn the_reference_is_heard_and_never_exported() {
             dir: None,
             artist: None,
             gap: 0.0,
+            ..Default::default()
         },
     });
     c.wait(60.0, |m| match m {
@@ -5152,6 +5155,7 @@ fn a_track_exports_with_fx_dry_through_the_master_and_as_a_clip() {
         dir: None,
         artist: None,
         gap: 0.0,
+        ..Default::default()
     };
     let level = |c: &mut Conn, sound: TrackSound, range: TrackRange, clips: Vec<u32>| {
         c.send(ToEngine::ExportTracks {

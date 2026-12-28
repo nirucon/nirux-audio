@@ -1105,9 +1105,7 @@ mod tests {
             range: None,
             normalize: None,
             tail: false,
-            dir: None,
-            artist: None,
-            gap: 0.0,
+            ..Default::default()
         };
         let r = crate::export::export_report(&back, &dir, &spec, &mut |_| {}).unwrap();
         assert!(r.files[0].starts_with(dir.join("export")), "{:?}", r.files);
