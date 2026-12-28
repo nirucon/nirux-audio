@@ -7,7 +7,8 @@ pub mod bench;
 pub mod checklist;
 pub mod clickset; // 1.6.4 click
 pub mod clipmenu;
-// 1.5.1 align
+pub mod comps_ui; // 1.11.0 proj
+                  // 1.5.1 align
 pub mod aligntools;
 // 1.6.0 ui
 pub mod assist_ui;

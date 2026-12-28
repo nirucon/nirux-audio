@@ -33,7 +33,9 @@ mod assist_page;
 #[cfg(test)]
 mod hw_shots;
 mod io_page; // 1.6.5 io
-mod strips_page; // 1.8.0 strips
+mod projtpl_page;
+mod strips_page; // 1.8.0 strips // 1.11.0 proj
+pub use projtpl_page::save_template_next;
 #[cfg(test)]
 mod strips_shots; // 1.8.0 strips // 1.9.0 hw
 pub use assist_page::{assist_outs, AHit};
@@ -79,6 +81,11 @@ enum Field {
     // 1.9.0 hw
     /// HARDWARE INSERT: its name.
     HwName,
+    // 1.11.0 proj
+    /// SAVE AS TEMPLATE: the project template's name; a template's new
+    /// name.
+    TplName,
+    TplRename,
 }
 
 /// Export REGION's range index of song 0 (parts count from 0).
@@ -114,6 +121,8 @@ enum Hit {
     Strip(SHit),
     // 1.9.0 hw
     HwI(hw_page::HHit),
+    // 1.11.0 proj
+    Ptpl(projtpl_page::PHit),
     Field(Field),
     Save,
     SaveAs,
@@ -309,6 +318,8 @@ pub struct Panels {
     focus: Option<Field>,
     save_as: TextEdit,
     new_name: TextEdit,
+    // 1.11.0 proj
+    ptpl: projtpl_page::PtplUi,
     filter: TextEdit,
     addr: TextEdit,
     track_name: TextEdit,
@@ -601,6 +612,7 @@ impl Panels {
             focus: None,
             save_as: TextEdit::new("").with_max_len(60),
             new_name: TextEdit::new("").with_max_len(60),
+            ptpl: Default::default(),
             filter: TextEdit::new("").with_max_len(30),
             addr: TextEdit::new("").with_max_len(80),
             track_name: TextEdit::new("").with_max_len(32),
@@ -929,6 +941,8 @@ impl Panels {
             Field::IoName => &self.io_name,
             Field::StripName => &self.strip_name,
             Field::HwName => &self.hw_name,
+            Field::TplName => &self.ptpl.name,
+            Field::TplRename => &self.ptpl.rename,
         };
         draw_text_field(
             c,
@@ -955,6 +969,8 @@ impl Panels {
             Field::IoName => &mut self.io_name,
             Field::StripName => &mut self.strip_name,
             Field::HwName => &mut self.hw_name,
+            Field::TplName => &mut self.ptpl.name,
+            Field::TplRename => &mut self.ptpl.rename,
         }
     }
 
@@ -1734,7 +1750,10 @@ impl Panels {
             false,
             Hit::SaveAs,
         );
-        y += 40.0;
+        y += 30.0;
+        // 1.11.0 proj
+        y = self.draw_tpl_save(c, b, y, pal);
+        y += 10.0;
         Self::section(c, b.x, y, pal, "New project");
         y += 16.0;
         self.field(c, R::new(b.x, y, b.w, 24.0), pal, Field::NewName);
@@ -1780,7 +1799,10 @@ impl Panels {
             1.0,
             "ENSAMVERK: drone, melody, pulse, texture and four send busses, parts with hold.",
         );
-        y += 24.0;
+        y += 18.0;
+        // 1.11.0 proj
+        y = self.draw_tpl_list(c, b, y, pal);
+        y += 4.0;
         Self::section(c, b.x, y, pal, "Open");
         self.btn(
             c,
@@ -4947,6 +4969,8 @@ impl Panels {
             Some(Key::Enter) => {
                 let h = match (&kind, self.focus) {
                     (_, Some(Field::SaveAs)) => Some(Hit::SaveAs),
+                    (_, Some(Field::TplName)) => Some(Hit::Ptpl(projtpl_page::PHit::Save)),
+                    (_, Some(Field::TplRename)) => Some(Hit::Ptpl(projtpl_page::PHit::RenameOk)),
                     (_, Some(Field::NewName)) => Some(Hit::Template(Template::Empty)),
                     (_, Some(Field::Addr)) => Some(Hit::Follow),
                     (PanelKind::Assist, _) if self.assist.page == super::assist_ui::Page::Ask => {
@@ -5155,6 +5179,7 @@ impl Panels {
             Hit::Assist(h) => self.assist_hit(h, st, ctx, out),
             Hit::Mod(h) => self.mods_hit(h, ctx, out),
             Hit::Strip(h) => self.strips_hit(h, st, ctx, out),
+            Hit::Ptpl(h) => self.ptpl_hit(h, out),
             Hit::HwI(h) => {
                 if let Some(PanelKind::Hw { slot }) = self.open.clone() {
                     self.hw_hit(h, slot, st, ctx, out);

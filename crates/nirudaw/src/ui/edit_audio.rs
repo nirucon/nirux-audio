@@ -1574,7 +1574,11 @@ fn keep_rows(rows: Vec<Row<ClipAct>>) -> Vec<Row<ClipAct>> {
                 act: Some(ref a), ..
             } if matches!(
                 a,
-                ClipAct::Rename | ClipAct::CompLanes | ClipAct::Export | ClipAct::Edit
+                ClipAct::Rename
+                    | ClipAct::CompLanes
+                    | ClipAct::Export
+                    | ClipAct::Edit
+                    | ClipAct::Comp(super::comps_ui::CompAct::Rename(_))
             ) =>
             {
                 None

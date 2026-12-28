@@ -23,6 +23,9 @@ pub enum PopHit {
     Reset,
     Settings,
     Inside,
+    /// 1.11.0 proj: RAISE BUFFER TO this many frames (kept for the
+    /// device).
+    Raise(u32),
 }
 
 #[derive(Default)]
@@ -37,6 +40,8 @@ pub struct PerfPop {
     ui_cpu: f32,
     /// Detail asked for from the engine (sent once per change).
     pub asked: bool,
+    /// 1.11.0 proj: the buffer RAISE BUFFER offers (0: none).
+    raise: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,8 +67,9 @@ impl PerfPop {
         }
         self.ui_at = Some((now, cpu));
         let lines = lines(st, p, connected, self.ui_cpu, self.pin);
-        let changed = lines != self.lines;
+        let changed = lines != self.lines || self.raise != st.raise_buffer;
         self.lines = lines;
+        self.raise = st.raise_buffer;
         changed
     }
 
@@ -81,13 +87,21 @@ impl PerfPop {
                 h = (h ^ b as u64).wrapping_mul(1099511628211);
             }
         }
-        h ^ self.pin as u64
+        h ^ self.pin as u64 ^ ((self.raise as u64) << 8)
+    }
+
+    /// 1.11.0 proj: RAISE BUFFER shows (pinned, the advice is there).
+    fn raising(&self) -> bool {
+        self.pin && self.raise > 0
     }
 
     /// Where it shows: under the CPU lamp, inside the window.
     pub fn rect(&self, cpu: R, win_w: f32) -> R {
         let n = self.lines.len().max(6) as f32;
-        let h = PAD * 2.0 + n * LINE + if self.pin { BUTTON_H + 10.0 } else { 0.0 };
+        let h = PAD * 2.0
+            + n * LINE
+            + if self.pin { BUTTON_H + 10.0 } else { 0.0 }
+            + if self.raising() { BUTTON_H + 8.0 } else { 0.0 };
         let x = (cpu.right() - W).min(win_w - W - 6.0).max(6.0);
         R::new(x.round(), (cpu.bottom() + 8.0).round(), W, h.round())
     }
@@ -101,9 +115,18 @@ impl PerfPop {
         )
     }
 
+    /// 1.11.0 proj: the RAISE BUFFER button, over the other two.
+    fn raise_button(&self, r: R) -> R {
+        let (a, _) = self.buttons(r);
+        R::new(a.x, a.y - BUTTON_H - 8.0, r.w - PAD * 2.0, BUTTON_H)
+    }
+
     pub fn hit(&self, r: R, x: f32, y: f32) -> Option<PopHit> {
         if !r.contains(x, y) {
             return None;
+        }
+        if self.raising() && self.raise_button(r).contains(x, y) {
+            return Some(PopHit::Raise(self.raise));
         }
         if self.pin {
             let (a, b) = self.buttons(r);
@@ -155,6 +178,16 @@ impl PerfPop {
                 );
             }
             y += LINE;
+        }
+        if self.raising() {
+            w::button(
+                c,
+                self.raise_button(r),
+                pal,
+                &format!("RAISE BUFFER TO {} FOR THIS DEVICE", self.raise),
+                matches!(hover, Some(PopHit::Raise(_))),
+                false,
+            );
         }
         if self.pin {
             let (a, b) = self.buttons(r);
@@ -269,6 +302,23 @@ fn lines(st: &Status, p: &Project, connected: bool, ui_cpu: f32, pin: bool) -> V
         if !st.xrun_cause.is_empty() {
             for l in wrap(&st.xrun_cause, 56) {
                 v.push((l, Line::Plain));
+            }
+        }
+        // 1.11.0 proj: the device was late: a bigger buffer, kept for it.
+        if st.raise_buffer > 0 {
+            let say = if pin {
+                format!(
+                    "A buffer of {} should keep this device in time (kept for it).",
+                    st.raise_buffer
+                )
+            } else {
+                format!(
+                    "Click the lamp: raise the buffer to {} for this device",
+                    st.raise_buffer
+                )
+            };
+            for l in wrap(&say, 56) {
+                v.push((l, Line::Small));
             }
         }
     }
@@ -401,6 +451,64 @@ mod tests {
         assert!(a.bottom() <= r.bottom() && a.y > r.y + 6.0 * LINE);
         pop.pin = false;
         assert_eq!(pop.hit(r, a.cx(), a.cy()), Some(PopHit::Inside));
+    }
+
+    // 1.11.0 proj
+    #[test]
+    fn device_xruns_offer_raise_buffer_when_pinned() {
+        let p = Project::new("T");
+        let mut st = Status {
+            rate: 48000,
+            buffer: 256,
+            xruns: 3,
+            xrun_at: 1.0,
+            xrun_cause: "Not the DSP (block at 31%): the system or device was late (another program, power saving, USB).".into(),
+            raise_buffer: 512,
+            ..Status::default()
+        };
+        let mut pop = PerfPop::default();
+        assert!(pop.tick(&st, &p, true));
+        let all: Vec<String> = pop.lines.iter().map(|x| x.0.clone()).collect();
+        assert!(
+            all.iter().any(|s| s.contains("raise the buffer to 512")),
+            "{all:?}"
+        );
+        let cpu = R::new(1700.0, 9.0, 86.0, 32.0);
+        let r = pop.rect(cpu, 1920.0);
+        assert_eq!(pop.hit(r, r.cx(), r.bottom() - 20.0), Some(PopHit::Inside));
+        // Pinned: the button, above RESET XRUNS and AUDIO SETTINGS.
+        pop.pin = true;
+        pop.hide();
+        pop.tick(&st, &p, true);
+        let r = pop.rect(cpu, 1920.0);
+        let b = pop.raise_button(r);
+        assert_eq!(pop.hit(r, b.cx(), b.cy()), Some(PopHit::Raise(512)));
+        let (a, _) = pop.buttons(r);
+        assert!(b.bottom() < a.y && b.y > r.y + 6.0 * LINE, "{b:?} {a:?}");
+        // A picture of it (`NIRUDAW_SHOTS=<dir>`).
+        if let Some(o) = std::env::var_os("NIRUDAW_SHOTS") {
+            use niruaudio::gui::theme::{builtin, Palette};
+            for theme in ["niru-noir", "niru-carl-larsson"] {
+                let pal = Palette::from_theme(&builtin(theme).unwrap().theme());
+                let mut pm = tiny_skia::Pixmap::new(420, 360).unwrap();
+                let mut fonts = niruaudio::gui::canvas::Fonts::new();
+                let mut c = Canvas::new(&mut pm, 1.0, &mut fonts);
+                c.rect(R::new(0.0, 0.0, 420.0, 360.0), pal.chassis, 1.0);
+                let rr = pop.rect(R::new(300.0, 0.0, 86.0, 1.0), 420.0);
+                pop.draw(&mut c, rr, &pal, Some(PopHit::Raise(512)));
+                let o = std::path::PathBuf::from(&o);
+                std::fs::create_dir_all(&o).unwrap();
+                pm.save_png(o.join(format!("cpu-raise-buffer-{theme}.png")))
+                    .unwrap();
+            }
+        }
+        // No advice (a DSP overload): no button.
+        st.raise_buffer = 0;
+        pop.hide();
+        pop.tick(&st, &p, true);
+        let r2 = pop.rect(cpu, 1920.0);
+        assert!(r2.h < r.h);
+        assert_ne!(pop.hit(r2, b.cx(), b.cy()), Some(PopHit::Raise(512)));
     }
 
     #[test]

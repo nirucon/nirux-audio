@@ -355,6 +355,8 @@ enum Rename {
     Song(u32, SongField),
     /// 1.6.3 rec: a saved view's name (its slot, 1 to 4).
     View(u8),
+    /// 1.11.0 proj: comp `i` of a clip.
+    Comp(u32, usize),
 }
 
 /// What a song's text field edits.
@@ -1093,6 +1095,15 @@ fn two_line_chip(c: &mut Canvas, r: R, pal: &Palette, top: &str, main: &str, lit
 /// How far the take badge's left edge is from the clip's right end.
 const BADGE_RIGHT: f32 = 52.0;
 
+// 1.11.0 proj
+/// The comp chip's width (comp lanes' header).
+const COMP_CHIP_W: f32 = 64.0;
+
+/// The comp chip fits beside the badge with room for some name.
+fn comp_chip_fits(h: &Head) -> bool {
+    h.badge && h.name_w >= COMP_CHIP_W + 4.0 + 14.0
+}
+
 /// A clip header's parts (1.6.3): the take badge shown, and the width
 /// the name has (under 14 px: no name).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1334,6 +1345,40 @@ impl RecordView {
         };
         let t = ctx.project.tracks.get(ti)?;
         Some((t.id, beat))
+    }
+
+    // 1.11.0 proj
+    /// The beat at a point of the timeline below the tracks (file drops
+    /// there), snapped as `drop_at`.
+    pub fn drop_beat(&self, x: f32, y: f32, ctx: &Ctx) -> Option<f64> {
+        let g = self.geo(self.last_r.get(), ctx);
+        if !g.tl().contains(x, y) {
+            return None;
+        }
+        super::snap::set_view(self.ppb, false);
+        Some(snap(
+            self.beat_of(&g, x).max(0.0),
+            ctx,
+            ctx.project.free_time(),
+        ))
+    }
+
+    /// Several files dropped: a menu of where they go (each row sends
+    /// its message).
+    pub fn ask_drop(&mut self, x: f32, y: f32, items: Vec<(String, ToEngine)>) {
+        let items: Vec<(String, MenuAct)> = items
+            .into_iter()
+            .map(|(l, m)| (l, MenuAct::Send(m)))
+            .collect();
+        let r = self.last_r.get();
+        let h = items.len() as f32 * 20.0 + 8.0;
+        self.menu = Some(Menu {
+            track: 0,
+            items,
+            at: R::new(x.min(r.right() - 250.0), y.min(r.bottom() - h), 240.0, h),
+            scroll: 0,
+            hover: Some(0),
+        });
     }
 
     /// The clips that grow while recording (on the overlay, under the
@@ -3639,7 +3684,12 @@ impl RecordView {
             ClipData::Midi { .. } => true,
             ClipData::Audio { .. } => clip.comp.is_empty() && !ghost,
         };
-        let head = head_layout(vr.w, cr.right() <= vx1 + 0.5, icon, takes > 1);
+        let mut head = head_layout(vr.w, cr.right() <= vx1 + 0.5, icon, takes > 1);
+        // 1.11.0 proj: on comp lanes, the comp chip left of the badge.
+        let chip = self.comp_view(t, clip) && !ghost && comp_chip_fits(&head);
+        if chip {
+            head.name_w -= COMP_CHIP_W + 4.0;
+        }
         if head.name_w >= 14.0 {
             let nm = if clip.name.is_empty() {
                 w::track_name(t)
@@ -3671,9 +3721,42 @@ impl RecordView {
                 1.0,
                 &if clip.comp.is_empty() {
                     format!("T{}/{}", clip.take + 1, takes)
+                } else if crate::comps::count(clip) > 1 {
+                    format!("C{}", crate::comps::active(clip) + 1)
                 } else {
                     "COMP".to_string()
                 },
+            );
+        }
+        if chip {
+            let r = self.comp_chip_rect(cr);
+            c.rrect(r, 2.0, pal.accent, 0.55);
+            let label = w::fit(
+                c,
+                Face::Sans,
+                8.0,
+                r.w - 12.0,
+                &crate::comps::name(clip, crate::comps::active(clip)),
+            );
+            c.text(
+                Face::Sans,
+                8.0,
+                r.x + 4.0,
+                r.y + 1.0,
+                Align::Left,
+                Rgb::WHITE,
+                1.0,
+                &label,
+            );
+            c.text(
+                Face::Sans,
+                7.0,
+                r.right() - 7.0,
+                r.y + 1.5,
+                Align::Left,
+                Rgb::WHITE,
+                0.9,
+                "v",
             );
         }
         let inner = R::new(cr.x, cr.y + 16.0, cr.w, cr.h - 17.0);
@@ -4333,6 +4416,14 @@ impl RecordView {
     /// The take badge (left of the loop corner).
     fn badge_rect(&self, cr: R) -> R {
         R::new(cr.right() - BADGE_RIGHT, cr.y + 1.0, 32.0, 11.0)
+    }
+
+    // 1.11.0 proj
+    /// The comp chip on the comp lanes' header (left of the badge): a
+    /// click lists the comps.
+    fn comp_chip_rect(&self, cr: R) -> R {
+        let b = self.badge_rect(cr);
+        R::new(b.x - COMP_CHIP_W - 4.0, b.y, COMP_CHIP_W, b.h)
     }
 
     fn gain_y(&self, cr: R, db: f32) -> f32 {
@@ -5060,7 +5151,7 @@ impl RecordView {
         self.draw_lyrics(c, &g, ctx);
         // Part, marker or track rename field on top.
         let clip_field = match &self.rename {
-            Some((Rename::Clip(id), _, _)) => g.rows.iter().find_map(|row| {
+            Some((Rename::Clip(id) | Rename::Comp(id, _), _, _)) => g.rows.iter().find_map(|row| {
                 let RowKind::Track(ti) = row.kind else {
                     return None;
                 };
@@ -5092,7 +5183,7 @@ impl RecordView {
                         *rr = R::new(x0, g.ruler.y + 6.0, 140.0, g.ruler.h - 7.0);
                     }
                 }
-                Rename::Clip(_) => {
+                Rename::Clip(_) | Rename::Comp(..) => {
                     if let Some(r) = clip_field {
                         *rr = r;
                     }
@@ -5555,6 +5646,16 @@ impl RecordView {
             out.push(Action::Redraw);
             return true;
         }
+        // 1.11.0 proj: Enter takes a file drop's lit row (else its first).
+        if let (Some(m), Some(Key::Enter)) = (&self.menu, k.key) {
+            let row = m.items.get(m.hover.unwrap_or(0));
+            if let Some((_, MenuAct::Send(msg @ ToEngine::ImportFiles { .. }))) = row {
+                out.push(Action::Send(msg.clone()));
+                self.menu = None;
+                out.push(Action::Redraw);
+                return true;
+            }
+        }
         // 1.6.2 sizes: the size keys and the views (F5 to F8).
         if let Some(act) = self.size_key(k) {
             self.size_act(&act, ctx, out);
@@ -5752,6 +5853,20 @@ impl RecordView {
             (_, Some(d)) if k.alt && !k.ctrl && !k.shift && ('0'..='5').contains(&d) => {
                 // Alt+0..5: stars for the take under the mouse.
                 self.rate_at_mouse(&g, d as u8 - b'0', ctx, out);
+            }
+            // 1.11.0 proj: the next named comp of the selected clip (or
+            // the clip at the play position on the selected track).
+            (_, Some('t' | 'T')) if k.alt && k.shift && !k.ctrl => {
+                let clip = cycle_target(ctx);
+                match clip {
+                    Some(c) if crate::comps::count(&c) > 1 => {
+                        super::comps_ui::cycle(&c, out);
+                    }
+                    Some(_) => out.push(Action::Say(
+                        "one comp only: COMPS > NEW COMP FROM ... in the clip menu".into(),
+                    )),
+                    None => out.push(Action::Say("select a clip with takes first".into())),
+                }
             }
             (_, Some('t')) if k.alt && !k.ctrl => {
                 // Comp lanes for the selected track.
@@ -6037,6 +6152,10 @@ impl RecordView {
             ),
             ("Alt+T", "Takes as lanes: drag across a take to comp it"),
             (
+                "Alt+Shift+T",
+                "The next named comp plays (COMPS in the clip menu, the comp chip)",
+            ),
+            (
                 "Alt+1 to Alt+5",
                 "Stars for the take under the mouse (Alt+0: none)",
             ),
@@ -6247,6 +6366,24 @@ fn lyric_rename(what: &Rename, text: &str, ctx: &Ctx) -> Option<Op> {
     Some(Op::SetLyrics { lyrics })
 }
 
+// 1.11.0 proj
+/// The clip Alt+Shift+T cycles the comps of: the selected clip with
+/// takes, else the one at the play position on the selected track.
+fn cycle_target(ctx: &Ctx) -> Option<Clip> {
+    let p = ctx.project;
+    if let [id] = ctx.ui.clips.as_slice() {
+        if let Some((_, c)) = p.find_clip(*id).filter(|(_, c)| c.takes() > 1) {
+            return Some((**c).clone());
+        }
+    }
+    let at = ctx.status.beat;
+    let t = ctx.ui.track.and_then(|id| p.track(id))?;
+    t.clips
+        .iter()
+        .find(|c| c.takes() > 1 && c.start <= at && clip_end(c, ctx.tm) > at)
+        .map(|c| (**c).clone())
+}
+
 /// Keys for a rename field: Some(true) when done, Some(false) when the
 /// key was taken.
 fn rename_key(
@@ -6270,6 +6407,17 @@ fn rename_key(
             let name = ed.text().trim().to_string();
             if let Some(op) = lyric_rename(&what, &name, ctx) {
                 out.push(Action::Op(op));
+                return Some(true);
+            }
+            // 1.11.0 proj: a comp's name (empty: its number again).
+            if let Rename::Comp(id, i) = what {
+                if let Some((_, c)) = ctx.project.find_clip(id) {
+                    let mut n = (**c).clone();
+                    if crate::comps::rename(&mut n, i, &name) {
+                        out.push(Action::Say(format!("{} plays", crate::comps::label(&n))));
+                        out.push(Action::Op(Op::SetClip { clip: n }));
+                    }
+                }
                 return Some(true);
             }
             // 1.6.3 rec: a saved view (empty: its own name again).
@@ -6316,7 +6464,10 @@ fn rename_key(
                     | Rename::Meter(_)
                     | Rename::NewTempo(..)
                     | Rename::NewMeter(_) => stack::time_typed(&what, &name, ctx, out),
-                    Rename::Lyric(_) | Rename::NewLyric(..) | Rename::View(_) => {}
+                    Rename::Lyric(_)
+                    | Rename::NewLyric(..)
+                    | Rename::View(_)
+                    | Rename::Comp(..) => {}
                 }
             }
             return Some(true);
@@ -6589,6 +6740,16 @@ impl RecordView {
                     self.rename = Some((
                         Rename::Clip(id),
                         TextEdit::new(&name).with_max_len(40),
+                        R::default(),
+                    ));
+                }
+            }
+            // 1.11.0 proj
+            Local::RenameComp(id, i) => {
+                if let Some((_, c)) = ctx.project.find_clip(id) {
+                    self.rename = Some((
+                        Rename::Comp(id, i),
+                        TextEdit::new(&crate::comps::name(c, i)).with_max_len(40),
                         R::default(),
                     ));
                 }
@@ -7747,6 +7908,20 @@ impl RecordView {
                 if button == 1 && self.sel.is_some() {
                     self.sel = None;
                     out.push(Action::Redraw);
+                }
+                // 1.11.0 proj: the comp chip lists the comps.
+                if self.comp_view(t, clip)
+                    && comp_chip_fits(&head_layout(cr.w, true, false, true))
+                    && self.comp_chip_rect(cr).contains(x, y)
+                {
+                    let rows = super::comps_ui::rows(clip, None, &ctx.ui.keys.label("cycle_comp"));
+                    let m = super::menu::Menu::titled("COMPS", rows, x, y, self.last_r.get());
+                    self.clip_menu = Some((clip.id, m));
+                    if !ctx.ui.clips.contains(&clip.id) {
+                        out.push(Action::SelectClips(vec![clip.id]));
+                    }
+                    out.push(Action::Redraw);
+                    return true;
                 }
                 // Take badge (1.6.3: only where it is drawn).
                 if clip.takes() > 1
@@ -12650,8 +12825,11 @@ mod sizes_tests {
 
 // 1.6.3 rec
 #[cfg(test)]
+#[path = "record_proj_shots.rs"]
+mod proj_shots;
+#[cfg(test)]
 #[path = "record_shots.rs"]
-mod record_shots;
+mod record_shots; // 1.11.0 proj
 
 // 1.7.0 timing
 #[cfg(test)]
