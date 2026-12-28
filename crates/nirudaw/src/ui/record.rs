@@ -54,6 +54,10 @@ enum RowKind {
     Hidden(usize),
 }
 
+/// The furthest the timeline zooms out (pixels per beat): hours of music
+/// fit the screen (1.5 before 1.10.1 stopped at about 600 bars).
+const MIN_PPB: f32 = 0.04;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Row {
     kind: RowKind,
@@ -2162,7 +2166,7 @@ impl RecordView {
                     self.glide = None;
                     self.scroll_x = v.scroll_x.max(0.0);
                     if v.ppb > 0.0 {
-                        self.ppb = v.ppb.clamp(1.5, 480.0);
+                        self.ppb = v.ppb.clamp(MIN_PPB, 480.0);
                     }
                     scroll = v.scroll_y;
                     out.push(Action::Say(v.name.clone()));
@@ -2267,7 +2271,7 @@ impl RecordView {
 
     fn zoom(&mut self, g: &Geo, factor: f32, at_x: f32) {
         let b = self.beat_of(g, at_x);
-        self.ppb = (self.ppb * factor).clamp(1.5, 480.0);
+        self.ppb = (self.ppb * factor).clamp(MIN_PPB, 480.0);
         self.scroll_x = (b - ((at_x - g.ruler.x) / self.ppb) as f64).max(0.0);
     }
 
@@ -2286,13 +2290,13 @@ impl RecordView {
         }
         let len = (e - a).max(0.5);
         let margin = len * 0.05;
-        self.ppb = (g.ruler.w / (len + 2.0 * margin) as f32).clamp(1.5, 480.0);
+        self.ppb = (g.ruler.w / (len + 2.0 * margin) as f32).clamp(MIN_PPB, 480.0);
         self.scroll_x = (a - margin).max(0.0);
     }
 
     fn zoom_fit(&mut self, g: &Geo, ctx: &Ctx) {
         let end = ctx.project.end_beat(ctx.tm).max(16.0);
-        self.ppb = ((g.ruler.w - 20.0) / end as f32).clamp(1.5, 480.0);
+        self.ppb = ((g.ruler.w - 20.0) / end as f32).clamp(MIN_PPB, 480.0);
         self.scroll_x = 0.0;
     }
 
@@ -2424,10 +2428,12 @@ impl RecordView {
             let s0 = tm.beat_to_secs(b0);
             let s1 = tm.beat_to_secs(b1);
             let px_per_s = (g.ruler.w as f64 / (s1 - s0).max(1e-6)) as f32;
-            let step = [1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0]
-                .into_iter()
-                .find(|s| *s as f32 * px_per_s >= 60.0)
-                .unwrap_or(300.0);
+            let step = [
+                1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 900.0, 1800.0,
+            ]
+            .into_iter()
+            .find(|s| *s as f32 * px_per_s >= 60.0)
+            .unwrap_or(3600.0);
             let mut s = (s0 / step).floor() * step;
             while s <= s1 {
                 let x = self.x_of(g, tm.secs_to_beat(s)).floor();
@@ -2449,11 +2455,17 @@ impl RecordView {
         } else {
             let (bar0, _, _) = tm.bar_of(b0);
             let bar_px = (tm.bar_len(b0) * self.ppb as f64) as f32;
-            let every = [1i64, 2, 4, 8, 16, 32, 64]
+            let every = [1i64, 2, 4, 8, 16, 32, 64, 128, 256, 512]
                 .into_iter()
                 .find(|n| *n as f32 * bar_px >= 34.0)
-                .unwrap_or(128);
-            let mut bar = bar0;
+                .unwrap_or(1024);
+            // Small ticks no closer than 4 px when zoomed far out.
+            let minor = [1i64, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024]
+                .into_iter()
+                .find(|n| *n as f32 * bar_px >= 4.0)
+                .unwrap_or(1024)
+                .min(every);
+            let mut bar = bar0 - bar0.rem_euclid(minor);
             loop {
                 let b = tm.bar_start(bar);
                 if b > b1 {
@@ -2481,7 +2493,7 @@ impl RecordView {
                         );
                     }
                 }
-                bar += 1;
+                bar += minor;
             }
         }
         // Loop and punch ranges along the top.

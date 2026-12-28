@@ -260,7 +260,7 @@ that work everywhere; any key or click closes it.
   right. The repeats play the clip's notes and are drawn dimmed; edit the
   first copy and every repeat follows. Drag it back to the end of the
   first copy for no repeats. `Ctrl+D` still makes real copies. `Shift+Z`
-  zooms to the selected clips, `Z` to the whole song. Drop audio files from the file manager onto a track to import them.
+  zooms to the selected clips, `Z` to the whole song (any length: the timeline zooms out to hours). Drop audio files from the file manager onto a track to import them; the whole file comes in, up to three hours at 96 kHz.
   Automation lanes open under each track: volume, pan, sends and any plugin
   parameter.
 - **Edit (F2)**: the piano roll of the MIDI clip, or the audio clip editor.

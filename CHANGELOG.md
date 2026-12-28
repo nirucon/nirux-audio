@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.59.1 (2026-12-28)
+
+- NIRUDAW 1.10.1 fixes three things found on a 46 minute album session:
+  - Importing a long file kept only its first 20 minutes (48 kHz) without
+    a word, the ten minute cap of the samplers. An import now reads the
+    whole file, up to three hours at 96 kHz, and says so if a file is
+    longer.
+  - Playback could click the first time through a long recording: the
+    clips are read from their files as they play, and a part of a file
+    not yet in memory made the audio thread wait for the disk. A thread
+    now reads every clip's next eight seconds ahead of the playhead (and
+    a loop's start before the loop comes round), so the audio thread
+    only reads what is already in memory.
+  - Record zoomed out no further than about 600 bars. It now zooms out
+    to hours, so `Z` and a double-click on the SONG row show a long
+    session whole; the bar numbers and the time row thin out to every
+    128, 256 or 512 bars and up to an hour.
+
 ## 0.59.0 (2026-12-28)
 
 - NIRUDAW 1.10.0, texture clip effects (CLIP EFFECTS: Alt+right-click a

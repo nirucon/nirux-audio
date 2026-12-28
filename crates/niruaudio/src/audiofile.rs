@@ -12,7 +12,12 @@ pub const EXTS: &[&str] = &[
 ];
 
 /// The longest file read (frames at its own rate): ten minutes at 96 kHz.
+/// Samplers and players use this; a DAW import uses `LONG_FRAMES`.
 pub const MAX_FRAMES: usize = 600 * 96_000;
+
+/// The longest file a DAW import reads (frames at its own rate): three
+/// hours at 96 kHz, so a whole recording comes in, never cut short.
+pub const LONG_FRAMES: usize = 3 * 3600 * 96_000;
 
 /// Whether `path` has one of `EXTS`.
 pub fn is_audio(path: &Path) -> bool {
@@ -24,6 +29,11 @@ pub fn is_audio(path: &Path) -> bool {
 
 /// Read and decode a file: one or two channels and the rate.
 pub fn decode(path: &Path) -> Result<(Vec<Vec<f32>>, u32), String> {
+    decode_limit(path, MAX_FRAMES)
+}
+
+/// `decode`, reading at most `max` frames (`LONG_FRAMES` for an import).
+pub fn decode_limit(path: &Path, max: usize) -> Result<(Vec<Vec<f32>>, u32), String> {
     let bytes = std::fs::read(path).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => "not found".to_string(),
         _ => e.to_string(),
@@ -33,11 +43,16 @@ pub fn decode(path: &Path) -> Result<(Vec<Vec<f32>>, u32), String> {
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    decode_bytes(&bytes, &ext)
+    decode_bytes_limit(&bytes, &ext, max)
 }
 
 /// Decode from memory.
 pub fn decode_bytes(d: &[u8], ext: &str) -> Result<(Vec<Vec<f32>>, u32), String> {
+    decode_bytes_limit(d, ext, MAX_FRAMES)
+}
+
+/// `decode_bytes`, reading at most `max` frames.
+pub fn decode_bytes_limit(d: &[u8], ext: &str, max: usize) -> Result<(Vec<Vec<f32>>, u32), String> {
     if d.len() < 12 {
         return Err("not an audio file".into());
     }
@@ -45,29 +60,27 @@ pub fn decode_bytes(d: &[u8], ext: &str) -> Result<(Vec<Vec<f32>>, u32), String>
         if &d[0..4] == b"RIFF" || &d[0..4] == b"RF64" {
             wav(d)
         } else if &d[0..4] == b"FORM" {
-            aiff(d)
+            aiff(d, max)
         } else if &d[0..4] == b"OggS" {
-            ogg(d)
+            ogg(d, max)
         } else if &d[0..4] == b"fLaC" || (&d[0..3] == b"ID3" && ext == "flac") {
-            flac(d)
+            flac(d, max)
         } else if &d[0..3] == b"ID3" || (d[0] == 0xff && d[1] & 0xe0 == 0xe0) || ext == "mp3" {
-            mp3(d)
+            mp3(d, max)
         } else {
             Err("not a supported audio file".into())
         }
     })
     .unwrap_or_else(|_| Err("broken audio file".into()))?;
-    finish(r)
+    finish(r, max)
 }
 
-fn finish((mut ch, rate): (Vec<Vec<f32>>, u32)) -> Result<(Vec<Vec<f32>>, u32), String> {
+fn finish(
+    (mut ch, rate): (Vec<Vec<f32>>, u32),
+    max: usize,
+) -> Result<(Vec<Vec<f32>>, u32), String> {
     ch.truncate(2);
-    let n = ch
-        .iter()
-        .map(|c| c.len())
-        .min()
-        .unwrap_or(0)
-        .min(MAX_FRAMES);
+    let n = ch.iter().map(|c| c.len()).min().unwrap_or(0).min(max);
     for c in ch.iter_mut() {
         c.truncate(n);
         for v in c.iter_mut() {
@@ -102,7 +115,7 @@ fn id3_len(d: &[u8]) -> usize {
     }
 }
 
-fn flac(d: &[u8]) -> Result<(Vec<Vec<f32>>, u32), String> {
+fn flac(d: &[u8], max: usize) -> Result<(Vec<Vec<f32>>, u32), String> {
     let d = &d[id3_len(d)..];
     let mut reader =
         claxon::FlacReader::new(Cursor::new(d)).map_err(|_| "broken FLAC file".to_string())?;
@@ -117,7 +130,7 @@ fn flac(d: &[u8]) -> Result<(Vec<Vec<f32>>, u32), String> {
     let mut ch: Vec<Vec<f32>> = vec![Vec::new(); keep];
     let mut buf = Vec::new();
     let mut frames = reader.blocks();
-    while ch[0].len() < MAX_FRAMES {
+    while ch[0].len() < max {
         match frames.read_next_or_eof(buf) {
             Ok(Some(block)) => {
                 if (block.channels() as usize) < keep {
@@ -139,7 +152,7 @@ fn flac(d: &[u8]) -> Result<(Vec<Vec<f32>>, u32), String> {
     Ok((ch, info.sample_rate))
 }
 
-fn ogg(d: &[u8]) -> Result<(Vec<Vec<f32>>, u32), String> {
+fn ogg(d: &[u8], max: usize) -> Result<(Vec<Vec<f32>>, u32), String> {
     if d[..d.len().min(100)].windows(8).any(|w| w == b"OpusHead") {
         return Err("Ogg Opus is not supported".into());
     }
@@ -152,7 +165,7 @@ fn ogg(d: &[u8]) -> Result<(Vec<Vec<f32>>, u32), String> {
     }
     let keep = nch.min(2);
     let mut ch: Vec<Vec<f32>> = vec![Vec::new(); keep];
-    while ch[0].len() < MAX_FRAMES {
+    while ch[0].len() < max {
         match reader.read_dec_packet_generic::<Vec<Vec<f32>>>() {
             Ok(Some(p)) => {
                 if p.len() < keep {
@@ -168,7 +181,7 @@ fn ogg(d: &[u8]) -> Result<(Vec<Vec<f32>>, u32), String> {
     Ok((ch, rate))
 }
 
-fn mp3(d: &[u8]) -> Result<(Vec<Vec<f32>>, u32), String> {
+fn mp3(d: &[u8], max: usize) -> Result<(Vec<Vec<f32>>, u32), String> {
     const WINDOW: usize = 1 << 18;
     let mut pos = id3_len(d);
     let mut dec = nanomp3::Decoder::new();
@@ -195,7 +208,7 @@ fn mp3(d: &[u8]) -> Result<(Vec<Vec<f32>>, u32), String> {
                 out.push(pcm[i * c + k.min(c - 1)]);
             }
         }
-        if ch[0].len() >= MAX_FRAMES {
+        if ch[0].len() >= max {
             break;
         }
     }
@@ -227,7 +240,7 @@ fn extended(b: &[u8]) -> f64 {
     mant as f64 * 2f64.powi(exp - 16383 - 63)
 }
 
-fn aiff(d: &[u8]) -> Result<(Vec<Vec<f32>>, u32), String> {
+fn aiff(d: &[u8], max: usize) -> Result<(Vec<Vec<f32>>, u32), String> {
     let aifc = &d[8..12] == b"AIFC";
     if !aifc && &d[8..12] != b"AIFF" {
         return Err("not an AIFF file".into());
@@ -272,7 +285,7 @@ fn aiff(d: &[u8]) -> Result<(Vec<Vec<f32>>, u32), String> {
         _ => return Err("unsupported AIFC compression".into()),
     };
     let frame = bytes * nch;
-    let n = frames.min(data.len() / frame).min(MAX_FRAMES);
+    let n = frames.min(data.len() / frame).min(max);
     let keep = nch.min(2);
     let mut ch = vec![Vec::with_capacity(n); keep];
     for f in 0..n {
@@ -326,4 +339,29 @@ pub fn write_aiff(rate: u32, ch: &[Vec<f32>]) -> Vec<u8> {
     out.extend_from_slice(&(ssnd.len() as u32).to_be_bytes());
     out.extend_from_slice(&ssnd);
     out
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use super::*;
+
+    fn tone(n: usize) -> Vec<Vec<f32>> {
+        let c: Vec<f32> = (0..n).map(|i| ((i % 97) as f32 / 97.0) - 0.5).collect();
+        vec![c.clone(), c]
+    }
+
+    #[test]
+    fn a_limit_reads_that_many_frames_and_no_more() {
+        let wav = crate::wav::write(48_000, 32, true, &tone(10_000));
+        let (all, rate) = decode_bytes_limit(&wav, "wav", LONG_FRAMES).unwrap();
+        assert_eq!((all[0].len(), all.len(), rate), (10_000, 2, 48_000));
+        let (cut, _) = decode_bytes_limit(&wav, "wav", 4_000).unwrap();
+        assert_eq!(cut[0].len(), 4_000);
+        assert_eq!(&cut[1][..], &all[1][..4_000]);
+        let aiff = write_aiff(48_000, &tone(10_000));
+        assert_eq!(
+            decode_bytes_limit(&aiff, "aiff", 2_500).unwrap().0[0].len(),
+            2_500
+        );
+    }
 }

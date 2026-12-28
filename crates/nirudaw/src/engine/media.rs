@@ -849,9 +849,15 @@ impl Peaks {
 /// media folder as 32-bit float WAV at `rate` (resampled when it differs).
 /// Returns the path relative to the project folder.
 pub fn import(project_dir: &Path, src: &Path, rate: u32) -> Result<String, String> {
-    let (chans, src_rate) = niruaudio::audiofile::decode(src)?;
+    // The whole file: the players' ten minute cap (`MAX_FRAMES`) cut
+    // long recordings at 20 minutes (48 kHz) without a word before 1.10.1.
+    let max = niruaudio::audiofile::LONG_FRAMES;
+    let (chans, src_rate) = niruaudio::audiofile::decode_limit(src, max)?;
     if chans.is_empty() || chans[0].is_empty() {
         return Err("the file has no audio".into());
+    }
+    if chans[0].len() >= max {
+        return Err("the file is longer than three hours at 96 kHz".into());
     }
     let chans: Vec<Vec<f32>> = chans.into_iter().take(2).collect();
     let chans: Vec<Vec<f32>> = if src_rate != rate {

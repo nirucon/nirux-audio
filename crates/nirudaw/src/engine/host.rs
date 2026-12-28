@@ -85,6 +85,9 @@ pub struct Host {
     pub hw_env: HashMap<u32, crate::hwinsert::HwRun>,
     /// A real-time render's buffers the audio thread gave back.
     pub captured: Option<Box<super::rt::Capture>>,
+    // 1.10.1
+    /// Reads the clips' files ahead of the playhead (`prefetch`).
+    pub prefetch: Arc<super::prefetch::Prefetch>,
 }
 
 pub fn pair(rate: f32, midi: Option<niruio::midi::MidiReader>) -> (Host, Rt) {
@@ -93,6 +96,7 @@ pub fn pair(rate: f32, midi: Option<niruio::midi::MidiReader>) -> (Host, Rt) {
     let (ev_tx, events) = queue::<Event>(16384);
     let status = Status::new();
     let rt = Rt::new(rate, cmds, back_tx, ev_tx, status.clone(), midi);
+    let prefetch = super::prefetch::Prefetch::start(rate, status.clone());
     (
         Host {
             rate,
@@ -120,6 +124,7 @@ pub fn pair(rate: f32, midi: Option<niruio::midi::MidiReader>) -> (Host, Rt) {
             known_latency: HashMap::new(),
             hw_env: HashMap::new(),
             captured: None,
+            prefetch,
         },
         rt,
     )
@@ -458,6 +463,18 @@ impl Host {
         prog.only = self.only;
         self.mix_delay = prog.mix_delay;
         self.hold(&mut prog);
+        let spans = prog
+            .tracks
+            .iter()
+            .flat_map(|t| t.audio.iter())
+            .map(|c| super::prefetch::Span {
+                start: c.start,
+                frames: c.frames,
+                src: c.src,
+                media: c.media.clone(),
+            })
+            .collect();
+        self.prefetch.set(spans, prog.looping);
         self.send(Cmd::Program(Box::new(prog)));
         for id in gone {
             if let Some(i) = self.tracks.remove(&id) {
