@@ -2793,10 +2793,7 @@ impl App {
                 self.open_panel(PanelKind::Export);
                 if let ExportAt::Bundle(b) = at {
                     let mut out = Vec::new();
-                    {
-                        let ctx = ctx!(self);
-                        self.panels.export_bundle(b, &self.conn.st, &ctx, &mut out);
-                    }
+                    self.panels.export_bundle(b, &mut out);
                     self.panel_out(out);
                 }
             }

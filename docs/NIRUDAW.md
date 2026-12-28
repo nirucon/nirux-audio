@@ -370,9 +370,10 @@ The rest of what is new in 1.11.0 is there too (and found by COMMANDS):
   own](#project-templates-of-your-own)).
 - PROJECT > EXPORT: EXPORT... (`Ctrl+E`), EXPORT SELECTION..., EXPORT
   SONGS... and EXPORT PARTS... open the Export panel on that RANGE;
-  QUICK MASTER: BANDCAMP, STREAMING, CD and DEMO make that bundle at
-  once on the panel's RANGE, with the panel open to show the release
-  check (MIX > QUICK MASTER has them as well). SONGS and PARTS are greyed
+  QUICK MASTER: BANDCAMP, STREAMING, CD and DEMO open the Export panel
+  with that bundle's button lit: check the RANGE, then press the lit
+  button to make it (nothing is rendered before that; MIX > QUICK MASTER
+  has them as well). SONGS and PARTS are greyed
   in a project without them, BANDCAMP and DEMO without the MP3 library.
 - RECORD > NEXT COMP (`Alt+Shift+T`) and COMPS: the selected clip's
   comps to switch between, NEW COMP FROM TAKE N, DUPLICATE COMP, RENAME

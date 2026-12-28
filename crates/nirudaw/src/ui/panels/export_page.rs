@@ -51,6 +51,9 @@ pub struct ExportUi {
     pub ceiling: f32,
     /// The Record view's time selection when the panel opened (beats).
     pub sel: Option<(f64, f64)>,
+    /// A QUICK MASTER bundle chosen from TOOLS or COMMANDS: lit in the
+    /// panel, waiting for its button (nothing renders before that).
+    pub armed: Option<Bundle>,
 }
 
 impl Default for ExportUi {
@@ -65,6 +68,7 @@ impl Default for ExportUi {
             level: false,
             ceiling: -1.0,
             sel: None,
+            armed: None,
         }
     }
 }
@@ -119,16 +123,22 @@ impl Panels {
         self.ex.sel = sel.filter(|(a, b)| b > a);
     }
 
-    /// A QUICK MASTER bundle from TOOLS or COMMANDS, as its button in
-    /// the open Export panel does it (on the panel's RANGE).
-    pub fn export_bundle(
-        &mut self,
-        b: Bundle,
-        st: &EngineState,
-        ctx: &Ctx,
-        out: &mut Vec<PanelOut>,
-    ) {
-        self.export_hit(EHit::Bundle(b), st, ctx, out);
+    /// A QUICK MASTER bundle from TOOLS or COMMANDS: the open Export
+    /// panel lights its button and says what it will do; nothing is
+    /// rendered until the button is pressed, so the RANGE can be checked.
+    pub fn export_bundle(&mut self, b: Bundle, out: &mut Vec<PanelOut>) {
+        if matches!(b, Bundle::Bandcamp | Bundle::Demo) && !crate::mp3::available() {
+            return out.push(PanelOut::Say(crate::mp3::MISSING_HINT.into(), true));
+        }
+        self.ex.armed = Some(b);
+        out.push(PanelOut::Say(
+            format!(
+                "QUICK MASTER {}: check RANGE, then press the lit {} button",
+                b.name(),
+                b.name()
+            ),
+            false,
+        ));
     }
 
     pub(super) fn export_opened(&mut self) {
@@ -347,6 +357,7 @@ impl Panels {
                 if matches!(b, Bundle::Bandcamp | Bundle::Demo) && !crate::mp3::available() {
                     return out.push(PanelOut::Say(crate::mp3::MISSING_HINT.into(), true));
                 }
+                self.ex.armed = None;
                 self.export_go(Some(b), ctx, out);
             }
             EHit::Check => match self.export_spec(ctx) {
@@ -854,7 +865,8 @@ impl Panels {
                 c.rrect(r, 3.0, pal.panel, 0.6);
                 self.hit(r, Hit::NoMp3);
             } else {
-                self.btn(c, r, pal, bd.name(), false, Hit::Ex(EHit::Bundle(bd)));
+                let lit = self.ex.armed == Some(bd);
+                self.btn(c, r, pal, bd.name(), lit, Hit::Ex(EHit::Bundle(bd)));
             }
         }
         y += STEP;
@@ -1376,6 +1388,11 @@ mod tests {
         let s = p.export_spec(&ctx).unwrap();
         assert!(s.level);
         assert_eq!(s.ceiling, Some(-0.3));
+        // From TOOLS or COMMANDS a bundle only lights its button.
+        let mut armed = Vec::new();
+        p.export_bundle(Bundle::Cd, &mut armed);
+        assert!(armed.iter().all(|o| !matches!(o, PanelOut::Send(_))));
+        assert_eq!(p.ex.armed, Some(Bundle::Cd));
         // A bundle and CHECK.
         out.clear();
         p.export_hit(EHit::Bundle(Bundle::Streaming), &st, &ctx, &mut out);
