@@ -19,7 +19,7 @@ pub(super) struct WarpDone {
 }
 
 /// What a warp job asks for.
-pub(super) struct WarpJob {
+pub struct WarpJob {
     pub what: String,
     pub clips: Vec<u32>,
     pub guide: Vec<u32>,
@@ -42,44 +42,10 @@ struct Item {
 impl Engine {
     pub(super) fn warp_takes(&mut self, j: WarpJob) {
         let what = j.what.clone();
-        let mut items: Vec<Item> = Vec::new();
-        for id in &j.clips {
-            let Some(c) = self
-                .project
-                .tracks
-                .iter()
-                .find_map(|t| t.clip(*id).map(|c| (**c).clone()))
-            else {
-                continue;
-            };
-            let ClipData::Audio { frames, looped, .. } = &c.data else {
-                continue;
-            };
-            if !c.comp.is_empty() || looped.is_some() {
-                return self.message(
-                    &format!("{what}: flatten the comp or unloop the clip first"),
-                    true,
-                );
-            }
-            let Some((base, bsrc)) = warp::base_of(&c) else {
-                continue;
-            };
-            if !self.dir.join(&base).exists() {
-                return self.message(
-                    &format!(
-                        "{what}: the recording it was warped from ({base}) is gone; \
-                         RENDER CLIP makes the take that plays the recording"
-                    ),
-                    true,
-                );
-            }
-            items.push(Item {
-                id: *id,
-                base,
-                bsrc,
-                frames: *frames,
-            });
-        }
+        let mut items = match items_for(&self.dir, &self.project, &what, &j.clips) {
+            Ok(v) => v,
+            Err(e) => return self.message(&e, true),
+        };
         let Some(frames) = items.first().map(|i| i.frames) else {
             return self.message(&format!("{what}: nothing to move"), false);
         };
@@ -180,6 +146,83 @@ impl Engine {
             }
         }
     }
+}
+
+// 1.11.0 quant2
+/// The items of a warp job on clips `clips` of `project` (in `dir`):
+/// Err when one is comped or looped, or its recording is gone.
+fn items_for(
+    dir: &Path,
+    project: &Project,
+    what: &str,
+    clips: &[u32],
+) -> Result<Vec<Item>, String> {
+    let mut items: Vec<Item> = Vec::new();
+    for id in clips {
+        let Some(c) = project
+            .tracks
+            .iter()
+            .find_map(|t| t.clip(*id).map(|c| (**c).clone()))
+        else {
+            continue;
+        };
+        let ClipData::Audio { frames, looped, .. } = &c.data else {
+            continue;
+        };
+        if !c.comp.is_empty() || looped.is_some() {
+            return Err(format!("{what}: flatten the comp or unloop the clip first"));
+        }
+        let Some((base, bsrc)) = warp::base_of(&c) else {
+            continue;
+        };
+        if !dir.join(&base).exists() {
+            return Err(format!(
+                "{what}: the recording it was warped from ({base}) is gone; \
+                 RENDER CLIP makes the take that plays the recording"
+            ));
+        }
+        items.push(Item {
+            id: *id,
+            base,
+            bsrc,
+            frames: *frames,
+        });
+    }
+    Ok(items)
+}
+
+// 1.11.0 quant2
+/// A warp job done without an engine (`nirudaw quantize --apply`): the
+/// renders as the engine makes them, and the clips playing their new
+/// takes (one `Op::SetClip` each, for one `Op::Batch`), with the number
+/// of hits moved.
+pub fn render_offline(
+    dir: &Path,
+    project: &Project,
+    j: WarpJob,
+    progress: &mut dyn FnMut(f32),
+) -> Result<(Vec<Op>, usize), String> {
+    let mut items = items_for(dir, project, &j.what, &j.clips)?;
+    let Some(frames) = items.first().map(|i| i.frames) else {
+        return Ok((Vec::new(), 0));
+    };
+    items.retain(|i| i.frames == frames);
+    let moved = j.marks.iter().filter(|m| m.0 != m.1).count();
+    let results = render_warps(dir, &items, &j, progress)?;
+    let mut ops = Vec::new();
+    for (id, take, w) in results {
+        let Some(c) = project
+            .tracks
+            .iter()
+            .find_map(|t| t.clip(id).map(|c| (**c).clone()))
+        else {
+            continue;
+        };
+        ops.push(Op::SetClip {
+            clip: with_warp(c, take, w, j.replace),
+        });
+    }
+    Ok((ops, moved))
 }
 
 /// Clip `c` playing its new warped take `take` (`replace`: in place of

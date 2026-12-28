@@ -279,7 +279,7 @@ fn found_at(x: &[f32], a: usize, y: &[f32], want: i64, reach: i64) -> i64 {
 }
 
 /// The largest sample-to-sample step of `x` in `a..b`.
-fn max_step(x: &[f32], a: usize, b: usize) -> f32 {
+pub(crate) fn max_step(x: &[f32], a: usize, b: usize) -> f32 {
     (a.max(1)..b.min(x.len()))
         .map(|i| (x[i] - x[i - 1]).abs())
         .fold(0.0, f32::max)
@@ -319,7 +319,7 @@ fn edits(p: &Plan) -> Vec<(usize, usize)> {
 /// and the level against both readings. Anything 70 dB under the
 /// sound's peak counts as silence. Returns (worst step ratio, worst high
 /// band change in dB, worst level change in dB).
-fn clean(x: &[f32], y: &[f32], p: &Plan) -> (f32, f64, f64) {
+pub(crate) fn clean(x: &[f32], y: &[f32], p: &Plan) -> (f32, f64, f64) {
     let ms = (RATE / 1000) as usize;
     let peak = x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
     let floor = peak * 10f32.powf(-70.0 / 20.0);
@@ -377,15 +377,15 @@ fn clean(x: &[f32], y: &[f32], p: &Plan) -> (f32, f64, f64) {
 /// crossfade of two unrelated sounds at constant power can reach about
 /// twice either one's), the high band (a click is +10 dB and more) and a
 /// level dip.
-const STEP_MAX: f32 = 2.5;
-const HF_MAX: f64 = 3.0;
-const DIP_MAX: f64 = 4.5;
-const FLUX_MAX: f64 = 3.0;
+pub(crate) const STEP_MAX: f32 = 2.5;
+pub(crate) const HF_MAX: f64 = 3.0;
+pub(crate) const DIP_MAX: f64 = 4.5;
+pub(crate) const FLUX_MAX: f64 = 3.0;
 
 /// The spectral flux (`audiotools`, 5 ms frames) of the result at each
 /// edit against the recording's at the same sound (both readings, a
 /// frame either side): the worst, in dB. A click is a flux spike.
-fn flux_at_edits(x: &[f32], y: &[f32], p: &Plan) -> f64 {
+pub(crate) fn flux_at_edits(x: &[f32], y: &[f32], p: &Plan) -> f64 {
     let fx = crate::audiotools::analyze(&[x.to_vec()], RATE, &mut |_| {});
     let fy = crate::audiotools::analyze(&[y.to_vec()], RATE, &mut |_| {});
     let hop = fx.hop as i64;
@@ -493,7 +493,7 @@ fn drum_edits_cannot_be_heard_and_no_hit_doubles() {
 
 /// The lag of `b` against `a` (frames, -80..80) by cross-correlation
 /// over `r`.
-fn lag(a: &[f32], b: &[f32], r: (usize, usize)) -> i64 {
+pub(crate) fn lag(a: &[f32], b: &[f32], r: (usize, usize)) -> i64 {
     let mut best = (f64::MIN, 0);
     for l in -80i64..=80 {
         let mut s = 0.0f64;

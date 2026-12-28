@@ -57,6 +57,7 @@ pub mod plugins;
 pub(crate) mod presetcheck; // 1.8.0 strips
 pub mod project;
 pub mod punch;
+pub mod quantize; // 1.11.0 quant2
 pub mod recmode;
 pub mod recsafety;
 pub mod retime;
@@ -73,7 +74,9 @@ pub mod strips; // 1.8.0 strips
 pub mod taketools;
 pub mod templates;
 pub mod tempo;
-// 1.5.1 tune
+pub mod tempofrom; // 1.11.0 tempo-from
+pub mod timingcli; // 1.11.0 quant2
+                   // 1.5.1 tune
 pub mod tuning;
 pub mod ui;
 pub mod variation;
