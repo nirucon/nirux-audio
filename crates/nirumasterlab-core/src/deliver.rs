@@ -250,13 +250,16 @@ pub fn platform_notes(a: &Analysis) -> Vec<String> {
 pub fn level_checks(name: &str, a: &Analysis, ceiling: f32, target: Option<f32>) -> Vec<Check> {
     let mut c = Vec::new();
     if a.true_peak > ceiling + 0.05 {
-        c.push(Check::fail(
-            "tp.ceiling",
-            format!(
-                "{name}: true peak {:.2} dBTP is over the {ceiling:.1} dBTP ceiling",
-                a.true_peak
-            ),
-        ));
+        c.push(
+            Check::fail(
+                "tp.ceiling",
+                format!(
+                    "{name}: true peak {:.2} dBTP is over the {ceiling:.1} dBTP ceiling",
+                    a.true_peak
+                ),
+            )
+            .at(a.peaks_over(ceiling + 0.05)),
+        );
     } else {
         c.push(Check::pass(
             "tp.ceiling",
@@ -279,19 +282,25 @@ pub fn level_checks(name: &str, a: &Analysis, ceiling: f32, target: Option<f32>)
         }
     }
     if a.clipped_samples > 0 {
-        c.push(Check::warn(
-            "clip.samples",
-            format!(
-                "{name}: {} samples sit at full scale in runs (clipping in the source or the chain)",
-                a.clipped_samples
-            ),
-        ));
+        c.push(
+            Check::warn(
+                "clip.samples",
+                format!(
+                    "{name}: {} samples sit at full scale in runs (clipping in the source or the chain)",
+                    a.clipped_samples
+                ),
+            )
+            .at(a.clipping()),
+        );
     }
     if a.dc[0].abs() > 0.001 || a.dc[1].abs() > 0.001 {
-        c.push(Check::warn(
-            "dc.offset",
-            format!("{name}: DC offset {:.4} / {:.4}", a.dc[0], a.dc[1]),
-        ));
+        c.push(
+            Check::warn(
+                "dc.offset",
+                format!("{name}: DC offset {:.4} / {:.4}", a.dc[0], a.dc[1]),
+            )
+            .at(a.dc_over(0.001)),
+        );
     }
     if a.plr < 6.0 && a.integrated > -70.0 {
         c.push(Check::info(
@@ -493,14 +502,17 @@ pub fn vinyl_checks(
         } else {
             crate::checks::Level::Warn
         };
-        c.push(Check::new(
-            lvl,
-            "vinyl.low_mono",
-            format!(
-                "Side {side}: lows below 150 Hz are not mono enough (correlation {:.2}, side {:.1} dB): turn on Mono below",
-                a.low_correlation, a.low_side_db
-            ),
-        ));
+        c.push(
+            Check::new(
+                lvl,
+                "vinyl.low_mono",
+                format!(
+                    "Side {side}: lows below 150 Hz are not mono enough (correlation {:.2}, side {:.1} dB): turn on Mono below",
+                    a.low_correlation, a.low_side_db
+                ),
+            )
+            .at(a.low_wide_below(0.5)),
+        );
     } else {
         c.push(Check::pass(
             "vinyl.low_mono",
@@ -511,52 +523,76 @@ pub fn vinyl_checks(
         ));
     }
     if a.worst_correlation < -0.2 {
-        c.push(Check::warn(
-            "vinyl.phase",
-            format!(
-                "Side {side}: out of phase moments (correlation down to {:.2}); vertical groove motion",
-                a.worst_correlation
-            ),
-        ));
+        c.push(
+            Check::warn(
+                "vinyl.phase",
+                format!(
+                    "Side {side}: out of phase moments (correlation down to {:.2}); vertical groove motion",
+                    a.worst_correlation
+                ),
+            )
+            .at(a.phase_below(-0.2)),
+        );
     }
     if a.hf_db > -16.0 {
-        c.push(Check::warn(
-            "vinyl.hf",
-            format!(
-                "Side {side}: a lot of energy above 10 kHz ({:.1} dB of the total); the cutter may limit it",
-                a.hf_db
-            ),
-        ));
+        c.push(
+            Check::warn(
+                "vinyl.hf",
+                format!(
+                    "Side {side}: a lot of energy above 10 kHz ({:.1} dB of the total); the cutter may limit it",
+                    a.hf_db
+                ),
+            )
+            .at(a.bright_over(-16.0)),
+        );
     }
     if a.sibilance_db > 12.0 {
-        c.push(Check::warn(
-            "vinyl.sibilance",
-            format!(
-                "Side {side}: strong sibilance peaks ({:.1} dB); raise De-ess",
-                a.sibilance_db
-            ),
-        ));
+        c.push(
+            Check::warn(
+                "vinyl.sibilance",
+                format!(
+                    "Side {side}: strong sibilance peaks ({:.1} dB); raise De-ess",
+                    a.sibilance_db
+                ),
+            )
+            .at(a.sibilance_over(12.0)),
+        );
     }
     // Inner grooves: the last third of a side has less high frequency
     // headroom; bright or sibilant tracks there distort first.
     for (name, start, ta) in tracks {
         if *start > seconds * 0.6 && (ta.hf_db > -20.0 || ta.sibilance_db > 10.0) {
-            c.push(Check::warn(
-                "vinyl.inner_groove",
-                format!(
-                    "Side {side}: {name} is bright and near the label (inner groove distortion): consider it earlier on the side"
-                ),
-            ));
+            // Where in the track: its brightest and most sibilant moments,
+            // in the side's time.
+            let mut at = ta.bright_over(-20.0);
+            at.extend(ta.sibilance_over(10.0));
+            at.sort_by(|x, y| x.start.total_cmp(&y.start));
+            for s in at.iter_mut() {
+                s.start += start;
+                s.end += start;
+            }
+            c.push(
+                Check::warn(
+                    "vinyl.inner_groove",
+                    format!(
+                        "Side {side}: {name} is bright and near the label (inner groove distortion): consider it earlier on the side"
+                    ),
+                )
+                .at(at),
+            );
         }
     }
     if a.true_peak > -0.5 {
-        c.push(Check::info(
-            "vinyl.peak",
-            format!(
-                "Side {side}: peaks reach {:.1} dBTP; cutting engineers like some headroom",
-                a.true_peak
-            ),
-        ));
+        c.push(
+            Check::info(
+                "vinyl.peak",
+                format!(
+                    "Side {side}: peaks reach {:.1} dBTP; cutting engineers like some headroom",
+                    a.true_peak
+                ),
+            )
+            .at(a.peaks_over(-0.5)),
+        );
     }
     c
 }
@@ -592,21 +628,27 @@ pub fn tape_checks(
         ));
     }
     if a.true_peak > -3.0 {
-        c.push(Check::warn(
-            "tape.headroom",
-            format!(
-                "Side {side}: peaks at {:.1} dBTP; leave about 3 dB for the duplicator",
-                a.true_peak
-            ),
-        ));
+        c.push(
+            Check::warn(
+                "tape.headroom",
+                format!(
+                    "Side {side}: peaks at {:.1} dBTP; leave about 3 dB for the duplicator",
+                    a.true_peak
+                ),
+            )
+            .at(a.peaks_over(-3.0)),
+        );
     }
     if hf_loss_db > 3.0 {
-        c.push(Check::warn(
-            "tape.saturation",
-            format!(
-                "Side {side}: on ferric tape the top would compress by about {hf_loss_db:.1} dB at this level; ask for a lower recording level or Chrome tape"
-            ),
-        ));
+        c.push(
+            Check::warn(
+                "tape.saturation",
+                format!(
+                    "Side {side}: on ferric tape the top would compress by about {hf_loss_db:.1} dB at this level; ask for a lower recording level or Chrome tape"
+                ),
+            )
+            .at(a.loudest_top()),
+        );
     } else {
         c.push(Check::info(
             "tape.saturation",

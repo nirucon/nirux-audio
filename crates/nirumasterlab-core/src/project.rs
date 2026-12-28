@@ -87,6 +87,10 @@ pub struct Track {
     /// 0.15: the range the app loops while listening (seconds from the
     /// track's start); None: the loudest 15 seconds.
     pub listen_loop: Option<(f64, f64)>,
+    /// 0.60: fixes for problem spots, each only in its range (seconds
+    /// from the track's start), applied when the track is composed
+    /// (`crate::spots`).
+    pub spot_fixes: Vec<crate::spots::SpotFix>,
 }
 
 /// A fade shape. `S` (a raised cosine) is what 0.12 used for every fade.
@@ -285,6 +289,7 @@ impl Default for Track {
             cover: String::new(),
             inserts: Vec::new(),
             listen_loop: None,
+            spot_fixes: Vec::new(),
         }
     }
 }
@@ -780,6 +785,10 @@ impl Project {
             }
             if let Some((a, b)) = t.listen_loop {
                 o.push_str(&format!("loop = {}\n", toml::nums(&[a, b])));
+            }
+            if !t.spot_fixes.is_empty() {
+                let v: Vec<String> = t.spot_fixes.iter().map(|f| quote(&f.to_text())).collect();
+                o.push_str(&format!("spot_fixes = [{}]\n", v.join(", ")));
             }
             if t.gain != 0.0 {
                 o.push_str(&format!("gain = {}\n", num(t.gain as f64)));
@@ -1312,6 +1321,11 @@ fn read_track(t: &toml::Table) -> Track {
             [a, b] if b > a && *a >= 0.0 => Some((*a, *b)),
             _ => None,
         },
+        spot_fixes: t
+            .strs("spot_fixes")
+            .iter()
+            .filter_map(|s| crate::spots::SpotFix::parse(s))
+            .collect(),
     }
 }
 
@@ -1344,6 +1358,20 @@ mod tests {
             file: "/elsewhere/far/away/deep/b.flac".into(),
             crossfade: 1.5,
             side: "B".into(),
+            spot_fixes: vec![
+                crate::spots::SpotFix {
+                    kind: crate::spots::FixKind::Lows,
+                    start: 72.25,
+                    end: 91.65,
+                    amount: 4.0,
+                },
+                crate::spots::SpotFix {
+                    kind: crate::spots::FixKind::Mono,
+                    start: 61.2,
+                    end: 64.8,
+                    amount: 200.0,
+                },
+            ],
             ..Default::default()
         });
         p.references
@@ -1353,6 +1381,10 @@ mod tests {
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(text.contains("file = \"../Mixes/01 Intro.wav\""), "{text}");
         assert!(text.contains("/elsewhere/far/away/deep/b.flac"));
+        assert!(
+            text.contains("spot_fixes = [\"lows 72.25 91.65 4\", \"mono 61.2 64.8 200\"]"),
+            "{text}"
+        );
         let q = Project::load(&file).unwrap();
         assert_eq!(q.album, p.album);
         assert_eq!(q.master, p.master);

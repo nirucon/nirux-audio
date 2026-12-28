@@ -426,6 +426,24 @@ pub fn analyze(l: &[f32], r: &[f32], rate: u32) -> Analysis {
     a
 }
 
+/// Where a signal's 4x true peak goes over `limit` dBTP (decoded codec
+/// audio, 0.60).
+pub fn overs(l: &[f32], r: &[f32], rate: u32, limit: f32) -> Vec<crate::checks::Span> {
+    let n = l.len().min(r.len());
+    if n == 0 || rate == 0 {
+        return Vec::new();
+    }
+    let (_, _, lane) = true_peak(&l[..n], &r[..n], rate, threads());
+    let lanes = Lanes {
+        hop: lane_hop(rate) as f64 / rate as f64,
+        tp: lane.into_iter().map(gain_to_db).collect(),
+        ..Default::default()
+    };
+    spans(lanes.above(&lanes.tp, 0.0, limit, KEEP), |v| {
+        format!("true peak {v:+.2} dBTP after decoding")
+    })
+}
+
 /// The lanes' hop in frames.
 pub fn lane_hop(rate: u32) -> usize {
     ((rate as f64 * LANE_SECS).round() as usize).max(1)

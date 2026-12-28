@@ -71,6 +71,12 @@ pub enum Fix {
     TapeKind(String),
     /// Restore an over-limited mix: track `t`'s repair (0.15).
     Restore(usize),
+    /// 0.60: fixes that work only where the problem is: (track, fix).
+    Spots(Vec<(usize, crate::spots::SpotFix)>),
+    /// 0.60: more Clarity (the dynamic mud and harshness cuts), by this.
+    Clarity(f32),
+    /// 0.60: a steadier low band (more multiband), by this.
+    SteadyLows(f32),
 }
 
 impl Fix {
@@ -87,6 +93,10 @@ impl Fix {
             Fix::Side(t, s) => format!("Track {} to side {s}", t + 1),
             Fix::TapeKind(k) => format!("Use a {k}"),
             Fix::Restore(t) => format!("Restore track {}", t + 1),
+            Fix::Spots(v) if v.len() == 1 => v[0].1.label(),
+            Fix::Spots(v) => format!("Fix these {} places", v.len()),
+            Fix::Clarity(d) => format!("Clarity {d:+.0}"),
+            Fix::SteadyLows(d) => format!("Steadier lows {d:+.0}"),
         }
     }
 
@@ -94,7 +104,13 @@ impl Fix {
     pub fn sound(&self) -> bool {
         matches!(
             self,
-            Fix::MonoBelow(_) | Fix::Ceiling(_) | Fix::Loudness(_) | Fix::TameHighs | Fix::DeEss
+            Fix::MonoBelow(_)
+                | Fix::Ceiling(_)
+                | Fix::Loudness(_)
+                | Fix::TameHighs
+                | Fix::DeEss
+                | Fix::Clarity(_)
+                | Fix::SteadyLows(_)
         )
     }
 }
@@ -108,6 +124,11 @@ pub struct Issue {
     /// What to do, in words, when there is no button for it.
     pub hint: String,
     pub fix: Option<Fix>,
+    /// 0.60: where it happens (the track's own time when the span has no
+    /// track: the mixes' check).
+    pub at: Vec<crate::checks::Span>,
+    /// 0.60: a fix that works only in those places (one undo step).
+    pub place_fix: Option<Fix>,
 }
 
 impl Issue {
@@ -118,8 +139,48 @@ impl Issue {
             text,
             hint: String::new(),
             fix,
+            at: Vec::new(),
+            place_fix: None,
         }
     }
+
+    /// With places, and the fix for those places a check's code has.
+    pub fn at(mut self, at: Vec<crate::checks::Span>) -> Issue {
+        self.place_fix = place_fix(self.code, &at);
+        self.at = at;
+        self
+    }
+}
+
+/// The fix that works only where a check found its problem, for the
+/// checks that have one: out of phase moments (narrowed there), lows not
+/// mono (mono below 200 Hz there), sibilance (de-essed harder there),
+/// clipping in a mix (restored there). Places without a track get none.
+pub fn place_fix(code: &str, at: &[crate::checks::Span]) -> Option<Fix> {
+    use crate::spots::{FixKind, SpotFix, MONO_HZ};
+    let (kind, amount) = match code {
+        "vinyl.phase" => (FixKind::Narrow, 6.0),
+        "vinyl.low_mono" | "low.mono" => (FixKind::Mono, MONO_HZ),
+        "vinyl.sibilance" => (FixKind::DeEss, 6.0),
+        "mix.clipped" => (FixKind::Restore, RESTORE_FIX),
+        _ => return None,
+    };
+    let v: Vec<(usize, SpotFix)> = at
+        .iter()
+        .filter_map(|s| s.in_track())
+        .map(|(t, a, b)| {
+            (
+                t,
+                SpotFix {
+                    kind,
+                    start: (a - 0.25).max(0.0),
+                    end: b + 0.25,
+                    amount,
+                },
+            )
+        })
+        .collect();
+    (!v.is_empty()).then_some(Fix::Spots(v))
 }
 
 /// One deliverable's light.
@@ -157,6 +218,14 @@ pub fn style_of(p: &Project) -> Option<usize> {
         }
     }
     crate::easy::style_of_preset(&p.preset)
+}
+
+/// Places in track `i`'s own time.
+fn on_track(mut at: Vec<crate::checks::Span>, i: usize) -> Vec<crate::checks::Span> {
+    for s in at.iter_mut() {
+        s.track = Some((i, 0.0));
+    }
+    at
 }
 
 fn mmss(s: f64) -> String {
@@ -322,15 +391,18 @@ fn preflight(kind: Kind, inp: &Input) -> Vec<Issue> {
             let ceiling = deliver::digital_ceiling(d.digital_ceiling, target);
             for (i, a) in &measured {
                 if a.true_peak > -0.1 {
-                    v.push(Issue::new(
-                        Level::Fail,
-                        "tp.ceiling",
-                        format!(
-                            "{}: true peak {:+.1} dBTP, the limiter has no room",
-                            names[*i], a.true_peak
-                        ),
-                        Some(Fix::Ceiling(-1.0)),
-                    ));
+                    v.push(
+                        Issue::new(
+                            Level::Fail,
+                            "tp.ceiling",
+                            format!(
+                                "{}: true peak {:+.1} dBTP, the limiter has no room",
+                                names[*i], a.true_peak
+                            ),
+                            Some(Fix::Ceiling(-1.0)),
+                        )
+                        .at(on_track(a.peaks_over(-0.1), *i)),
+                    );
                 }
             }
             // Dense masters overshoot in MP3 and AAC (see deliver).
@@ -359,15 +431,18 @@ fn preflight(kind: Kind, inp: &Input) -> Vec<Issue> {
             }
             for (i, a) in &measured {
                 if a.low_correlation < 0.3 && get(m, MONO_BELOW) < 100.0 {
-                    v.push(Issue::new(
-                        Level::Warn,
-                        "low.mono",
-                        format!(
-                            "{}: the low end is not mono (correlation {:.2} below 150 Hz)",
-                            names[*i], a.low_correlation
-                        ),
-                        Some(Fix::MonoBelow(120.0)),
-                    ));
+                    v.push(
+                        Issue::new(
+                            Level::Warn,
+                            "low.mono",
+                            format!(
+                                "{}: the low end is not mono (correlation {:.2} below 150 Hz)",
+                                names[*i], a.low_correlation
+                            ),
+                            Some(Fix::MonoBelow(120.0)),
+                        )
+                        .at(on_track(a.low_wide_below(0.3), *i)),
+                    );
                     break;
                 }
             }
@@ -467,26 +542,35 @@ fn preflight(kind: Kind, inp: &Input) -> Vec<Issue> {
                             } else {
                                 Fix::TameHighs
                             };
-                            v.push(Issue::new(
-                                Level::Warn,
-                                "vinyl.inner_groove",
-                                format!(
-                                    "Side {side}: {} is bright and near the label (inner groove distortion)",
-                                    names[i]
-                                ),
-                                Some(fix),
-                            ));
+                            let mut at = a.bright_over(-20.0);
+                            at.extend(a.sibilance_over(10.0));
+                            at.sort_by(|x, y| x.start.total_cmp(&y.start));
+                            v.push(
+                                Issue::new(
+                                    Level::Warn,
+                                    "vinyl.inner_groove",
+                                    format!(
+                                        "Side {side}: {} is bright and near the label (inner groove distortion)",
+                                        names[i]
+                                    ),
+                                    Some(fix),
+                                )
+                                .at(on_track(at, i)),
+                            );
                         }
                         if a.sibilance_db > 12.0 {
-                            v.push(Issue::new(
-                                Level::Warn,
-                                "vinyl.sibilance",
-                                format!(
-                                    "{}: strong sibilance ({:.1} dB) for the cutter",
-                                    names[i], a.sibilance_db
-                                ),
-                                Some(Fix::DeEss),
-                            ));
+                            v.push(
+                                Issue::new(
+                                    Level::Warn,
+                                    "vinyl.sibilance",
+                                    format!(
+                                        "{}: strong sibilance ({:.1} dB) for the cutter",
+                                        names[i], a.sibilance_db
+                                    ),
+                                    Some(Fix::DeEss),
+                                )
+                                .at(on_track(a.sibilance_over(12.0), i)),
+                            );
                         }
                     }
                     start += inp.lengths[i];
@@ -549,7 +633,7 @@ fn from_report(r: &Report, inp: &Input) -> Vec<Issue> {
     r.checks
         .iter()
         .filter(|c| c.level >= Level::Warn)
-        .map(|c| Issue::new(c.level, c.code, c.message.clone(), fix_for(c, inp)))
+        .map(|c| Issue::new(c.level, c.code, c.message.clone(), fix_for(c, inp)).at(c.at.clone()))
         .collect()
 }
 
@@ -653,6 +737,33 @@ pub fn apply(fix: &Fix, p: &mut Project, master: &mut [f32]) -> String {
             p.deliver.tape_kind = k.clone();
             format!("Tape: {k}")
         }
+        Fix::Spots(v) => {
+            let mut n = 0;
+            for (t, f) in v {
+                if let Some(tr) = p.tracks.get_mut(*t) {
+                    // A fix of the same kind over the same place is
+                    // replaced, not stacked.
+                    tr.spot_fixes
+                        .retain(|x| !(x.kind == f.kind && x.start < f.end && f.start < x.end));
+                    tr.spot_fixes.push(f.clone());
+                    n += 1;
+                }
+            }
+            match v.as_slice() {
+                [(t, f)] => format!("Track {}: {}", t + 1, f.line()),
+                _ => format!("{n} places fixed"),
+            }
+        }
+        Fix::Clarity(d) => {
+            let c = get(master, CLARITY);
+            set(master, CLARITY, c + d);
+            format!("Clarity {:.0}", get(master, CLARITY))
+        }
+        Fix::SteadyLows(d) => {
+            let c = get(master, MB_AMOUNT);
+            set(master, MB_AMOUNT, c + d);
+            format!("Multiband {:.0}", get(master, MB_AMOUNT))
+        }
         Fix::Restore(t) => {
             if let Some(tr) = p.tracks.get_mut(*t) {
                 let mut all = tr.all_clips();
@@ -702,7 +813,8 @@ pub fn input_check(a: &Analysis, bits: u32, rate: u32, album_rate: u32) -> Vec<I
                 a.clipped_samples
             ),
             None,
-        );
+        )
+        .at(a.clipping());
         i.hint = "Render again with the master fader lower (peaks near -3 dBFS), or use Restore if you cannot".into();
         v.push(i);
     }
@@ -918,6 +1030,62 @@ mod tests {
                 assert!(!f.label().is_empty());
             }
         }
+    }
+
+    #[test]
+    fn places_from_a_render_get_their_own_fix() {
+        use crate::checks::{Check, Span};
+        use crate::spots::FixKind;
+        let mut p = project(3);
+        p.deliver.vinyl = true;
+        let m = defaults();
+        let a = vec![master(-14.0, -2.0); 3];
+        // The side B report says where (side time, in track 2).
+        let mut s1 = Span::new(61.2, 64.8, -0.96, "correlation down to -0.96");
+        s1.track = Some((1, 49.0));
+        let rep = Report {
+            kind: "Vinyl".into(),
+            checks: vec![Check::warn("vinyl.phase", "Side B: out of phase moments").at(vec![s1])],
+            ..Default::default()
+        };
+        let reps = vec![rep];
+        let mut inp = input(&p, &m, &a, vec![200.0; 3]);
+        inp.reports = Some(&reps);
+        let s = summary(&inp);
+        let vinyl = s.iter().find(|x| x.kind == Kind::Vinyl).unwrap();
+        let i = vinyl
+            .issues
+            .iter()
+            .find(|i| i.code == "vinyl.phase")
+            .unwrap();
+        assert_eq!(i.at.len(), 1);
+        let Some(Fix::Spots(v)) = i.place_fix.clone() else {
+            panic!("{i:?}");
+        };
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].0, 1);
+        assert_eq!(v[0].1.kind, FixKind::Narrow);
+        assert!((v[0].1.start - 11.95).abs() < 1e-9 && (v[0].1.end - 16.05).abs() < 1e-9);
+        // One step: applied, the same place again replaces it.
+        let f = Fix::Spots(v);
+        let (mut q, mut mm) = (p.clone(), m.clone());
+        let line = apply(&f, &mut q, &mut mm);
+        assert!(line.contains("Track 2"), "{line}");
+        apply(&f, &mut q, &mut mm);
+        assert_eq!(q.tracks[1].spot_fixes.len(), 1);
+        assert_eq!(mm, m);
+        assert!(!f.sound());
+        // The album fixes move the macros.
+        apply(&Fix::Clarity(20.0), &mut q, &mut mm);
+        apply(&Fix::SteadyLows(20.0), &mut q, &mut mm);
+        assert_eq!(mm[CLARITY], m[CLARITY] + 20.0);
+        assert_eq!(mm[MB_AMOUNT], m[MB_AMOUNT] + 20.0);
+        // Checks without a track or without a fix for places get none.
+        assert_eq!(
+            place_fix("vinyl.phase", &[Span::new(1.0, 2.0, 0.0, "")]),
+            None
+        );
+        assert_eq!(place_fix("tp.ceiling", &reps[0].checks[0].at), None);
     }
 
     #[test]

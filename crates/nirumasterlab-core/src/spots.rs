@@ -1060,6 +1060,24 @@ fn band_cut(
     }
 }
 
+/// The suggested fix of every problem spot not fixed yet, added to each
+/// track (`--fix-spots`, FIX ALL): what was added, (track, fix).
+pub fn fix_project(p: &mut crate::project::Project) -> Result<Vec<(usize, SpotFix)>, String> {
+    let mut added = Vec::new();
+    for i in 0..p.tracks.len() {
+        let (l, r, rate) = crate::timeline::compose_track(p, i)?;
+        for s in find(&l, &r, rate) {
+            let Some(f) = s.fix() else { continue };
+            let t = &mut p.tracks[i];
+            if !t.spot_fixes.iter().any(|x| x.covers(&s)) {
+                t.spot_fixes.push(f.clone());
+                added.push((i, f));
+            }
+        }
+    }
+    Ok(added)
+}
+
 #[cfg(test)]
 #[path = "spots_tests.rs"]
 mod tests;
