@@ -1,7 +1,7 @@
 //! Batch mode for loose files, no window:
 //!
 //! `nirumasterlab --batch DIR --style NAME --target Dynamic|Balanced|Loud
-//! --bundle NAME [--out DIR]`
+//! --bundle NAME [--out DIR] [--fix-spots]`
 //!
 //! Every audio file in DIR (not below it) is mastered on its own, as the
 //! quick start's MASTER ALBUM would: the style's preset with the moves
@@ -11,7 +11,9 @@
 //! render's reports and Summary.txt under OUT (default DIR/Masters), and
 //! OUT/Batch summary.txt lists every file. The exit code is 0 when every
 //! file rendered without a FIX, 1 when one failed or has one, 2 for a
-//! wrong command line.
+//! wrong command line. With `--fix-spots` the problem spots each mix has
+//! get their suggested fixes first, only where they are (0.60); the
+//! reports list the spots and the fixes made either way.
 //!
 //! 0.60: `--album [TITLE]` makes the files one album instead (see
 //! [`album_project`]): in name order or the order of `--order FILE`, one
@@ -28,7 +30,7 @@ use nirumasterlab_core::params::*;
 use nirumasterlab_core::project::{Project, Track};
 use std::path::{Path, PathBuf};
 
-pub const USAGE: &str = "nirumasterlab --batch DIR --style NAME --target Dynamic|Balanced|Loud --bundle NAME[,NAME...] [--out DIR]
+pub const USAGE: &str = "nirumasterlab --batch DIR --style NAME --target Dynamic|Balanced|Loud --bundle NAME[,NAME...] [--out DIR] [--fix-spots]
        [--artist NAME] [--year YYYY] [--genre NAME]
        [--album [TITLE] [--order FILE] [--markers FILE] [--titles FILE]
                 [--sides auto|files] [--between even|album]]
@@ -38,6 +40,8 @@ with the moves the mix suggests, at the target, rendered to the bundle's
 deliverables (more bundles: lp12,c60,bandcamp). Each file gets a folder with
 its reports under OUT (default: DIR/Masters); OUT/Batch summary.txt lists them all. Exit code 0: every file
 done without a FIX; 1: a file failed or needs a fix; 2: a wrong command line.
+The reports list each mix's problem spots with their times; --fix-spots fixes
+them first, only where they are.
 
 --album makes the files one album (TITLE, else the folder's name): in name
 order, or the order of --order FILE (a file name a line), mastered as one
@@ -61,6 +65,8 @@ pub struct Job {
     /// deliverable of each.
     pub more: Vec<Bundle>,
     pub out: PathBuf,
+    /// Fix the problem spots first (0.60).
+    pub fix_spots: bool,
     /// The tags for every file (empty: not set).
     pub artist: String,
     pub year: String,
@@ -121,6 +127,7 @@ pub fn parse(args: &[String]) -> Result<Job, String> {
     let mut bundles: Vec<Bundle> = Vec::new();
     let mut album_opts = AlbumJob::default();
     let mut album_only: Vec<&str> = Vec::new();
+    let mut fix_spots = false;
     let mut it = args.iter().peekable();
     while let Some(a) = it.next() {
         if a == "--album" {
@@ -200,6 +207,7 @@ pub fn parse(args: &[String]) -> Result<Job, String> {
                         v => return Err(format!("--between: even or album (got \"{v}\")")),
                     });
             }
+            "--fix-spots" => fix_spots = true,
             s if s.starts_with("--") => return Err(format!("unknown option {s}")),
             s if dir.is_none() => dir = Some(PathBuf::from(s)),
             s => return Err(format!("one folder only (also got {s})")),
@@ -235,6 +243,7 @@ pub fn parse(args: &[String]) -> Result<Job, String> {
         year,
         genre,
         album,
+        fix_spots,
     })
 }
 
@@ -596,6 +605,8 @@ pub struct Done {
     pub folder: Option<PathBuf>,
     pub verdicts: Vec<(String, Level)>,
     pub error: Option<String>,
+    /// Problem spots fixed (`--fix-spots`).
+    pub fixed: usize,
 }
 
 impl Done {
@@ -613,7 +624,12 @@ impl Done {
                     .map(|(k, l)| format!("{k} {}", word(*l)))
                     .collect();
                 let head = if self.failed() { "FIX" } else { "OK" };
-                format!("{head:<7} {}: {}", self.file, v.join(", "))
+                let fixed = match self.fixed {
+                    0 => String::new(),
+                    1 => ", 1 place fixed".into(),
+                    n => format!(", {n} places fixed"),
+                };
+                format!("{head:<7} {}: {}{fixed}", self.file, v.join(", "))
             }
         }
     }
@@ -636,7 +652,7 @@ fn run_album(job: &Job) -> Vec<Done> {
         let p = album_project(&files, job)?;
         Ok((files, p))
     });
-    let (files, p) = match made {
+    let (files, mut p) = match made {
         Ok(x) => x,
         Err(e) => {
             let d = Done {
@@ -644,6 +660,7 @@ fn run_album(job: &Job) -> Vec<Done> {
                 folder: None,
                 verdicts: Vec::new(),
                 error: Some(e),
+                fixed: 0,
             };
             println!("{}", d.line());
             let _ = std::fs::write(
@@ -653,6 +670,18 @@ fn run_album(job: &Job) -> Vec<Done> {
             return vec![d];
         }
     };
+    let mut fixed = 0;
+    if job.fix_spots {
+        match nirumasterlab_core::spots::fix_project(&mut p) {
+            Ok(v) => {
+                for (_, x) in &v {
+                    eprintln!("        spot fix: {}", x.line());
+                }
+                fixed = v.len();
+            }
+            Err(e) => eprintln!("        no spot fixes: {e}"),
+        }
+    }
     let songs = p.songs();
     eprintln!(
         "{}: {} songs from {} files, {} at {} ({:.1} LUFS), {}",
@@ -675,12 +704,14 @@ fn run_album(job: &Job) -> Vec<Done> {
                 .map(|r| (r.kind.clone(), r.verdict()))
                 .collect(),
             error: None,
+            fixed,
         },
         Err(e) => Done {
             file: p.album.title.clone(),
             folder: None,
             verdicts: Vec::new(),
             error: Some(e),
+            fixed,
         },
     };
     println!("{}", d.line());
@@ -761,7 +792,19 @@ pub fn run(job: &Job) -> Vec<Done> {
             .map(|x| x.to_string_lossy().to_string())
             .unwrap_or_default();
         eprintln!("[{}/{}] {name}", i + 1, files.len());
-        let p = project_for(f, job);
+        let mut p = project_for(f, job);
+        let mut fixed = 0;
+        if job.fix_spots {
+            match nirumasterlab_core::spots::fix_project(&mut p) {
+                Ok(v) => {
+                    for (_, x) in &v {
+                        eprintln!("        spot fix: {}", x.line());
+                    }
+                    fixed = v.len();
+                }
+                Err(e) => eprintln!("        no spot fixes: {e}"),
+            }
+        }
         let prog = nirumasterlab_core::render::Progress::default();
         let d = match nirumasterlab_core::render::render(&p, &prog) {
             Ok(o) => Done {
@@ -773,12 +816,14 @@ pub fn run(job: &Job) -> Vec<Done> {
                     .map(|r| (r.kind.clone(), r.verdict()))
                     .collect(),
                 error: None,
+                fixed,
             },
             Err(e) => Done {
                 file: name,
                 folder: None,
                 verdicts: Vec::new(),
                 error: Some(e),
+                fixed,
             },
         };
         println!("{}", d.line());
@@ -900,7 +945,10 @@ mod tests {
         assert_eq!(cli(&args(&["--help"])), 0);
         let h = help();
         assert!(
-            h.contains("--batch DIR") && h.contains("Jazz and Classical") && h.contains("lp12")
+            h.contains("--batch DIR")
+                && h.contains("Jazz and Classical")
+                && h.contains("lp12")
+                && h.contains("--fix-spots")
         );
     }
 
@@ -1188,6 +1236,63 @@ mod tests {
             "many"
         ]))
         .is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 0.60: `--fix-spots` fixes a mix's problem spots before the render,
+    /// and the report lists them with their times.
+    #[test]
+    fn a_batch_fixes_problem_spots() {
+        let dir = std::env::temp_dir().join(format!("nmlab-batch-spots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Out of phase from 4 to 7 s.
+        let (mut l, mut r) = nirumasterlab_core::presets::test_mix(44100.0, 12.0);
+        for i in 4 * 44100..7 * 44100 {
+            let v = 0.3 * (i as f32 * 0.07).sin() * (i as f32 * 0.0013).sin();
+            l[i] += v;
+            r[i] -= v;
+        }
+        nirumasterlab_core::wav::write_file(
+            &dir.join("01 Phase.wav"),
+            44100,
+            &[&l, &r],
+            nirumasterlab_core::wav::SampleFormat::Int24,
+            &Default::default(),
+        )
+        .unwrap();
+        let out = dir.join("Out");
+        let a = |extra: &[&str]| {
+            let mut v = args(&[
+                &dir.to_string_lossy(),
+                "--style",
+                "Doom",
+                "--bundle",
+                "streaming",
+                "--out",
+                &out.to_string_lossy(),
+            ]);
+            v.extend(args(extra));
+            v
+        };
+        assert!(!parse(&a(&[])).unwrap().fix_spots);
+        assert!(parse(&a(&["--fix-spots"])).unwrap().fix_spots);
+        let done = run(&parse(&a(&["--fix-spots"])).unwrap());
+        assert_eq!(done.len(), 1);
+        assert!(done[0].fixed >= 1, "{done:?}");
+        let sum = std::fs::read_to_string(out.join("Batch summary.txt")).unwrap();
+        assert!(sum.contains("place"), "{sum}");
+        let folder = done[0].folder.clone().unwrap();
+        let rep = std::fs::read_dir(&folder)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path().join("Report.txt"))
+            .find(|p| p.exists())
+            .unwrap();
+        let text = std::fs::read_to_string(rep).unwrap();
+        assert!(text.contains("PROBLEM SPOTS (IN THE MIXES)"), "{text}");
+        assert!(text.contains("0:04"), "{text}");
+        assert!(text.contains("Fix made: "), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

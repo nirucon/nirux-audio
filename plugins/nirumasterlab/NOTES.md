@@ -745,8 +745,9 @@ blessed again).
   reports and Summary.txt; OUT/Batch summary.txt lists every file. Exit
   code 0 when all were made without a FIX, 1 when one failed or has a FIX,
   2 for a wrong command line. `--batch --help` lists the styles and
-  bundles. A watch folder that masters new files by itself is not there
-  yet. 0.60 adds `--album` (one album; see "Album batch" below).
+  bundles. `--fix-spots` fixes each mix's problem spots first, only
+  where they are. A watch folder that masters new files by itself is not
+  there yet. 0.60 adds `--album` (one album; see "Album batch" below).
 
 #### Track chain
 
@@ -1101,6 +1102,61 @@ curve through the samples around them (at most 6 dB above the flat top),
 then the attacks are lifted up to about 4 dB over the short-term level with
 a zero-phase smoothed gain. The mixes check (Ready page) offers it as a fix
 for a clipped or already limited mix; the fix is one undo step.
+
+#### Problem spots and places (0.60)
+
+Checks say where. Every check that can point at a time keeps its places
+(`checks::Span`: start, end, the worst value, plain words, the track it
+lies in): true peak overs and clipping, DC, vinyl lows not mono and out
+of phase moments, the top end and sibilance (also near the inner groove),
+tape headroom and top compression, codec overs (from the decoded audio).
+`analysis::Lanes` keeps 100 ms lanes (true peak, clipped samples, RMS,
+correlation, low correlation, sibilance, the top's share, DC); a check
+asks for the ranges over or under its limit, near ones merged (1 s), the
+worst five kept. Side and program checks name the track and its own time
+(", track 2 at 0:12.2"). Report.txt, Report.html and Report.pdf list them
+under each check ("at 1:01.2 to 1:04.8: correlation down to -0.96 (out
+of phase)"); on the Ready page they are chips under the check, and a
+click loops the place. Checks whose problem a place fix can treat get
+FIX ONLY THERE (out of phase: the side down there; lows not mono: mono
+below 200 Hz there; sibilance: de-essed there; a clipped mix: Restore
+there), one undo step.
+
+PROBLEM SPOTS (`spots`): each mix is measured over time against its own
+norm (the median of the song, 2 s windows with the edges refined on 1 s):
+lows piling up (60 to 250 Hz over the rest of the mix, more than 3 dB for
+at least 1 s: the double kick case), a harsh top (2 to 6 kHz, the same),
+sibilance (5 to 9 kHz bursts of 20 ms over the 97th percentile, two or
+more within a second), out of phase moments (correlation under -0.2; the
+lows only, the whole stereo, or one channel upside down), level jumps
+(more than 10 dB over the 2 s before), quiet passages (4 s or more 18 dB
+under the loud parts, not at the ends) and clipping (runs of three flat
+samples). They are sorted by importance (clipping, phase, then how much
+and how long) and shown on the Ready page under Problem spots: big rows
+with the time, what it is and how much, the suggested fix, PLAY (loops
+the place with a little air; B compares before and after at equal
+loudness), FIX and UNDO, FIX ALL and UNDO ALL. Each is one undo step. The
+spots are found on the mix without its spot fixes (the row stays, marked
+FIXED with the value still found there), and drawn as amber marks on the
+Timeline's scan lane (click: loop it).
+
+A spot fix (`spots::SpotFix`, saved per track as `spot_fixes = ["lows
+72.25 91.65 4", ...]`) works only in its range, with 300 ms raised
+cosine ramps, after the track's inserts, in playback and render alike;
+outside it the mix is bit exact. The band fixes are dynamic: a zero-phase
+band (lows 35 to 320 Hz, harsh 1.6 to 7.5 kHz, de-ess 4 to 14 kHz) is
+turned down by the measured excess over the song's norm, step by step,
+up to the fix's amount, so a passage is tamed only as far as it stands
+out (the song does not get thinner). Mono below 200 Hz (zero-phase low
+pass of the side), narrow (the side down), gain, Restore, and flip (one
+channel's polarity, edges found within 10 ms) are the others. A level
+jump is a decision and gets no fix. The tests plant each problem in a
+generated mix at a known time, find it there, check that the fix reduces
+it and the rest stays within 0.5 dB, and that the fixes do not click.
+
+`--render PROJECT --fix-spots` and `--batch ... --fix-spots` add every
+suggested spot fix first (the project file is not changed); the reports
+list the spots of each mix with the fixes made either way.
 
 #### Pages
 

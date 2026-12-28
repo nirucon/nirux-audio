@@ -221,8 +221,9 @@ pub fn join(out: &mut (Vec<f32>, Vec<f32>), next: (Vec<f32>, Vec<f32>), rate: u3
 }
 
 /// Track `i` as it goes into the chain: its clips read, repaired, with
-/// their gains, joined, at the first clip's rate. A track of one clip
-/// with no gain and no repair is exactly the range of its file.
+/// their gains, joined, at the first clip's rate, its inserts and its
+/// problem spot fixes (0.60). A track of one clip with no gain, no
+/// repair and no fixes is exactly the range of its file.
 pub fn compose_track(p: &Project, i: usize) -> Result<(Vec<f32>, Vec<f32>, u32), String> {
     let mut src = Sources::default();
     compose_with(&mut src, p, &p.tracks[i])
@@ -245,6 +246,8 @@ pub fn compose_with(
         let list: Vec<&crate::project::Insert> = t.inserts.iter().collect();
         out = crate::inserts::process(p, &list, out.0, out.1, rate)?;
     }
+    // 0.60: the problem spot fixes, each only in its range.
+    crate::spots::apply(&mut out.0, &mut out.1, rate, &t.spot_fixes);
     Ok((out.0, out.1, rate))
 }
 

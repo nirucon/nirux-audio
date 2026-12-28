@@ -2,8 +2,9 @@
 //! deliverable and one for the mixes coming in, the bundle, RENDER) and
 //! the Ready page behind it (every warning with what to do and a FIX
 //! button where one exists; the mix input check with how to render from
-//! REAPER).
+//! REAPER; PROBLEM SPOTS, `spots_view`).
 use crate::lab::app::app;
+use crate::lab::spots_view;
 use crate::lab::widgets::{btn, caption, clear_hits, find, fit, hit, ink, Act};
 use crate::lab::*;
 use niruaudio::gui::canvas::{Align, Canvas, Face, R};
@@ -24,6 +25,10 @@ pub const FIX: u32 = 3;
 const CANCEL: u32 = 4;
 const OPEN: u32 = 5;
 const MIXES: u32 = 6;
+/// 0.60: the PROBLEM SPOTS entry, a place of an issue, a fix for places.
+const SPOTS: u32 = 7;
+const PLACE: u32 = 8;
+const PLACE_FIX: u32 = 9;
 
 /// Green, amber and red lights.
 pub const GREEN: Rgb = Rgb(112, 196, 96);
@@ -381,7 +386,7 @@ pub fn draw_ready(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     }
     // The mixes coming in.
     let r = R::new(left.x, y, left.w, 40.0);
-    if sel >= st.len() {
+    if sel >= st.len() && sel != spots_view::KIND {
         c.rrect(r, 3.0, pal.accent, 0.18);
     }
     let ml = mixes_level(a).unwrap_or(Level::Pass);
@@ -407,6 +412,39 @@ pub fn draw_ready(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
         "what came in from the mix",
     );
     hit(id, r, Act::Cmd(MIXES), "The mixes coming in");
+    // 0.60: PROBLEM SPOTS.
+    let r = R::new(left.x, y + 44.0, left.w, 40.0);
+    if sel == spots_view::KIND {
+        c.rrect(r, 3.0, pal.accent, 0.18);
+    }
+    let (sl, sub) = spots_view::entry(a);
+    lamp(c, r.x + 12.0, r.y + 13.0, colour(sl));
+    c.text(
+        Face::Sans,
+        11.0,
+        r.x + 26.0,
+        r.y + 6.0,
+        Align::Left,
+        ink(pal),
+        1.0,
+        "Problem spots",
+    );
+    c.text(
+        Face::Sans,
+        8.5,
+        r.x + 26.0,
+        r.y + 22.0,
+        Align::Left,
+        ink(pal),
+        0.65,
+        &sub,
+    );
+    hit(
+        id,
+        r,
+        Act::Cmd(SPOTS),
+        "Places in the mixes that need a decision: play, fix only there, undo",
+    );
     // RENDER.
     let rb = R::new(left.x, left.bottom() - 30.0, 120.0, 26.0);
     if a.rendering.load(Ordering::Relaxed) {
@@ -439,6 +477,10 @@ pub fn draw_ready(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
         rect.right() - left.right() - 30.0,
         rect.h - 20.0,
     );
+    if sel == spots_view::KIND {
+        spots_view::draw(c, id, right, pal, a);
+        return;
+    }
     let (what, issues) = selected_issues(a);
     caption(
         c,
@@ -507,6 +549,62 @@ pub fn draw_ready(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
             );
             yy += 13.0;
         }
+        // 0.60: where it happens; a click loops the place.
+        if !i.at.is_empty() {
+            let mut cx = right.x + 18.0;
+            for (n, sp) in i.at.iter().enumerate().take(6) {
+                let label = nirumasterlab_core::checks::clock(sp.start);
+                let w = c.text_width(Face::Mono, 8.5, &label, 0.0) + 14.0;
+                if cx + w > right.x + 18.0 + tw {
+                    break;
+                }
+                let r = R::new(cx, yy, w, 16.0);
+                c.rrect(r, 3.0, crate::lab::views::AMBER, 0.22);
+                c.text(
+                    Face::Mono,
+                    8.5,
+                    r.cx(),
+                    r.y + 3.0,
+                    Align::Center,
+                    ink(pal),
+                    0.95,
+                    &label,
+                );
+                hit(
+                    id,
+                    r,
+                    Act::Row(PLACE, k * 100 + n),
+                    "Where it happens: click to loop it (B: before and after)",
+                );
+                cx += w + 4.0;
+            }
+            if i.at.len() > 6 {
+                c.text(
+                    Face::Sans,
+                    8.5,
+                    cx,
+                    yy + 3.0,
+                    Align::Left,
+                    ink(pal),
+                    0.6,
+                    &format!("+{}", i.at.len() - 6),
+                );
+            }
+            yy += 20.0;
+        }
+        if i.place_fix.is_some() {
+            btn(
+                c,
+                id,
+                R::new(right.right() - 180.0, y + 24.0, 180.0, 22.0),
+                pal,
+                "FIX ONLY THERE",
+                false,
+                Act::Pick(PLACE_FIX, k),
+                "Fix it only at those places (one step; Ctrl+Z undoes it)",
+            );
+            yy = yy.max(y + 48.0);
+        }
         if let Some(f) = &i.fix {
             let label = format!("FIX: {}", f.label().to_uppercase());
             let bw = (c.text_width(Face::Sans, 8.0, &label, 0.7) + 20.0).min(180.0);
@@ -536,13 +634,47 @@ pub fn draw_ready(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
 
 pub fn mouse(id: u32, ev: MouseEvent, x: f32, y: f32, _rect: R, shared: &Shared) -> bool {
     let Some(a) = app() else { return false };
+    if let MouseEvent::Wheel { dy, .. } = ev {
+        if id == ID_READY && a.state().ready_kind == spots_view::KIND {
+            spots_view::scroll(dy);
+            a.changed();
+            return true;
+        }
+        return false;
+    }
     let MouseEvent::Down { button: 1, .. } = ev else {
         return false;
     };
     let Some((_, act, _)) = find(id, x, y) else {
         return false;
     };
+    if id == ID_READY && spots_view::click(a, act) {
+        return true;
+    }
     match act {
+        Act::Cmd(SPOTS) => {
+            a.state().ready_kind = spots_view::KIND;
+            set_page(shared, PAGE_READY);
+        }
+        Act::Row(PLACE, code) => {
+            let (_, issues) = selected_issues(a);
+            let span = issues
+                .get(code / 100)
+                .and_then(|i| i.at.get(code % 100))
+                .cloned();
+            if let Some(sp) = span {
+                match sp.in_track() {
+                    Some((t, s0, s1)) => a.play_place(t, s0, s1),
+                    None => a.set_loop_range(sp.start, sp.end.max(sp.start + 3.0)),
+                }
+            }
+        }
+        Act::Pick(PLACE_FIX, k) => {
+            let (_, issues) = selected_issues(a);
+            if let Some(f) = issues.get(k).and_then(|i| i.place_fix.clone()) {
+                a.apply_fix(&f);
+            }
+        }
         Act::Pick(LIGHT, k) => {
             a.state().ready_kind = k;
             set_page(shared, PAGE_READY);

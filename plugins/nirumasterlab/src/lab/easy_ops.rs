@@ -382,6 +382,13 @@ impl App {
                     if matches!(x.code, "mix.clipped" | "mix.limited") && !restored {
                         x.fix = Some(readiness::Fix::Restore(i));
                     }
+                    // 0.60: the places are in this track's own time.
+                    if !x.at.is_empty() {
+                        for s in x.at.iter_mut() {
+                            s.track = Some((i, 0.0));
+                        }
+                        x.place_fix = readiness::place_fix(x.code, &x.at);
+                    }
                 }
                 (!v.is_empty()).then_some((i, v))
             })

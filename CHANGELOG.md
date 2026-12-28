@@ -30,6 +30,22 @@
   offered as the track's new mix with every setting kept.
 - NIRUDAW: `nirudaw new NAME --audio FILE [--dir DIR]` (a project with
   the file on a track, at its rate) and `nirudaw open DIR [--no-ui]`.
+- NIRUMASTERLAB, checks say where: true peak overs, clipping, DC, vinyl
+  lows and out of phase moments, the top end, sibilance and the inner
+  groove, tape headroom and top compression, and codec overs keep the
+  times they happen ("1:01.2 to 1:04.8: correlation down to -0.96 (out of
+  phase), track 2 at 0:12.2"). Report.txt, .html and .pdf list them under
+  each check; on the Ready page they are chips (a click loops the place)
+  and some checks get FIX ONLY THERE, one undo step.
+- NIRUMASTERLAB, PROBLEM SPOTS (Ready page): the places in the mixes that
+  need a mastering decision, against each song's own balance: lows piling
+  up (the double kick case), a harsh top, sibilance, out of phase moments,
+  level jumps, quiet passages and clipping, most important first, with
+  PLAY (loops it; B for before and after at equal loudness), FIX (only at
+  that place, dynamic, the rest of the song stays as it was), UNDO, FIX
+  ALL and UNDO ALL. Amber marks on the Timeline's scan lane. The reports
+  list the spots and the fixes made; `--render PROJECT --fix-spots` and
+  `--batch ... --fix-spots` fix them before rendering.
 
 ## 0.59.1 (2026-12-28)
 

@@ -22,6 +22,57 @@ pub struct Row {
     pub a: Analysis,
 }
 
+/// One track's problem spots in its mix and the fixes made (0.60).
+#[derive(Clone, Debug, Default)]
+pub struct SpotRow {
+    pub track: String,
+    pub spots: Vec<crate::spots::Spot>,
+    pub fixed: Vec<crate::spots::SpotFix>,
+}
+
+impl SpotRow {
+    /// The lines under the track's name: each spot with its suggestion,
+    /// then each fix made.
+    pub fn lines(&self) -> Vec<(bool, String)> {
+        let mut v = Vec::new();
+        for s in &self.spots {
+            v.push((false, s.line()));
+            let done = self.fixed.iter().any(|f| f.covers(s));
+            v.push((
+                true,
+                if done {
+                    "Fixed here (the fix is listed below)".to_string()
+                } else {
+                    format!("Suggested: {}", s.advice())
+                },
+            ));
+        }
+        for f in &self.fixed {
+            v.push((false, format!("Fix made: {}", f.line())));
+        }
+        v
+    }
+}
+
+/// A check's places as lines, with the track when the check is about
+/// more than one ("1:01.2 to 1:04.8: correlation down to -0.96, track 2
+/// at 0:12.3").
+pub fn where_lines(c: &Check) -> Vec<String> {
+    c.at.iter()
+        .map(|s| match s.in_track() {
+            Some((t, a, _)) if a != s.start => {
+                format!(
+                    "{}, track {} at {}",
+                    s.line(),
+                    t + 1,
+                    crate::checks::clock(a)
+                )
+            }
+            _ => s.line(),
+        })
+        .collect()
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Report {
     /// "Digital", "CD", "Vinyl", "Tape".
@@ -36,6 +87,8 @@ pub struct Report {
     pub checks: Vec<Check>,
     pub notes: Vec<String>,
     pub files: Vec<FileEntry>,
+    /// 0.60: the problem spots of each track's mix.
+    pub spots: Vec<SpotRow>,
 }
 
 fn mmss(s: f64) -> String {
@@ -121,6 +174,21 @@ impl Report {
         o.push_str("CHECKS\n");
         for c in &self.checks {
             o.push_str(&format!("  [{}] {}\n", c.level.word(), c.message));
+            for w in where_lines(c) {
+                o.push_str(&format!("         at {w}\n"));
+            }
+        }
+        if !self.spots.is_empty() {
+            o.push_str("\nPROBLEM SPOTS (IN THE MIXES)\n");
+            for row in &self.spots {
+                o.push_str(&format!("  {}\n", row.track));
+                if row.spots.is_empty() {
+                    o.push_str("    none left\n");
+                }
+                for (sub, l) in row.lines() {
+                    o.push_str(&format!("    {}{l}\n", if sub { "  " } else { "" }));
+                }
+            }
         }
         if !self.notes.is_empty() {
             o.push_str("\nNOTES\n");
@@ -165,7 +233,7 @@ h1{font-size:22px;margin:0 0 4px}h2{font-size:16px;margin:28px 0 8px;letter-spac
 th,td{padding:5px 8px;border-bottom:1px solid var(--line);text-align:right}th:first-child,td:first-child{text-align:left}
 .wrap{overflow-x:auto}.tag{font-weight:600;font-size:12px;padding:1px 6px;border-radius:4px;border:1px solid currentColor}
 .PASS{color:var(--pass)}.WARN{color:var(--warn)}.FAIL{color:var(--fail)}.INFO{color:var(--info)}
-code{font-size:12px}li{margin:3px 0}@media print{body{margin:0}}
+code{font-size:12px}li{margin:3px 0}ul.at{margin:2px 0;color:var(--mute);font-size:13px}h3{font-size:14px;margin:14px 0 4px}@media print{body{margin:0}}
 </style></head><body>",
         );
         o.push_str(&format!(
@@ -216,11 +284,37 @@ code{font-size:12px}li{margin:3px 0}@media print{body{margin:0}}
         for c in &self.checks {
             let w = c.level.word();
             o.push_str(&format!(
-                "<li><span class=\"tag {w}\">{w}</span> {}</li>",
+                "<li><span class=\"tag {w}\">{w}</span> {}",
                 esc(&c.message)
             ));
+            let at = where_lines(c);
+            if !at.is_empty() {
+                o.push_str("<ul class=\"at\">");
+                for l in at {
+                    o.push_str(&format!("<li>at {}</li>", esc(&l)));
+                }
+                o.push_str("</ul>");
+            }
+            o.push_str("</li>");
         }
         o.push_str("</ul>");
+        if !self.spots.is_empty() {
+            o.push_str("<h2>Problem spots (in the mixes)</h2>");
+            for row in &self.spots {
+                o.push_str(&format!("<h3>{}</h3><ul>", esc(&row.track)));
+                if row.spots.is_empty() {
+                    o.push_str("<li class=\"meta\">none left</li>");
+                }
+                for (sub, l) in row.lines() {
+                    if sub {
+                        o.push_str(&format!("<li class=\"meta\">{}</li>", esc(&l)));
+                    } else {
+                        o.push_str(&format!("<li>{}</li>", esc(&l)));
+                    }
+                }
+                o.push_str("</ul>");
+            }
+        }
         if !self.notes.is_empty() {
             o.push_str("<h2>Notes</h2><ul>");
             for n in &self.notes {
@@ -249,6 +343,11 @@ code{font-size:12px}li{margin:3px 0}@media print{body{margin:0}}
     /// the text, plus each track's short-term loudness over time against
     /// its integrated loudness, with its range.
     pub fn pdf(&self) -> Vec<u8> {
+        self.pdf_made(true)
+    }
+
+    /// The PDF, its streams compressed or plain (tests read the text).
+    fn pdf_made(&self, compress: bool) -> Vec<u8> {
         use crate::pdf::{Align, Column, Font, Layout};
         let album = if self.album.is_empty() {
             "Untitled"
@@ -256,6 +355,7 @@ code{font-size:12px}li{margin:3px 0}@media print{body{margin:0}}
             &self.album
         };
         let mut l = Layout::new(&format!("NIRUMASTERLAB {} report: {album}", self.kind));
+        l.pdf.compress(compress);
         l.pdf.set_info(
             &format!("{} report: {album}", self.kind),
             &self.artist,
@@ -343,6 +443,22 @@ code{font-size:12px}li{margin:3px 0}@media print{body{margin:0}}
                 Font::Helvetica,
                 9.0,
             );
+            for w in where_lines(c) {
+                l.paragraph(&format!("      at {w}"), Font::Helvetica, 8.0);
+            }
+        }
+        if !self.spots.is_empty() {
+            l.heading("Problem spots (in the mixes)");
+            for row in &self.spots {
+                l.paragraph(&row.track, Font::HelveticaBold, 9.0);
+                if row.spots.is_empty() {
+                    l.paragraph("   none left", Font::Helvetica, 8.5);
+                }
+                for (sub, line) in row.lines() {
+                    let (pad, size) = if sub { ("      ", 8.0) } else { ("   ", 8.5) };
+                    l.paragraph(&format!("{pad}{line}"), Font::Helvetica, size);
+                }
+            }
         }
         if !self.notes.is_empty() {
             l.heading("Notes");
@@ -525,6 +641,7 @@ mod tests {
                 md5: "d41d8cd98f00b204e9800998ecf8427e".into(),
                 detail: "WAV 24-bit 48 kHz".into(),
             }],
+            spots: Vec::new(),
         };
         assert_eq!(r.verdict(), Level::Warn);
         let t = r.text();
@@ -542,6 +659,63 @@ mod tests {
         assert!(h.contains("Grave &lt;Earth&gt; &amp; Ash"));
         assert!(h.contains("class=\"tag WARN\""));
         assert!(h.starts_with("<!doctype html>"));
+    }
+
+    #[test]
+    fn reports_say_where_and_list_problem_spots() {
+        use crate::checks::Span;
+        use crate::spots::{FixKind, Spot, SpotFix, SpotKind};
+        let mut s1 = Span::new(
+            61.2,
+            64.8,
+            -0.96,
+            "correlation down to -0.96 (out of phase)",
+        );
+        s1.track = Some((1, 49.0));
+        let r = Report {
+            kind: "Vinyl".into(),
+            album: "Side B".into(),
+            checks: vec![Check::warn(
+                "vinyl.phase",
+                "Side B: out of phase moments (correlation down to -0.96); vertical groove motion",
+            )
+            .at(vec![s1])],
+            spots: vec![SpotRow {
+                track: "Blood for the Countess".into(),
+                spots: vec![Spot {
+                    kind: SpotKind::Boom,
+                    start: 72.0,
+                    end: 91.4,
+                    value: 4.2,
+                    lows: false,
+                    score: 1.0,
+                }],
+                fixed: vec![SpotFix {
+                    kind: FixKind::Lows,
+                    start: 71.75,
+                    end: 91.65,
+                    amount: 4.2,
+                }],
+            }],
+            ..Default::default()
+        };
+        let t = r.text();
+        for want in [
+            "at 1:01.2 to 1:04.8: correlation down to -0.96 (out of phase), track 2 at 0:12.2",
+            "PROBLEM SPOTS (IN THE MIXES)",
+            "Blood for the Countess",
+            "1:12.0 to 1:31.4: The lows (60 to 250 Hz) pile up: 4.2 dB",
+            "Fixed here",
+            "Fix made: Tame lows -4.2 dB here, 1:11.8 to 1:31.7",
+        ] {
+            assert!(t.contains(want), "{want} in\n{t}");
+        }
+        let h = r.html();
+        assert!(h.contains("<li>at 1:01.2 to 1:04.8: correlation down to -0.96"));
+        assert!(h.contains("Problem spots (in the mixes)"));
+        let p = String::from_utf8_lossy(&r.pdf_made(false)).to_string();
+        assert!(p.contains("1:01.2 to 1:04.8"), "the PDF has the times");
+        assert!(p.contains("Problem spots"));
     }
 
     #[test]

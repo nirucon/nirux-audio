@@ -393,9 +393,11 @@ fn render_one(
     i: usize,
     plan: &Plan,
     levels: &[Vec<Level>],
-) -> Result<TrackOut, String> {
+) -> Result<(TrackOut, Vec<crate::spots::Spot>), String> {
     let (l, r, rate) = load_track(p, i)?;
     let t = &p.tracks[i];
+    // 0.60: the mix's problem spots (after its spot fixes) for the reports.
+    let spots = crate::spots::find(&l, &r, rate);
     // The mix is converted to each output's rate first, so the limiter is
     // the last thing to touch the audio (an SRC after it would move the
     // true peaks). Per rate, outputs share what they can.
@@ -432,7 +434,7 @@ fn render_one(
         }
     }
     out.sort_by_key(|o| o.0);
-    Ok(out)
+    Ok((out, spots))
 }
 
 /// The outputs a project asks for (`all`: every kind, for a level lock)
@@ -1070,6 +1072,7 @@ fn render_inner(
     }
     let mut infos: Vec<offline::Rendered> = vec![Default::default(); n];
     let mut rendered = vec![false; n];
+    let mut spots: Vec<Option<Vec<crate::spots::Spot>>> = vec![None; n];
     let workers = std::thread::available_parallelism()
         .map(|v| v.get())
         .unwrap_or(2)
@@ -1105,21 +1108,22 @@ fn render_inner(
             .filter(|e| !e.1)
             .map(|e| e.0)
             .collect();
-        let results: Vec<Result<TrackOut, String>> = std::thread::scope(|s| {
-            let hs: Vec<_> = reals
-                .iter()
-                .map(|&i| {
-                    let levels = &levels;
-                    s.spawn(move || render_one(p, i, plan, levels))
-                })
-                .collect();
-            hs.into_iter()
-                .map(|h| {
-                    h.join()
-                        .unwrap_or_else(|_| Err("a render thread failed".into()))
-                })
-                .collect()
-        });
+        let results: Vec<Result<(TrackOut, Vec<crate::spots::Spot>), String>> =
+            std::thread::scope(|s| {
+                let hs: Vec<_> = reals
+                    .iter()
+                    .map(|&i| {
+                        let levels = &levels;
+                        s.spawn(move || render_one(p, i, plan, levels))
+                    })
+                    .collect();
+                hs.into_iter()
+                    .map(|h| {
+                        h.join()
+                            .unwrap_or_else(|_| Err("a render thread failed".into()))
+                    })
+                    .collect()
+            });
         let mut results = results.into_iter();
         for &(i, phantom) in &entries[e0..e1] {
             let t = &p.tracks[i];
@@ -1137,9 +1141,10 @@ fn render_inner(
                 }
                 continue;
             }
-            let outs = results
+            let (outs, found) = results
                 .next()
                 .unwrap_or_else(|| Err("a render thread failed".into()))?;
+            spots[i] = Some(found);
             let next_x = p.tracks.get(i + 1).map(|t| t.crossfade).unwrap_or(0.0);
             for (k, a, b, info) in outs {
                 let rate = programs[k].rate as f64;
@@ -1229,6 +1234,19 @@ fn render_inner(
             Out::Vinyl => write_sides(&ctx, &mut rep, false)?,
             Out::Tape => write_sides(&ctx, &mut rep, true)?,
         }
+        // 0.60: the mixes' problem spots and the fixes made for them.
+        for (i, found) in spots.iter().enumerate() {
+            if let Some(found) = found {
+                let t = &p.tracks[i];
+                if !found.is_empty() || !t.spot_fixes.is_empty() {
+                    rep.spots.push(crate::report::SpotRow {
+                        track: track_title(p, i),
+                        spots: found.clone(),
+                        fixed: t.spot_fixes.clone(),
+                    });
+                }
+            }
+        }
         rep.write(&dir).map_err(|e| e.to_string())?;
         outcome.reports.push(rep);
     }
@@ -1267,6 +1285,30 @@ fn render_inner(
     std::fs::write(root.join("Summary.txt"), sum).map_err(|e| e.to_string())?;
     prog.set(1.0, "Done");
     Ok(outcome)
+}
+
+/// Checks on one track's own audio: their places lie in track `i`.
+fn on_track(mut checks: Vec<Check>, i: usize) -> Vec<Check> {
+    for c in checks.iter_mut() {
+        for s in c.at.iter_mut() {
+            s.track = Some((i, 0.0));
+        }
+    }
+    checks
+}
+
+/// A codec check with where the decoded audio goes over 0 dBTP.
+fn codec_at(c: Check, (l, r, rate): (&[f32], &[f32], u32), i: usize) -> Check {
+    if c.level < crate::checks::Level::Warn {
+        return c;
+    }
+    let mut at = crate::analysis::overs(l, r, rate, 0.0);
+    if at.is_empty() {
+        // Close to clipping: the highest places.
+        let a = crate::analysis::overs(l, r, rate, -0.3);
+        at = a;
+    }
+    on_track(vec![c.at(at)], i).remove(0)
 }
 
 /// "1:05.250" for a time in seconds.
@@ -1539,8 +1581,10 @@ fn write_digital(c: &Ctx, rep: &mut Report, prog: &Progress) -> Result<(), Strin
                         } else {
                             Some(p.master[LOUDNESS] + t.offset)
                         };
-                        rp.checks
-                            .extend(deliver::level_checks(&name, &an, c.ceiling, want));
+                        rp.checks.extend(on_track(
+                            deliver::level_checks(&name, &an, c.ceiling, want),
+                            i,
+                        ));
                         for line in deliver::platform_notes(&an) {
                             rp.notes.push(format!("{name}: {line}"));
                         }
@@ -1629,11 +1673,15 @@ fn write_digital(c: &Ctx, rep: &mut Report, prog: &Progress) -> Result<(), Strin
                                     crate::codec::Codec::Mp3V0
                                 };
                                 match crate::codec::roundtrip(&l, &r, c.rate, codec) {
-                                    Ok((dl, dr)) => rp.checks.push(deliver::codec_check(
-                                        &name,
-                                        &format!("MP3 {}", d.mp3_mode),
-                                        crate::truepeak::true_peak_db(&dl, &dr),
-                                        true,
+                                    Ok((dl, dr)) => rp.checks.push(codec_at(
+                                        deliver::codec_check(
+                                            &name,
+                                            &format!("MP3 {}", d.mp3_mode),
+                                            crate::truepeak::true_peak_db(&dl, &dr),
+                                            true,
+                                        ),
+                                        (&dl, &dr, c.rate),
+                                        i,
                                     )),
                                     Err(e) => rp.checks.push(Check::info(
                                         "codec.skip",
@@ -1648,11 +1696,15 @@ fn write_digital(c: &Ctx, rep: &mut Report, prog: &Progress) -> Result<(), Strin
                                     c.rate,
                                     crate::codec::Codec::Aac256,
                                 ) {
-                                    rp.checks.push(deliver::codec_check(
-                                        &name,
-                                        "AAC 256 (as streaming services use)",
-                                        crate::truepeak::true_peak_db(&dl, &dr),
-                                        false,
+                                    rp.checks.push(codec_at(
+                                        deliver::codec_check(
+                                            &name,
+                                            "AAC 256 (as streaming services use)",
+                                            crate::truepeak::true_peak_db(&dl, &dr),
+                                            false,
+                                        ),
+                                        (&dl, &dr, c.rate),
+                                        i,
                                     ));
                                 }
                             }
@@ -1704,11 +1756,15 @@ fn write_digital(c: &Ctx, rep: &mut Report, prog: &Progress) -> Result<(), Strin
                                     rp.files
                                         .push(file_entry(&f, &format!("M4A {what} {k} ({tool})"))?);
                                     match crate::codec::decode_delivered(&f, arate) {
-                                        Ok((dl, dr)) => rp.checks.push(deliver::codec_check(
-                                            &name,
-                                            &what,
-                                            crate::truepeak::true_peak_db(&dl, &dr),
-                                            true,
+                                        Ok((dl, dr)) => rp.checks.push(codec_at(
+                                            deliver::codec_check(
+                                                &name,
+                                                &what,
+                                                crate::truepeak::true_peak_db(&dl, &dr),
+                                                true,
+                                            ),
+                                            (&dl, &dr, arate),
+                                            i,
                                         )),
                                         Err(e) => rp.checks.push(Check::info(
                                             "codec.skip",
@@ -1740,11 +1796,15 @@ fn write_digital(c: &Ctx, rep: &mut Report, prog: &Progress) -> Result<(), Strin
                                         &format!("Ogg {what} 48 kHz ({tool})"),
                                     )?);
                                     match crate::codec::decode_delivered(&f, 48_000) {
-                                        Ok((dl, dr)) => rp.checks.push(deliver::codec_check(
-                                            &name,
-                                            &what,
-                                            crate::truepeak::true_peak_db(&dl, &dr),
-                                            true,
+                                        Ok((dl, dr)) => rp.checks.push(codec_at(
+                                            deliver::codec_check(
+                                                &name,
+                                                &what,
+                                                crate::truepeak::true_peak_db(&dl, &dr),
+                                                true,
+                                            ),
+                                            (&dl, &dr, 48_000),
+                                            i,
                                         )),
                                         Err(e) => rp.checks.push(Check::info(
                                             "codec.skip",
@@ -2208,11 +2268,9 @@ fn write_cd(c: &Ctx, rep: &mut Report) -> Result<(), String> {
         let (a, b) = c.segment(i);
         let (l, r) = read_range(c.path, a, b)?;
         let an = analyze(&l, &r, c.rate);
-        rep.checks.extend(deliver::level_checks(
-            &format!("Track {}", i + 1),
-            &an,
-            c.ceiling,
-            None,
+        rep.checks.extend(on_track(
+            deliver::level_checks(&format!("Track {}", i + 1), &an, c.ceiling, None),
+            i,
         ));
         rep.rows.push(Row {
             name: track_title(p, i),
@@ -2412,6 +2470,7 @@ fn write_sides(c: &Ctx, rep: &mut Report, tape: bool) -> Result<(), String> {
         };
         sheet.push_str(&format!("SIDE {side}   total {}\n", mmss(seconds)));
         let mut tracks = Vec::new();
+        let mut layout = Vec::new();
         for &i in &idx {
             let (ta, tb) = c.segment(i);
             let start = (ta - a) as f64 / c.rate as f64;
@@ -2426,6 +2485,7 @@ fn write_sides(c: &Ctx, rep: &mut Report, tape: bool) -> Result<(), String> {
                 track_an[i].true_peak
             ));
             tracks.push((track_title(p, i), start, &track_an[i]));
+            layout.push((i, start, len));
             rep.rows.push(Row {
                 name: format!("{side}{}: {}", tracks.len(), track_title(p, i)),
                 start,
@@ -2434,14 +2494,17 @@ fn write_sides(c: &Ctx, rep: &mut Report, tape: bool) -> Result<(), String> {
             });
         }
         sheet.push('\n');
-        if tape {
+        let mut checks = if tape {
             let loss = tape_hf_loss(&l, &r, c.rate);
-            rep.checks
-                .extend(deliver::tape_checks(side, seconds, &d.tape_kind, &an, loss));
+            deliver::tape_checks(side, seconds, &d.tape_kind, &an, loss)
         } else {
-            rep.checks
-                .extend(deliver::vinyl_checks(side, seconds, limits, &an, &tracks));
+            deliver::vinyl_checks(side, seconds, limits, &an, &tracks)
+        };
+        // 0.60: the places in side time, with the track each lies in.
+        for ch in checks.iter_mut() {
+            crate::checks::place(&mut ch.at, &layout);
         }
+        rep.checks.extend(checks);
         rep.rows.push(Row {
             name: format!("Side {side}"),
             start: 0.0,
@@ -2571,6 +2634,69 @@ mod tests {
         }
         p.path = Some(dir.join("p.nmlab"));
         p
+    }
+
+    /// 0.60: the reports say where, list the mixes' problem spots, and
+    /// the suggested fixes (as `--fix-spots` makes them) render.
+    #[test]
+    fn reports_say_where_and_fix_spots() {
+        let dir = std::env::temp_dir().join(format!("nmlab-where-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut p = demo(&dir, 2, 12.0);
+        // Song 2: an anti-phase part from 4 to 7 s.
+        let (mut l, mut r) = crate::presets::test_mix(44100.0, 13.0);
+        for i in 4 * 44100..7 * 44100 {
+            let v = 0.3 * (i as f32 * 0.07).sin() * (i as f32 * 0.0013).sin();
+            l[i] += v;
+            r[i] -= v;
+        }
+        let f = dir.join("mixes/1.wav");
+        crate::wav::write_file(
+            &f,
+            44100,
+            &[&l, &r],
+            crate::wav::SampleFormat::Int24,
+            &Default::default(),
+        )
+        .unwrap();
+        p.deliver.vinyl = true;
+        p.deliver.cd = false;
+        // Both on side A: places name their track.
+        for t in p.tracks.iter_mut() {
+            t.side = "A".into();
+        }
+        let prog = Progress::default();
+        let out = render(&p, &prog).unwrap();
+        let text = std::fs::read_to_string(out.folder.join("Vinyl/Report.txt")).unwrap();
+        assert!(text.contains("PROBLEM SPOTS (IN THE MIXES)"), "{text}");
+        assert!(text.contains("Song 2"), "{text}");
+        assert!(
+            text.contains("Out of phase") || text.contains("out of phase"),
+            "{text}"
+        );
+        assert!(
+            text.contains("[WARN] Side A: out of phase moments"),
+            "{text}"
+        );
+        // The places: in side time, with the track they lie in.
+        assert!(text.contains("         at 0:1"), "{text}");
+        assert!(text.contains(", track 2 at 0:0"), "{text}");
+        let html = std::fs::read_to_string(out.folder.join("Vinyl/Report.html")).unwrap();
+        assert!(html.contains("<ul class=\"at\">"));
+        // Fixing the spots (FIX ALL, --fix-spots) and rendering again.
+        let added = crate::spots::fix_project(&mut p).unwrap();
+        assert!(
+            added
+                .iter()
+                .any(|(i, f)| *i == 1 && f.start < 4.5 && f.end > 6.5),
+            "{added:?}"
+        );
+        assert!(crate::spots::fix_project(&mut p).unwrap().is_empty());
+        let out = render(&p, &prog).unwrap();
+        let text = std::fs::read_to_string(out.folder.join("Vinyl/Report.txt")).unwrap();
+        assert!(text.contains("Fix made: "), "{text}");
+        assert!(!text.contains("[WARN] Side A: out of phase"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
