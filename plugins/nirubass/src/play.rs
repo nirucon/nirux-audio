@@ -208,6 +208,7 @@ pub fn setup(params: &[niruaudio::param::ParamInfo], values: &[f32]) -> (PlayCon
         humanize: unit("humanize", d.humanize),
         bend_range: get("bend_range").map(|v| v.0).unwrap_or(d.bend_range),
         fretless: voice == FRETLESS_VOICE,
+        ..d
     };
     let rules = Rules {
         legato: index("legato").map(|i| i >= 1).unwrap_or(r.legato),
@@ -1177,6 +1178,9 @@ impl Performer for Bassist {
     }
 
     fn configure(&mut self, config: &PlayConfig) {
+        if config.sample_rate > 0.0 {
+            self.rate = config.sample_rate;
+        }
         if config.layout != self.hand.cfg.layout {
             // Another bass: nothing is held on its strings.
             self.hand.cfg = *config;

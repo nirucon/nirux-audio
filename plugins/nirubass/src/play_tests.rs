@@ -138,6 +138,7 @@ impl Fake {
 fn cfg(tuning: Tuning, strings: usize, style: Style) -> PlayConfig {
     PlayConfig {
         layout: Layout::new(tuning, strings),
+        sample_rate: RATE,
         style,
         ..PlayConfig::default()
     }
@@ -817,4 +818,14 @@ fn the_settings_come_from_the_parameters_by_key() {
     assert_eq!(r, Rules::default());
     // Nothing known: the defaults.
     assert_eq!(setup(&[], &[]), (PlayConfig::default(), Rules::default()));
+}
+
+#[test]
+fn the_sample_rate_comes_with_the_config() {
+    let mut b = Bassist::new(RATE);
+    b.configure(&PlayConfig {
+        sample_rate: 96_000.0,
+        ..PlayConfig::default()
+    });
+    assert_eq!(b.rate, 96_000.0);
 }
