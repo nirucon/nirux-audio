@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.59.0 (2026-12-28)
 
 - NIRUDAW 1.10.0, texture clip effects (CLIP EFFECTS: Alt+right-click a
   clip or Alt+X; also PROCESS, TEXTURE and PROCESS SELECTION), each with
