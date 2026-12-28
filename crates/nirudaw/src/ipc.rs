@@ -883,6 +883,11 @@ pub enum ToEngine {
     AutoMode {
         mode: AutoMode,
     },
+    // 1.12.0 auto
+    /// ADD LANE FOR LAST TOUCHED: an automation lane for the plugin
+    /// parameter a hand moved last (in its window or on Mix), shown in
+    /// Record.
+    LaneLastTouched,
     Save,
     /// The versions of the open project (`FromEngine::Versions`).
     Versions,

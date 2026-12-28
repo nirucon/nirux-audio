@@ -829,7 +829,18 @@ fn automation_is_written_while_playing() {
         param: param.into(),
         on: true,
     });
-    std::thread::sleep(Duration::from_millis(900));
+    // 1.12.0 auto: a held control writes from its first move.
+    let info = entry.params.iter().find(|x| x.key == param).unwrap();
+    for k in 1..=4 {
+        std::thread::sleep(Duration::from_millis(150));
+        c.send(ToEngine::SetParam {
+            slot: slot.id,
+            param: param.into(),
+            value: info.min + (info.max - info.min) * 0.2 * k as f32,
+            gesture: nirudaw::ipc::ParamGesture::Drag,
+        });
+    }
+    std::thread::sleep(Duration::from_millis(300));
     c.send(ToEngine::Touch {
         slot: slot.id,
         param: param.into(),
@@ -911,6 +922,148 @@ fn automation_is_written_while_playing() {
         end.0 > 2.0 && end.0 <= stop_beat + 0.1,
         "{end:?} stop {stop_beat}"
     );
+    c.send(ToEngine::Bye { quit: true });
+}
+
+// 1.12.0 auto
+/// What a hand does to drawn automation: a click on a control in LATCH
+/// (taken, let go, no move) writes nothing; an OFF lane is not written by
+/// its fader in TOUCH (the fader sets the value) and keeps its points; a
+/// move of a control whose lane plays says so with AUTO off; ADD LANE FOR
+/// LAST TOUCHED makes the lane of the parameter moved last.
+#[test]
+fn a_click_never_writes_over_drawn_automation() {
+    let e = Engine::start("auto-click", &[]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "AUTO".into(),
+        template: Template::SynthAndAudio,
+    });
+    let (mut p, _) = c.project();
+    let synth = track(&p, "SYNTH");
+    let drawn = vec![(0.0, -0.8), (8.0, 0.8), (16.0, -0.8), (64.0, 0.0)];
+    follow(
+        &mut p,
+        &c.op(Op::SetLane {
+            track: synth,
+            lane: Lane {
+                target: Target::Pan,
+                points: drawn.clone(),
+                on: true,
+            },
+        }),
+    );
+    let vol = vec![(0.0, -3.0), (32.0, -20.0)];
+    follow(
+        &mut p,
+        &c.op(Op::SetLane {
+            track: synth,
+            lane: Lane {
+                target: Target::Volume,
+                points: vol.clone(),
+                on: false,
+            },
+        }),
+    );
+    // AUTO off, stopped: moving the pan says the lane plays.
+    c.send(ToEngine::Op {
+        op: Op::SetTrack {
+            id: synth,
+            field: TrackField::Pan(0.3),
+        },
+    });
+    c.wait(5.0, |m| match m {
+        FromEngine::Message { text, .. } if text.contains("PAN on SYNTH has automation") => {
+            Some(())
+        }
+        _ => None,
+    });
+    c.send(ToEngine::AutoMode {
+        mode: AutoMode::Latch,
+    });
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Play,
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let pan = format!("pan:{synth}");
+    c.send(ToEngine::Touch {
+        slot: 0,
+        param: pan.clone(),
+        on: true,
+    });
+    std::thread::sleep(Duration::from_millis(600));
+    c.send(ToEngine::Touch {
+        slot: 0,
+        param: pan,
+        on: false,
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Stop,
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    // (Hello answers with the project as the engine has it.)
+    let (q, _) = c.hello();
+    let t = q.track(synth).unwrap();
+    assert_eq!(
+        t.lane(&Target::Pan).unwrap().points,
+        drawn,
+        "a click wrote nothing"
+    );
+    // TOUCH on the OFF volume lane: the fader moves, the lane is kept.
+    c.send(ToEngine::AutoMode {
+        mode: AutoMode::Touch,
+    });
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Play,
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    for db in [-6.0, -9.0, -12.0] {
+        c.send(ToEngine::Op {
+            op: Op::SetTrack {
+                id: synth,
+                field: TrackField::Volume(db),
+            },
+        });
+        std::thread::sleep(Duration::from_millis(80));
+    }
+    std::thread::sleep(Duration::from_millis(800));
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Stop,
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    // (Hello answers with the project as the engine has it.)
+    let (q, _) = c.hello();
+    let t = q.track(synth).unwrap();
+    let l = t.lane(&Target::Volume).unwrap();
+    assert!(!l.on);
+    assert_eq!(l.points, vol, "the OFF lane keeps its points");
+    assert_eq!(t.volume_db, -12.0, "the fader set the value");
+    // ADD LANE FOR LAST TOUCHED.
+    c.send(ToEngine::AutoMode {
+        mode: AutoMode::Off,
+    });
+    let slot = t.instrument.as_ref().unwrap().clone();
+    let entry = nirudaw::plugins::find(&slot.plugin).unwrap();
+    let info = entry.params.iter().find(|x| x.automatable).unwrap();
+    c.send(ToEngine::SetParam {
+        slot: slot.id,
+        param: info.key.into(),
+        value: info.min + (info.max - info.min) * 0.25,
+        gesture: nirudaw::ipc::ParamGesture::Single,
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    c.send(ToEngine::LaneLastTouched);
+    std::thread::sleep(Duration::from_millis(400));
+    // (Hello answers with the project as the engine has it.)
+    let (q, _) = c.hello();
+    let t = q.track(synth).unwrap();
+    let l = t
+        .lane(&Target::Param(slot.id, info.key.to_string()))
+        .expect("a lane for the knob moved last");
+    assert_eq!(l.points.len(), 1);
+    assert!(t.x.auto_open, "shown in Record");
     c.send(ToEngine::Bye { quit: true });
 }
 
