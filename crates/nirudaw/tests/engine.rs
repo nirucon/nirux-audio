@@ -7499,3 +7499,165 @@ fn glue_renders_one_clip_and_undoes() {
     assert_eq!(at, vec![2.5, 6.5]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// 1.11.0 proj
+/// SAVE PROJECT AS TEMPLATE through the engine, then a new project from
+/// it (the engine's NEW and `nirudaw new NAME --template NAME`): the
+/// setup comes along, the music never.
+#[test]
+fn a_project_template_keeps_the_setup_and_no_music() {
+    let mut e = Engine::start("ptpl", &[("NIRUIO_TEST_INPUT", "silence")]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "SOURCE".into(),
+        template: Template::Ensamverk,
+    });
+    let (p, _) = c.project();
+    let drone = track(&p, "DRONE");
+    let clip = Clip {
+        id: 0,
+        start: 0.0,
+        name: "riff".into(),
+        mute: false,
+        take: 0,
+        data: ClipData::Midi {
+            len: 4.0,
+            takes: vec![MidiTake::default()],
+            looped: None,
+        },
+        color: None,
+        comp: Vec::new(),
+        x: Default::default(),
+    };
+    c.op(Op::AddClip { track: drone, clip });
+    c.op(Op::SetTrack {
+        id: drone,
+        field: TrackField::Color(11),
+    });
+    c.send(ToEngine::SaveProjectTemplate {
+        name: "Dark set".into(),
+        parts: true,
+    });
+    let text = c.wait(10.0, |m| match m {
+        FromEngine::Message { text, error } => Some((text.clone(), *error)),
+        _ => None,
+    });
+    assert!(
+        !text.1 && text.0.starts_with("Project template Dark set kept"),
+        "{text:?}"
+    );
+    let file = e.root.join("config/project-templates/Dark set.json");
+    let json = std::fs::read_to_string(&file).unwrap();
+    assert!(!json.contains("\"clips\": [\n"), "no clips in the template");
+    c.send(ToEngine::NewFromTemplate {
+        name: "FROM TEMPLATE".into(),
+        template: "dark set".into(),
+    });
+    let (q, dir) = c.project();
+    assert_eq!(q.name, "FROM TEMPLATE");
+    assert_eq!(q.tracks.len(), p.tracks.len());
+    assert!(q.tracks.iter().all(|t| t.clips.is_empty()));
+    assert_eq!(q.track(drone).unwrap().color, 11);
+    assert_eq!(q.parts.len(), p.parts.len(), "with the parts");
+    assert!(dir.join("media").is_dir());
+    // The command line makes the same project, and lists the template.
+    let out = e.command(&["templates"]).output().unwrap();
+    let list = String::from_utf8_lossy(&out.stdout);
+    assert!(list.starts_with("Dark set\t"), "{list}");
+    let out = e
+        .command(&["new", "Cli song", "--template", "Dark set"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let d = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+    let r: Project =
+        serde_json::from_str(&std::fs::read_to_string(d.join("project.json")).unwrap()).unwrap();
+    assert_eq!(r.name, "Cli song");
+    assert_eq!(r.tracks.len(), p.tracks.len());
+    let bad = e
+        .command(&["new", "X", "--template", "no such"])
+        .output()
+        .unwrap();
+    assert!(!bad.status.success());
+    c.send(ToEngine::Bye { quit: true });
+    assert_eq!(e.wait_exit(10), Some(0));
+}
+
+// 1.11.0 proj
+/// Several dropped files: decoded on a worker thread with progress, then
+/// one new track each in one undo step, named without what they share.
+#[test]
+fn dropped_files_become_new_tracks_in_one_undo_step() {
+    use nirudaw::engine::media::write_wav_f32;
+    let mut e = Engine::start("drop", &[("NIRUIO_TEST_INPUT", "silence")]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "DROP".into(),
+        template: Template::Empty,
+    });
+    let (p0, dir) = c.project();
+    let src = e.root.join("stems");
+    std::fs::create_dir_all(&src).unwrap();
+    let x: Vec<f32> = (0..48_000).map(|i| (i as f32 * 0.01).sin() * 0.3).collect();
+    let mut paths = Vec::new();
+    for (k, name) in ["Kick", "Snare", "OH L"].iter().enumerate() {
+        let p = src.join(format!("TFO---Side-B---000{}---Audio---{name}.wav", k + 1));
+        if k == 2 {
+            write_wav_f32(&p, 48_000, &[&x, &x]).unwrap();
+        } else {
+            write_wav_f32(&p, 48_000, &[&x]).unwrap();
+        }
+        paths.push(p);
+    }
+    paths.reverse();
+    c.send(ToEngine::ImportFiles {
+        paths,
+        track: None,
+        beat: 4.0,
+        mode: nirudaw::dropimport::ImportMode::Tracks,
+    });
+    let mut progress = false;
+    let mut applied = None;
+    let mut said = None;
+    c.wait(30.0, |m| {
+        match m {
+            FromEngine::Progress { .. } => progress = true,
+            FromEngine::Applied { op, .. } => applied = Some(op.clone()),
+            FromEngine::Message { text, error } if text.contains("new tracks") => {
+                said = Some((text.clone(), *error))
+            }
+            FromEngine::Message { text, error: true } => panic!("engine: {text}"),
+            _ => {}
+        }
+        (applied.is_some() && said.is_some()).then_some(())
+    });
+    assert!(progress, "progress was shown");
+    assert_eq!(
+        said.unwrap(),
+        ("3 files on 3 new tracks".to_string(), false)
+    );
+    let mut p = p0.clone();
+    follow(&mut p, &applied.unwrap());
+    let names: Vec<&str> = p.tracks.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["Kick", "Snare", "OH L"], "name order");
+    for t in &p.tracks {
+        assert_eq!(t.clips.len(), 1);
+        assert_eq!(t.clips[0].start, 4.0);
+        let ClipData::Audio { takes, .. } = &t.clips[0].data else {
+            panic!("audio")
+        };
+        assert!(dir.join(&takes[0].file).exists());
+    }
+    assert_eq!(p.tracks[2].input.audio, vec![0, 1], "stereo");
+    c.send(ToEngine::Undo);
+    let (u, _) = c.project();
+    assert!(u.tracks.is_empty(), "one undo step");
+    c.send(ToEngine::Bye { quit: true });
+    assert_eq!(e.wait_exit(10), Some(0));
+}
