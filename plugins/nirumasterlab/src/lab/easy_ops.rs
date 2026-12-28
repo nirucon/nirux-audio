@@ -25,6 +25,10 @@ pub fn key_of(p: &Project) -> u64 {
         t.listen_loop = None;
     }
     q.snapshots.clear();
+    // 0.60: the flow, the versions and the notes change no render.
+    q.flow = Default::default();
+    q.versions.clear();
+    q.feedback.clear();
     let mut h = std::collections::hash_map::DefaultHasher::new();
     // The references are for listening: they never change a render.
     q.references.clear();

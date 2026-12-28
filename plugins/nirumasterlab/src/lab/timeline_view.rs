@@ -618,6 +618,43 @@ pub fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
             );
         }
     }
+    // 0.60: the client's notes (feedback read on Start's DELIVER step):
+    // an amber flag at the time, a bar over a range, the words beside it.
+    for n in st.project.feedback.iter().filter(|n| !n.done) {
+        let Some(t0) = crate::lab::flow_ops::note_time(n, &lay) else {
+            continue;
+        };
+        let x = tx(&v, &g, t0);
+        if x < g.area.x - 2.0 || x > g.area.right() {
+            continue;
+        }
+        let amber = crate::lab::views::AMBER;
+        if let Some(e) = n.end {
+            let x1 = tx(&v, &g, t0 + (e - n.start.unwrap_or(0.0)).max(0.0));
+            c.rect(R::new(x, g.clips.y, (x1 - x).max(1.0), 3.0), amber, 0.8);
+        }
+        c.line(x, g.marks.y + 14.0, x, g.clips.bottom(), amber, 0.6, 1.0);
+        c.polygon(
+            &[
+                (x, g.marks.y + 14.0),
+                (x + 7.0, g.marks.y + 17.0),
+                (x, g.marks.y + 20.0),
+            ],
+            amber,
+            0.95,
+        );
+        let words = crate::lab::widgets::fit(c, &n.text, 7.5, 160.0);
+        c.text(
+            Face::Sans,
+            7.5,
+            x + 9.0,
+            g.marks.y + 13.0,
+            Align::Left,
+            amber,
+            0.95,
+            &words,
+        );
+    }
     hit(
         ID_TIMELINE,
         g.marks,

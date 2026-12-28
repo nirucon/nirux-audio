@@ -33,24 +33,24 @@ static PICKED: AtomicUsize = AtomicUsize::new(usize::MAX);
 /// The five steps, each a title and a few plain sentences.
 pub const STEPS: &[(&str, &str)] = &[
     (
-        "Add your songs",
-        "Drop the mixes (24-bit or 32-bit float WAV, no limiter on the master bus, peaks around -3 dBFS) or their folder on the window, or press ADD on the Start page. Put them in order on the Album page.",
+        "1 Files",
+        "On the Start page, drop the mixes (24-bit or 32-bit float WAV, no limiter on the master bus, peaks around -3 dBFS) or their folder on the window, or press ADD FILES. Each shows as a song with its length and a check of what came in.",
     ),
     (
-        "Choose a style and how loud",
-        "On the Start page the style marked * is the one your mixes sound like. Dynamic, Balanced or Loud set the loudness for it. Between songs: Even sets every song to the target; Keep the album's dynamics keeps quiet songs quiet.",
+        "2 What is it",
+        "Single, EP or album (AUTO counts as the stores do), the artist, title, year and genre, and where it goes: tick Bandcamp, streaming, CD, 12-inch or 7-inch vinyl, cassette. The files for each are made; the Deliver page has every detail.",
     ),
     (
-        "Listen and adjust",
-        "MASTER ALBUM plays the result on the Master page. B compares before and after at equal loudness. Turn Weight, Air, Glue and the other knobs by ear; every change is one undo step (Ctrl+Z, Ctrl+Y).",
+        "3 Tracks and joins",
+        "The order (UP, DN), the titles (click to type) and how each song joins the one before: a gap, no gap or a crossfade. A file holding several songs gets a marker where each starts.",
     ),
     (
-        "Check that it is ready",
-        "The Ready tab lists every check: OK, CHECK (look at it) or FIX (it breaks a rule). A FIX button repairs it in one step that Ctrl+Z takes back.",
+        "4 Sound",
+        "The style the mixes suggest plays at once (* marks it); [ and ] try the others, 1 2 3 set how loud. WHAT BOTHERS YOU? Tick it in plain words (too boomy, harsh, thin...) and A/B without and with at the same loudness. The Master page has every knob.",
     ),
     (
-        "Make the files",
-        "Choose what you release on (Start step 3 or the Deliver page) and press RENDER (Ctrl+R). Masters go to ~/Music/Masters/<album>/; the Report page lists what was made and measured.",
+        "5 Deliver",
+        "What will be made, the checks in plain words with a FIX button where one helps, and RENDER (Ctrl+R): the folder opens when it is done. Every render is kept as a version (v1, v2...) with a note; GO BACK to one, or compare two level matched. PACKAGE makes MP3 previews, a summary and a feedback sheet for the client; READ THE CLIENT'S FEEDBACK puts their comments on the timeline.",
     ),
 ];
 
@@ -240,6 +240,26 @@ pub const GLOSSARY_ENTRIES: &[Entry] = &[
         words: &["streaming preview", "platform's level", "turns this down", "album at one gain"],
     },
     Entry {
+        term: "Version (v1, v2)",
+        text: "Every setting of a job as it was at a render (or when you press KEEP AS A VERSION NOW), with a note of what changed. GO BACK puts every setting back as it was; HEAR and COMPARE A/B play two versions' sound at the same loudness. They are kept in the project file.",
+        words: &["version"],
+    },
+    Entry {
+        term: "Client package",
+        text: "A folder and a .zip to send to the band or label: MP3 previews (320 kbit/s or V0) with plain ASCII names, Summary.txt and Summary.pdf (the songs, their times, the loudness and what each streaming platform does with it, what to listen for, the version notes) and Feedback.txt, a sheet for comments with times.",
+        words: &["client package"],
+    },
+    Entry {
+        term: "Feedback sheet",
+        text: "Feedback.txt in the client package: one comment per line under each song, with a time (1:42 too loud) or a range (0:24-0:31 bells too quiet). READ THE CLIENT'S FEEDBACK turns the lines into notes at those times: flags on the Timeline and a list on Start's DELIVER step.",
+        words: &["feedback", "the note"],
+    },
+    Entry {
+        term: "What bothers you",
+        text: "Plain complaints on Start's SOUND step. Each moves the macros a little from the sound before the first tick: too boomy takes Weight down, muddy adds Clarity, thin adds Weight, harsh adds Clarity and takes some Air, dull adds Air, sharp S sounds raise the de-esser, quiet or squashed move the target 2 LU, wide or narrow move Width. A and B compare without and with them at the same loudness.",
+        words: &["bothers", "the fixes"],
+    },
+    Entry {
         term: "Spectrogram",
         text: "The spectrum over time: low notes at the bottom, high at the top, brighter where there is more energy. Shows a ringing note, a hiss or a sudden bright spot that a moment's spectrum hides.",
         words: &["spectrogram"],
@@ -336,6 +356,19 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Ctrl+A, C, X, V", "Select all, copy, cut, paste"),
             ("Middle click", "Paste the selection (X primary)"),
             ("Wheel on a number", "Change it (Shift: finer)"),
+        ],
+    ),
+    (
+        "THE FIVE STEPS (START PAGE)",
+        &[
+            ("Alt+Right / Alt+Left", "The next step / the step before"),
+            ("Page Down / Page Up", "The next step / the step before"),
+            ("Tab or Down", "The next control (a ring shows it)"),
+            ("Shift+Tab or Up", "The control before"),
+            (
+                "Enter (Start)",
+                "Press it, or type in a field; with none, NEXT",
+            ),
         ],
     ),
     (

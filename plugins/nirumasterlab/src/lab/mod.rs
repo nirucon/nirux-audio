@@ -18,6 +18,9 @@ pub mod easy_ops;
 #[cfg(test)]
 mod easy_tests;
 pub mod fields;
+pub mod flow_ops;
+#[cfg(test)]
+mod flow_tests;
 pub mod help;
 pub mod inserts_view;
 pub mod keymap;
@@ -726,6 +729,9 @@ fn shortcut_page(ev: &KeyEvent, shared: &Shared, pg: usize) -> bool {
     if pg == PAGE_ALBUM {
         return views::album_key(ev, shared);
     }
+    if pg == PAGE_START {
+        return start::key(ev, shared);
+    }
     false
 }
 
@@ -1262,11 +1268,12 @@ fn gui_steps(a: &Arc<App>) -> Vec<String> {
     fail
 }
 
-/// The quick start through the window: a new project, the demo's mixes
-/// dropped on it from a drag source (XDND, as a file manager does), a
-/// style, a target and a bundle clicked, MASTER ALBUM; then a fix on the
-/// Ready page clicked and undone with Ctrl+Z. The demo project comes
-/// back afterwards for the other steps.
+/// The five steps through the window (0.60): a new project, the demo's
+/// mixes dropped on it from a drag source (XDND, as a file manager does),
+/// NEXT, 12-inch vinyl ticked, NEXT twice (the keyboard's Alt+Right for
+/// one), a style and a target clicked in SOUND, a complaint ticked and
+/// undone; then a fix on the Ready page clicked and undone with Ctrl+Z.
+/// The demo project comes back afterwards for the other steps.
 fn quick_start_steps(a: &Arc<App>, wid: &str) -> Vec<String> {
     use nirumasterlab_core::easy::{Bundle, Target, STYLES};
     use widgets::{control_rect, controls, Act};
@@ -1337,36 +1344,95 @@ fn quick_start_steps(a: &Arc<App>, wid: &str) -> Vec<String> {
     }
     a.changed();
     sleep_ms(400);
-    // 2. A style and a target; 3. a bundle; 4. MASTER ALBUM.
+    // 1 FILES -> NEXT; 2 WHAT IS IT: only 12-inch vinyl ticked, NEXT;
+    // 3 TRACKS: Alt+Right; 4 SOUND: a style, a target, a complaint.
+    use nirumasterlab_core::flow::{Dest, Step};
     let bm = nirumasterlab_core::easy::style_index("Black metal").unwrap_or(0);
+    let press = |act: Act, what: &str, fail: &mut Vec<String>| -> bool {
+        match find(start::ID_START, act) {
+            Some(r) => {
+                click_at(r);
+                true
+            }
+            None => {
+                fail.push(format!("no {what} button"));
+                false
+            }
+        }
+    };
+    if !press(Act::Cmd(start::NEXT), "NEXT on FILES", &mut fail) {
+        return fail;
+    }
+    if a.flow_step() != Step::What {
+        fail.push(format!("NEXT went to {:?}, not WHAT IS IT", a.flow_step()));
+        return fail;
+    }
+    let ticked = nirumasterlab_core::flow::destinations(&a.state().project);
+    for d in ticked {
+        let k = Dest::ALL.iter().position(|x| *x == d).unwrap_or(0);
+        press(Act::Pick(start::DEST, k), "a destination", &mut fail);
+    }
+    let lp = Dest::ALL
+        .iter()
+        .position(|x| *x == Dest::Vinyl12)
+        .unwrap_or(0);
+    press(Act::Pick(start::DEST, lp), "12-INCH VINYL", &mut fail);
+    if Bundle::detect(&a.state().project.deliver) != Some(Bundle::Lp12) {
+        fail.push("ticking only 12-inch vinyl did not make the 12-inch LP deliverables".into());
+    }
+    press(Act::Cmd(start::NEXT), "NEXT on WHAT IS IT", &mut fail);
+    let _ = xdo(&["key", "alt+Right"]);
+    sleep_ms(500);
+    if a.flow_step() != Step::Sound {
+        fail.push(format!(
+            "Alt+Right did not reach SOUND ({:?})",
+            a.flow_step()
+        ));
+        return fail;
+    }
+    a.changed();
+    sleep_ms(400);
     let steps = [
         (Act::Pick(start::STYLE, bm), "the Black metal style"),
         (Act::Pick(start::TARGET, Target::Loud.index()), "LOUD"),
-        (Act::Pick(start::BUNDLE, 3), "12-INCH LP"),
-        (Act::Cmd(start::MASTER), "MASTER ALBUM"),
     ];
     for (act, what) in steps {
-        match find(start::ID_START, act) {
-            Some(r) => click_at(r),
-            None => {
-                fail.push(format!("no {what} button"));
-                return fail;
-            }
+        if !press(act, what, &mut fail) {
+            return fail;
         }
     }
     sleep_ms(500);
     let lufs = a.shared.get(LOUDNESS);
     if a.shared.preset_name() != STYLES[bm].preset || (lufs - STYLES[bm].lufs[2]).abs() > 0.01 {
         fail.push(format!(
-            "MASTER ALBUM: preset {} at {lufs} LUFS",
+            "SOUND: preset {} at {lufs} LUFS",
             a.shared.preset_name()
         ));
     }
-    if Bundle::detect(&a.state().project.deliver) != Some(Bundle::Lp12) {
-        fail.push("the 12-inch LP bundle was not applied".into());
+    if !a.ctl.playing.load(Ordering::Relaxed) {
+        fail.push("a style in SOUND did not play".into());
     }
-    if page(&a.shared) != PAGE_MASTER || !a.ctl.playing.load(Ordering::Relaxed) {
-        fail.push("MASTER ALBUM did not go to the Master page and play".into());
+    // A complaint moves the master; Ctrl+Z takes it back.
+    let before = a.shared.snapshot();
+    let thin = nirumasterlab_core::flow::Bother::ALL
+        .iter()
+        .position(|b| *b == nirumasterlab_core::flow::Bother::Thin)
+        .unwrap_or(0);
+    press(Act::Pick(start::BOTHER, thin), "TOO THIN", &mut fail);
+    sleep_ms(300);
+    if a.shared.get(nirumasterlab_core::params::WEIGHT)
+        <= before[nirumasterlab_core::params::WEIGHT]
+    {
+        fail.push("TOO THIN did not add Weight".into());
+    }
+    let _ = xdo(&["key", "ctrl+z"]);
+    sleep_ms(400);
+    if (a.shared.get(nirumasterlab_core::params::WEIGHT)
+        - before[nirumasterlab_core::params::WEIGHT])
+        .abs()
+        > 1e-4
+    {
+        fail.push("Ctrl+Z did not take TOO THIN back".into());
     }
     fail.extend(listen_steps(a));
     a.ctl.playing.store(false, Ordering::Relaxed);
