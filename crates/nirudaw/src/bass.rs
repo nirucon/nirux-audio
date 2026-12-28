@@ -17,6 +17,8 @@ pub fn is_bass(t: &Track) -> bool {
     t.instrument.as_ref().is_some_and(|s| s.plugin == SLUG)
 }
 
+pub use nirubass::play::is_keyswitch;
+
 /// The names of the keys that are not notes (C6 and up).
 pub fn key_names() -> &'static [(u8, &'static str)] {
     play::KEYSWITCH_NAMES
@@ -190,6 +192,27 @@ pub fn label(layout: &Layout, t: &TabNote) -> String {
         s.push_str(" 8VA");
     }
     s
+}
+
+/// What the piano roll writes on note `n` of a bass clip, with `tab`
+/// what the bassist does with it: the name (a keyswitch's name, else
+/// the key), the tab after it ("E|5 H"; "TOO LOW" for a note it skips),
+/// and whether that is a warning.
+pub fn note_text(
+    n: &Note,
+    tab: Option<TabNote>,
+    cfg: &PlayConfig,
+    rules: &Rules,
+) -> (String, String, bool) {
+    if let Some(k) = key_name(n.2) {
+        return (k.to_string(), String::new(), false);
+    }
+    let name = note_name(n.2);
+    match tab {
+        Some(t) => (name, label(&cfg.layout, &t), false),
+        None if !n.muted() && play::skipped(n.2, cfg, rules) => (name, "TOO LOW".to_string(), true),
+        None => (name, String::new(), false),
+    }
 }
 
 // ----- articulations -----
@@ -367,6 +390,24 @@ pub fn articulate(t: &mut MidiTake, sel: &[usize], a: Artic) -> Articulated {
     }
 }
 
+/// What the status line says after `articulate`.
+pub fn said(a: Artic, r: &Articulated) -> String {
+    let n = r.sel.len();
+    let notes = if n == 1 { "note" } else { "notes" };
+    let mut s = match a {
+        Artic::Clear => format!("Articulations off {n} {notes}"),
+        _ => format!("{} on {n} {notes}", a.name()),
+    };
+    if r.held > 0 {
+        s.push_str(&format!(", {} held into it", r.held));
+    }
+    if r.alone > 0 {
+        s.push_str(&format!(" ({} with no note before to play from)", r.alone));
+    }
+    s.push_str(" (Ctrl+Z undoes it)");
+    s
+}
+
 // ----- a new bass track -----
 
 /// The tunings a new BASS track offers, with their names.
@@ -492,6 +533,24 @@ mod tests {
         });
         let tab = super::tab(&t, 0.0, &tm, &c, &r);
         assert_eq!(label(&c.layout, &tab[0].unwrap()), "F#|5");
+    }
+
+    #[test]
+    fn the_roll_writes_names_tabs_and_too_low() {
+        let (c, mut r) = setup(&new_state(0, Tuning::E, 4));
+        let ks = Note(0.0, 1.0, play::KS_DEAD, 100, 0);
+        assert_eq!(note_text(&ks, None, &c, &r).0, "DEAD NOTE");
+        let n = Note(0.0, 1.0, 26, 100, 0);
+        let t = tab(&take(&[(0.0, 1.0, 26)]), 0.0, &tm(), &c, &r)[0];
+        let (name, tb, warn) = note_text(&n, t, &c, &r);
+        assert_eq!((name.as_str(), tb.as_str(), warn), ("D1", "D|0 8VA", false));
+        r.low_notes = play::LowNotes::Skip;
+        let t = tab(&take(&[(0.0, 1.0, 26)]), 0.0, &tm(), &c, &r)[0];
+        assert_eq!(t, None);
+        assert_eq!(
+            note_text(&n, t, &c, &r),
+            ("D1".into(), "TOO LOW".into(), true)
+        );
     }
 
     #[test]

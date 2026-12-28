@@ -773,6 +773,19 @@ impl EditView {
         crate::plugins::find(&t.instrument.as_ref()?.plugin)
     }
 
+    // 1.12.0 bass
+    /// Names of MIDI keys for the keys column: the instrument's (a drum
+    /// machine's voices), or NIRUBASS's keyswitches.
+    pub(super) fn key_names(&self, ctx: &Ctx) -> &'static [(u8, &'static str)] {
+        match self.entry(ctx).map(|e| e.note_names) {
+            Some(n) if !n.is_empty() => n,
+            _ if self.track(ctx).is_some_and(|t| crate::bass::is_bass(t)) => {
+                crate::bass::key_names()
+            }
+            _ => &[],
+        }
+    }
+
     pub(super) fn scale(&self, ctx: &Ctx) -> Option<(u8, &'static Scale)> {
         let (root, name) = ctx.ui.scale.as_ref()?;
         scales::find(name).map(|s| (*root % 12, s))
@@ -862,11 +875,19 @@ impl EditView {
         self.scroll_b = (c.start - before).max(0.0);
         self.ppb = ((roll.w as f64 / (len + before + margin)) as f32).clamp(2.0, 400.0);
         if let Some(t) = c.midi() {
+            // 1.12.0 bass: a bass fits its played notes (the keyswitches
+            // are far above) and starts on its own range.
+            let bass = self.track(ctx).and_then(|t| crate::bass::track_setup(t));
             let (lo, hi) = t
                 .notes
                 .iter()
+                .filter(|n| bass.is_none() || !crate::bass::is_keyswitch(n.2))
                 .fold((127u8, 0u8), |(a, b), n| (a.min(n.2), b.max(n.2)));
-            let (lo, hi) = if lo > hi { (48, 72) } else { (lo, hi) };
+            let (lo, hi) = match bass {
+                _ if lo <= hi => (lo, hi),
+                Some((cfg, _)) => crate::bass::view_keys(&cfg),
+                None => (48, 72),
+            };
             let span = (self.row_of(lo) - self.row_of(hi)).abs() + 7.0;
             self.row_h = (roll.h / span).clamp(7.0, 16.0);
             let mid = (self.row_of(lo) + self.row_of(hi)) / 2.0;
@@ -911,7 +932,7 @@ impl EditView {
             0.0
         } else if hits {
             KEYS_W_DRUM
-        } else if self.entry(ctx).is_some_and(|e| !e.note_names.is_empty()) {
+        } else if !self.key_names(ctx).is_empty() {
             KEYS_W_NAMES
         } else {
             KEYS_W

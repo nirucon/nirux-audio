@@ -103,6 +103,29 @@ pub enum NoteAct {
     InsertBar(f64, f64),
     /// The 1.4 tools (`edit_tools.rs`).
     Tool(super::tools::ToolAct),
+    /// 1.12.0 bass: an articulation on the selected notes of a NIRUBASS
+    /// track (keyswitch notes over them).
+    Bass(crate::bass::Artic),
+}
+
+// 1.12.0 bass
+/// ARTICULATION on a NIRUBASS track: how the selected notes are played.
+fn bass_rows(strings: usize) -> Vec<Row<NoteAct>> {
+    use crate::bass::Artic;
+    let mut rows: Vec<Row<NoteAct>> = Artic::MENU
+        .iter()
+        .map(|a| Row::item(a.name(), NoteAct::Bass(*a)))
+        .collect();
+    rows.push(Row::chips(
+        "STRING",
+        (0..strings.min(5) as u8)
+            .map(|s| ((s + 1).to_string(), NoteAct::Bass(Artic::String(s))))
+            .collect(),
+        None,
+    ));
+    rows.push(Row::Sep);
+    rows.push(Row::item("CLEAR", NoteAct::Bass(Artic::Clear)));
+    rows
 }
 
 /// The VELOCITY rows (the note menu's submenu, and the menu a right
@@ -271,6 +294,9 @@ impl EditView {
         ));
         rows.push(Row::when("SNAP TO SCALE", scale, NoteAct::SnapScale));
         rows.push(Row::sub("VELOCITY", vel_rows()));
+        if let Some((cfg, _)) = self.track(ctx).and_then(|t| crate::bass::track_setup(t)) {
+            rows.push(Row::sub("ARTICULATION", bass_rows(cfg.layout.strings)));
+        }
         rows.extend(tools.filter(|r| !matches!(r, Row::Sep)));
         rows.push(Row::Sep);
         rows.push(Row::item("VARY", NoteAct::Vary));
@@ -483,6 +509,23 @@ impl EditView {
                 );
             }
             NoteAct::Tool(t) => self.tool_act(t, ctx, out),
+            NoteAct::Bass(a) => {
+                let mut done = None;
+                self.edit_take(
+                    ctx,
+                    out,
+                    |t, s| {
+                        let r = crate::bass::articulate(t, s, a);
+                        let sel = r.sel.clone();
+                        done = Some(r);
+                        Some(sel)
+                    },
+                    false,
+                );
+                if let Some(r) = done {
+                    out.push(Action::Say(crate::bass::said(a, &r)));
+                }
+            }
             NoteAct::InsertBar(at, len) => {
                 let Some(mut c) = self.clip(ctx).cloned() else {
                     return;
