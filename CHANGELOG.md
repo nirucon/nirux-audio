@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.60.0 (2026-12-28)
 
 - NIRUMASTERLAB: song starts (track markers). One mix file holding two
   songs becomes two album tracks while it is mastered as one piece (no
