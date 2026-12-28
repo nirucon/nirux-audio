@@ -3448,3 +3448,7 @@ mod mouse17;
 // 1.9.0 edit
 #[path = "edit19_tests.rs"]
 mod edit19;
+
+// 1.12.0 bass
+#[path = "edit_bass_tests.rs"]
+mod bass_tests;

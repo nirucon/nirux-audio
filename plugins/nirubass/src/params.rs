@@ -26,8 +26,14 @@ pub const LOW_CUT: usize = 13;
 pub const OUTPUT: usize = 14;
 pub const BEND: usize = 15;
 pub const A4: usize = 16;
+pub const LEGATO: usize = 17;
+pub const DEAD_BELOW: usize = 18;
+pub const LOW_NOTES: usize = 19;
 
-pub const COUNT: usize = 17;
+pub const COUNT: usize = 20;
+
+pub const LEGATOS: [&str; 2] = ["Off", "On"];
+pub const LOW_NOTE_RULES: [&str; 2] = ["Octave Up", "Skip"];
 
 const fn pct(key: &'static str, name: &'static str, short: &'static str, def: f32) -> ParamInfo {
     ParamInfo::float(key, name, short, 0.0, 100.0, def, Unit::Percent)
@@ -56,6 +62,21 @@ pub static PARAMS: [ParamInfo; COUNT] = [
         .off_at_min()
         .help("A high pass under the lowest notes"),
     ParamInfo::float("output", "Output", "Output", -24.0, 12.0, 0.0, Unit::Db),
-    ParamInfo::choice("bend", "Bend Range", "Bend", &BENDS, 1).help("Pitch bend range"),
+    ParamInfo::choice("bend_range", "Bend Range", "Bend", &BENDS, 1).help("Pitch bend range"),
     ParamInfo::float("a4", "A4", "A4", 430.0, 450.0, 440.0, Unit::Hz).help("Concert pitch"),
+    ParamInfo::choice("legato", "Legato", "Legato", &LEGATOS, 1)
+        .help("Overlapping notes: hammer-on, pull-off, slide"),
+    ParamInfo::float(
+        "dead_below",
+        "Dead Below",
+        "Dead",
+        0.0,
+        40.0,
+        8.0,
+        Unit::None,
+    )
+    .off_at_min()
+    .help("Velocities under this play dead notes"),
+    ParamInfo::choice("low_notes", "Low Notes", "Low Notes", &LOW_NOTE_RULES, 0)
+        .help("A note under the lowest string"),
 ];

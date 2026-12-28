@@ -3,10 +3,10 @@
 //! block size, determinism, no allocation while playing, silence after
 //! the tails, levels, the presets, the editor and the cost.
 use crate::analysis::*;
-use crate::basic::BasicPerformer;
 use crate::engine::{Engine, Settings, Strings};
 use crate::params::*;
 use crate::perform::*;
+use crate::play::Bassist;
 use crate::voices::VOICES;
 use niruaudio::plugin::{Note, NoteKind};
 use std::cell::Cell;
@@ -90,7 +90,7 @@ fn off(at: usize, key: u8) -> (usize, NoteKind) {
 
 /// Render MIDI through the engine and the built-in performer in blocks.
 fn render_midi(v: &[f32], notes: &[(usize, NoteKind)], len: usize, block: usize) -> Vec<f32> {
-    let mut e = Engine::new(SR, Box::new(BasicPerformer::default()));
+    let mut e = Engine::new(SR, Box::new(Bassist::new(SR)));
     render_with(&mut e, v, notes, len, block)
 }
 
@@ -405,7 +405,7 @@ fn renders_repeat_after_a_reset() {
     let _c = shared_cores();
     let v = values(&[(HUMANIZE, 100.0), (NOISE, 100.0)]);
     let notes = riff(Layout::default());
-    let mut e = Engine::new(SR, Box::new(BasicPerformer::default()));
+    let mut e = Engine::new(SR, Box::new(Bassist::new(SR)));
     let a = render_with(&mut e, &v, &notes, secs(2.0), 128);
     e.reset();
     let b = render_with(&mut e, &v, &notes, secs(2.0), 128);
@@ -417,7 +417,7 @@ fn renders_repeat_after_a_reset() {
 #[test]
 fn playing_does_not_allocate() {
     let _c = shared_cores();
-    let mut e = Engine::new(SR, Box::new(BasicPerformer::default()));
+    let mut e = Engine::new(SR, Box::new(Bassist::new(SR)));
     for (voice, t, n) in [
         (0usize, Tuning::FSharp, 5usize),
         (6, Tuning::E, 4),
@@ -455,7 +455,7 @@ fn the_tails_end_in_true_silence() {
     let _c = shared_cores();
     for voice in 0..VOICES.len() {
         let v = values(&[(VOICE, voice as f32), (LOW_END, 40.0)]);
-        let mut e = Engine::new(SR, Box::new(BasicPerformer::default()));
+        let mut e = Engine::new(SR, Box::new(Bassist::new(SR)));
         let x = render_with(
             &mut e,
             &v,
@@ -685,7 +685,7 @@ fn bends_and_a_change_of_bass_do_not_click() {
     }
     // Another voice, tuning or string count while a note rings: it fades.
     for (p, val) in [(VOICE, 3.0), (TUNING, 2.0), (STRINGS, 1.0), (WOUND, 2.0)] {
-        let mut e = Engine::new(SR, Box::new(BasicPerformer::default()));
+        let mut e = Engine::new(SR, Box::new(Bassist::new(SR)));
         let a = values(&[]);
         let mut b = a.clone();
         b[p] = val;
@@ -980,7 +980,7 @@ fn cost_is_within_the_suites_budget() {
     }
     let mut best = f64::MAX;
     for _ in 0..3 {
-        let mut e = Engine::new(SR, Box::new(BasicPerformer::default()));
+        let mut e = Engine::new(SR, Box::new(Bassist::new(SR)));
         let (wall, cpu) = (std::time::Instant::now(), thread_cpu_ns());
         render_with(&mut e, &v, &notes, secs(len), 128);
         let used = match (cpu, thread_cpu_ns()) {
@@ -993,4 +993,72 @@ fn cost_is_within_the_suites_budget() {
     if RELEASE_BUILD {
         assert!(best < 8.0, "{best}");
     }
+}
+
+#[test]
+fn nirudaw_reads_the_same_settings_as_the_plugin_plays() {
+    use crate::play::{setup, LowNotes};
+    let v = values(&[
+        (TUNING, 2.0),
+        (STRINGS, 1.0),
+        (VOICE, 3.0),
+        (POSITION, 80.0),
+        (BEND, 5.0),
+        (LEGATO, 0.0),
+        (DEAD_BELOW, 20.0),
+        (LOW_NOTES, 1.0),
+    ]);
+    let (cfg, rules) = setup(&PARAMS, &v);
+    let mine = Settings::from_values(&v).play_config(48000.0);
+    assert_eq!(cfg, mine);
+    assert_eq!(cfg.layout, Layout::new(Tuning::FSharp, 5));
+    assert_eq!(cfg.style, Style::Pick);
+    assert_eq!(cfg.bend_range, 12.0);
+    assert!(!rules.legato && !cfg.legato);
+    assert_eq!((rules.dead_below, rules.low_notes), (20, LowNotes::Skip));
+    // The defaults: legato on, dead notes under 8, low notes an octave up.
+    let (d, r) = setup(&PARAMS, &values(&[]));
+    assert!(d.legato && r.legato);
+    assert_eq!((r.dead_below, r.low_notes), (8, LowNotes::OctaveUp));
+}
+
+#[test]
+fn the_low_notes_and_dead_below_controls_reach_the_bassist() {
+    let _c = shared_cores();
+    // E1 is the lowest note in E standard: D1 is under it.
+    let notes = [on(0, 26, 0.8), off(secs(0.5), 26)];
+    let up = render_midi(&values(&[(HUMANIZE, 0.0)]), &notes, secs(0.6), 256);
+    let skip = render_midi(
+        &values(&[(HUMANIZE, 0.0), (LOW_NOTES, 1.0)]),
+        &notes,
+        secs(0.6),
+        256,
+    );
+    assert!(
+        rms(&up) > 1e-3 && rms(&skip) < 1e-7,
+        "{} {}",
+        rms(&up),
+        rms(&skip)
+    );
+    // Velocity 15 of 127 is a dead note under Dead Below 20, a note under 0.
+    let soft = [on(0, 40, 15.0 / 127.0), off(secs(0.8), 40)];
+    let dead = render_midi(
+        &values(&[(HUMANIZE, 0.0), (DEAD_BELOW, 20.0)]),
+        &soft,
+        secs(0.8),
+        256,
+    );
+    let note = render_midi(
+        &values(&[(HUMANIZE, 0.0), (DEAD_BELOW, 0.0)]),
+        &soft,
+        secs(0.8),
+        256,
+    );
+    let late = |x: &[f32]| rms(&x[secs(0.4)..secs(0.7)]);
+    assert!(
+        late(&dead) < late(&note) * 0.05,
+        "{} {}",
+        late(&dead),
+        late(&note)
+    );
 }

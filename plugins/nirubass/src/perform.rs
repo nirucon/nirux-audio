@@ -230,6 +230,15 @@ pub trait EventSink {
     }
 }
 
+/// A note below the lowest string.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LowNotes {
+    /// Play it an octave (or two) up.
+    OctaveUp,
+    /// Do not play it (NIRUDAW marks it).
+    Skip,
+}
+
 /// What the plugin's controls tell the performer.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlayConfig {
@@ -248,6 +257,12 @@ pub struct PlayConfig {
     pub bend_range: f32,
     /// The fretless voice (slides and bends are glides, no fret clicks).
     pub fretless: bool,
+    /// Overlapping notes in reach become legato (hammer, pull, slide).
+    pub legato: bool,
+    /// Velocities (1..127) below this are dead notes; 0 turns it off.
+    pub dead_below: u8,
+    /// What a note below the lowest string does.
+    pub low_notes: LowNotes,
 }
 
 impl Default for PlayConfig {
@@ -261,6 +276,9 @@ impl Default for PlayConfig {
             humanize: 0.0,
             bend_range: 2.0,
             fretless: false,
+            legato: true,
+            dead_below: 8,
+            low_notes: LowNotes::OctaveUp,
         }
     }
 }

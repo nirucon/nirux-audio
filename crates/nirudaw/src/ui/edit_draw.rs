@@ -660,7 +660,7 @@ impl EditView {
         let g = self.geo.clone();
         let pal = ctx.pal;
         let kr = g.keys;
-        let names = self.entry(ctx).map(|e| e.note_names).unwrap_or(&[]);
+        let names = self.key_names(ctx);
         let scale = self.scale(ctx);
         let pressed = match &self.drag {
             Some(Drag::Piano { key }) => Some(*key),
@@ -973,6 +973,11 @@ impl EditView {
         } else {
             Rgb::BLACK
         };
+        // 1.12.0 bass: each note's string and fret as NIRUBASS plays it.
+        let bass = self.track(ctx).and_then(|t| crate::bass::track_setup(t));
+        let tab = bass
+            .filter(|_| label)
+            .map(|(cfg, rules)| crate::bass::tab(t, clip.start, ctx.tm, &cfg, &rules));
         for (i, n) in t.notes.iter().enumerate() {
             if n.2 < bottom || n.2 > top {
                 continue;
@@ -981,7 +986,16 @@ impl EditView {
             if r.right() < roll.x || r.x > roll.right() {
                 continue;
             }
-            self.draw_note(c, r, roll, n, sel[i], tcol, border, pal, label);
+            let text = match (&tab, bass) {
+                (Some(tab), Some((cfg, rules))) => Some(crate::bass::note_text(
+                    n,
+                    tab.get(i).copied().flatten(),
+                    &cfg,
+                    &rules,
+                )),
+                _ => None,
+            };
+            self.draw_note(c, r, roll, n, sel[i], tcol, border, pal, label, text);
         }
         if let Some(Drag::Band {
             x0,
@@ -1065,6 +1079,8 @@ impl EditView {
         border: Rgb,
         pal: &Palette,
         label: bool,
+        // 1.12.0 bass: (the main label, the tab beside it, a warning).
+        text: Option<(String, String, bool)>,
     ) {
         let mut col = if self.vel_colors {
             super::edit::tools::vel_color(n.3)
@@ -1142,8 +1158,59 @@ impl EditView {
                 Align::Left,
                 ink,
                 0.95,
-                &key_name(n.2),
+                text.as_ref()
+                    .map(|t| t.0.as_str())
+                    .unwrap_or(&key_name(n.2)),
             );
+            // 1.12.0 bass: the string and fret (and how it is played)
+            // after the name when it fits, alone when the note is short.
+            if let Some((name, tab, warn)) = text.as_ref().filter(|t| !t.1.is_empty()) {
+                let nw = c.text_width(Face::Sans, s, name, 0.0);
+                let tw = c.text_width(Face::Sans, s, tab, 0.0);
+                // Short notes: the tab alone (the keys say the name), then
+                // only the string and fret.
+                let short = tab.split(' ').next().unwrap_or(tab).to_string();
+                let sw = c.text_width(Face::Sans, s, &short, 0.0);
+                let (x, show, tab) = if r.w >= nw + tw + 18.0 {
+                    (r.x + 4.0 + nw + 8.0, true, tab.as_str())
+                } else if r.w >= tw + 8.0 {
+                    (r.x + 4.0, true, tab.as_str())
+                } else {
+                    (r.x + 4.0, r.w >= sw + 8.0, short.as_str())
+                };
+                if show {
+                    if x > r.x + 4.0 {
+                        // A dark plate under the tab: readable on any colour.
+                        fill(
+                            c,
+                            R::new(x - 3.0, inner.y, tw + 6.0, inner.h),
+                            roll,
+                            col.mix(Rgb::BLACK, 0.45),
+                            1.0,
+                        );
+                    } else {
+                        fill(c, inner, roll, col, 1.0);
+                    }
+                    let tink = if *warn {
+                        pal.warn
+                    } else if x > r.x + 4.0 {
+                        Rgb::WHITE
+                    } else {
+                        ink
+                    };
+                    c.text(
+                        Face::Sans,
+                        s,
+                        x,
+                        r.y + (r.h - s * 1.25) * 0.5,
+                        Align::Left,
+                        tink,
+                        0.95,
+                        tab,
+                    );
+                }
+                return;
+            }
             // Zoomed in far enough: the velocity at the note's end.
             if r.w >= 64.0 && r.right() - 4.0 <= roll.right() {
                 let vs = (s * 0.85).max(8.0);

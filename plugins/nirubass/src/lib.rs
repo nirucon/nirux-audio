@@ -8,13 +8,13 @@
 //! measurements against CC0 DI recordings.
 #![allow(clippy::needless_range_loop)]
 pub mod analysis;
-pub mod basic;
 pub mod display;
 pub mod engine;
 pub mod gauges;
 pub mod lowend;
 pub mod params;
 pub mod perform;
+pub mod play;
 pub mod string;
 pub mod transients;
 pub mod voices;
@@ -144,8 +144,8 @@ pub fn editor_spec() -> EditorSpec {
         &mut w,
         x + 8.0,
         k1,
-        (924.0 - x - 16.0) / 2.0,
-        &[(BEND, "Bend"), (A4, "A4")],
+        (924.0 - x - 16.0) / 3.0,
+        &[(BEND, "Bend"), (DEAD_BELOW, "Dead Below"), (A4, "A4")],
     );
     let (y2, k2) = (y1 + h + 10.0, y1 + h + 10.0 + 54.0);
     let lw = 3.0 * p + 16.0;
@@ -157,7 +157,21 @@ pub fn editor_spec() -> EditorSpec {
         p,
         &[(LOW_END, "Low End"), (LOW_CUT, "Low Cut")],
     );
+    // How the bassist reads overlapping and low notes.
     let x = 16.0 + lw + 12.0;
+    let nw = 260.0;
+    group(&mut w, x, y2, nw, h, "NOTES");
+    w.push(Widget::Switch {
+        param: LEGATO,
+        rect: R::new(x + 8.0, y2 + 26.0, nw - 16.0, 26.0),
+        label: "Legato",
+    });
+    w.push(Widget::Switch {
+        param: LOW_NOTES,
+        rect: R::new(x + 8.0, y2 + 62.0, nw - 16.0, 26.0),
+        label: "Low Notes",
+    });
+    let x = x + nw + 12.0;
     group(&mut w, x, y2, 924.0 - x, h, "OUTPUT");
     knobs(&mut w, x + 8.0, k2, p, &[(OUTPUT, "Output")]);
     w.push(Widget::Vu {
@@ -207,9 +221,12 @@ impl Plugin for NiruBass {
     fn kind() -> PluginKind {
         PluginKind::Instrument
     }
+    fn note_names() -> &'static [(u8, &'static str)] {
+        play::KEYSWITCH_NAMES
+    }
     fn new(sr: f32, _max_block: usize, shared: Arc<Shared>) -> Self {
         NiruBass {
-            engine: engine::Engine::new(sr, Box::new(basic::BasicPerformer::default())),
+            engine: engine::Engine::new(sr, Box::new(play::Bassist::new(sr))),
             shared,
         }
     }

@@ -34,6 +34,9 @@ pub struct Settings {
     pub output_db: f32,
     pub bend: f32,
     pub a4: f32,
+    pub legato: bool,
+    pub dead_below: u8,
+    pub low_notes: LowNotes,
 }
 
 impl Default for Settings {
@@ -72,6 +75,13 @@ impl Settings {
             output_db: g(OUTPUT),
             bend: BEND_ST[(g(BEND).round() as usize).min(BEND_ST.len() - 1)],
             a4: g(A4).clamp(400.0, 480.0),
+            legato: g(LEGATO) >= 0.5,
+            dead_below: g(DEAD_BELOW).round().clamp(0.0, 127.0) as u8,
+            low_notes: if g(LOW_NOTES) >= 0.5 {
+                LowNotes::Skip
+            } else {
+                LowNotes::OctaveUp
+            },
         }
     }
 
@@ -111,6 +121,9 @@ impl Settings {
             humanize: self.humanize,
             bend_range: self.bend,
             fretless: self.spec().fretless,
+            legato: self.legato,
+            dead_below: self.dead_below,
+            low_notes: self.low_notes,
         }
     }
 }
