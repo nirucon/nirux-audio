@@ -19,7 +19,7 @@
 //! limiter never works against them. Joins between the clips of a track
 //! (their fades and crossfades) shape the mix going into the chain.
 use crate::audio::{Audio, Job};
-use crate::project::{Clip, Curve, Project, Repair, Track};
+use crate::project::{Clip, Curve, Project, Repair, Track, TrackMarker};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -606,6 +606,15 @@ pub fn trim(p: &mut Project, lens: &Lengths, track: usize, clip: usize, edge: Ed
                     *x -= d;
                 }
                 set_offset(p, &l2, track, clip, v);
+                if clip == 0 {
+                    // The track now starts later: its markers stay on
+                    // the audio.
+                    let t = &mut p.tracks[track];
+                    for m in &mut t.markers {
+                        m.at -= d;
+                    }
+                    t.tidy_markers(0.0);
+                }
             }
         }
         Edge::End => {
@@ -742,6 +751,173 @@ pub fn sides(p: &Project, lay: &Layout, max: f64) -> Vec<(String, usize, usize, 
         }
     }
     out
+}
+
+// ---------------------------------------------------------------- track markers
+
+/// A track marker at timeline time `x` in the track it falls in (after
+/// its start, 0.60); returns (track, marker index). Below 0.5 s from the
+/// track's start or end, or on another marker, nothing is added.
+pub fn add_track_marker(p: &mut Project, lens: &Lengths, x: f64) -> Option<(usize, usize)> {
+    let lay = layout(p, lens);
+    let ti = lay.tracks.iter().rposition(|s| x > s.start && x < s.end)?;
+    let s = lay.tracks[ti];
+    let at = x - s.start;
+    let t = &mut p.tracks[ti];
+    if at < 0.5 || s.end - x < 0.5 || t.markers.iter().any(|m| (m.at - at).abs() < 0.5) {
+        return None;
+    }
+    t.markers.push(TrackMarker {
+        at,
+        ..Default::default()
+    });
+    t.tidy_markers(s.end - s.start);
+    let k = t.markers.iter().position(|m| m.at == at)?;
+    Some((ti, k))
+}
+
+/// Move marker `k` of `track` to timeline time `x` (kept inside the
+/// track and between its neighbours).
+pub fn move_track_marker(p: &mut Project, lens: &Lengths, track: usize, k: usize, x: f64) {
+    let lay = layout(p, lens);
+    let Some(s) = lay.tracks.get(track).copied() else {
+        return;
+    };
+    let Some(t) = p.tracks.get_mut(track) else {
+        return;
+    };
+    let lo = if k == 0 {
+        0.5
+    } else {
+        t.markers[k - 1].at + 0.5
+    };
+    let hi = t
+        .markers
+        .get(k + 1)
+        .map(|m| m.at - 0.5)
+        .unwrap_or(s.end - s.start - 0.5);
+    if let Some(m) = t.markers.get_mut(k) {
+        if hi >= lo {
+            m.at = (x - s.start).clamp(lo, hi);
+        }
+    }
+}
+
+/// Mono, first-differenced (the highs, where attacks are) energy in
+/// frames of 4 ms every 2 ms from frame `a` on.
+fn attack_energy(l: &[f32], r: &[f32], a: usize, b: usize, hop: usize) -> Vec<f64> {
+    let mut e = Vec::new();
+    let win = hop * 2;
+    let mut j = a.max(1);
+    while j + win <= b {
+        let mut s = 0.0f64;
+        for n in j..j + win {
+            let d = (l[n] + r[n] - l[n - 1] - r[n - 1]) as f64 * 0.5;
+            s += d * d;
+        }
+        e.push(s / win as f64);
+        j += hop;
+    }
+    e
+}
+
+/// The attacks between `from` and `to` seconds into `l` and `r`: where
+/// the highs rise at least 9 dB over the 100 ms before (the frame where
+/// the rise peaks), as (frame, rise in dB).
+fn attacks(l: &[f32], r: &[f32], rate: u32, from: f64, to: f64) -> Vec<(usize, f64)> {
+    let n = l.len().min(r.len());
+    let sr = rate.max(1) as f64;
+    let hop = ((sr * 0.002) as usize).max(1);
+    let look = 50; // frames of history: 100 ms
+    let lo = (from * sr).max(0.0) as usize;
+    let a = lo.saturating_sub(hop * (look + 2));
+    let b = ((to * sr).max(0.0) as usize).min(n);
+    if b <= a + hop * (look + 4) {
+        return Vec::new();
+    }
+    let e = attack_energy(l, r, a, b, hop);
+    let mut cands: Vec<(usize, f64)> = Vec::new();
+    for j in look + 2..e.len() {
+        let start = a.max(1) + j * hop;
+        if start < lo {
+            continue;
+        }
+        let base = e[j - look - 2..j - 2].iter().sum::<f64>() / look as f64;
+        let rise = 10.0 * ((e[j] + 1e-12) / (base + 1e-12)).log10();
+        if rise >= 9.0 && e[j] > 1e-8 {
+            // Only the frame where the rise peaks counts.
+            match cands.last_mut() {
+                Some(c) if start - c.0 <= hop * 5 => {
+                    if rise > c.1 {
+                        *c = (start, rise);
+                    }
+                }
+                _ => cands.push((start, rise)),
+            }
+        }
+    }
+    cands
+}
+
+/// Where a track marker should go near `at` (seconds into `l` and `r`,
+/// 0.60): 10 ms before the first clear attack within `range` seconds of
+/// it, such as the first hit of a hi-hat count-in. Of the attacks
+/// (where the highs rise at least 9 dB over the 100 ms before) the
+/// earliest clear one wins (a rise of [`CLEAR_ATTACK`] dB or more: a hit
+/// out of a quieter moment), else the strongest. None when there is no
+/// attack.
+pub fn snap_to_attack(l: &[f32], r: &[f32], rate: u32, at: f64, range: f64) -> Option<f64> {
+    let n = l.len().min(r.len());
+    let sr = rate.max(1) as f64;
+    let hop = ((sr * 0.002) as usize).max(1);
+    let cands = attacks(l, r, rate, at - range, at + range);
+    let clear = cands.iter().find(|c| c.1 >= CLEAR_ATTACK).copied();
+    let strongest = cands
+        .iter()
+        .copied()
+        .reduce(|a, b| if b.1 > a.1 { b } else { a });
+    let (frame, _) = clear.or(strongest)?;
+    // The attack's first sample: where the change first passes a quarter
+    // of its largest in the frames around it.
+    let from = frame.saturating_sub(hop * 2).max(1);
+    let to = (frame + hop * 3).min(n);
+    let d = |k: usize| ((l[k] + r[k] - l[k - 1] - r[k - 1]) * 0.5).abs();
+    let peak = (from..to).map(d).fold(0.0f32, f32::max);
+    let onset = (from..to).find(|&k| d(k) >= peak * 0.25).unwrap_or(frame);
+    Some((onset as f64 / sr - 0.010).max(0.0))
+}
+
+/// The rise (dB over the 100 ms before) of a clear attack.
+pub const CLEAR_ATTACK: f64 = 20.0;
+
+/// The quietest point within `range` seconds of `at` (seconds into `l`
+/// and `r`, 0.60): the middle of the quietest 10 ms.
+pub fn snap_to_quiet(l: &[f32], r: &[f32], rate: u32, at: f64, range: f64) -> Option<f64> {
+    let n = l.len().min(r.len());
+    let sr = rate.max(1) as f64;
+    let win = ((sr * 0.010) as usize).max(1);
+    let hop = ((sr * 0.001) as usize).max(1);
+    let a = ((at - range) * sr).max(0.0) as usize;
+    let b = (((at + range) * sr).max(0.0) as usize).min(n);
+    if b <= a + win {
+        return None;
+    }
+    let mut best: Option<(f64, usize)> = None;
+    let mut j = a;
+    while j + win <= b {
+        let s: f64 = (j..j + win)
+            .map(|k| {
+                let m = (l[k] + r[k]) as f64 * 0.5;
+                let sd = (l[k] - r[k]) as f64 * 0.5;
+                m * m + sd * sd
+            })
+            .sum();
+        if best.is_none_or(|x| s < x.0) {
+            best = Some((s, j));
+        }
+        j += hop;
+    }
+    best.map(|(_, j)| (j + win / 2) as f64 / sr)
 }
 
 // ---------------------------------------------------------------- undo
@@ -1073,5 +1249,68 @@ mod tests {
             a[20000],
             b[20000]
         );
+    }
+
+    #[test]
+    fn track_markers_add_move_and_follow_a_trim() {
+        let (mut p, lens) = proj(2);
+        // Track 2 runs 62 to 122 s.
+        assert_eq!(
+            add_track_marker(&mut p, &lens, 62.2),
+            None,
+            "too near the start"
+        );
+        assert_eq!(add_track_marker(&mut p, &lens, 102.477), Some((1, 0)));
+        assert_eq!(add_track_marker(&mut p, &lens, 80.0), Some((1, 0)));
+        assert_eq!(add_track_marker(&mut p, &lens, 80.2), None, "on a marker");
+        let at: Vec<f64> = p.tracks[1].markers.iter().map(|m| m.at).collect();
+        assert_eq!(at.len(), 2);
+        assert!((at[0] - 18.0).abs() < 1e-9 && (at[1] - 40.477).abs() < 1e-9);
+        // Moving keeps the order and the track.
+        move_track_marker(&mut p, &lens, 1, 0, 200.0);
+        assert!((p.tracks[1].markers[0].at - 39.977).abs() < 1e-9);
+        move_track_marker(&mut p, &lens, 1, 1, 0.0);
+        assert!((p.tracks[1].markers[1].at - 40.477).abs() < 1e-9);
+        // Trimming the first clip's start keeps the markers on the audio.
+        p.tracks[1].markers[1].at = 50.0;
+        trim(&mut p, &lens, 1, 0, Edge::Start, 2.0);
+        assert!((p.tracks[1].markers[0].at - 37.977).abs() < 1e-9);
+        assert!((p.tracks[1].markers[1].at - 48.0).abs() < 1e-9);
+        // The album numbers follow.
+        assert_eq!(p.songs().len(), 4);
+        assert_eq!(p.song_number(1, 2), 4);
+    }
+
+    /// The count-in of the owner's song (hi-hats while the chord before
+    /// rings out): a rough marker lands 10 ms before its first hit, from
+    /// before or after it; the quietest point is found too.
+    #[test]
+    fn markers_snap_to_the_attack_and_to_quiet() {
+        let rate = 44100;
+        let (l, r, starts) = crate::presets::test_songs(rate as f32, &[6.0, 4.0]);
+        let truth = starts[1] as f64 / rate as f64;
+        for rough in [truth - 0.6, truth + 0.3, truth + 0.9, truth - 0.95] {
+            let s = snap_to_attack(&l, &r, rate, rough, 1.0).unwrap();
+            let found: Vec<(f64, f64)> = attacks(&l, &r, rate, rough - 1.0, rough + 1.0)
+                .iter()
+                .map(|c| (c.0 as f64 / rate as f64, c.1))
+                .collect();
+            assert!(
+                (s - (truth - 0.010)).abs() < 0.0015,
+                "{rough}: {s} for {truth}; {found:?}"
+            );
+        }
+        // No attack in silence.
+        let z = vec![0.0f32; 44100 * 3];
+        assert_eq!(snap_to_attack(&z, &z, rate, 1.5, 1.0), None);
+        // The quietest 10 ms: a hole planted in the music.
+        let (mut l, mut r) = (l, r);
+        let hole = (2.3 * rate as f64) as usize;
+        for k in hole..hole + 882 {
+            l[k] *= 0.001;
+            r[k] *= 0.001;
+        }
+        let q = snap_to_quiet(&l, &r, rate, 2.1, 0.5).unwrap();
+        assert!((q - (2.3 + 0.01)).abs() < 0.006, "{q}");
     }
 }
