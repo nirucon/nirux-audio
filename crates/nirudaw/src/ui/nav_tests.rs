@@ -374,3 +374,118 @@ fn nav_mix_edit_pictures() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 1.11.0 merge: in Edit the zoom group, the sideways bar and the
+/// touchpad agree. The group's + and - keep the beat at the middle of
+/// the roll (as the keys do) and the bar's thumb stays where it is;
+/// right, a swipe right and Shift (or the audio editor's plain) scroll
+/// down all go later in time, and the bar's thumb with them; Ctrl on
+/// the touchpad zooms at the pointer. The group and the bars never
+/// overlap. For the piano roll and the audio editor.
+#[test]
+fn edit_zoom_group_bar_and_touchpad_agree() {
+    let dir = tmpdir("nav-edit-agree");
+    for clip in [MELODY, AUDIO] {
+        let mut fx = demo(&dir);
+        fx.ui.edit_clip = Some(clip);
+        let ctx = fx.ctx();
+        let mut e = edit_view(&fx);
+        e.zoom_x(4.0, e.geo.roll.x + 40.0);
+        let roll = e.geo.roll;
+        let mid = |e: &EditView| e.scroll_b + ((roll.cx() - roll.x) / e.ppb) as f64;
+        let thumb = |e: &EditView| e.hbar(&ctx).expect("the time bar").0.thumb();
+        let group = super::zoomgroup::layout(e.geo.ruler, &super::zoomgroup::EDIT)
+            .expect("room for the zoom group");
+        let (hb, _) = e.hbar(&ctx).expect("the time bar");
+        for b in &group {
+            assert!(!b.intersects(&hb.at), "{clip}: the group and the time bar");
+            if let Some(vb) = e.vbar() {
+                assert!(!b.intersects(&vb.at), "{clip}: the group and the keys' bar");
+            }
+        }
+        let mut out = Vec::new();
+        // + and - from the group: the middle stays (after the glide).
+        for (i, f) in [(1usize, 1.25f32), (0, 0.8)] {
+            let (m0, p0, t0) = (mid(&e), e.ppb, thumb(&e));
+            let b = group[i];
+            e.mouse(&down(b.cx(), b.cy()), LAPTOP, &ctx, &mut out);
+            e.mouse(
+                &at(MouseEv::Up { button: 1 }, b.cx(), b.cy()),
+                LAPTOP,
+                &ctx,
+                &mut out,
+            );
+            if let Some((_, (sb, p, _, _))) = e.glide.take() {
+                e.scroll_b = sb;
+                e.ppb = p;
+            }
+            assert!((e.ppb / p0 - f).abs() < 1e-3, "{clip}: zoom {} {p0}", e.ppb);
+            assert!((mid(&e) - m0).abs() < 1e-3, "{clip}: the middle stays");
+            let t1 = thumb(&e);
+            assert!((t1.cx() - t0.cx()).abs() < 2.0, "{clip}: the thumb stays");
+        }
+        // Later in time: the bar's right, a swipe right, Shift+scroll down
+        // (the audio editor: a plain scroll down).
+        let mods = Mods {
+            shift: clip == MELODY,
+            ..Mods::default()
+        };
+        let swipe = |dx: f32, dy: f32, mods: Mods| Mouse {
+            ev: MouseEv::Smooth { dx, dy },
+            x: roll.cx(),
+            y: roll.cy(),
+            mods,
+        };
+        for ev in [swipe(0.5, 0.0, Mods::default()), swipe(0.0, -0.5, mods)] {
+            let (b0, t0) = (e.scroll_b, thumb(&e));
+            assert!(e.mouse(&ev, LAPTOP, &ctx, &mut out));
+            assert!(e.scroll_b > b0, "{clip}: {ev:?} goes later");
+            assert!(thumb(&e).x > t0.x, "{clip}: the thumb goes right");
+        }
+        let (hb, _) = e.hbar(&ctx).expect("the time bar");
+        let t = hb.thumb();
+        let b0 = e.scroll_b;
+        e.mouse(&down(t.cx(), t.cy()), LAPTOP, &ctx, &mut out);
+        e.mouse(
+            &at(MouseEv::Drag, t.cx() + 30.0, t.cy()),
+            LAPTOP,
+            &ctx,
+            &mut out,
+        );
+        e.mouse(
+            &at(MouseEv::Up { button: 1 }, t.cx() + 30.0, t.cy()),
+            LAPTOP,
+            &ctx,
+            &mut out,
+        );
+        assert!(
+            e.scroll_b > b0,
+            "{clip}: the thumb dragged right goes later"
+        );
+        // Ctrl on the touchpad: the beat under the pointer stays.
+        let x = roll.x + roll.w * 0.3;
+        let under = |e: &EditView| e.scroll_b + ((x - roll.x) / e.ppb) as f64;
+        let u0 = under(&e);
+        let ctrl = Mods {
+            ctrl: true,
+            ..Mods::default()
+        };
+        e.mouse(
+            &Mouse {
+                ev: MouseEv::Smooth { dx: 0.0, dy: 0.5 },
+                x,
+                y: roll.cy(),
+                mods: ctrl,
+            },
+            LAPTOP,
+            &ctx,
+            &mut out,
+        );
+        assert!(
+            (under(&e) - u0).abs() < 1e-3,
+            "{clip}: Ctrl zooms at the pointer"
+        );
+        assert!(!out.iter().any(|a| matches!(a, Action::Op(_))), "{out:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
