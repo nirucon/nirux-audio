@@ -28,6 +28,11 @@ use std::sync::mpsc;
 mod drums;
 // 1.10.0 texture
 pub mod texture;
+// 1.11.0 quant2
+mod quant2;
+pub(in crate::ui) use quant2::grade_col;
+// 1.11.0 tempo-from
+mod tempotrack;
 
 /// A tool with a dialog (or, for MAKE AN INSTRUMENT, none).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,6 +97,12 @@ pub enum Tool {
     Denoise,
     /// REMOVE HUM: mains hum and buzz subtracted (`dehum`).
     Hum,
+    // 1.11.0 quant2
+    /// TIMING CHECK: QUANTIZE AUDIO's dialog with its report per song.
+    Timing,
+    // 1.11.0 tempo-from
+    /// TEMPO MAP FROM TRACK: the project's tempo map from the playing.
+    TempoTrack,
 }
 
 // 1.5.1 align
@@ -142,6 +153,9 @@ impl Tool {
             // 1.10.0 denoise
             Tool::Denoise => "DENOISE",
             Tool::Hum => "REMOVE HUM",
+            // 1.11.0 quant2
+            Tool::Timing => "TIMING CHECK",
+            Tool::TempoTrack => "TEMPO MAP FROM TRACK",
         }
     }
 }
@@ -235,8 +249,11 @@ pub fn rows<A>(clip: &Clip, ctx: &Ctx, wrap: impl Fn(ToolAct) -> A) -> Vec<Row<A
         o(Tool::Strip),
         o(Tool::Slice),
         o(Tool::Quantize),
+        // 1.11.0 quant2
+        o(Tool::Timing),
         o(Tool::Tempo),
         o(Tool::Beats),
+        o(Tool::TempoTrack),
         o(Tool::Pitch),
         // 1.5.1 align
         o(Tool::Align),
@@ -370,7 +387,9 @@ impl Tool {
             | Tool::Quantize
             | Tool::Tempo
             | Tool::Beats
-            | Tool::Pitch => TIME_AND_PITCH,
+            | Tool::Pitch
+            | Tool::Timing
+            | Tool::TempoTrack => TIME_AND_PITCH,
             Tool::Align | Tool::Tighten | Tool::Phase => ALIGN,
             Tool::Breaths
             | Tool::Ride
@@ -676,6 +695,11 @@ enum Hit {
     /// QUANTIZE AUDIO: PREVIEW (play or stop) and A/B.
     Listen,
     Ab,
+    // 1.11.0 quant2
+    /// QUANTIZE AUDIO: REPORT (the report per song or the wave).
+    Report,
+    /// QUANTIZE AUDIO: SAVE PRESET...
+    Save,
     // (1.5.2 drums and toms use Mark too: a hit's mark in their previews.)
 }
 
@@ -752,6 +776,10 @@ pub struct Dialog {
     // 1.10.0 denoise
     /// DENOISE: the project's learned noise (NOISE FROM: LEARNED).
     noise: Option<crate::denoise::Profile>,
+    // 1.11.0 quant2
+    q2: quant2::State,
+    // 1.11.0 tempo-from
+    tt: Option<tempotrack::State>,
 }
 
 /// The settings each tool has.
@@ -850,28 +878,9 @@ fn params_of(t: Tool, ctx: &Ctx) -> Vec<Param> {
                 Param::new("A4", "Hz", 415.0, 466.0, d.a4).steps(1.0, 0.1, 1),
             ]
         }
-        Tool::Quantize => {
-            let g = crate::groove::GRIDS
-                .iter()
-                .position(|(_, b)| (b - ctx.ui.grid).abs() < 1e-6)
-                .unwrap_or(2);
-            vec![
-                // 1.10.0 quant: what is played (how it is found and moved).
-                Param::choice("SOURCE", &crate::warp::SOURCES, 0),
-                Param::choice("GRID", &GRID_NAMES, g),
-                Param::new(
-                    "STRENGTH",
-                    "%",
-                    0.0,
-                    100.0,
-                    (ctx.ui.strength * 100.0).round().clamp(0.0, 100.0),
-                ),
-                Param::new("SWING", "%", 0.0, 100.0, 0.0),
-                Param::new("WINDOW", "%", 5.0, 100.0, 100.0),
-                Param::new("SENSITIVITY", "%", 0.0, 100.0, 50.0),
-                Param::new("CROSSFADE", "ms", 1.0, 20.0, 4.0).steps(1.0, 0.5, 1),
-            ]
-        }
+        // 1.11.0 quant2: the 1.10 rows and the new ones (`quant2`).
+        Tool::Quantize | Tool::Timing => quant2::params(ctx),
+        Tool::TempoTrack => tempotrack::params(),
         // 1.5.1 align
         Tool::Align => vec![
             Param::named("GUIDE", Vec::new()),
@@ -954,6 +963,20 @@ impl Dialog {
     /// The dialog for `r`, its analysis started (None: no such audio
     /// clip, or a tool without a dialog, done at once into `out`).
     pub fn new(r: Req, ctx: &Ctx, out: &mut Vec<Action>) -> Option<Dialog> {
+        // 1.11.0 tempo-from: its own dialog (it reads tracks, not a clip).
+        if r.tool == Tool::TempoTrack {
+            return tempotrack::open(&r, ctx, out);
+        }
+        // 1.11.0 quant2: TIMING CHECK is QUANTIZE AUDIO with its report.
+        let report = r.tool == Tool::Timing;
+        let r = if report {
+            Req {
+                tool: Tool::Quantize,
+                ..r
+            }
+        } else {
+            r
+        };
         let (t, c) = ctx.project.find_clip(r.clip)?;
         // 1.10.0 texture: VARISPEED on a MIDI clip (its notes; nothing to
         // read or preview).
@@ -1127,7 +1150,10 @@ impl Dialog {
         // 1.10.0 quant: the SOURCE the track's name suggests, and the
         // GUIDE when more tracks move.
         if tool == Tool::Quantize {
-            params[0].set(crate::warp::Source::for_name(&t.name).index() as f32);
+            // 1.11.0 quant2: SOURCE found by its label.
+            if let Some(p) = params.iter_mut().find(|p| p.label == quant2::SOURCE) {
+                p.set(crate::warp::Source::for_name(&t.name).index() as f32);
+            }
             if partners > 0 {
                 let mut names = vec!["ALL".to_string()];
                 names.extend(qnames);
@@ -1155,7 +1181,7 @@ impl Dialog {
             params[3].set(d.fade_ms);
             params[4].set(d.look_ms);
         }
-        Some(Dialog {
+        let mut d = Dialog {
             tool,
             clip: r.clip,
             name,
@@ -1192,7 +1218,14 @@ impl Dialog {
             also: take_also(),
             midi: false,
             noise: ctx.project.noise.as_deref().cloned(),
-        })
+            q2: Default::default(),
+            tt: None,
+        };
+        // 1.11.0 quant2
+        if tool == Tool::Quantize {
+            d.q2_open(ctx, report);
+        }
+        Some(d)
     }
 
     // 1.10.0 texture
@@ -1251,20 +1284,27 @@ impl Dialog {
             also: take_also(),
             midi: true,
             noise: None,
+            q2: Default::default(),
+            tt: None,
         }
     }
 
     /// Still measuring (the frame polls it).
     pub fn busy(&self) -> bool {
         // 1.5.1 vocal; 1.10.0 texture
-        self.rx.is_some() || self.vocal_running() || self.tex_running()
+        // 1.11.0 quant2, tempo-from
+        self.rx.is_some()
+            || self.vocal_running()
+            || self.tex_running()
+            || self.q2_busy()
+            || self.tt_busy()
     }
 
     /// Take the worker's result: true when the look changed.
     pub fn poll(&mut self, ctx: &Ctx) -> bool {
         let Some(rx) = &self.rx else {
-            // 1.5.1 vocal; 1.10.0 texture
-            return self.vocal_poll() | self.tex_poll(ctx);
+            // 1.5.1 vocal; 1.10.0 texture; 1.11.0 quant2, tempo-from
+            return self.vocal_poll() | self.tex_poll(ctx) | self.q2_poll(ctx) | self.tt_poll(ctx);
         };
         match rx.try_recv() {
             Ok(Ok(d)) => {
@@ -1370,26 +1410,7 @@ impl Dialog {
         self.update_toms();
     }
 
-    // 1.10.0 quant
-    /// QUANTIZE AUDIO's settings.
-    fn quant(&self, ctx: &Ctx) -> crate::groove::Quant {
-        let v = |i: usize| self.params.get(i).map(|p| p.value).unwrap_or(0.0);
-        crate::groove::Quant {
-            grid: crate::groove::GRIDS
-                [(v(1).round().max(0.0) as usize).min(crate::groove::GRIDS.len() - 1)]
-            .1,
-            strength: v(2) as f64 / 100.0,
-            swing: v(3) as f64 / 100.0,
-            window: v(4) as f64 / 100.0,
-            xf: self.ms_frames(ctx, v(6)).max(1),
-        }
-    }
-
-    /// QUANTIZE AUDIO's SOURCE.
-    fn source(&self) -> crate::warp::Source {
-        crate::warp::Source::of(self.params[0].value.round().max(0.0) as usize)
-    }
-
+    // 1.10.0 quant (its settings: `quant2::quant`, `quant2::source`)
     /// The markers APPLY renders: (frame of a hit, frame it plays at),
     /// frames of the clip, the hits that stay included (they hold the
     /// sound around the ones that move).
@@ -1412,6 +1433,11 @@ impl Dialog {
 
     /// The preview from the settings.
     fn update(&mut self, ctx: &Ctx) {
+        // 1.11.0 tempo-from
+        if self.tool == Tool::TempoTrack {
+            self.tt_update(ctx);
+            return;
+        }
         // 1.5.1 tune: a new SOURCE brings its tolerance and length.
         if self.tool == Tool::Tuning {
             let src = self.params[0].value.round().max(0.0) as usize;
@@ -1433,8 +1459,9 @@ impl Dialog {
             return;
         }
         // 1.10.0 quant: another GUIDE reads its sum.
-        if self.tool == Tool::Quantize && self.params.len() > 7 && self.rx.is_none() {
-            let g = self.params[7].value.round().max(0.0) as usize;
+        // 1.11.0 quant2: rows found by their labels.
+        if let (Tool::Quantize, Some(gi), None) = (self.tool, self.qi(quant2::GUIDE), &self.rx) {
+            let g = self.params[gi].value.round().max(0.0) as usize;
             if g != self.guide && g <= self.qfiles.len() {
                 self.guide = g;
                 let files = if g == 0 {
@@ -1494,6 +1521,16 @@ impl Dialog {
         // 1.5.2 toms
         if self.tool == Tool::Toms {
             self.update_toms();
+            return;
+        }
+        // 1.11.0 quant2
+        if self.tool == Tool::Quantize {
+            if self.data.is_some() {
+                self.preview = self.q2_preview(ctx);
+                if self.listen.is_some() {
+                    self.play(ctx);
+                }
+            }
             return;
         }
         let Some(d) = &self.data else {
@@ -1567,35 +1604,8 @@ impl Dialog {
                 }
                 Preview::Phrases(ph)
             }
-            // 1.10.0 quant: the hits found as the SOURCE plays (`warp`),
-            // the moves as before.
-            Tool::Quantize => {
-                let a0 = self.range.0;
-                let src = (v(0).round().max(0.0) as usize).min(crate::warp::SOURCES.len() - 1);
-                let key = (src, (v(5) * 10.0).round().max(0.0) as u32);
-                let hits = match &self.qhits {
-                    Some((k, h)) if *k == key => h.clone(),
-                    _ => {
-                        let h = crate::warp::detect(
-                            &d.mono,
-                            f.rate,
-                            crate::warp::Source::of(src),
-                            v(5) / 100.0,
-                        );
-                        self.qhits = Some((key, h.clone()));
-                        h
-                    }
-                };
-                let attacks: Vec<u64> = hits.iter().map(|s| s + a0).collect();
-                let q = self.quant(ctx);
-                let s0 = ctx
-                    .project
-                    .find_clip(self.clip)
-                    .map(|x| ctx.tm.beat_to_sample(x.1.start))
-                    .unwrap_or(0.0);
-                let moves = crate::groove::moves(&attacks, s0, ctx.tm, &q);
-                Preview::Quant { attacks, moves }
-            }
+            // 1.10.0 quant (1.11.0: in `quant2::q2_preview`); 1.11.0 tempo-from.
+            Tool::Quantize | Tool::Timing | Tool::TempoTrack => Preview::None,
             Tool::Beats => {
                 let near = v(0);
                 if (near - self.tracked_near).abs() > 0.05 {
@@ -1766,6 +1776,8 @@ impl Dialog {
         }
         for q in [false, true] {
             let _ = std::fs::remove_file(self.listen_path(q));
+            // 1.11.0 tempo-from
+            let _ = std::fs::remove_file(self.tt_listen_path(q));
         }
         let _ = std::fs::remove_file(Self::vocal_listen_path());
         out
@@ -1802,6 +1814,11 @@ impl Dialog {
     /// clip's start. Both have the same level (a loud sum is turned down
     /// the same for both).
     fn play(&mut self, ctx: &Ctx) {
+        // 1.11.0 tempo-from: the click on the old or the new map.
+        if self.tool == Tool::TempoTrack {
+            self.tt_play(ctx);
+            return;
+        }
         let (Some(d), Some(quant)) = (&self.data, self.listen) else {
             return;
         };
@@ -1915,6 +1932,10 @@ impl Dialog {
         // 1.10.0 texture
         if self.tool.is_texture() && self.data.is_some() {
             return self.tex_summary(ctx);
+        }
+        // 1.11.0 tempo-from
+        if self.tool == Tool::TempoTrack {
+            return self.tt_summary(ctx);
         }
         let rate = ctx.project.sample_rate.max(1) as f64;
         let secs = |f: u64| f as f64 / rate;
@@ -2048,9 +2069,8 @@ impl Dialog {
                     0 => format!(" (on the sum of {} tracks)", self.partners + 1),
                     g => format!(
                         " (on {})",
-                        self.params
-                            .get(7)
-                            .and_then(|p| p.names.get(g))
+                        self.qi(quant2::GUIDE)
+                            .and_then(|i| self.params[i].names.get(g))
                             .cloned()
                             .unwrap_or_default()
                     ),
@@ -2182,8 +2202,14 @@ impl Dialog {
     // -------------------------------------------------------------- layout
 
     fn layout(&self, area: R) -> Layout {
-        let w = (area.w - 40.0).clamp(300.0, 820.0);
-        let rows = self.params.len() as f32;
+        // 1.11.0 quant2, tempo-from: the rows in two columns.
+        let two = self.two_columns();
+        let w = (area.w - 40.0).clamp(300.0, if two { 1100.0 } else { 820.0 });
+        let rows = if two {
+            self.params.len().div_ceil(2) as f32
+        } else {
+            self.params.len() as f32
+        };
         let prev_h =
             if self.tool == Tool::BestTake || (self.tool == Tool::Tuning && self.takes() > 1) {
                 (self.takes() as f32 * 46.0).clamp(120.0, 300.0)
@@ -2209,10 +2235,25 @@ impl Dialog {
         );
         let summary = R::new(b.x + 14.0, preview.bottom() + 4.0, b.w - 28.0, 20.0);
         let mut prow = Vec::new();
-        let mut y = summary.bottom() + 6.0;
-        for _ in &self.params {
-            prow.push(R::new(b.x + 14.0, y, b.w - 28.0, 26.0));
-            y += 30.0;
+        let y0 = summary.bottom() + 6.0;
+        let mut y = y0;
+        if two {
+            let half = self.params.len().div_ceil(2);
+            let cw = (b.w - 28.0 - 24.0) / 2.0;
+            for i in 0..self.params.len() {
+                let (col, row) = (i / half, i % half);
+                prow.push(R::new(
+                    b.x + 14.0 + col as f32 * (cw + 24.0),
+                    y0 + row as f32 * 30.0,
+                    cw,
+                    26.0,
+                ));
+            }
+        } else {
+            for _ in &self.params {
+                prow.push(R::new(b.x + 14.0, y, b.w - 28.0, 26.0));
+                y += 30.0;
+            }
         }
         let by = b.bottom() - 38.0;
         Layout {
@@ -2224,7 +2265,15 @@ impl Dialog {
             cancel: R::new(b.right() - 14.0 - 110.0 - 10.0 - 96.0, by, 96.0, 26.0),
             listen: R::new(b.x + 14.0, by, 96.0, 26.0),
             ab: R::new(b.x + 14.0 + 104.0, by, 150.0, 26.0),
+            // 1.11.0 quant2
+            report: R::new(b.x + 14.0 + 262.0, by, 96.0, 26.0),
+            save: R::new(b.x + 14.0 + 366.0, by, 130.0, 26.0),
         }
+    }
+
+    // 1.11.0 quant2, tempo-from
+    fn two_columns(&self) -> bool {
+        matches!(self.tool, Tool::Quantize | Tool::TempoTrack)
     }
 
     fn takes(&self) -> usize {
@@ -2261,6 +2310,22 @@ impl Dialog {
             return Some(Hit::Cancel);
         }
         if self.tool == Tool::Quantize && self.data.is_some() {
+            if l.listen.contains(x, y) {
+                return Some(Hit::Listen);
+            }
+            if l.ab.contains(x, y) {
+                return Some(Hit::Ab);
+            }
+            // 1.11.0 quant2
+            if l.report.contains(x, y) {
+                return Some(Hit::Report);
+            }
+            if l.save.contains(x, y) {
+                return Some(Hit::Save);
+            }
+        }
+        // 1.11.0 tempo-from: its PREVIEW and A/B.
+        if self.tool == Tool::TempoTrack && self.tt_found() {
             if l.listen.contains(x, y) {
                 return Some(Hit::Listen);
             }
@@ -2415,6 +2480,11 @@ impl Dialog {
     /// it closes (APPLY or Escape).
     pub fn key(&mut self, k: &KeyEvent, ctx: &Ctx) -> Option<Vec<Action>> {
         let n = self.params.len();
+        // 1.11.0 quant2: SAVE PRESET...'s name takes every key.
+        if self.q2_saving() {
+            self.q2_save_key(k);
+            return None;
+        }
         match k.key {
             Some(Key::Escape) => return Some(Vec::new()),
             Some(Key::Enter) => return self.apply(ctx),
@@ -2442,7 +2512,19 @@ impl Dialog {
                 let up = k.key == Some(Key::Right);
                 self.nudge(self.sel, up, k.shift, ctx);
             }
+            // 1.11.0 quant2: R the report, S SAVE PRESET...
             _ if self.tool == Tool::Quantize
+                && !k.ctrl
+                && !k.alt
+                && matches!(k.text.as_deref(), Some("r" | "R" | "s" | "S")) =>
+            {
+                if matches!(k.text.as_deref(), Some("r" | "R")) {
+                    self.q2.report = !self.q2.report;
+                } else {
+                    self.q2_save_start();
+                }
+            }
+            _ if matches!(self.tool, Tool::Quantize | Tool::TempoTrack)
                 && !k.ctrl
                 && !k.alt
                 && matches!(k.text.as_deref(), Some(" " | "a" | "A")) =>
@@ -2502,6 +2584,9 @@ impl Dialog {
                     Some(Hit::Cancel) => return Some(Vec::new()),
                     Some(Hit::Listen) => self.toggle_listen(ctx),
                     Some(Hit::Ab) => self.flip_ab(ctx),
+                    // 1.11.0 quant2
+                    Some(Hit::Report) => self.q2.report = !self.q2.report,
+                    Some(Hit::Save) => self.q2_save_start(),
                     Some(Hit::Minus(i)) => {
                         self.sel = i;
                         self.nudge(i, false, m.mods.shift, ctx);
@@ -2631,6 +2716,10 @@ impl Dialog {
         // 1.10.0 texture
         if self.tool.is_texture() {
             return self.data.is_some().then(|| self.tex_apply(ctx));
+        }
+        // 1.11.0 tempo-from
+        if self.tool == Tool::TempoTrack {
+            return self.tt_apply(ctx);
         }
         let mut out = Vec::new();
         let Some((t, c)) = ctx.project.find_clip(self.clip) else {
@@ -2841,25 +2930,19 @@ impl Dialog {
             }
             // 1.10.0 quant: the engine renders every track from its
             // recording with one plan; one undo step when all are done.
+            // 1.11.0 quant2: the job `quantize::apply_found` made (as
+            // `nirudaw quantize --apply` makes it).
             Preview::Quant { moves, .. } => {
+                if let Err(why) = self.q2_ready() {
+                    self.sends.push(Action::Say(why));
+                    return None;
+                }
                 if moves.iter().all(|m| *m == 0) {
                     out.push(Action::Say("Quantize audio: nothing to move".into()));
                     return Some(out);
                 }
-                let guide = match self.guide {
-                    0 => Vec::new(),
-                    g => self.qclips.get(g - 1).into_iter().copied().collect(),
-                };
-                out.push(Action::Send(ToEngine::Warp {
-                    what: "Quantize audio".into(),
-                    clips: self.qclips.clone(),
-                    guide,
-                    marks: self.quant_marks(),
-                    span: self.range,
-                    how: self.source().how(),
-                    xf: self.quant(ctx).xf,
-                    replace: crate::warp::warp_of(&c).is_some(),
-                }));
+                let job = self.q2.job.clone()?;
+                out.push(Action::Send(job.message()));
             }
             Preview::Beats(b) => match self.beats_ops(ctx, b) {
                 Ok((ops, shift)) => {
@@ -2980,7 +3063,9 @@ impl Dialog {
                 &p.text(),
             );
         }
-        let ready = self.data.is_some() || matches!(self.tool, Tool::Tempo | Tool::Pitch);
+        let ready = (self.data.is_some() && self.tool != Tool::TempoTrack)
+            || matches!(self.tool, Tool::Tempo | Tool::Pitch)
+            || self.tt_found();
         // 1.10.0 texture
         if self.tool.is_texture() && !self.midi {
             w::button(
@@ -3048,6 +3133,28 @@ impl Dialog {
                 self.hover == Some(Hit::Ab),
                 self.listen == Some(false),
             );
+            // 1.11.0 quant2
+            w::button(
+                c,
+                l.report,
+                pal,
+                "REPORT",
+                self.hover == Some(Hit::Report),
+                self.q2.report,
+            );
+            w::button(
+                c,
+                l.save,
+                pal,
+                "SAVE PRESET...",
+                self.hover == Some(Hit::Save),
+                self.q2_saving(),
+            );
+            self.q2_draw_save(c, l.summary, ctx);
+        }
+        // 1.11.0 tempo-from
+        if self.tool == Tool::TempoTrack {
+            self.tt_draw_buttons(c, &l, ctx);
         }
     }
 
@@ -3071,6 +3178,11 @@ impl Dialog {
         if self.tool.is_texture() {
             let _ = d;
             self.tex_draw(c, pr, ctx);
+            return;
+        }
+        // 1.11.0 tempo-from
+        if self.tool == Tool::TempoTrack {
+            self.tt_draw(c, pr, ctx);
             return;
         }
         // 1.5.1 align
@@ -3405,15 +3517,15 @@ impl Dialog {
                     }
                 }
             }
+            // 1.11.0 quant2: the report per song instead of the wave.
+            Preview::Quant { .. } if self.q2.report => self.q2_draw_report(c, pr, ctx),
             Preview::Quant { attacks, moves } => {
                 let a0 = self.range.0 as i64;
                 let rel = |f: i64| xf((f - a0).max(0) as u64);
                 // The grid lines (where they are far enough apart).
                 if let Some((_, clip)) = ctx.project.find_clip(self.clip) {
                     let s0 = ctx.tm.beat_to_sample(clip.start) + a0 as f64;
-                    let g = crate::groove::GRIDS[(self.params[1].value.round().max(0.0) as usize)
-                        .min(crate::groove::GRIDS.len() - 1)]
-                    .1;
+                    let g = self.quant(ctx).grid;
                     let b0 = ctx.tm.sample_to_beat(s0 + self.view.0 as f64);
                     let b1 = ctx.tm.sample_to_beat(s0 + self.view.1 as f64);
                     let lines = (b1 - b0) / g;
@@ -3436,21 +3548,25 @@ impl Dialog {
                         }
                     }
                 }
-                // Each hit: where it was (thin) and where it goes (bright,
-                // joined at the top).
-                for (a, m) in attacks.iter().zip(moves) {
+                // Each hit: where it was (thin; 1.11.0: coloured by how far
+                // it is off) and where it goes (bright, joined at the top).
+                for (i, (a, m)) in attacks.iter().zip(moves).enumerate() {
                     let x = rel(*a as i64).round() + 0.5;
                     let to = rel(*a as i64 + m).round() + 0.5;
                     if to < pr.x - 20.0 || x > pr.right() + 20.0 {
                         continue;
                     }
-                    c.line(x, pr.y + 8.0, x, pr.bottom() - 8.0, pal.label, 0.7, 1.0);
+                    let e = self.q2.errors.get(i).copied().flatten();
+                    let hc = quant2::grade_col(e, pal);
+                    c.line(x, pr.y + 18.0, x, pr.bottom() - 8.0, hc, 0.85, 1.0);
                     if *m != 0 {
-                        c.line(to, pr.y + 4.0, to, pr.bottom() - 8.0, col, 1.0, 1.5);
-                        c.line(x, pr.y + 6.0, to, pr.y + 6.0, col, 0.9, 1.0);
-                        c.circle(to, pr.y + 6.0, 2.5, col, 1.0);
+                        c.line(to, pr.y + 18.0, to, pr.bottom() - 8.0, col, 1.0, 1.5);
+                        c.line(x, pr.y + 20.0, to, pr.y + 20.0, col, 0.9, 1.0);
+                        c.circle(to, pr.y + 20.0, 2.5, col, 1.0);
                     }
                 }
+                // 1.11.0 quant2
+                self.q2_draw_stats(c, pr, ctx);
             }
             Preview::Beats(b) => {
                 let (num, _) = ctx.tm.meter_at(self.clip_start(ctx));
@@ -3515,6 +3631,9 @@ struct Layout {
     // 1.5.1 time
     listen: R,
     ab: R,
+    // 1.11.0 quant2
+    report: R,
+    save: R,
 }
 
 /// Frames `view` of a clip's waveform from its features in `r`.
@@ -4929,7 +5048,7 @@ mod tests {
             "the original is late: {first}"
         );
         // A setting changes what is heard at once.
-        d.params[2].set(50.0);
+        d.qset(quant2::STRENGTH, 50.0);
         d.update(&ctx);
         assert_eq!(auditions(&d.take_sends()).len(), 1);
         assert_eq!(fx.p.time.tempo.len(), 1, "nothing in the project changed");
@@ -5136,28 +5255,71 @@ mod tests {
                 let mut d = ready(&fx, Tool::Quantize);
                 d.view = (0, 200_000);
                 d.update(&fx.ctx());
-                let mut pm = tiny_skia::Pixmap::new(w as u32, h as u32).unwrap();
-                let mut fonts = Fonts::new();
-                let mut c = Canvas::new(&mut pm, 1.0, &mut fonts);
-                c.rect(R::new(0.0, 0.0, w, h), fx.pal.chassis, 1.0);
-                let r = R::new(0.0, 41.0, w, h - 65.0);
-                let mut rv = RecordView::new(
-                    Default::default(),
-                    std::rc::Rc::new(RefCell::new(PeakCache::new())),
-                );
-                let ctx = fx.ctx();
-                rv.draw(&mut c, r, &ctx);
-                d.draw(&mut c, r, &ctx);
                 let short = if theme == "niru-noir" {
                     "noir"
                 } else {
                     "light"
                 };
-                pm.save_png(outd.join(format!(
-                    "quantize-audio-{short}-{}x{}.png",
-                    w as u32, h as u32
-                )))
+                let shot = |d: &Dialog, fx: &Fx, name: &str| {
+                    let mut pm = tiny_skia::Pixmap::new(w as u32, h as u32).unwrap();
+                    let mut fonts = Fonts::new();
+                    let mut c = Canvas::new(&mut pm, 1.0, &mut fonts);
+                    c.rect(R::new(0.0, 0.0, w, h), fx.pal.chassis, 1.0);
+                    let r = R::new(0.0, 41.0, w, h - 65.0);
+                    let mut rv = RecordView::new(
+                        Default::default(),
+                        std::rc::Rc::new(RefCell::new(PeakCache::new())),
+                    );
+                    let ctx = fx.ctx();
+                    rv.draw(&mut c, r, &ctx);
+                    d.draw(&mut c, r, &ctx);
+                    pm.save_png(outd.join(format!("{name}-{short}-{}x{}.png", w as u32, h as u32)))
+                        .unwrap();
+                };
+                shot(&d, &fx, "quantize-audio");
+                // 1.11.0 quant2: a preset, the report, SAVE PRESET...
+                let ctx = fx.ctx();
+                let pi = d.qi(quant2::PRESET).unwrap();
+                let fw = d.params[pi]
+                    .names
+                    .iter()
+                    .position(|n| n == "FIX THE WORST")
+                    .unwrap();
+                d.params[pi].set(fw as f32);
+                d.update(&ctx);
+                shot(&d, &fx, "quantize-fix-the-worst");
+                d.q2.report = true;
+                shot(&d, &fx, "timing-check-report");
+                d.q2.report = false;
+                d.q2_save_start();
+                for t in ["L", "I", "V", "E"] {
+                    d.key(&KeyEvent::text(t), &ctx);
+                }
+                shot(&d, &fx, "quantize-save-preset");
+                // 1.11.0 tempo-from: played 40 ms late, drifting around
+                // the map's 72 BPM.
+                let mut y = vec![0.0f32; 40_000 * 32 + 20_000];
+                for k in 0..32usize {
+                    let at = 2_000.0 + k as f64 * 40_000.0 + 1_500.0 * (k as f64 / 3.0).sin();
+                    burst(&mut y, at as usize, 0.7, 180.0);
+                }
+                let mut fx2 = demo(&dir);
+                fx2.theme(theme);
+                with_sound(&mut fx2, &y);
+                let ctx2 = fx2.ctx();
+                let mut out = Vec::new();
+                let mut t = Dialog::new(
+                    Req {
+                        clip: AUDIO,
+                        tool: Tool::TempoTrack,
+                        range: None,
+                    },
+                    &ctx2,
+                    &mut out,
+                )
                 .unwrap();
+                wait(&mut t, &ctx2);
+                shot(&t, &fx2, "tempo-map-from-track");
             }
         }
         let _ = std::fs::remove_dir_all(dir);
@@ -5178,11 +5340,12 @@ mod tests {
         let oh = other_track(&mut fx, "OH", "media/oh.wav", &x);
         ACROSS.with(|a| *a.borrow_mut() = vec![oh]);
         let mut d = ready(&fx, Tool::Quantize);
-        assert_eq!(d.params.len(), 8, "SOURCE .. CROSSFADE and GUIDE");
-        assert_eq!(d.params[7].text(), "ALL");
+        assert_eq!(d.params.len(), 14, "PRESET .. CROSSFADE and GUIDE");
+        let gi = d.qi(quant2::GUIDE).expect("GUIDE");
+        assert_eq!(d.params[gi].text(), "ALL");
         assert!(d.summary(&fx.ctx()).contains("sum of 2 tracks"));
         // GUIDE: OH alone (read again).
-        d.params[7].set(2.0);
+        d.params[gi].set(2.0);
         d.update(&fx.ctx());
         let t = std::time::Instant::now();
         while d.busy() {
@@ -5211,6 +5374,278 @@ mod tests {
             .expect("a warp");
         assert_eq!(clips, vec![AUDIO, oh]);
         assert_eq!(guide, vec![oh]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // 1.11.0 quant2
+    fn wait(d: &mut Dialog, ctx: &Ctx) {
+        let t = std::time::Instant::now();
+        while d.busy() {
+            d.poll(ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            assert!(t.elapsed().as_secs() < 60, "the analysis hangs");
+        }
+    }
+
+    /// PRESET sets its values and shows CUSTOM once one is changed; each
+    /// hit has its timing; TIMING CHECK opens the report; SAVE PRESET...
+    /// takes the keys while its name is typed.
+    #[test]
+    fn quantize_audio_presets_and_the_timing_check() {
+        let dir = tmpdir("quant2-presets");
+        let mut fx = demo(&dir);
+        fx.ui.grid = 0.5;
+        fx.ui.strength = 1.0;
+        // 72 BPM: an eighth is 20000 samples (48 kHz).
+        let offs = [700i64, -500, 350, -1400, 450, -300, 1700, -650];
+        let mut x = vec![0.0f32; 200_000];
+        for (k, o) in offs.iter().enumerate() {
+            burst(&mut x, ((k as i64 + 1) * 20_000 + o) as usize, 0.6, 220.0);
+        }
+        with_sound(&mut fx, &x);
+        let mut d = ready(&fx, Tool::Quantize);
+        let ctx = fx.ctx();
+        let pi = d.qi(quant2::PRESET).unwrap();
+        assert_eq!(d.params[pi].text(), "ON THE GRID", "the defaults");
+        assert!(!d.q2.report);
+        // Each hit's distance from its eighth (ms), as placed.
+        let e: Vec<f64> = d.q2.errors.iter().map(|e| e.expect("a target")).collect();
+        assert_eq!(e.len(), 8);
+        for (got, o) in e.iter().zip(offs) {
+            let want = o as f64 * 1000.0 / 48_000.0;
+            assert!((got - want).abs() < 1.0, "{got} vs {want}");
+        }
+        let st = d.q2_stats();
+        assert_eq!(st.hits, 8);
+        assert!((st.over30 - 1.0 / 8.0).abs() < 1e-9, "{st:?}");
+        // FIX THE WORST.
+        let fw = d.params[pi]
+            .names
+            .iter()
+            .position(|n| n == "FIX THE WORST")
+            .unwrap();
+        d.params[pi].set(fw as f32);
+        d.update(&ctx);
+        assert_eq!(d.qopts().reference, crate::quantize::Reference::Local);
+        assert_eq!(
+            (
+                d.qv(quant2::DEAD),
+                d.qv(quant2::STRENGTH),
+                d.qv(quant2::WINDOW)
+            ),
+            (20.0, 75.0, 50.0)
+        );
+        assert_eq!(d.params[pi].text(), "FIX THE WORST");
+        // A value changed by hand: CUSTOM.
+        let si = d.qi(quant2::STRENGTH).unwrap();
+        d.nudge(si, true, false, &ctx);
+        assert_eq!(d.params[pi].text(), "CUSTOM");
+        // ON THE GRID again: the 1.10 moves.
+        let og = d.params[pi]
+            .names
+            .iter()
+            .position(|n| n == "ON THE GRID")
+            .unwrap();
+        d.params[pi].set(og as f32);
+        d.update(&ctx);
+        let Preview::Quant { attacks, moves } = d.preview.clone() else {
+            panic!()
+        };
+        let s0 = ctx.tm.beat_to_sample(fx.clip(AUDIO).start);
+        assert_eq!(
+            moves,
+            crate::groove::moves(&attacks, s0, ctx.tm, &d.quant(&ctx))
+        );
+        // R: the report per song instead of the wave.
+        assert!(d.key(&KeyEvent::text("r"), &ctx).is_none());
+        assert!(d.q2.report);
+        let rows = d.q2_rows(&ctx);
+        assert_eq!(rows.len(), 1, "no songs or parts: ALL");
+        assert_eq!(rows[0].1.hits, 8);
+        // SAVE PRESET...: the name takes the keys; Escape leaves it.
+        assert!(d.key(&KeyEvent::text("s"), &ctx).is_none());
+        assert!(d.q2_saving());
+        for t in ["m", "r", "a"] {
+            assert!(d.key(&KeyEvent::text(t), &ctx).is_none());
+        }
+        assert!(d.q2.report, "R went to the name");
+        assert_eq!(d.q2.save.as_ref().unwrap().text(), "mra");
+        let esc = KeyEvent {
+            key: Some(Key::Escape),
+            ..Default::default()
+        };
+        assert!(
+            d.key(&esc, &ctx).is_none(),
+            "Escape leaves the name, not the dialog"
+        );
+        assert!(!d.q2_saving());
+        // TIMING CHECK: the same dialog with the report.
+        let mut out = Vec::new();
+        let mut t = Dialog::new(
+            Req {
+                clip: AUDIO,
+                tool: Tool::Timing,
+                range: None,
+            },
+            &ctx,
+            &mut out,
+        )
+        .unwrap();
+        wait(&mut t, &ctx);
+        assert_eq!(t.tool, Tool::Quantize);
+        assert!(t.q2.report);
+        assert_eq!(t.q2_stats().hits, 8);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// APPLY sends exactly the job `nirudaw quantize --apply` renders
+    /// (`quantize::run` with the same settings), with each REFERENCE.
+    #[test]
+    fn quantize_audio_apply_is_the_commands_job() {
+        let dir = tmpdir("quant2-job");
+        let mut fx = demo(&dir);
+        fx.ui.grid = 0.5;
+        let offs = [700i64, -500, 350, -1400, 450, -300, 1700, -650];
+        let mut x = vec![0.0f32; 200_000];
+        for (k, o) in offs.iter().enumerate() {
+            burst(&mut x, ((k as i64 + 1) * 20_000 + o) as usize, 0.6, 220.0);
+        }
+        with_sound(&mut fx, &x);
+        let room: Vec<f32> = std::iter::repeat_n(0.0, 30)
+            .chain(x.iter().map(|v| v * 0.4))
+            .take(x.len())
+            .collect();
+        let oh = other_track(&mut fx, "OH", "media/oh.wav", &room);
+        // A reference: hits 5 ms after the eighths.
+        let mut r = vec![0.0f32; 200_000];
+        for k in 1..=8usize {
+            burst(&mut r, k * 20_000 + 240, 0.6, 330.0);
+        }
+        let cg = other_track(&mut fx, "CONGAS", "media/congas.wav", &r);
+        let cg_track = fx.p.find_clip(cg).unwrap().0.id;
+        for (preset, reference) in [("ON THE GRID", 0usize), ("FIX THE WORST", 1), ("CUSTOM", 2)] {
+            ACROSS.with(|a| *a.borrow_mut() = vec![oh]);
+            let mut d = ready(&fx, Tool::Quantize);
+            let ctx = fx.ctx();
+            let pi = d.qi(quant2::PRESET).unwrap();
+            if preset != "CUSTOM" {
+                let i = d.params[pi].names.iter().position(|n| n == preset).unwrap();
+                d.params[pi].set(i as f32);
+            }
+            d.qset(quant2::REFERENCE, reference as f32);
+            d.qset(
+                quant2::DEAD,
+                if reference == 2 {
+                    3.0
+                } else {
+                    d.qv(quant2::DEAD)
+                },
+            );
+            let fi = d.q2.tracks.iter().position(|t| *t == cg_track).unwrap();
+            d.qset(quant2::FOLLOW, fi as f32);
+            d.update(&ctx);
+            wait(&mut d, &ctx);
+            assert!(d.q2_ready().is_ok(), "{:?}", d.q2_ready());
+            let s = d.qsettings(&ctx);
+            let clips = crate::quantize::partners(ctx.project, AUDIO, &[oh], ctx.status.groups_off);
+            let cli = crate::quantize::run(ctx.dir, ctx.project, &clips, 0, None, &s).unwrap();
+            let gui = d.q2.job.clone().expect("a job");
+            assert_eq!(gui, cli.job, "{preset}");
+            assert!(
+                gui.marks.iter().any(|(a, b)| a != b),
+                "{preset}: something moves"
+            );
+            let enter = KeyEvent {
+                key: Some(Key::Enter),
+                ..Default::default()
+            };
+            let out = d.key(&enter, &ctx).expect("applied");
+            assert!(
+                out.iter()
+                    .any(|a| matches!(a, Action::Send(m) if *m == cli.job.clone().message())),
+                "{preset}: {out:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // 1.11.0 tempo-from
+    /// TEMPO MAP FROM TRACK: the map follows a take played faster than
+    /// the project's 72 BPM; PREVIEW plays it with a click, A/B the old;
+    /// APPLY is one Retime.
+    #[test]
+    fn tempo_map_from_track_dialog() {
+        let dir = tmpdir("tempo-track");
+        let mut fx = demo(&dir);
+        // A hit every 39000 samples: 73.8 BPM against the map's 72.
+        let mut x = vec![0.0f32; 39_000 * 24 + 20_000];
+        for k in 0..24usize {
+            burst(&mut x, k * 39_000 + 50, 0.7, 180.0);
+        }
+        with_sound(&mut fx, &x);
+        let ctx = fx.ctx();
+        let mut out = Vec::new();
+        let mut d = Dialog::new(
+            Req {
+                clip: AUDIO,
+                tool: Tool::TempoTrack,
+                range: None,
+            },
+            &ctx,
+            &mut out,
+        )
+        .expect("a dialog");
+        assert!(out.is_empty(), "{out:?}");
+        wait(&mut d, &ctx);
+        assert!(d.tt_found(), "{}", d.tt_summary(&ctx));
+        let sum = d.tt_summary(&ctx);
+        assert!(sum.contains("BPM"), "{sum}");
+        // SMOOTHING changes the map without reading again.
+        d.qset(tempotrack::SMOOTH, 2.0);
+        d.update(&ctx);
+        assert!(!d.busy());
+        assert!(d.tt_found());
+        // PREVIEW: the new map's click; A/B: the old one's.
+        assert!(d.key(&KeyEvent::text(" "), &ctx).is_none());
+        let a = d.take_sends();
+        let new = a
+            .iter()
+            .find_map(|x| match x {
+                Action::Send(ToEngine::Audition { path: Some(p) }) => Some(p.clone()),
+                _ => None,
+            })
+            .expect("a file");
+        assert!(d.key(&KeyEvent::text("a"), &ctx).is_none());
+        let old = d
+            .take_sends()
+            .iter()
+            .find_map(|x| match x {
+                Action::Send(ToEngine::Audition { path: Some(p) }) => Some(p.clone()),
+                _ => None,
+            })
+            .expect("a file");
+        assert_ne!(new, old);
+        let enter = KeyEvent {
+            key: Some(Key::Enter),
+            ..Default::default()
+        };
+        let out = d.key(&enter, &ctx).expect("applied");
+        let time = out
+            .iter()
+            .find_map(|a| match a {
+                Action::Op(Op::Retime { time, step: false }) => Some(time.clone()),
+                _ => None,
+            })
+            .expect("a retime");
+        let nt = crate::tempo::TempoMap::new(&time, fx.p.sample_rate);
+        let start = fx.clip(AUDIO).start;
+        let bpm = nt.bpm_at(start + 12.0);
+        assert!((bpm - 72.0 * 40_000.0 / 39_000.0).abs() < 0.6, "{bpm}");
+        assert!(out
+            .iter()
+            .any(|a| matches!(a, Action::Say(s) if s.contains("Tempo map from track"))));
+        let _ = d.stop();
+        assert!(!new.exists() && !old.exists());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -5297,7 +5732,7 @@ mod tests {
         }
         with_sound(&mut fx, &x);
         let mut d = ready(&fx, Tool::Quantize);
-        assert_eq!(d.params[1].text(), "1/8");
+        assert_eq!(d.params[d.qi(quant2::GRID).unwrap()].text(), "1/8");
         let Preview::Quant { attacks, moves } = d.preview.clone() else {
             panic!("{:?}", d.preview)
         };
@@ -5312,7 +5747,7 @@ mod tests {
             d.summary(&fx.ctx())
         );
         // Half strength halves the moves (the preview follows).
-        d.params[2].set(50.0);
+        d.qset(quant2::STRENGTH, 50.0);
         d.update(&fx.ctx());
         let Preview::Quant { moves: half, .. } = d.preview.clone() else {
             panic!()
@@ -5320,7 +5755,7 @@ mod tests {
         for (h, m) in half.iter().zip(&moves) {
             assert!((h * 2 - m).abs() <= 2, "{h} {m}");
         }
-        d.params[2].set(100.0);
+        d.qset(quant2::STRENGTH, 100.0);
         d.update(&fx.ctx());
         // The wheel zooms the preview.
         let area = R::new(0.0, 0.0, 1200.0, 800.0);

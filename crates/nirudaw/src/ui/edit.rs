@@ -2182,6 +2182,16 @@ impl View for EditView {
                     "Nudge the clip (Shift 10 ms, Alt+Shift 1 ms)",
                 ),
                 ("Alt+wheel", "The wave taller or lower (WAVE)"),
+                ("Q", "Quantize audio (the selection or the clip)"),
+                // 1.11.0 quant2, tempo-from
+                (
+                    "Alt+Q",
+                    "Timing check: each hit coloured by how far it is off, a report per song",
+                ),
+                (
+                    "Alt+Shift+Q",
+                    "Tempo map from track (the map follows the playing)",
+                ),
             ];
         }
         if self.geo.hits {
