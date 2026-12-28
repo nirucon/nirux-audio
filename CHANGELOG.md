@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- NIRUBASS 0.1.0: the bassist (`play.rs`) turns MIDI into string events
+  the way a bass player plays: the lowest sensible position with the least
+  hand movement and open strings where natural, the same string chokes and
+  other strings ring, overlapping notes in reach become hammer-on,
+  pull-off or slide (chords and fourths, fifths and octaves stay double
+  stops), letting go of a hammered note pulls off back to the one held,
+  dead notes below velocity 8, notes under the lowest string an octave up
+  or skipped, humanized timing (only later), velocity and pluck position
+  with alternating fingers or pick strokes. Keyswitches from C6 up (PALM
+  MUTE, DEAD NOTE, HARMONIC, HAMMER / PULL, SLIDE IN, SLIDE OUT, SLIDE,
+  PLUCK, LET RING, STRING 1 to 5), CC 20 string lock, CC 21 palm mute,
+  CC 64 let ring. Order-independent at equal times and deterministic.
+- NIRUDAW 1.12.0: NIRUBASS tracks. NEW TRACK has a BASS tab (tuning E,
+  B or F#, 4 or 5 strings, the seven voices; Enter adds the track in one
+  undo step), also as NEW BASS TRACK (NIRUBASS)... in Record's empty room.
+  Edit shows each note's string and fret as NIRUBASS plays it (`E|5 H`,
+  `PM`, `X`, `<>`, `/`, `8VA`, TOO LOW), names the keyswitch rows, opens a
+  bass clip on the bass's range, and the note menu has ARTICULATION, which
+  writes the keyswitches over the selected notes in one undo step (and
+  holds the note before into a HAMMER or SLIDE).
 - NIRUDAW 1.11.0: COMMANDS (Ctrl+K or Ctrl+Shift+P, every view): a search
   field over every action (the keys' actions, the TOOLS rows, PROCESS
   tools, the selected clip's and track's menus, panels). Word starts weigh

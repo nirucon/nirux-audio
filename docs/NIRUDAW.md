@@ -1972,6 +1972,93 @@ Kit folders count as used audio while a track plays them (DISK does not
 offer them for cleanup, ARCHIVE takes them along), and after the project
 folder was moved, COLLECT points the kit at the project's own copy again.
 
+### NIRUBASS tracks: playing bass from MIDI
+
+NIRUBASS (1.12.0) is the suite's modelled electric bass. Its MIDI is
+played the way a bassist plays it, and Edit shows what the bass does with
+every note.
+
+**A new bass track.** `N` (or `Ctrl+T`), then `Tab` to **BASS**, or
+**NEW BASS TRACK (NIRUBASS)...** in the right click menu of Record's empty
+room. Choose the **tuning** (E, B or F# standard), **4 or 5 strings** (the
+open strings are written on the buttons, such as `F#0 B0 E1 A1`) and the
+**voice** (Up/Down: P-BASS FINGER, P-BASS PICK, RICKENBACKER FINGER,
+RICKENBACKER PICK, JAZZ BASS, P-BASS FLATWOUND, FRETLESS), and press
+`Enter`. The track (named BASS unless you type a name) comes with
+NIRUBASS set that way, in one undo step.
+
+**Playing.** Play from any keyboard: the MPK mini (use its octave buttons
+to get down to the low strings) or a full-size one. Recording works as on
+every instrument track. Every note goes where a player's hand would put
+it:
+
+- the lowest sensible position, with the least hand movement: a riff
+  stays in one position, open strings are used where they are natural;
+- a new note on a string stops the last one there; notes on other strings
+  ring on (a double stop), and an open string left ringing is damped by
+  the hand when the next note is played elsewhere, unless the sustain
+  pedal (CC 64) or LET RING holds it;
+- a note played while another is still held on a string that reaches it
+  becomes a **hammer-on** (up) or **pull-off** (down) up to 4 frets away,
+  or a **slide** further away (up to an octave). Notes that start
+  together (within 30 ms) are a chord, never legato, and a fourth, fifth
+  or octave over a held note stays a double stop. Let go of the top note
+  of a hammer-on while the lower one is held and it pulls off back to it.
+  On the FRETLESS every legato move is a glide;
+- very soft notes (velocity below 8) are **dead notes**;
+- a note below the lowest string is played an octave up (or skipped, as
+  set in NIRUBASS), a note above the neck an octave lower;
+- timing (only ever later, at most 6 ms at full Humanize), velocity and
+  pluck position vary a little, and the fingers (or pick strokes)
+  alternate, so two attacks are never the same.
+
+**Keyswitches.** Keys from C6 up never sound, so they never collide with
+the low F#0. Hold one while a note starts (draw it over the note) and it
+shapes that note. In Edit their rows have names.
+
+| Key | Name | What it does |
+|---|---|---|
+| C6 (84) | PALM MUTE | the palm rests at the bridge: short and thuddy |
+| C#6 (85) | DEAD NOTE | a percussive thud, no pitch |
+| D6 (86) | HARMONIC | a natural harmonic sounding the note (12th, 7th, 5th, 4th or 3rd fret position), played plainly when there is none |
+| D#6 (87) | HAMMER / PULL | hammer-on or pull-off from the note still held, at any interval in reach, even when they start together |
+| E6 (88) | SLIDE IN | slide into the note from three frets away (never on an open string) |
+| F6 (89) | SLIDE OUT | slide down and off at the end of the note (held at its start or its end) |
+| F#6 (90) | SLIDE | slide from the note still held |
+| G6 (91) | PLUCK | a plain pluck, never legato |
+| G#6 (92) | LET RING | the note rings after it is let go, as with the sustain pedal |
+| C7 to E7 (96 to 100) | STRING 1 (LOW) to STRING 5 | play the note on that string, counted from the lowest (ignored when the string cannot play it) |
+
+Controllers: **CC 20** locks the string (0 automatic; 1 to 26 string 1,
+27 to 52 string 2, and so on up), **CC 21** palm mutes the notes that
+start by its amount, **CC 64** lets notes ring, and pitch bend bends the
+sounding strings.
+
+**String and fret in Edit.** On a NIRUBASS track each note shows its
+string and fret after its name, as the bass plays it: `A0 F#|3` is the
+F# string's 3rd fret, `C#1 B|2 H` a hammer-on to the B string's 2nd
+fret. The marks: `PM` palm mute, `X` dead note, `<>` harmonic, `H`
+hammer-on, `P` pull-off, `/` slide, `/>` slide in, `\` slide out, `8VA`
+moved an octave to fit, and **TOO LOW** (in the warning colour) for a
+note under the lowest string that NIRUBASS skips. Keyswitch notes show
+their names. Short notes show only the string and fret. A bass clip opens
+on the bass's range (the keyswitches far above do not count when it
+fits the notes); the keyswitch rows are named in the keys column.
+
+**Articulations from the note menu.** Right click notes on a NIRUBASS
+track: **ARTICULATION** has PALM MUTE, DEAD NOTE, HARMONIC, HAMMER /
+PULL, SLIDE IN, SLIDE OUT, SLIDE, PLUCK, LET RING, STRING 1 to 4 (or 5)
+and CLEAR. Each writes the keyswitch as a note over every selected note,
+in one undo step, and the selection stays. A new way of playing replaces
+the one a note had (palm mute, dead, harmonic, hammer, slide, slide in
+and pluck exclude each other; SLIDE OUT and LET RING go with any; a
+string lock replaces another). A long keyswitch drawn over several notes
+is cut around the chosen note, the others keep it. HAMMER / PULL and
+SLIDE also hold the note before into the chosen one (a 1/32 overlap)
+when it ended up to two beats earlier, since a legato note needs the
+one before it held; the status line says when there was none. CLEAR
+takes every keyswitch off the chosen notes.
+
 ## Clip effects
 
 **Alt+right-click** a clip in Record (or **Alt+X** with clips selected)
