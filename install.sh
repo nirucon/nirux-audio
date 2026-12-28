@@ -215,6 +215,21 @@ if [[ -d "$STAGE/midi-note-names" ]]; then
   printf "%s✓%s MIDI note names in %s\n" "$G" "$N" "$NN"
 fi
 
+# The NIRUBASS sounds as REAPER FX chains (NIRUBASS, NIRURIG and the
+# suite's effects): FX > Add FX chain, from FXChains/NIRUBASS.
+if [[ -d "$STAGE/reaper-fxchains/NIRUBASS" ]]; then
+  FXC="${XDG_DATA_HOME:-$HOME/.local/share}/nirux-audio/reaper-fxchains/NIRUBASS"
+  rm -rf "$FXC" && mkdir -p "$FXC"
+  cp "$STAGE"/reaper-fxchains/NIRUBASS/* "$FXC"/
+  for r in "${XDG_CONFIG_HOME:-$HOME/.config}/REAPER" "$HOME/.local/opt/reaper"; do
+    if [[ -f "$r/reaper.ini" ]]; then
+      rm -rf "$r/FXChains/NIRUBASS" && mkdir -p "$r/FXChains/NIRUBASS"
+      cp "$STAGE"/reaper-fxchains/NIRUBASS/* "$r/FXChains/NIRUBASS/"
+    fi
+  done
+  printf "%s✓%s NIRUBASS sounds as REAPER FX chains in %s\n" "$G" "$N" "$FXC"
+fi
+
 # REAPER scripts (NIRUDRUMS: build multichannel tracks, humanize MIDI):
 # Actions > New action > Load ReaScript, from Scripts/NIRUX.
 for r in "${XDG_CONFIG_HOME:-$HOME/.config}/REAPER" "$HOME/.local/opt/reaper"; do

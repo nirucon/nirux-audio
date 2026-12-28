@@ -46,7 +46,10 @@ for r in "$CONFIG/REAPER" "$HOME/.local/opt/reaper"; do
   rm -f "$r/Scripts/NIRUX/NIRUDRUMS - "*.lua
   rmdir "$r/Scripts/NIRUX" 2>/dev/null || true
 done
-rm -rf "$DATA/nirux-audio/midi-note-names"
+rm -rf "$DATA/nirux-audio/midi-note-names" "$DATA/nirux-audio/reaper-fxchains"
+for r in "$CONFIG/REAPER" "$HOME/.local/opt/reaper"; do
+  rm -rf "$r/FXChains/NIRUBASS"
+done
 : "$ROOT"
 
 if [[ ${1:-} == --purge ]]; then
