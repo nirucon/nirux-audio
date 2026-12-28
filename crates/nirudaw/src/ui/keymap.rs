@@ -704,6 +704,28 @@ pub const ACTIONS: &[ActionDef] = &[
         &["Alt+T"],
         None,
     ),
+    // 1.12.0 auto
+    a(
+        "auto_lanes",
+        REC,
+        "Show or hide the selected track's automation lanes",
+        &["Alt+A"],
+        None,
+    ),
+    a(
+        "auto_show_all",
+        REC,
+        "Show the automation of every track that has some",
+        &["Ctrl+Shift+A"],
+        None,
+    ),
+    a(
+        "auto_hide_all",
+        REC,
+        "Hide every automation lane",
+        &["Ctrl+Alt+Shift+A"],
+        None,
+    ),
     // 1.11.0 proj
     a(
         "cycle_comp",

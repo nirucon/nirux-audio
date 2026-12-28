@@ -10,7 +10,7 @@
 use super::menu::{Menu, Row};
 use super::view::Action;
 use crate::ipc::ToEngine;
-use crate::model::{Project, Slot, Track, TrackKind};
+use crate::model::{Project, Slot, Target, Track, TrackKind};
 use crate::ops::Op;
 use niruaudio::gui::canvas::R;
 use niruaudio::gui::theme::Rgb;
@@ -226,6 +226,13 @@ pub enum MixAct {
         track: u32,
         index: usize,
     },
+    // 1.12.0 auto
+    /// SHOW AUTOMATION LANE: the track's lane for the control (made when
+    /// it has none), shown in Record.
+    ShowLane {
+        track: u32,
+        target: Target,
+    },
 }
 
 /// The tracks COPY TO SELECTED CHANNELS copies an insert of `from` to:
@@ -401,6 +408,14 @@ pub fn send_edit_menu(
         )
         .ticked(s.pre),
         Row::item("BACK TO -12 DB", MixAct::SendReset { track: t.id, index }),
+        // 1.12.0 auto
+        Row::item(
+            lane_row(t, &Target::Send(index)),
+            MixAct::ShowLane {
+                track: t.id,
+                target: Target::Send(index),
+            },
+        ),
         Row::Sep,
         Row::item("REMOVE SEND", MixAct::RemoveSend { track: t.id, index }),
     ];
@@ -411,6 +426,37 @@ pub fn send_edit_menu(
         y,
         bounds,
     )
+}
+
+// 1.12.0 auto
+/// SHOW AUTOMATION LANE, with what is in it now.
+fn lane_row(t: &Track, target: &Target) -> String {
+    match t.lane(target) {
+        Some(l) if !l.points.is_empty() => format!(
+            "SHOW AUTOMATION LANE ({} POINTS{})",
+            l.points.len(),
+            if l.on { "" } else { ", OFF" }
+        ),
+        _ => "SHOW AUTOMATION LANE (NEW)".into(),
+    }
+}
+
+/// The right click menu of a fader or pan (every Mix look): SHOW
+/// AUTOMATION LANE in Record.
+pub fn lane_menu(t: &Track, target: Target, (x, y): (f32, f32), bounds: R) -> Menu<MixAct> {
+    let title = match target {
+        Target::Volume => "VOLUME",
+        Target::Pan => "PAN",
+        _ => "AUTOMATION",
+    };
+    let rows = vec![Row::item(
+        lane_row(t, &target),
+        MixAct::ShowLane {
+            track: t.id,
+            target,
+        },
+    )];
+    Menu::titled(title, rows, x, y, bounds)
 }
 
 /// The busses track `t` can send to and does not yet.
@@ -599,6 +645,9 @@ pub fn act(a: &MixAct, p: &Project, reqs: &super::app::Reqs, out: &mut Vec<Actio
                 index: *index,
             }));
             out.push(Action::Say("Send removed (Ctrl+Z brings it back)".into()));
+        }
+        MixAct::ShowLane { track, target } => {
+            super::autolanes::show_lane(p, *track, target, 0.0, out)
         }
     }
     out.push(Action::Redraw);
@@ -791,7 +840,15 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(acts.len(), 3);
+        // 1.12.0 auto: PRE, -12 DB, SHOW AUTOMATION LANE, REMOVE.
+        assert_eq!(acts.len(), 4);
+        assert_eq!(
+            acts[2],
+            MixAct::ShowLane {
+                track: gtr,
+                target: Target::Send(0)
+            }
+        );
         let reqs: super::super::app::Reqs = Default::default();
         let run = |a: &MixAct| {
             let mut out = Vec::new();
@@ -812,7 +869,7 @@ mod tests {
                 if (*level_db + 12.0).abs() < 1e-6)),
             "{out:?}"
         );
-        let out = run(&acts[2]);
+        let out = run(&acts[3]);
         assert!(
             out.iter().any(|a| matches!(a,
             Action::Op(Op::RemoveSend { track, index: 0 }) if *track == gtr)),

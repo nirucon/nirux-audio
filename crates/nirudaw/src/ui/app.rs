@@ -2777,6 +2777,11 @@ impl App {
                     self.say(&format!("Buffer {buffer} for this device ..."), false);
                 }
             },
+            // 1.12.0 auto
+            Run::App(AppCmd::LaneLastTouched) => {
+                self.conn.send(&ToEngine::LaneLastTouched);
+                self.record_shown();
+            }
             Run::App(AppCmd::CpuBuffer) => {
                 self.perf.pin = true;
                 self.perf.hide();

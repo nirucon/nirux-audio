@@ -233,6 +233,11 @@ enum Drag {
         track: u32,
         lane: usize,
         index: usize,
+        /// 1.12.0 auto: the lane's points as the drag began (with the
+        /// point just added): the drag moves the point in these, so a
+        /// move that comes before the engine's answer never moves (or
+        /// loses) another point.
+        base: Vec<(f64, f32)>,
     },
     /// A shape drawn in an automation lane: from (b0, y0) to (b1, y1).
     Shape {
@@ -420,6 +425,9 @@ enum MenuAct {
     ClearRange,
     /// An automation lane for this target.
     Lane(Target),
+    // 1.12.0 auto
+    /// A row of a lane's menu (the menu's track, this target).
+    LaneDo(Target, LaneAct),
     /// A new MIDI clip (start, length in beats).
     NewClip(f64, f64),
     /// A colour (palette index) for what the menu was opened on.
@@ -462,6 +470,33 @@ enum MenuAct {
     // 1.8.0 strips
     /// NEW TRACK FROM STRIP...: the strip picker for a new track.
     FromStrip,
+}
+
+// 1.12.0 auto
+/// What a row of an automation lane's menu (a right click on it) does.
+#[derive(Clone, Debug, PartialEq)]
+enum LaneAct {
+    /// CLEAR SELECTION RANGE: the points in the time range (else the
+    /// loop) go, what is around stays.
+    ClearRange(f64, f64),
+    /// CLEAR LANE...: asks first (`ClearSure`).
+    Clear,
+    ClearSure,
+    /// COPY POINTS (the time range, else the whole lane), PASTE POINTS
+    /// at the play position.
+    Copy(Option<(f64, f64)>),
+    Paste(f64),
+    /// The lane on or off.
+    On(bool),
+    /// LANE HEIGHT: pixels (0: the default).
+    Height(u16),
+    /// REMOVE LANE...: asks first (`RemoveSure`).
+    Remove,
+    RemoveSure,
+    /// HIDE LANES: the track's lanes closed.
+    Hide,
+    /// Nothing (a CANCEL row).
+    Cancel,
 }
 
 /// The song menu rows that are not plain ops.
@@ -566,7 +601,14 @@ pub struct RecordView {
     /// first, frames per peak, the peaks) and the record header.
     live_wave: Option<(i64, u32, Vec<[f32; 2]>)>,
     live_head: bool,
-    lanes_open: HashSet<u32>,
+    // 1.12.0 auto
+    /// The lane whose name was clicked last: (track, target).
+    lane_sel: Option<(u32, Target)>,
+    /// A lane's X clicked once (a lane with points): (track, target,
+    /// when). A second click on it soon after removes the lane.
+    lane_arm: Option<(u32, Target, std::time::Instant)>,
+    /// COPY POINTS of the lane menu.
+    lane_copy: Option<super::autolanes::Copied>,
     menu: Option<Menu>,
     /// The track menu (a right click on a header).
     track_menu: Option<super::trackmenu::TrackMenu>,
@@ -1204,7 +1246,9 @@ impl RecordView {
             goto_seen: 0,
             live_wave: None,
             live_head: false,
-            lanes_open: HashSet::new(),
+            lane_sel: None,
+            lane_arm: None,
+            lane_copy: None,
             menu: None,
             track_menu: None,
             offset_marks: HashMap::new(),
@@ -1327,15 +1371,17 @@ impl RecordView {
                 indent,
             });
             y += h;
-            if self.lanes_open.contains(&t.id) {
+            // 1.12.0 auto: open lanes are saved with the project.
+            if t.x.auto_open {
+                let lh = super::autolanes::lane_h(t);
                 for li in 0..t.automation.len() {
                     rows.push(Row {
                         kind: RowKind::Lane(i, li),
                         y,
-                        h: LANE,
+                        h: lh,
                         indent,
                     });
-                    y += LANE;
+                    y += lh;
                 }
                 rows.push(Row {
                     kind: RowKind::AddLane(i),
@@ -3285,6 +3331,9 @@ impl RecordView {
             out[3] = R::new(right - s, y, s, h);
             out[2] = R::new(right - 2.0 * s - 3.0, y, s, h);
             out[0] = R::new(right - 3.0 * s - 6.0, y, s, h);
+            // 1.12.0 auto: the lanes button in COMPACT too (else a
+            // compact track's automation could not be opened by mouse).
+            out[4] = R::new(right - 4.0 * s - 9.0, y, s, h);
             return out;
         }
         for (i, o) in out.iter_mut().enumerate().take(5) {
@@ -3445,14 +3494,60 @@ impl RecordView {
         }
     }
 
+    // 1.12.0 auto
+    /// The tooltip over a lane header: the lamp, the X, the name.
+    #[allow(clippy::too_many_arguments)]
+    fn lane_tip(
+        &self,
+        g: &Geo,
+        row: &Row,
+        ti: usize,
+        li: usize,
+        ctx: &Ctx,
+        x: f32,
+        y: f32,
+    ) -> Option<(String, R)> {
+        let t = ctx.project.tracks.get(ti)?;
+        let lane = t.automation.get(li)?;
+        let hr = R::new(g.body.x, row.y, g.hw, row.h);
+        let name = target_name(t, &lane.target, ctx.project);
+        if (hr.x + 8.0..hr.x + 24.0).contains(&x) && y < row.y + 19.0 {
+            let r = R::new(hr.x + 8.0, row.y + 3.0, 16.0, 16.0);
+            return Some((
+                if lane.on {
+                    format!("{name} lane on: click turns it OFF (the points are kept)")
+                } else {
+                    format!("{name} lane OFF: click turns it on")
+                },
+                r,
+            ));
+        }
+        if x > hr.right() - 24.0 && y < row.y + 20.0 {
+            let r = R::new(hr.right() - 22.0, row.y + 4.0, 14.0, 14.0);
+            return Some((
+                format!(
+                    "Remove the {name} lane (a lane with points asks again; Ctrl+Z brings it back)"
+                ),
+                r,
+            ));
+        }
+        Some((
+            format!("{name}: right click for the lane's menu (clear, copy, paste, height, remove)"),
+            R::new(hr.x + 26.0, row.y + 2.0, (hr.w - 52.0).max(10.0), 16.0),
+        ))
+    }
+
     /// The tooltip for a point over a track header's controls.
     fn header_tip(&self, g: &Geo, ctx: &Ctx, x: f32, y: f32) -> Option<(String, R)> {
         if x > g.body.x + g.hw || y < g.body.y {
             return None;
         }
         let row = g.rows.iter().find(|r| y >= r.y && y < r.y + r.h)?;
-        let RowKind::Track(ti) = row.kind else {
-            return None;
+        let ti = match row.kind {
+            RowKind::Track(ti) => ti,
+            // 1.12.0 auto: what a lane header's parts do.
+            RowKind::Lane(ti, li) => return self.lane_tip(g, row, ti, li, ctx, x, y),
+            _ => return None,
         };
         let t = &ctx.project.tracks[ti];
         if let Some(ch) = self.chip_rects(g, row, t) {
@@ -3523,13 +3618,8 @@ impl RecordView {
             },
             2 => format!("Mute{} (M)", if t.mute { ": muted" } else { "" }),
             3 => format!("Solo{} (Alt+S)", if t.solo { ": soloed" } else { "" }),
-            4 => {
-                if self.lanes_open.contains(&t.id) {
-                    "Hide the automation lanes".to_string()
-                } else {
-                    "Show the automation lanes".to_string()
-                }
-            }
+            // 1.12.0 auto: how many lanes and which.
+            4 => super::autolanes::summary(t, ctx.project),
             5 if t.kind == TrackKind::Audio => {
                 "Audio input: click for the next, right click for the previous".to_string()
             }
@@ -3605,11 +3695,8 @@ impl RecordView {
         // The name (or its field while renaming).
         let name_r = if sizes::is_compact(row.h) {
             let b = self.header_buttons(g, row);
-            let end = if matches!(t.kind, TrackKind::Bus | TrackKind::Vca) {
-                b[2].x
-            } else {
-                b[0].x
-            };
+            // 1.12.0 auto: the lanes button comes first.
+            let end = b[4].x;
             R::new(
                 nx,
                 hr.y + ((row.h - 17.0) * 0.5).floor(),
@@ -3750,17 +3837,26 @@ impl RecordView {
         w::toggle(c, b[2], pal, "M", t.mute, Rgb(226, 170, 60));
         w::toggle(c, b[3], pal, "S", t.solo, Rgb(120, 190, 120));
         if b[4].w > 0.0 {
+            // 1.12.0 auto: closed lanes with points glow (an accent edge
+            // and their count), so a track's automation is never out of
+            // mind.
+            let open = t.x.auto_open;
+            let has = super::autolanes::has_automation(t);
+            let n = t.automation.len().min(9).to_string();
             w::icon_toggle(
                 c,
                 b[4],
                 pal,
                 Glyph::Curve,
-                self.lanes_open.contains(&t.id),
+                open,
                 pal.accent,
                 hov(b[4]),
                 false,
-                "",
+                if has && !open { &n } else { "" },
             );
+            if has && !open {
+                c.rrect_stroke(b[4], 3.0, pal.accent, 0.95, 1.4);
+            }
         }
         if !matches!(t.kind, TrackKind::Bus | TrackKind::Vca) && b[5].w > 0.0 {
             // 1.6.5 io: with the channel's name ("IN 1  GUITAR DI").
@@ -4639,6 +4735,14 @@ impl RecordView {
         };
         let hr = R::new(g.body.x, row.y, g.hw, row.h);
         c.rect(hr, pal.panel, 1.0);
+        // 1.12.0 auto: the lane clicked last is lit.
+        let selected = self
+            .lane_sel
+            .as_ref()
+            .is_some_and(|(tr, tg)| *tr == t.id && *tg == lane.target);
+        if selected {
+            c.rect(hr, pal.accent, 0.12);
+        }
         c.rect(R::new(hr.x, hr.bottom() - 1.0, hr.w, 1.0), Rgb::BLACK, 0.35);
         c.rect(R::new(hr.right() - 1.0, hr.y, 1.0, hr.h), Rgb::BLACK, 0.5);
         let col = w::track_color(t.color, pal);
@@ -4660,6 +4764,21 @@ impl RecordView {
         );
         w::lamp(c, hr.x + 16.0, hr.y + 11.0, 3.5, pal, lane.on);
         let (sr, pr) = Self::shape_chips(hr);
+        // 1.12.0 auto: OFF in words (the lane keeps its points).
+        if !lane.on {
+            let or = R::new(sr.x - 34.0, sr.y, 28.0, 15.0);
+            c.rrect(or, 3.0, pal.warn, 0.85);
+            w::text_in(
+                c,
+                or,
+                Face::Sans,
+                8.0,
+                Align::Center,
+                Rgb(20, 18, 16),
+                1.0,
+                "OFF",
+            );
+        }
         w::button(
             c,
             sr,
@@ -4677,7 +4796,24 @@ impl RecordView {
             w::button(c, pr, pal, &txt, false, false);
         }
         let xr = R::new(hr.right() - 22.0, hr.y + 4.0, 14.0, 14.0);
-        w::glyph(c, Glyph::Close, xr.cx(), xr.cy(), 10.0, pal.label);
+        // 1.12.0 auto: a lane with points asks again: its X turns into
+        // REMOVE? for a second click.
+        if self.lane_armed(t.id, &lane.target) {
+            let rr = R::new(hr.right() - 70.0, hr.y + 3.0, 64.0, 16.0);
+            c.rrect(rr, 3.0, pal.warn, 0.95);
+            w::text_in(
+                c,
+                rr,
+                Face::Sans,
+                8.5,
+                Align::Center,
+                Rgb(20, 18, 16),
+                1.0,
+                "REMOVE?",
+            );
+        } else {
+            w::glyph(c, Glyph::Close, xr.cx(), xr.cy(), 10.0, pal.label);
+        }
         let v = lane.value_at(ctx.status.beat).unwrap_or(0.0);
         c.text(
             Face::Mono,
@@ -4724,16 +4860,71 @@ impl RecordView {
             line.push((p.0.clamp(tl.x - 2.0, tl.right() + 2.0), p.1));
         }
         line.push((tl.right(), pts[pts.len() - 1].1));
-        let a = if lane.on { 1.0 } else { 0.35 };
-        c.polyline(&line, col, a, 1.6);
+        // 1.12.0 auto: an OFF lane is still drawn (greyer, thinner) with
+        // OFF in it: its points are kept and nothing plays them.
+        let a = if lane.on { 1.0 } else { 0.55 };
+        let lc = if lane.on {
+            col
+        } else {
+            col.mix(pal.label, 0.6)
+        };
+        c.polyline(&line, lc, a, if lane.on { 1.6 } else { 1.2 });
+        if !lane.on {
+            c.text(
+                Face::Sans,
+                8.5,
+                inner.x + 6.0,
+                inner.y + 2.0,
+                Align::Left,
+                pal.warn,
+                0.9,
+                "OFF: the points are kept, the control sets the value (click the lamp to turn it on)",
+            );
+        }
         // Many points (a drawn shape): the dots only when they are apart.
         let dense = pts.len() > 2 && pts.windows(2).any(|w| (w[1].0 - w[0].0).abs() < 7.0);
         for p in &pts {
             if p.0 >= tl.x && p.0 <= tl.right() && !dense {
-                c.circle(p.0, p.1, 3.2, col.mix(Rgb::WHITE, 0.3), a);
+                c.circle(p.0, p.1, 3.2, lc.mix(Rgb::WHITE, 0.3), a);
             }
         }
         self.draw_shape_preview(c, g, t, li, ctx, inner);
+    }
+
+    // 1.12.0 auto
+    /// The band along the bottom of a track row where its closed main
+    /// lane is previewed (None: no automation, or the row is too low).
+    fn auto_preview_band(row: &Row, tl: R) -> Option<R> {
+        if row.h < 22.0 {
+            return None;
+        }
+        let h = (row.h * 0.22).clamp(8.0, 16.0);
+        Some(R::new(tl.x, row.y + row.h - h - 2.0, tl.w, h))
+    }
+
+    /// A closed track's main lane (VOLUME, else the first) as a thin
+    /// line in the bottom band of its row, over the clips.
+    fn draw_auto_preview(&self, c: &mut Canvas, g: &Geo, row: &Row, t: &Track, tl: R, ctx: &Ctx) {
+        let Some(lane) = super::autolanes::main_lane(t) else {
+            return;
+        };
+        let Some(band) = Self::auto_preview_band(row, tl) else {
+            return;
+        };
+        let pal = ctx.pal;
+        let y_of = |v: f32| band.bottom() - lane_norm(&lane.target, v, ctx.project) * band.h;
+        let mut line = Vec::with_capacity(lane.points.len() + 2);
+        line.push((tl.x, y_of(lane.points[0].1)));
+        for (b, v) in &lane.points {
+            line.push((
+                self.x_of(g, *b).clamp(tl.x - 2.0, tl.right() + 2.0),
+                y_of(*v),
+            ));
+        }
+        line.push((tl.right(), y_of(lane.points[lane.points.len() - 1].1)));
+        let col = if lane.on { pal.accent } else { pal.label };
+        c.polyline(&line, Rgb::BLACK, 0.45, 2.6);
+        c.polyline(&line, col, if lane.on { 0.95 } else { 0.6 }, 1.2);
     }
 
     /// The shape chip (POINTS, RAMP, SINE, DRIFT) and the period chip of
@@ -4989,6 +5180,241 @@ impl RecordView {
             .map(|tg| (target_name(t, &tg, p), MenuAct::Lane(tg)))
             .collect()
     }
+
+    // 1.12.0 auto
+    /// Whether the X of track `track`'s lane `target` waits for its
+    /// second click (REMOVE?): for a few seconds.
+    fn lane_armed(&self, track: u32, target: &Target) -> bool {
+        self.lane_arm.as_ref().is_some_and(|(tr, tg, at)| {
+            *tr == track && tg == target && at.elapsed() < std::time::Duration::from_secs(6)
+        })
+    }
+
+    /// The lane goes (one undo step) and the status line says how to get
+    /// it back.
+    fn remove_lane(&mut self, t: &Track, target: &Target, ctx: &Ctx, out: &mut Vec<Action>) {
+        self.lane_arm = None;
+        if self
+            .lane_sel
+            .as_ref()
+            .is_some_and(|(tr, tg)| *tr == t.id && tg == target)
+        {
+            self.lane_sel = None;
+        }
+        out.push(Action::Op(Op::RemoveLane {
+            track: t.id,
+            target: target.clone(),
+        }));
+        out.push(Action::Say(format!(
+            "{} lane removed (Ctrl+Z brings it back)",
+            target_name(t, target, ctx.project)
+        )));
+    }
+
+    /// A lane's menu (a right click on its header or in it): CLEAR
+    /// SELECTION RANGE, CLEAR LANE..., COPY and PASTE POINTS, ON or OFF,
+    /// LANE HEIGHT, HIDE LANES and REMOVE LANE....
+    fn open_lane_menu(
+        &mut self,
+        t: &Track,
+        li: usize,
+        x: f32,
+        y: f32,
+        ctx: &Ctx,
+        out: &mut Vec<Action>,
+    ) {
+        let Some(lane) = t.automation.get(li) else {
+            return;
+        };
+        let tg = lane.target.clone();
+        let range = self
+            .trange
+            .as_ref()
+            .filter(|(_, _, tracks)| tracks.contains(&t.id))
+            .map(|(a, b, _)| (*a, *b))
+            .or_else(|| {
+                let l = ctx.project.looping;
+                (l.on && l.end > l.start).then_some((l.start, l.end))
+            });
+        let at = snap(ctx.status.beat.max(0.0), ctx, ctx.project.free_time());
+        let mut items: Vec<(String, MenuAct)> = Vec::new();
+        let row = |s: &str, a: LaneAct| (s.to_string(), MenuAct::LaneDo(tg.clone(), a));
+        if let Some((a, b)) = range {
+            items.push(row(
+                &format!("CLEAR SELECTION RANGE\t{}", span_label(a, b - a, ctx)),
+                LaneAct::ClearRange(a, b),
+            ));
+        }
+        if !lane.points.is_empty() {
+            items.push(row(
+                &format!("CLEAR LANE ({} POINTS)...", lane.points.len()),
+                LaneAct::Clear,
+            ));
+            items.push(row(
+                if range.is_some() {
+                    "COPY POINTS IN THE RANGE"
+                } else {
+                    "COPY POINTS"
+                },
+                LaneAct::Copy(range),
+            ));
+        }
+        if self.lane_copy.is_some() {
+            items.push(row("PASTE POINTS AT THE PLAY POSITION", LaneAct::Paste(at)));
+        }
+        items.push(row(
+            if lane.on {
+                "TURN LANE OFF (KEEP THE POINTS)"
+            } else {
+                "TURN LANE ON"
+            },
+            LaneAct::On(!lane.on),
+        ));
+        let now = t.x.auto_h;
+        for (name, h) in super::autolanes::HEIGHTS {
+            let on = (now == 0 && h == 46) || now == h;
+            items.push(row(
+                &format!("LANE HEIGHT: {name}{}", if on { "\t*" } else { "" }),
+                LaneAct::Height(if h == 46 { 0 } else { h }),
+            ));
+        }
+        items.push(row(
+            &format!("HIDE LANES\t{}", super::autolanes::KEY_TOGGLE),
+            LaneAct::Hide,
+        ));
+        items.push(row("REMOVE LANE...", LaneAct::Remove));
+        self.open_menu(items, (x, y, 270.0), out);
+        if let Some(m) = &mut self.menu {
+            m.track = t.id;
+        }
+    }
+
+    /// Do a row of a lane's menu.
+    fn lane_act(
+        &mut self,
+        track: u32,
+        tg: &Target,
+        act: LaneAct,
+        xy: (f32, f32),
+        ctx: &Ctx,
+        out: &mut Vec<Action>,
+    ) {
+        let Some(t) = ctx.project.track(track) else {
+            return;
+        };
+        let Some(lane) = t.lane(tg) else {
+            return;
+        };
+        let name = target_name(t, tg, ctx.project);
+        let set = |points: Vec<(f64, f32)>, on: bool| {
+            Action::Op(Op::SetLane {
+                track,
+                lane: Lane {
+                    target: tg.clone(),
+                    points,
+                    on,
+                },
+            })
+        };
+        let confirm = |this: &mut Self, what: &str, sure: LaneAct, out: &mut Vec<Action>| {
+            let (x, y) = xy;
+            this.open_menu(
+                vec![
+                    (what.to_string(), MenuAct::LaneDo(tg.clone(), sure)),
+                    (
+                        "CANCEL".to_string(),
+                        MenuAct::LaneDo(tg.clone(), LaneAct::Cancel),
+                    ),
+                ],
+                (x, y, 270.0),
+                out,
+            );
+            if let Some(m) = &mut this.menu {
+                m.track = track;
+            }
+        };
+        match act {
+            LaneAct::ClearRange(a, b) => {
+                out.push(set(
+                    super::autolanes::clear_range(&lane.points, a, b),
+                    lane.on,
+                ));
+                out.push(Action::Say(format!(
+                    "{name}: the range cleared (Ctrl+Z undoes it)"
+                )));
+            }
+            LaneAct::Clear => confirm(
+                self,
+                &format!("CLEAR ALL {} POINTS OF {name}", lane.points.len()),
+                LaneAct::ClearSure,
+                out,
+            ),
+            LaneAct::ClearSure => {
+                // The value at the play position stays as one point, so
+                // the sound does not jump.
+                let v = lane
+                    .value_at(ctx.status.beat)
+                    .unwrap_or_else(|| super::autolanes::value_now(t, tg, ctx.project));
+                out.push(set(vec![(0.0, v)], lane.on));
+                out.push(Action::Say(format!(
+                    "{name} lane cleared (Ctrl+Z brings the points back)"
+                )));
+            }
+            LaneAct::Copy(span) => {
+                self.lane_copy = super::autolanes::copy_span(lane, span, ctx.project);
+                let n = self.lane_copy.as_ref().map(|c| c.points.len()).unwrap_or(0);
+                out.push(Action::Say(format!(
+                    "{name}: {n} points copied (PASTE POINTS in a lane's menu puts them at the play position)"
+                )));
+            }
+            LaneAct::Paste(at) => {
+                if let Some(c) = &self.lane_copy {
+                    out.push(set(
+                        super::autolanes::paste_span(lane, c, at, ctx.project),
+                        lane.on,
+                    ));
+                    out.push(Action::Say(format!(
+                        "{name}: points pasted (Ctrl+Z undoes it)"
+                    )));
+                }
+            }
+            LaneAct::On(on) => {
+                out.push(set(lane.points.clone(), on));
+                out.push(Action::Say(format!(
+                    "{name} lane {}",
+                    if on {
+                        "on: it plays again"
+                    } else {
+                        "OFF: its points are kept, the control sets the value"
+                    }
+                )));
+            }
+            LaneAct::Height(h) => out.push(Action::Op(Op::SetTrack {
+                id: track,
+                field: crate::ops::TrackField::AutoH(h),
+            })),
+            LaneAct::Hide => super::autolanes::toggle(t, ctx.project, out),
+            LaneAct::Remove => {
+                if lane.points.len() > 1 {
+                    confirm(
+                        self,
+                        &format!("REMOVE THE {name} LANE ({} POINTS)", lane.points.len()),
+                        LaneAct::RemoveSure,
+                        out,
+                    )
+                } else {
+                    let t = t.clone();
+                    self.remove_lane(&t, tg, ctx, out);
+                }
+            }
+            LaneAct::RemoveSure => {
+                let t = t.clone();
+                self.remove_lane(&t, tg, ctx, out);
+            }
+            LaneAct::Cancel => {}
+        }
+        out.push(Action::Redraw);
+    }
 }
 
 impl RecordView {
@@ -5150,6 +5576,11 @@ impl RecordView {
                         super::cliptools::draw_env_on_clip(c, cr, env_clip, tl, ctx);
                     }
                     self.lod_draw(c, &blocks, row, ctx);
+                    // 1.12.0 auto: closed lanes show their main lane as a
+                    // thin line along the bottom of the row.
+                    if !t.x.auto_open {
+                        self.draw_auto_preview(c, &g, row, &t, tl, ctx);
+                    }
                     self.draw_range(c, &g, row, &t, tl, ctx);
                     super::cliptools::draw_xfades(
                         c,
@@ -5963,6 +6394,17 @@ impl RecordView {
         let sel = ctx.ui.clips.clone();
         let plain = !k.ctrl && !k.alt;
         match (k.key, k.ch().map(|c| c.to_ascii_lowercase())) {
+            // 1.12.0 auto: Alt+A the selected track's lanes, Ctrl+Shift+A
+            // every track with automation, Ctrl+Alt+Shift+A none.
+            (_, Some('a')) if k.alt && !k.ctrl && !k.shift => {
+                match ctx.ui.track.and_then(|id| ctx.project.track(id)) {
+                    Some(t) => super::autolanes::toggle(t, ctx.project, out),
+                    None => out.push(Action::Say("select a track first".into())),
+                }
+            }
+            (_, Some('a')) if k.ctrl && k.shift => {
+                super::autolanes::all(ctx.project, !k.alt, out);
+            }
             (Some(Key::Delete), _) | (Some(Key::Backspace), _) if !sel.is_empty() && !k.ctrl => {
                 out.push(Action::Op(Op::RemoveClips { ids: sel }));
                 out.push(Action::SelectClips(Vec::new()));
@@ -6434,6 +6876,21 @@ impl RecordView {
                 "Lane POINTS chip",
                 "RAMP, SINE or DRIFT drawn over whole bars",
             ),
+            // 1.12.0 auto
+            (
+                "Alt+A",
+                "Show or hide the selected track's automation lanes",
+            ),
+            ("Ctrl+Shift+A", "Show every track's automation"),
+            ("Ctrl+Alt+Shift+A", "Hide every automation lane"),
+            (
+                "Right-click a lane",
+                "Clear the range or the lane, copy, paste, height, remove",
+            ),
+            (
+                "Right-click a fader, pan or send (Mix)",
+                "SHOW AUTOMATION LANE: opens it in Record",
+            ),
             ("Up / Down", "Select a track"),
             ("Double-click a name", "Rename"),
             ("Ctrl+wheel", "Zoom"),
@@ -6467,6 +6924,17 @@ impl View for RecordView {
             if ctx.project.track(id).is_some() {
                 REVEAL.with(|c| c.set(None));
                 self.reveal_track(id, ctx);
+            }
+        }
+        // 1.12.0 auto: a lane shown from Mix (or a command) comes in sight.
+        if let Some(id) = REVEAL_LANES.with(|c| c.get()) {
+            match ctx.project.track(id) {
+                Some(t) if t.x.auto_open => {
+                    REVEAL_LANES.with(|c| c.set(None));
+                    self.reveal_lanes(id, ctx);
+                }
+                Some(_) => {}
+                None => REVEAL_LANES.with(|c| c.set(None)),
             }
         }
         let (main, side) = self.samples.split(r);
@@ -7721,14 +8189,17 @@ impl RecordView {
                         self.ruler_time = !self.ruler_time;
                     } else if let Some((_, MenuAct::TimeRow)) = menu.items.get(i) {
                         out.push(Action::Ui(UiChange::TimeRow(!ctx.ui.time_row)));
+                    } else if let Some((_, MenuAct::LaneDo(tg, act))) = menu.items.get(i) {
+                        let (tg, act) = (tg.clone(), act.clone());
+                        self.lane_act(menu.track, &tg, act, (menu.at.x, menu.at.y), ctx, out);
                     } else if let Some((_, MenuAct::Lane(tg))) = menu.items.get(i) {
-                        let v = match tg {
-                            Target::Volume | Target::Send(_) => 0.0,
-                            Target::Pan => 0.0,
-                            Target::Param(slot, key) => param_info(ctx.project, *slot, key)
-                                .map(|q| q.default)
-                                .unwrap_or(0.0),
-                        };
+                        // 1.12.0 auto: a new lane starts where the control
+                        // is now (adding a lane never changes the sound).
+                        let v = ctx
+                            .project
+                            .track(menu.track)
+                            .map(|t| super::autolanes::value_now(t, tg, ctx.project))
+                            .unwrap_or(0.0);
                         out.push(Action::Op(Op::SetLane {
                             track: menu.track,
                             lane: Lane {
@@ -8115,8 +8586,13 @@ impl RecordView {
                 out.push(Action::SelectTrack(None));
                 return true;
             };
+            if !matches!(row.kind, RowKind::Lane(..)) {
+                self.lane_arm = None;
+            }
             return self.header_down(m, button, double, g, &row, ctx, out);
         }
+        // 1.12.0 auto: a click anywhere else keeps the lane (REMOVE? goes).
+        self.lane_arm = None;
         // Timeline.
         match row.map(|r| r.kind) {
             Some(RowKind::Lane(ti, li)) => {
@@ -8728,9 +9204,8 @@ impl RecordView {
                 } else if b[3].contains(x, y) {
                     out.push(set(TrackField::Solo(!t.solo)));
                 } else if b[4].contains(x, y) {
-                    if !self.lanes_open.remove(&id) {
-                        self.lanes_open.insert(id);
-                    }
+                    // 1.12.0 auto: saved with the project.
+                    super::autolanes::toggle(t, ctx.project, out);
                     out.push(Action::Redraw);
                 } else if t.kind == TrackKind::Audio && b[5].contains(x, y) {
                     // 1.6.5 io: the inputs by name, in a menu.
@@ -8802,19 +9277,68 @@ impl RecordView {
                     out.push(Action::Redraw);
                     return true;
                 }
-                if x > hr.right() - 24.0 && y < row.y + 20.0 {
-                    out.push(Action::Op(Op::RemoveLane {
-                        track: t.id,
-                        target: lane.target.clone(),
-                    }));
-                } else if x < hr.x + 24.0 && y < row.y + 20.0 {
+                // 1.12.0 auto: a right click: the lane's menu.
+                if button == 3 {
+                    self.lane_sel = Some((t.id, lane.target.clone()));
+                    self.open_lane_menu(t, li, x, y, ctx, out);
+                    return true;
+                }
+                let armed = self.lane_armed(t.id, &lane.target);
+                let x_hit = if armed {
+                    x > hr.right() - 72.0 && y < row.y + 21.0
+                } else {
+                    x > hr.right() - 24.0 && y < row.y + 20.0
+                };
+                if x_hit {
+                    // 1.12.0 auto: nothing drawn goes in one click: a lane
+                    // with points asks again (REMOVE?), then it goes and
+                    // Ctrl+Z brings it back.
+                    if lane.points.len() > 1 && !armed {
+                        self.lane_arm =
+                            Some((t.id, lane.target.clone(), std::time::Instant::now()));
+                        out.push(Action::Say(format!(
+                            "Remove the {} lane and its {} points? Click REMOVE? to remove it (Ctrl+Z brings it back), anywhere else keeps it",
+                            target_name(t, &lane.target, ctx.project),
+                            lane.points.len()
+                        )));
+                    } else {
+                        self.remove_lane(t, &lane.target, ctx, out);
+                    }
+                    out.push(Action::Redraw);
+                    return true;
+                }
+                self.lane_arm = None;
+                // The lamp alone turns the lane on or off (not the name
+                // beside it).
+                if (hr.x + 8.0..hr.x + 24.0).contains(&x)
+                    && (row.y + 3.0..row.y + 19.0).contains(&y)
+                {
                     let mut l = lane.clone();
                     l.on = !l.on;
+                    out.push(Action::Say(format!(
+                        "{} lane {}",
+                        target_name(t, &lane.target, ctx.project),
+                        if l.on {
+                            "on: it plays again"
+                        } else {
+                            "OFF: its points are kept, the control sets the value"
+                        }
+                    )));
                     out.push(Action::Op(Op::SetLane {
                         track: t.id,
                         lane: l,
                     }));
+                } else {
+                    // Anywhere else on the header (the name): the lane is
+                    // selected, nothing changes.
+                    self.lane_sel = Some((t.id, lane.target.clone()));
+                    out.push(Action::SelectTrack(Some(t.id)));
+                    out.push(Action::Say(format!(
+                        "{} lane: right click for its menu (clear, copy, paste, height)",
+                        target_name(t, &lane.target, ctx.project)
+                    )));
                 }
+                out.push(Action::Redraw);
                 true
             }
             // 1.6.2 folders: show the hidden tracks of this row.
@@ -8950,6 +9474,32 @@ impl RecordView {
         let Some(lane) = t.automation.get(li) else {
             return true;
         };
+        // 1.12.0 auto: a right click gives the lane's menu (it used to add
+        // a point); Ctrl+drag makes a time range over the lanes.
+        let button = match m.ev {
+            MouseEv::Down { button, .. } => button,
+            _ => 1,
+        };
+        if button == 3 {
+            self.lane_sel = Some((t.id, lane.target.clone()));
+            let t = t.clone();
+            self.open_lane_menu(&t, li, m.x, m.y, ctx, out);
+            return true;
+        }
+        if button != 1 {
+            return true;
+        }
+        if m.mods.ctrl && !m.mods.alt && !double {
+            self.trange = None;
+            self.drag = Some(Drag::TimeRange {
+                x0: m.x,
+                y0: m.y,
+                x1: m.x,
+                y1: m.y,
+            });
+            return true;
+        }
+        self.lane_sel = Some((t.id, lane.target.clone()));
         let inner = R::new(g.tl().x, row.y, g.tl().w, row.h).shrink(4.0);
         if self.shape != Shape::Point && !double {
             self.drag = Some(Drag::Shape {
@@ -8981,6 +9531,7 @@ impl RecordView {
                     track: t.id,
                     lane: li,
                     index: i,
+                    base: l.points.clone(),
                 })
             }
             None => {
@@ -8993,6 +9544,7 @@ impl RecordView {
                     .iter()
                     .position(|p| p.0 == b && p.1 == v)
                     .unwrap_or(0);
+                let base = l.points.clone();
                 out.push(Action::Op(Op::SetLane {
                     track: t.id,
                     lane: l,
@@ -9001,6 +9553,7 @@ impl RecordView {
                     track: t.id,
                     lane: li,
                     index,
+                    base,
                 });
             }
         }
@@ -9308,13 +9861,19 @@ impl RecordView {
                 self.drag = Some(Drag::Song { id, mode, d, grab });
                 out.push(Action::Redraw);
             }
-            Drag::Point { track, lane, index } => {
+            Drag::Point {
+                track,
+                lane,
+                index,
+                base,
+            } => {
                 if let Some(t) = ctx.project.track(track) {
                     if let Some(l) = t.automation.get(lane) {
                         let row = g.rows.iter().find(|r| matches!(r.kind, RowKind::Lane(ti, li) if li == lane && ctx.project.tracks[ti].id == track));
                         if let Some(row) = row {
                             let inner = R::new(g.tl().x, row.y, g.tl().w, row.h).shrink(4.0);
                             let mut l = l.clone();
+                            l.points = base;
                             if index < l.points.len() {
                                 let lo = if index > 0 {
                                     l.points[index - 1].0
@@ -10192,6 +10751,35 @@ impl RecordView {
     }
 
     /// 1.6.5 tracks: scroll so track `id`'s header shows.
+    // 1.12.0 auto
+    /// Scroll so track `id`'s row and as many of its lanes as fit are in
+    /// sight (the row first).
+    pub(crate) fn reveal_lanes(&mut self, id: u32, ctx: &Ctx) {
+        let g = self.geo(self.last_r.get(), ctx);
+        let Some(ti) = ctx.project.track_index(id) else {
+            return;
+        };
+        let mine: Vec<&Row> = g
+            .rows
+            .iter()
+            .filter(|r| match r.kind {
+                RowKind::Track(i) | RowKind::Lane(i, _) | RowKind::AddLane(i) => i == ti,
+                RowKind::Hidden(_) => false,
+            })
+            .collect();
+        let (Some(first), Some(last)) = (mine.first(), mine.last()) else {
+            return;
+        };
+        let top = first.y;
+        let bottom = (last.y + last.h).min(top + g.body.h);
+        let max_y = (g.total - g.body.h).max(0.0);
+        if top < g.body.y {
+            self.scroll_y = (self.scroll_y - (g.body.y - top)).clamp(0.0, max_y);
+        } else if bottom > g.body.bottom() {
+            self.scroll_y = (self.scroll_y + (bottom - g.body.bottom())).clamp(0.0, max_y);
+        }
+    }
+
     fn reveal_track(&mut self, id: u32, ctx: &Ctx) {
         let g = self.geo(self.last_r.get(), ctx);
         let Some(row) = g.rows.iter().find(|r| {
@@ -10258,6 +10846,17 @@ thread_local! {
 /// Scroll Record to track `id` as soon as it is in the project.
 pub fn reveal_later(id: u32) {
     REVEAL.with(|c| c.set(Some(id)));
+}
+
+// 1.12.0 auto
+thread_local! {
+    static REVEAL_LANES: Cell<Option<u32>> = const { Cell::new(None) };
+}
+
+/// Scroll Record to track `id` and its automation lanes as soon as they
+/// are open.
+pub fn reveal_lanes_later(id: u32) {
+    REVEAL_LANES.with(|c| c.set(Some(id)));
 }
 
 thread_local! {
@@ -10619,7 +11218,7 @@ mod tests {
             on: true,
         });
         let mut v = RecordView::new(Default::default(), Rc::new(RefCell::new(PeakCache::new())));
-        v.lanes_open.insert(fx.p.tracks[0].id);
+        Arc::make_mut(&mut fx.p.tracks[0]).x.auto_open = true;
         v.ppb = 6.0;
         let ctx = fx.ctx();
         let r = R::new(0.0, 0.0, 1366.0, 700.0);
@@ -12787,7 +13386,7 @@ mod sizes_tests {
                     Arc::make_mut(t).height = sz.height();
                 }
                 let mut v = view();
-                v.lanes_open.insert(fx.p.tracks[0].id);
+                Arc::make_mut(&mut fx.p.tracks[0]).x.auto_open = true;
                 let mut pm = tiny_skia::Pixmap::new(w, h).unwrap();
                 let mut c = Canvas::new(&mut pm, 1.0, &mut fonts);
                 v.draw(&mut c, R::new(0.0, 0.0, w as f32, h as f32), &fx.ctx());
@@ -13304,6 +13903,11 @@ mod record_shots; // 1.11.0 proj
 #[cfg(test)]
 #[path = "record_tools_tests.rs"]
 mod record_tools_tests;
+
+// 1.12.0 auto
+#[cfg(test)]
+#[path = "record_auto_tests.rs"]
+mod record_auto_tests;
 
 // 1.7.0 timing
 #[cfg(test)]

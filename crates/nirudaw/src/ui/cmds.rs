@@ -52,6 +52,10 @@ pub enum AppCmd {
     CpuBuffer,
     /// The Export panel on a RANGE, or a QUICK MASTER bundle run.
     Export(ExportAt),
+    // 1.12.0 auto
+    /// ADD LANE FOR LAST TOUCHED: a lane for the plugin parameter moved
+    /// last.
+    LaneLastTouched,
 }
 
 /// What an export row of TOOLS opens the Export panel on.
@@ -326,6 +330,17 @@ fn layout() -> Vec<(&'static str, Vec<T>)> {
                 K("ref_ab", "REFERENCE A/B"),
                 P("MASTER PRESETS...", PanelKind::MasterPresets),
                 Sep,
+                // 1.12.0 auto
+                Sub(
+                    "AUTOMATION",
+                    vec![
+                        K("auto_lanes", "SHOW / HIDE AUTOMATION"),
+                        K("auto_show_all", "SHOW ALL AUTOMATION"),
+                        K("auto_hide_all", "HIDE ALL AUTOMATION"),
+                        A("ADD LANE FOR LAST TOUCHED", AppCmd::LaneLastTouched),
+                    ],
+                ),
+                Sep,
                 K("unsolo_all", "UNSOLO EVERY TRACK"),
                 K("unmute_all", "UNMUTE EVERY TRACK"),
                 Sep,
@@ -406,6 +421,11 @@ fn layout() -> Vec<(&'static str, Vec<T>)> {
                 Sep,
                 K("time_row", "TIME ROW"),
                 K("follow", "FOLLOW THE PLAYHEAD"),
+                Sep,
+                // 1.12.0 auto
+                K("auto_lanes", "SHOW / HIDE AUTOMATION"),
+                K("auto_show_all", "SHOW ALL AUTOMATION"),
+                K("auto_hide_all", "HIDE ALL AUTOMATION"),
                 Sep,
                 K("palette", "COMMANDS..."),
                 K("keys", "EVERY KEY"),
@@ -597,6 +617,7 @@ fn key_why_not(id: &str, h: &Here) -> Option<String> {
             return say("Select an audio or instrument track first")
         }
         "mute" | "solo" | "fx_panel" | "duplicate_track" | "hide_track" | "comp_lanes"
+        | "auto_lanes"
             if track.is_none() =>
         {
             return say("Select a track first")
@@ -630,6 +651,19 @@ fn key_why_not(id: &str, h: &Here) -> Option<String> {
         "show_all" if ctx.project.hidden_count() == 0 => return say("No track is hidden"),
         "group_edit" if !ctx.project.tracks.iter().any(|t| t.x.group.is_some()) => {
             return say("No edit groups (right-click a track header to group tracks)")
+        }
+        // 1.12.0 auto
+        "auto_show_all"
+            if !ctx
+                .project
+                .tracks
+                .iter()
+                .any(|t| super::autolanes::has_automation(t)) =>
+        {
+            return say("No track has automation yet (a track's lanes button, + LANE)")
+        }
+        "auto_hide_all" if !ctx.project.tracks.iter().any(|t| t.x.auto_open) => {
+            return say("No automation lanes are open")
         }
         "unsolo_all" if !ctx.project.tracks.iter().any(|t| t.solo) => {
             return say("No track is soloed")

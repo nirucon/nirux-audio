@@ -1250,6 +1250,8 @@ impl Console {
                 .track(id)
                 .is_some_and(|t| t.instrument.is_some()),
             Some((id, Ctl::Send(k), _)) => ctx.project.track(id).is_some_and(|t| k < t.sends.len()),
+            // 1.12.0 auto: SHOW AUTOMATION LANE.
+            Some((_, Ctl::Pan | Ctl::Fader, _)) => true,
             _ => false,
         }
     }
@@ -3410,6 +3412,18 @@ impl Console {
             ) {
                 return true;
             }
+            // 1.12.0 auto: the fader's and the pan's menu: SHOW
+            // AUTOMATION LANE.
+            if let Ctl::Pan | Ctl::Fader = ctl {
+                let target = if ctl == Ctl::Pan {
+                    Target::Pan
+                } else {
+                    Target::Volume
+                };
+                self.menu_req = Some(super::inserts::lane_menu(t, target, (x, y + 8.0), r));
+                self.hover = None;
+                return true;
+            }
             // 1.10.0 console: a send's menu (PRE, back to -12 dB, REMOVE).
             if let Ctl::Send(k) = ctl {
                 if k < t.sends.len() {
@@ -5131,6 +5145,12 @@ mod tests {
         // An empty send is no menu target (its click offers a return).
         if let Some(e) = rect(Ctl::Send(1)) {
             assert!(!cs.chip_at(r, &ctx, e.cx(), e.cy()));
+        }
+        // 1.12.0 auto: the pan and the fader have their own menu (SHOW
+        // AUTOMATION LANE).
+        for ctl in [Ctl::Pan, Ctl::Fader] {
+            let e = rect(ctl).expect("on the channel");
+            assert!(cs.chip_at(r, &ctx, e.cx(), e.cy()), "{ctl:?}");
         }
         // NIRUCOMP's row has its macro knob.
         let kr = row_knob(f0).expect("a knob fits a channel row");

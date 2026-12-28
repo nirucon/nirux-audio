@@ -121,6 +121,10 @@ pub enum Item {
     /// same panel with the name to keep this channel under.
     Strips,
     SaveStrip,
+    // 1.12.0 auto
+    /// SHOW AUTOMATION (false: the lanes are closed now) or HIDE
+    /// AUTOMATION: the track's lanes in Record.
+    Automation(bool),
 }
 
 // 1.7.0 timing
@@ -291,6 +295,8 @@ impl Item {
             Item::MakeKit => "MAKE KIT FROM TRACKS",
             Item::Strips => "STRIP...",
             Item::SaveStrip => "SAVE STRIP AS...",
+            Item::Automation(false) => "SHOW AUTOMATION",
+            Item::Automation(true) => "HIDE AUTOMATION",
         }
     }
 
@@ -306,6 +312,7 @@ impl Item {
             Item::Sizes => "Ctrl+Alt+Shift+Up",
             Item::AddEffect => "Shift+F",
             Item::ShowInMixer => "F3",
+            Item::Automation(_) => super::autolanes::KEY_TOGGLE,
             _ => "",
         }
     }
@@ -775,6 +782,8 @@ impl TrackMenu {
         if !mix {
             rows.push(Item::ShowInMixer);
         }
+        // 1.12.0 auto
+        rows.push(Item::Automation(t.x.auto_open));
         if matches!(t.kind, TrackKind::Audio | TrackKind::Instrument) && !t.x.rec_safe {
             rows.push(Item::Arm(t.arm));
         }
@@ -1263,6 +1272,14 @@ pub fn act(
             out.push(Action::Show(super::view::ViewId::Mix));
             super::mix::reveal_later(id);
         }
+        // 1.12.0 auto: showing them brings Record in sight (from Mix).
+        Pick::Item(Item::Automation(open)) => {
+            super::autolanes::toggle(track, proj, out);
+            if !open {
+                out.push(Action::Show(super::view::ViewId::Record));
+                super::record::reveal_lanes_later(id);
+            }
+        }
         Pick::Item(Item::Arm(on)) => out.push(Action::Op(Op::SetTrack {
             id,
             field: TrackField::Arm(!on),
@@ -1649,11 +1666,12 @@ mod tests {
             .with_quick(&t, false)
             .with_sizes();
         assert_eq!(
-            &m.items[..5],
+            &m.items[..6],
             &[
                 Item::InsertBelow,
                 Item::AddEffect,
                 Item::ShowInMixer,
+                Item::Automation(false),
                 Item::Arm(false),
                 Item::Duplicate
             ]
@@ -1664,8 +1682,13 @@ mod tests {
         safe.x.rec_safe = true;
         let m = TrackMenu::open(&safe, 10.0, 10.0, bounds).with_quick(&safe, true);
         assert_eq!(
-            &m.items[..3],
-            &[Item::InsertBelow, Item::AddEffect, Item::Duplicate]
+            &m.items[..4],
+            &[
+                Item::InsertBelow,
+                Item::AddEffect,
+                Item::Automation(false),
+                Item::Duplicate
+            ]
         );
         // A VCA keeps its short menu.
         let vca = Track::new(8, "VCA", TrackKind::Vca);

@@ -1005,8 +1005,12 @@ impl MixView {
                     .into_iter()
                     .find(|(i, g)| {
                         let t = &ctx.project.tracks[*i];
+                        // 1.12.0 auto: the fader and the pan have their
+                        // own menu (SHOW AUTOMATION LANE).
                         g.all.contains(m.x, m.y)
                             && !(g.sends.contains(m.x, m.y)
+                                || g.fader.grow(6.0).contains(m.x, m.y)
+                                || g.pan.contains(m.x, m.y)
                                 || (self.compact() && self.compact_chip(g, t, m.x, m.y).is_some())
                                 || (!self.compact() && g.slots.contains(m.x, m.y)))
                     })
@@ -2936,7 +2940,16 @@ impl MixView {
                 };
                 self.reqs.borrow_mut().push(Req::Open(kind));
             } else if g.fader.grow(6.0).contains(x, y) {
-                if double {
+                // 1.12.0 auto: a right click: SHOW AUTOMATION LANE.
+                if button == 3 {
+                    self.menu = Some(super::inserts::lane_menu(
+                        t,
+                        Target::Volume,
+                        (x, y),
+                        self.last_r.get(),
+                    ));
+                    out.push(Action::Redraw);
+                } else if double {
                     out.push(set(TrackField::Volume(0.0)));
                 } else {
                     self.drag = Some(MixDrag::Fader {
@@ -2948,7 +2961,17 @@ impl MixView {
             } else if g.trim.contains(x, y) {
                 self.knob_down(id, KnobWhat::Trim, double, y, ctx, out);
             } else if g.pan.contains(x, y) {
-                self.knob_down(id, KnobWhat::Pan, double, y, ctx, out);
+                if button == 3 {
+                    self.menu = Some(super::inserts::lane_menu(
+                        t,
+                        Target::Pan,
+                        (x, y),
+                        self.last_r.get(),
+                    ));
+                    out.push(Action::Redraw);
+                } else {
+                    self.knob_down(id, KnobWhat::Pan, double, y, ctx, out);
+                }
             } else if !self.compact() && g.slots.contains(x, y) {
                 let rows = Self::slot_rows(t);
                 let k = ((y - g.slots.y) / SLOT_H).floor() as usize;
@@ -3035,11 +3058,18 @@ impl MixView {
                         g.sends.w,
                         SEND_H - 2.0,
                     );
+                    // 1.12.0 auto: a right click gives the send's menu
+                    // (SHOW AUTOMATION LANE, REMOVE SEND); it used to
+                    // remove the send at once, with its automation.
                     if button == 3 {
-                        out.push(Action::Op(Op::RemoveSend {
-                            track: id,
-                            index: k,
-                        }));
+                        self.menu = Some(super::inserts::send_edit_menu(
+                            ctx.project,
+                            t,
+                            k,
+                            (x, y + 8.0),
+                            self.last_r.get(),
+                        ));
+                        out.push(Action::Redraw);
                     } else if x > rr.right() - 28.0 {
                         out.push(Action::Op(Op::SetSend {
                             track: id,
@@ -3584,6 +3614,117 @@ mod tests {
             .contains(&Req::Open(PanelKind::Chain { track: 0 })));
         assert!(!out.iter().any(|a| matches!(a, Action::Op(_))), "{out:?}");
         assert!(mv.drag.is_none());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    // 1.12.0 auto
+    /// A right click on a fader, a pan or a send (DEFAULT and COMPACT)
+    /// gives SHOW AUTOMATION LANE; a send's right click no longer removes
+    /// it at once. With NIRUDAW_SHOTS the menus are saved (NOIR, CARL
+    /// LARSSON).
+    #[test]
+    fn a_right_click_on_a_control_shows_its_automation_lane() {
+        use super::super::view::{Mouse, MouseEv};
+        let d = crate::ui::edit_tests::tmpdir("mix-auto-lane");
+        let shots = std::env::var_os("NIRUDAW_SHOTS").map(std::path::PathBuf::from);
+        for theme in ["niru-noir", "niru-carl-larsson"] {
+            let mut fx = crate::ui::edit_tests::demo(&d);
+            fx.theme(theme);
+            let a = fx.p.tracks[0].id;
+            crate::ops::apply(
+                &mut fx.p,
+                &Op::AddTrack {
+                    kind: TrackKind::Bus,
+                    name: "VERB".into(),
+                    plugin: None,
+                    index: None,
+                },
+            )
+            .unwrap();
+            let bus = fx.p.tracks.last().unwrap().id;
+            crate::ops::apply(
+                &mut fx.p,
+                &Op::AddSend {
+                    track: a,
+                    to: bus,
+                    level_db: -12.0,
+                    pre: false,
+                },
+            )
+            .unwrap();
+            for (w, h) in [(1366u32, 768u32), (1920, 1080)] {
+                let r = R::new(0.0, 41.0, w as f32, h as f32 - 65.0);
+                for mode in [MixMode::Default, MixMode::Compact] {
+                    let mut mv = MixView::new(Default::default());
+                    mv.mode = mode;
+                    let ctx = fx.ctx();
+                    // The strips are under the look buttons.
+                    let (_, body) = mv.split(r);
+                    let (_, g) = mv
+                        .strips(body, &ctx)
+                        .into_iter()
+                        .find(|(k, _)| *k == 0)
+                        .expect("the first strip");
+                    let mut spots = vec![("fader", g.fader.cx(), g.fader.cy(), Target::Volume)];
+                    // (COMPACT has no pan knob.)
+                    if g.pan.w > 0.0 {
+                        spots.push(("pan", g.pan.cx(), g.pan.cy(), Target::Pan));
+                    }
+                    if mode == MixMode::Default {
+                        spots.push((
+                            "send",
+                            g.sends.cx(),
+                            g.sends.y + 12.0 + 8.0,
+                            Target::Send(0),
+                        ));
+                    }
+                    for (what, x, y, target) in spots {
+                        let m = Mouse {
+                            x,
+                            y,
+                            ev: MouseEv::Down {
+                                button: 3,
+                                double: false,
+                            },
+                            mods: Default::default(),
+                        };
+                        let mut out = Vec::new();
+                        mv.menu = None;
+                        mv.mouse(&m, r, &ctx, &mut out);
+                        assert!(
+                            !out.iter()
+                                .any(|a| matches!(a, Action::Op(Op::RemoveSend { .. }))),
+                            "{what}: {out:?}"
+                        );
+                        let menu = mv.menu.as_ref().unwrap_or_else(|| {
+                            panic!("{mode:?} {what}: a menu at {x},{y}: {out:?}")
+                        });
+                        let show = menu.rows.iter().any(|row| {
+                            matches!(row, super::super::menu::Row::Item {
+                                act: Some(super::super::inserts::MixAct::ShowLane { track, target: tg }),
+                                ..
+                            } if *track == a && *tg == target)
+                        });
+                        assert!(show, "{mode:?} {what}: SHOW AUTOMATION LANE");
+                        if let Some(dir) = &shots {
+                            let _ = std::fs::create_dir_all(dir);
+                            let mut pm = tiny_skia::Pixmap::new(w, h).unwrap();
+                            let mut fonts = niruaudio::gui::canvas::Fonts::new();
+                            let mut c = Canvas::new(&mut pm, 1.0, &mut fonts);
+                            c.rect(R::new(0.0, 0.0, w as f32, h as f32), fx.pal.chassis, 1.0);
+                            View::draw(&mut mv, &mut c, r, &ctx);
+                            View::overlay(&mut mv, &mut c, r, &ctx);
+                            drop(c);
+                            pm.save_png(dir.join(format!(
+                                "auto-mix-{}-{what}-{theme}-{w}x{h}.png",
+                                mode.name().to_lowercase()
+                            )))
+                            .unwrap();
+                        }
+                    }
+                }
+            }
+        }
         let _ = std::fs::remove_dir_all(d);
     }
 }
