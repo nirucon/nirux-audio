@@ -1819,6 +1819,11 @@ pub struct Project {
     /// Saved looks of the Record view (F5 to F8).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub views: Vec<crate::views::SavedView>,
+    // 1.10.0 denoise
+    /// The noise learned with LEARN NOISE FROM SELECTION, for DENOISE on
+    /// any clip of the project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub noise: Option<Box<crate::denoise::Profile>>,
 }
 
 impl Project {
@@ -1855,6 +1860,7 @@ impl Project {
             cues: Vec::new(),
             mods: Vec::new(),
             views: Vec::new(),
+            noise: None,
         }
     }
 

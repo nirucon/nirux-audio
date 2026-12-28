@@ -632,6 +632,9 @@ pub fn rows_across(
         Tool::Varispeed,
         Tool::Freeze,
         Tool::Lofi,
+        // 1.10.0 denoise
+        Tool::Denoise,
+        Tool::Hum,
     ]
     .into_iter()
     .filter(|t| *t != Tool::BestTake || clip.takes() > 1)
@@ -643,7 +646,15 @@ pub fn rows_across(
     })
     .collect();
     // 1.6.3: in the same groups as the clip's PROCESS.
-    let tools = super::cliptools::grouped(tools, Vec::new());
+    // 1.10.0 denoise: the noise of the selection kept for DENOISE.
+    let learn = vec![(
+        super::cliptools::CLEAN_UP,
+        Row::item(
+            "LEARN NOISE FROM SELECTION",
+            ClipAct::RangeFx(s, RangeFx::LearnNoise),
+        ),
+    )];
+    let tools = super::cliptools::grouped(tools, learn);
     r.push(Row::sub(
         if others > 0 {
             "PROCESS SELECTION (THIS CLIP)"

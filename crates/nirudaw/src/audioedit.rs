@@ -58,6 +58,9 @@ pub enum RangeFx {
     /// A texture clip effect on the range only (REVERSE REVERB, TAPE STOP
     /// and START, VARISPEED, FREEZE, LOFI; a new take).
     Texture { fx: crate::clipfx::ClipFx },
+    // 1.10.0 denoise
+    /// The range's noise learned for DENOISE (kept with the project).
+    LearnNoise,
 }
 
 impl RangeFx {
@@ -76,6 +79,7 @@ impl RangeFx {
                 crate::clipfx::ClipFx::Lofi(_) => "Lofi on the selection",
                 _ => "Process the selection",
             },
+            RangeFx::LearnNoise => "Learn noise from the selection",
         }
     }
 }

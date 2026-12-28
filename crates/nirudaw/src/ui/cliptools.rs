@@ -87,6 +87,11 @@ pub enum Tool {
     Freeze,
     /// LOFI: bits, rate, tape and media.
     Lofi,
+    // 1.10.0 denoise
+    /// DENOISE: a steady noise learned and taken out (`denoise`).
+    Denoise,
+    /// REMOVE HUM: mains hum and buzz subtracted (`dehum`).
+    Hum,
 }
 
 // 1.5.1 align
@@ -134,6 +139,9 @@ impl Tool {
             Tool::Varispeed => "VARISPEED",
             Tool::Freeze => "FREEZE",
             Tool::Lofi => "LOFI",
+            // 1.10.0 denoise
+            Tool::Denoise => "DENOISE",
+            Tool::Hum => "REMOVE HUM",
         }
     }
 }
@@ -241,6 +249,9 @@ pub fn rows<A>(clip: &Clip, ctx: &Ctx, wrap: impl Fn(ToolAct) -> A) -> Vec<Row<A
             ),
         ),
         o(Tool::RemoveClicks),
+        // 1.10.0 denoise
+        o(Tool::Denoise),
+        o(Tool::Hum),
         // 1.5.2 toms
         o(Tool::Toms),
         (
@@ -357,7 +368,7 @@ impl Tool {
             | Tool::Lyrics
             | Tool::Tuning
             | Tool::BestTake => VOCAL,
-            Tool::RemoveClicks | Tool::Toms => CLEAN_UP,
+            Tool::RemoveClicks | Tool::Toms | Tool::Denoise | Tool::Hum => CLEAN_UP,
             Tool::Instrument | Tool::Drums => MIDI_AND_INSTRUMENTS,
             Tool::RevVerb
             | Tool::TapeStop
@@ -712,6 +723,9 @@ pub struct Dialog {
     also: Vec<u32>,
     /// VARISPEED on a MIDI clip (no audio, no preview).
     midi: bool,
+    // 1.10.0 denoise
+    /// DENOISE: the project's learned noise (NOISE FROM: LEARNED).
+    noise: Option<crate::denoise::Profile>,
 }
 
 /// The settings each tool has.
@@ -719,8 +733,18 @@ fn params_of(t: Tool, ctx: &Ctx) -> Vec<Param> {
     let d = at::Strip::default();
     match t {
         // 1.5.1 vocal
-        Tool::TameEss | Tool::TamePlosives | Tool::RemoveClicks | Tool::CleanVocal => {
-            vocal_params(t)
+        Tool::TameEss
+        | Tool::TamePlosives
+        | Tool::RemoveClicks
+        | Tool::CleanVocal
+        | Tool::Denoise
+        | Tool::Hum => {
+            let mut v = vocal_params(t);
+            // 1.10.0 denoise: the learned noise when the project has one.
+            if t == Tool::Denoise && ctx.project.noise.is_some() {
+                v[0].set(1.0);
+            }
+            v
         }
         Tool::Strip => vec![
             Param::new("THRESHOLD", "dB", -80.0, -6.0, d.threshold_db),
@@ -1085,6 +1109,7 @@ impl Dialog {
             tex_preset: 1,
             also: take_also(),
             midi: false,
+            noise: ctx.project.noise.as_deref().cloned(),
         })
     }
 
@@ -1139,6 +1164,7 @@ impl Dialog {
             tex_preset: 1,
             also: take_also(),
             midi: true,
+            noise: None,
         }
     }
 
@@ -1501,9 +1527,12 @@ impl Dialog {
                 _ => Preview::None,
             },
             // 1.5.1 vocal (their marks are in `voc`)
-            Tool::TameEss | Tool::TamePlosives | Tool::RemoveClicks | Tool::CleanVocal => {
-                Preview::None
-            }
+            Tool::TameEss
+            | Tool::TamePlosives
+            | Tool::RemoveClicks
+            | Tool::CleanVocal
+            | Tool::Denoise
+            | Tool::Hum => Preview::None,
         };
         if self.listen.is_some() {
             self.play(ctx);
@@ -4069,10 +4098,20 @@ pub(crate) struct Voc {
     /// EVEN OUT VOCALS' target in CLEAN VOCAL (the singing level).
     target: f32,
     sends: Vec<Action>,
+    // 1.10.0 denoise
+    /// What DENOISE and REMOVE HUM measured (the last run).
+    denoise: Option<crate::denoise::Report>,
+    hum: Option<crate::dehum::Found>,
 }
 
 /// The vocal tools' OFF / ON switches.
 const OFF_ON: [&str; 2] = ["OFF", "ON"];
+
+// 1.10.0 denoise
+/// DENOISE's NOISE FROM choice.
+const NOISE_FROM: [&str; 2] = ["QUIETEST PART", "LEARNED"];
+/// REMOVE HUM's MAINS choice.
+const MAINS: [&str; 3] = ["50 HZ", "60 HZ", "AUTO"];
 
 /// The longest stretch PLAY plays (seconds; the zoomed view from its start).
 const PLAY_MAX_S: f64 = 30.0;
@@ -4082,7 +4121,12 @@ impl Tool {
     pub fn is_vocal(self) -> bool {
         matches!(
             self,
-            Tool::TameEss | Tool::TamePlosives | Tool::RemoveClicks | Tool::CleanVocal
+            Tool::TameEss
+                | Tool::TamePlosives
+                | Tool::RemoveClicks
+                | Tool::CleanVocal
+                | Tool::Denoise
+                | Tool::Hum
         )
     }
 }
@@ -4100,6 +4144,39 @@ fn vocal_params(t: Tool) -> Vec<Param> {
         ],
         Tool::TamePlosives => vec![Param::new("AMOUNT", "%", 0.0, 100.0, 60.0), listen],
         Tool::RemoveClicks => vec![Param::new("AMOUNT", "%", 1.0, 100.0, 50.0), listen],
+        // 1.10.0 denoise
+        Tool::Denoise => {
+            use crate::denoise as dn;
+            vec![
+                Param::choice("NOISE FROM", &NOISE_FROM, 0),
+                Param::new(
+                    "AMOUNT",
+                    "dB",
+                    dn::AMOUNT_MIN,
+                    dn::AMOUNT_MAX,
+                    dn::AMOUNT_DEFAULT,
+                )
+                .steps(1.0, 0.5, 1),
+                Param::new("SMOOTHING", "%", 0.0, 100.0, 50.0),
+                listen,
+            ]
+        }
+        Tool::Hum => {
+            let d = crate::dehum::Settings::default();
+            vec![
+                Param::choice("MAINS", &MAINS, 0),
+                Param::new(
+                    "HARMONICS",
+                    "",
+                    1.0,
+                    crate::dehum::MAX_HARMONICS as f32,
+                    d.harmonics as f32,
+                ),
+                Param::choice("BUZZ", &OFF_ON, 0),
+                Param::new("AMOUNT", "%", 0.0, 100.0, 100.0),
+                listen,
+            ]
+        }
         _ => vec![
             Param::choice("CLICKS", &OFF_ON, 1),
             Param::choice("PLOSIVES", &OFF_ON, 1),
@@ -4142,6 +4219,28 @@ impl Dialog {
                 skip,
                 ..Default::default()
             },
+            // 1.10.0 denoise
+            Tool::Denoise => VocalFx {
+                denoise: Some(crate::denoise::Settings {
+                    amount_db: v(1),
+                    smooth: v(2) / 100.0,
+                    profile: if on(0) { self.noise.clone() } else { None },
+                }),
+                ..Default::default()
+            },
+            Tool::Hum => VocalFx {
+                hum: Some(crate::dehum::Settings {
+                    mains: match v(0).round() as usize {
+                        1 => crate::dehum::Mains::Sixty,
+                        2 => crate::dehum::Mains::Auto,
+                        _ => crate::dehum::Mains::Fifty,
+                    },
+                    harmonics: v(1).round().max(1.0) as usize,
+                    buzz: on(2),
+                    amount: v(3) / 100.0,
+                }),
+                ..Default::default()
+            },
             _ => {
                 let target = self.voc.as_ref().map(|s| s.target).unwrap_or(-18.0);
                 VocalFx {
@@ -4159,6 +4258,7 @@ impl Dialog {
                         speed_ms: 300.0,
                     }),
                     skip,
+                    ..Default::default()
                 }
             }
         }
@@ -4191,6 +4291,8 @@ impl Dialog {
                 played: false,
                 target,
                 sends: Vec::new(),
+                denoise: None,
+                hum: None,
             });
         }
         let fx = self.vocal_fx();
@@ -4232,6 +4334,8 @@ impl Dialog {
                 s.rx = None;
                 s.hits = d.hits;
                 s.out = Some(std::sync::Arc::new(d.chans));
+                s.denoise = d.denoise;
+                s.hum = d.hum;
                 let again = s.dirty;
                 let play = std::mem::take(&mut s.want_play);
                 if again {
@@ -4262,6 +4366,10 @@ impl Dialog {
     fn vocal_toggle(&mut self, i: usize) {
         let Some(s) = self.voc.as_mut() else { return };
         let Some(h) = s.hits.get_mut(i) else { return };
+        // 1.10.0 denoise: the noise stretch is shown, not skipped.
+        if h.kind == crate::vocal::Kind::Noise {
+            return;
+        }
         h.skip = !h.skip;
         let key = (h.kind, h.start);
         if h.skip {
@@ -4386,6 +4494,10 @@ impl Dialog {
         let Some(s) = &self.voc else {
             return "Reading the audio ...".into();
         };
+        // 1.10.0 denoise
+        if self.tool == Tool::Denoise || self.tool == Tool::Hum {
+            return self.clean_summary(s);
+        }
         if s.out.is_none() {
             return "Finding the hits ...".into();
         }
@@ -4436,6 +4548,75 @@ impl Dialog {
         format!("{what}{busy} · click a mark to skip it · SPACE plays · a new take")
     }
 
+    // 1.10.0 denoise
+    /// The summary line of DENOISE and REMOVE HUM: what was measured.
+    fn clean_summary(&self, s: &Voc) -> String {
+        let busy = if self.vocal_running() {
+            " · updating"
+        } else {
+            ""
+        };
+        let tail = format!("{busy} · SPACE plays · a new take");
+        if s.out.is_none() {
+            return if self.tool == Tool::Hum {
+                "Measuring the hum ...".into()
+            } else {
+                "Learning the noise ...".into()
+            };
+        }
+        let at = |f: u64| {
+            let t = f as f64 / s.rate.max(1) as f64;
+            format!("{}:{:04.1}", (t / 60.0).floor() as u64, t % 60.0)
+        };
+        if self.tool == Tool::Denoise {
+            let Some(r) = &s.denoise else {
+                return format!("Nothing to learn the noise from (silent){tail}");
+            };
+            let want_learned = self.params.first().is_some_and(|p| p.value >= 0.5);
+            let from = match (&self.noise, r.learned, r.stretch) {
+                (Some(p), true, _) => format!(
+                    "Noise learned from {} ({:.1} s, {:.0} dBFS)",
+                    if p.from.is_empty() { "a clip" } else { &p.from },
+                    p.secs,
+                    p.level_db()
+                ),
+                (_, _, Some((a, b))) => format!(
+                    "{}Noise from the quietest {:.1} s at {} ({:.0} dBFS), {:.1} dB lower there",
+                    if want_learned {
+                        "Nothing learned yet (LEARN NOISE FROM SELECTION). "
+                    } else {
+                        ""
+                    },
+                    (b - a) as f64 / s.rate.max(1) as f64,
+                    at(a),
+                    r.noise_db,
+                    r.less_db
+                ),
+                _ => "No noise found".into(),
+            };
+            return format!("{from}{tail}");
+        }
+        match &s.hum {
+            Some(f) if f.clear => {
+                let drift = if f.hi - f.lo >= 0.005 {
+                    format!(" ({:.2} to {:.2})", f.lo, f.hi)
+                } else {
+                    String::new()
+                };
+                format!(
+                    "Hum {:.2} Hz{drift} · {} harmonics, {} stand out · {:.0} dBFS taken away{tail}",
+                    f.hz, f.harmonics, f.strong, f.level_db
+                )
+            }
+            Some(f) if f.harmonics > 0 => format!(
+                "No clear hum at {:.0} Hz: {} harmonics taken at {:.2} Hz ({:.0} dBFS){tail}",
+                f.base, f.harmonics, f.hz, f.level_db
+            ),
+            Some(_) => format!("No mains hum found (AUTO): nothing changes{tail}"),
+            None => format!("Too short to measure a hum (a second at least){tail}"),
+        }
+    }
+
     /// The marks: one per hit, with its amount; a skipped one hollow.
     fn vocal_draw(&self, c: &mut Canvas, pr: R, ctx: &Ctx) {
         let pal = ctx.pal;
@@ -4453,6 +4634,7 @@ impl Dialog {
                 crate::vocal::Kind::Plosive => pal.warn,
                 crate::vocal::Kind::Breath => pal.label,
                 crate::vocal::Kind::Click => pal.text,
+                crate::vocal::Kind::Noise => pal.led,
             };
             let hot = self.hover == Some(Hit::Mark(i));
             if !h.skip {
@@ -4476,6 +4658,7 @@ impl Dialog {
             if xa > last_label + 34.0 && xa + 30.0 < pr.right() {
                 let t = match h.kind {
                     crate::vocal::Kind::Click => "×".to_string(),
+                    crate::vocal::Kind::Noise => "NOISE".to_string(),
                     _ if h.skip => "skip".to_string(),
                     _ => format!("-{:.1}", h.db),
                 };
@@ -6616,5 +6799,183 @@ mod tests {
             .all(|l| !l.words.is_empty()));
         assert_eq!(lyric_lines(&fx, a, b), here);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // 1.10.0 denoise
+    /// A guitar through a humming, hissing amp (4 s at 48 kHz): 50 Hz hum
+    /// with its harmonics, hiss, notes from 1 s on.
+    fn amp_sound() -> Vec<f32> {
+        let rate = 48_000u32;
+        let n = 4 * rate as usize;
+        let mut x = vec![0.0f32; n];
+        for (k, f) in [196.0f32, 247.0, 294.0].iter().enumerate() {
+            crate::denoise::tests::pluck(&mut x, rate, rate as usize + k * 30_000, *f, 0.3, 0.6);
+        }
+        let z = crate::denoise::tests::noise(n, 4);
+        for (i, v) in x.iter_mut().enumerate() {
+            let th = std::f64::consts::TAU * 50.03 * i as f64 / rate as f64;
+            let hum: f64 = (1..=6)
+                .map(|h| 0.01 / h as f64 * (h as f64 * th).cos())
+                .sum();
+            *v += hum as f32 + 0.006 * z[i];
+        }
+        x
+    }
+
+    /// The item labelled `label` anywhere in `rows`.
+    fn item<A: Clone>(rows: &[Row<A>], label: &str) -> Option<A> {
+        rows.iter().find_map(|r| match r {
+            Row::Item { label: l, act, .. } if l == label => act.clone(),
+            Row::Sub { rows, .. } => item(rows, label),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn denoise_and_hum_open_measure_and_apply_one_step() {
+        let dir = tmpdir("denoise-dialog");
+        let mut fx = demo(&dir);
+        with_sound(&mut fx, &amp_sound());
+        let enter = KeyEvent {
+            key: Some(Key::Enter),
+            ..Default::default()
+        };
+        // In PROCESS > CLEAN UP, and in PROCESS SELECTION with LEARN NOISE.
+        let c = fx.clip(AUDIO);
+        let ctx = fx.ctx();
+        let rows = rows(&c, &ctx, |a| a);
+        assert_eq!(
+            item(&rows, "DENOISE..."),
+            Some(ToolAct::Open(Tool::Denoise))
+        );
+        assert_eq!(item(&rows, "REMOVE HUM..."), Some(ToolAct::Open(Tool::Hum)));
+        assert_eq!(Tool::Denoise.group(), CLEAN_UP);
+        let sel = super::super::clipmenu::Sel::new(AUDIO, 0, 48_000);
+        let r = super::super::clipmenu::rows_at(&c, &ctx, None, Some(sel));
+        use super::super::clipmenu::ClipAct;
+        assert!(matches!(
+            item(&r, "LEARN NOISE FROM SELECTION"),
+            Some(ClipAct::RangeFx(_, crate::audioedit::RangeFx::LearnNoise))
+        ));
+        assert!(matches!(
+            item(&r, "DENOISE..."),
+            Some(ClipAct::ToolRange(_, Tool::Denoise))
+        ));
+        // DENOISE: the quietest part found and shown, then applied.
+        let mut d = ready(&fx, Tool::Denoise);
+        let ctx = fx.ctx();
+        let s = d.summary(&ctx);
+        assert!(s.starts_with("Noise from the quietest 0.5 s at 0:0"), "{s}");
+        let hits = d.voc.as_ref().unwrap().hits.clone();
+        let noise = hits
+            .iter()
+            .position(|h| h.kind == crate::vocal::Kind::Noise)
+            .expect("the noise stretch is marked");
+        assert!(hits[noise].end <= 48_000, "{:?}", hits[noise]);
+        // Its mark is not skipped by a click.
+        d.vocal_toggle(noise);
+        assert!(!d.voc.as_ref().unwrap().hits[noise].skip);
+        let out = d.key(&enter, &ctx).expect("applied");
+        assert!(ops(&out).is_empty());
+        let sent: Vec<&crate::vocal::VocalFx> = out
+            .iter()
+            .filter_map(|a| match a {
+                Action::Send(ToEngine::VocalFx { fx, .. }) => Some(&**fx),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sent.len(), 1);
+        let dn = sent[0].denoise.clone().expect("denoise");
+        assert_eq!(dn.amount_db, crate::denoise::AMOUNT_DEFAULT);
+        assert!(dn.profile.is_none());
+        // A learned noise in the project: the window starts on LEARNED
+        // and sends it along.
+        let prof = crate::denoise::profile(&[amp_sound()], 48_000, 0, 48_000, "AMP").unwrap();
+        crate::ops::apply(
+            &mut fx.p,
+            &Op::SetNoise {
+                profile: Some(Box::new(prof.clone())),
+            },
+        )
+        .unwrap();
+        let mut d = ready(&fx, Tool::Denoise);
+        let ctx = fx.ctx();
+        assert_eq!(d.params[0].text(), "LEARNED");
+        assert!(
+            d.summary(&ctx).starts_with("Noise learned from AMP (1.0 s"),
+            "{}",
+            d.summary(&ctx)
+        );
+        let out = d.key(&enter, &ctx).unwrap();
+        assert!(out.iter().any(|a| matches!(a,
+            Action::Send(ToEngine::VocalFx { fx, .. })
+                if fx.denoise.as_ref().and_then(|s| s.profile.as_ref()) == Some(&prof))));
+        // The project keeps it (saved and loaded).
+        let json = serde_json::to_string(&fx.p).unwrap();
+        let back: crate::model::Project = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.noise.as_deref(), Some(&prof));
+        // REMOVE HUM: the hum measured and named, then applied.
+        let mut d = ready(&fx, Tool::Hum);
+        let ctx = fx.ctx();
+        let s = d.summary(&ctx);
+        assert!(s.starts_with("Hum 50.0"), "{s}");
+        assert!(s.contains("8 harmonics"), "{s}");
+        d.params[0].set(2.0);
+        assert_eq!(d.params[0].text(), "AUTO");
+        d.update(&ctx);
+        while d.busy() {
+            d.poll(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let out = d.key(&enter, &ctx).unwrap();
+        assert!(out.iter().any(|a| matches!(a,
+            Action::Send(ToEngine::VocalFx { fx, .. })
+                if fx.hum.is_some_and(|h| h.mains == crate::dehum::Mains::Auto))));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// DENOISE's and REMOVE HUM's windows (`NIRUDAW_SHOTS=<dir>`).
+    #[test]
+    fn denoise_pictures() {
+        use crate::ui::peaks::PeakCache;
+        use crate::ui::record::RecordView;
+        use crate::ui::view::View;
+        use niruaudio::gui::canvas::Fonts;
+        let Some(dir_out) = std::env::var_os("NIRUDAW_SHOTS") else {
+            return;
+        };
+        let outd = std::path::PathBuf::from(dir_out);
+        std::fs::create_dir_all(&outd).unwrap();
+        let dir = tmpdir("denoise-shots");
+        let mut fx = demo(&dir);
+        with_sound(&mut fx, &amp_sound());
+        for theme in ["niru-noir", "niru-carl-larsson"] {
+            fx.theme(theme);
+            for t in [Tool::Denoise, Tool::Hum] {
+                let d = ready(&fx, t);
+                let ctx = fx.ctx();
+                let (w, h) = shot_size();
+                let mut pm = tiny_skia::Pixmap::new(w as u32, h as u32).unwrap();
+                let mut fonts = Fonts::new();
+                let mut c = Canvas::new(&mut pm, 1.0, &mut fonts);
+                c.rect(R::new(0.0, 0.0, w, h), fx.pal.chassis, 1.0);
+                let r = R::new(0.0, 41.0, w, h - 65.0);
+                let mut rv = RecordView::new(
+                    Default::default(),
+                    std::rc::Rc::new(RefCell::new(PeakCache::new())),
+                );
+                rv.draw(&mut c, r, &ctx);
+                d.draw(&mut c, r, &ctx);
+                let short = if theme == "niru-noir" {
+                    "noir"
+                } else {
+                    "light"
+                };
+                let name = t.name().to_lowercase().replace(' ', "-");
+                pm.save_png(outd.join(format!("clean-{name}-{short}.png")))
+                    .unwrap();
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

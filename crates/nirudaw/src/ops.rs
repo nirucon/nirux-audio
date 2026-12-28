@@ -270,6 +270,12 @@ pub enum Op {
     SetOnTop {
         on: bool,
     },
+    // 1.10.0 denoise
+    /// The project's learned noise (LEARN NOISE FROM SELECTION; None
+    /// forgets it).
+    SetNoise {
+        profile: Option<Box<crate::denoise::Profile>>,
+    },
     SetPunch {
         range: Range,
     },
@@ -571,6 +577,7 @@ impl Op {
             Op::SetLoop { .. } => "Loop".into(),
             Op::SetXFades { .. } => "Crossfades".into(),
             Op::SetOnTop { .. } => "Clip on top".into(),
+            Op::SetNoise { .. } => "Learn noise".into(),
             Op::SetPunch { .. } => "Punch".into(),
             Op::SetClick { .. } => "Click".into(),
             Op::SetClickLevel { .. } => "Click level".into(),
@@ -1574,6 +1581,7 @@ fn apply_op(p: &mut Project, op: &Op) -> Result<(), String> {
         Op::SetLoop { range } => p.looping = *range,
         Op::SetXFades { on } => p.xfades = *on,
         Op::SetOnTop { on } => p.on_top = *on,
+        Op::SetNoise { profile } => p.noise = profile.clone(),
         Op::SetPunch { range } => p.punch = *range,
         Op::SetClick { click } => p.click = click.clone(),
         Op::SetClickLevel {

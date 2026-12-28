@@ -13,6 +13,11 @@
 //! (for the new take) call it on the same frames with the same settings
 //! and find the same hits; a skipped hit is named by its kind and start.
 //!
+//! DENOISE and REMOVE HUM (1.10.0) run here too, before the rest
+//! (`denoise`, `dehum`): they change the whole range, not only hits, so
+//! their result is faded in from the original over 10 ms at each edge of
+//! the range (no click where a selection's new take meets the clip).
+//!
 //! CLEAN VOCAL's order: clicks, plosives, breaths, esses, then the level.
 //! Clicks and pops first, so neither the breath finder nor the de-esser
 //! hears them; breaths before the esses, so a breath's hiss is not taken
@@ -31,6 +36,10 @@ pub enum Kind {
     Plosive,
     Breath,
     Ess,
+    // 1.10.0 denoise
+    /// DENOISE: the quietest stretch the noise was learned from (not a
+    /// hit to skip).
+    Noise,
 }
 
 impl Kind {
@@ -40,6 +49,7 @@ impl Kind {
             Kind::Plosive => "plosive",
             Kind::Breath => "breath",
             Kind::Ess => "S",
+            Kind::Noise => "noise stretch",
         }
     }
 }
@@ -101,6 +111,13 @@ pub struct VocalFx {
     /// Hits left alone: (kind, the hit's first frame).
     #[serde(default)]
     pub skip: Vec<(Kind, u64)>,
+    // 1.10.0 denoise
+    /// DENOISE: the noise learned and taken out.
+    #[serde(default)]
+    pub denoise: Option<crate::denoise::Settings>,
+    /// REMOVE HUM: mains hum and buzz.
+    #[serde(default)]
+    pub hum: Option<crate::dehum::Settings>,
 }
 
 impl VocalFx {
@@ -112,12 +129,18 @@ impl VocalFx {
             self.breaths.is_some(),
             self.esses.is_some(),
             self.level.is_some(),
+            self.denoise.is_some(),
+            self.hum.is_some(),
         ]
         .iter()
         .filter(|b| **b)
         .count();
         if n > 1 {
             "CLEAN"
+        } else if self.denoise.is_some() {
+            "DENOISE"
+        } else if self.hum.is_some() {
+            "DEHUM"
         } else if self.esses.is_some() {
             "DEESS"
         } else if self.plosives.is_some() {
@@ -137,6 +160,8 @@ impl VocalFx {
             "DEESS" => "Tame esses",
             "DEPOP" => "Tame plosives",
             "DECLICK" => "Remove clicks",
+            "DENOISE" => "Denoise",
+            "DEHUM" => "Remove hum",
             "BREATHS" => "Lower breaths",
             _ => "Even out vocals",
         }
@@ -148,6 +173,8 @@ impl VocalFx {
             && self.breaths.is_none()
             && self.esses.is_none()
             && self.level.is_none()
+            && self.denoise.is_none()
+            && self.hum.is_none()
     }
 
     /// Whether the hit `kind` at frames `a..b` is one the user skipped
@@ -177,6 +204,11 @@ pub struct Hit {
 pub struct Done {
     pub chans: Vec<Vec<f32>>,
     pub hits: Vec<Hit>,
+    // 1.10.0 denoise
+    /// What DENOISE learned and did.
+    pub denoise: Option<crate::denoise::Report>,
+    /// What REMOVE HUM found.
+    pub hum: Option<crate::dehum::Found>,
 }
 
 /// Run `fx` over `chans` (one or two channels of equal length) at `rate`.
@@ -185,7 +217,11 @@ pub fn run(chans: &[Vec<f32>], rate: u32, fx: &VocalFx, progress: &mut dyn FnMut
     let mut hits = Vec::new();
     let n = out.first().map(|c| c.len()).unwrap_or(0);
     if n == 0 || rate == 0 {
-        return Done { chans: out, hits };
+        return Done {
+            chans: out,
+            hits,
+            ..Default::default()
+        };
     }
     let slack = (rate / 500).max(1) as u64;
     let steps = [
@@ -194,6 +230,8 @@ pub fn run(chans: &[Vec<f32>], rate: u32, fx: &VocalFx, progress: &mut dyn FnMut
         fx.breaths.is_some(),
         fx.esses.is_some(),
         fx.level.is_some(),
+        fx.denoise.is_some(),
+        fx.hum.is_some(),
     ];
     let total = steps.iter().filter(|b| **b).count().max(1) as f32;
     let mut done = 0.0;
@@ -201,6 +239,31 @@ pub fn run(chans: &[Vec<f32>], rate: u32, fx: &VocalFx, progress: &mut dyn FnMut
         done += 1.0;
         p(done / total);
     };
+    // 1.10.0 denoise: the hum first (it would be learned as noise), then
+    // the noise, then the rest on the cleaned sound.
+    let mut hum_found = None;
+    if let Some(h) = &fx.hum {
+        let (y, f) = crate::dehum::run(&out, rate, h, &mut |_| {});
+        out = edge_fade(&out, y, rate);
+        hum_found = f;
+        tick(progress);
+    }
+    let mut report = None;
+    if let Some(d) = &fx.denoise {
+        let (y, r) = crate::denoise::run(&out, rate, d, &mut |_| {});
+        out = edge_fade(&out, y, rate);
+        if let Some((a, b)) = r.stretch {
+            hits.push(Hit {
+                kind: Kind::Noise,
+                start: a,
+                end: b,
+                db: r.less_db,
+                skip: false,
+            });
+        }
+        report = Some(r);
+        tick(progress);
+    }
     if let Some(a) = fx.clicks {
         clicks(&mut out, rate, a, fx, slack, &mut hits);
         tick(progress);
@@ -249,7 +312,38 @@ pub fn run(chans: &[Vec<f32>], rate: u32, fx: &VocalFx, progress: &mut dyn FnMut
         tick(progress);
     }
     hits.sort_by_key(|h| (h.start, h.kind as u8));
-    Done { chans: out, hits }
+    Done {
+        chans: out,
+        hits,
+        denoise: report,
+        hum: hum_found,
+    }
+}
+
+// 1.10.0 denoise
+/// How long a range-wide tool's result fades in from the original at each
+/// edge (ms).
+pub const EDGE_MS: f64 = 10.0;
+
+/// `new` faded in from `old` over `EDGE_MS` at the start and back out at
+/// the end (raised cosine; at most a third of the range each), so the
+/// range joins the audio around it without a step.
+pub fn edge_fade(old: &[Vec<f32>], mut new: Vec<Vec<f32>>, rate: u32) -> Vec<Vec<f32>> {
+    let n = new.first().map(|c| c.len()).unwrap_or(0);
+    let len = ((EDGE_MS * rate as f64 / 1000.0) as usize).min(n / 3);
+    if len == 0 {
+        return new;
+    }
+    for (o, y) in old.iter().zip(new.iter_mut()) {
+        for i in 0..len {
+            let w = 0.5 - 0.5 * (std::f64::consts::PI * i as f64 / len as f64).cos();
+            let w = w as f32;
+            let j = n - 1 - i;
+            y[i] = o[i] + w * (y[i] - o[i]);
+            y[j] = o[j] + w * (y[j] - o[j]);
+        }
+    }
+    new
 }
 
 /// What a tool took away: `orig` minus `out` (LISTEN).
@@ -907,6 +1001,7 @@ mod tests {
                 speed_ms: 300.0,
             }),
             skip: Vec::new(),
+            ..Default::default()
         };
         let mut steps = Vec::new();
         let a = run(&[x.clone()], SR, &fx, &mut |f| steps.push(f));
@@ -968,6 +1063,7 @@ mod tests {
                         speed_ms: 300.0,
                     }),
                     skip: Vec::new(),
+                    ..Default::default()
                 },
             ),
         ] {
@@ -979,5 +1075,241 @@ mod tests {
                 d.hits.len()
             );
         }
+    }
+
+    // 1.10.0 denoise
+    /// A guitar take through a humming, hissing amp: plucked notes, 50 Hz
+    /// hum with 8 harmonics at -40 dBFS, white noise at -46 dBFS (stereo,
+    /// the right a little quieter).
+    fn amp_take(rate: u32, secs: f32) -> (Vec<Vec<f32>>, Vec<Vec<f32>>) {
+        let n = (secs * rate as f32) as usize;
+        let mut g = vec![0.0f32; n];
+        let mut t = rate as usize;
+        let mut k = 0;
+        while t + rate as usize / 2 < n {
+            crate::denoise::tests::pluck(&mut g, rate, t, [196.0, 247.0, 82.4][k % 3], 0.3, 0.7);
+            t += rate as usize * 2 / 3;
+            k += 1;
+        }
+        let clean = vec![g.clone(), g.iter().map(|v| 0.8 * v).collect::<Vec<f32>>()];
+        let x = clean
+            .iter()
+            .enumerate()
+            .map(|(c, s)| {
+                let z = crate::denoise::tests::noise(n, 21 + c as u32);
+                s.iter()
+                    .enumerate()
+                    .map(|(i, v)| {
+                        let th = std::f64::consts::TAU * 50.0 * i as f64 / rate as f64;
+                        let hum: f64 = (1..=8)
+                            .map(|h| 0.01 / h as f64 * (h as f64 * th).cos())
+                            .sum();
+                        v + hum as f32 + 0.01 * z[i]
+                    })
+                    .collect()
+            })
+            .collect();
+        (clean, x)
+    }
+
+    /// The worst click measure around frame `at` (within 5 ms): the
+    /// largest second difference against the largest of the signal around
+    /// it (50 ms either side, the edit left out).
+    fn click_ratio(x: &[f32], at: usize, rate: u32) -> f32 {
+        let d2 = |i: usize| (x[i] - 2.0 * x[i - 1] + x[i - 2]).abs();
+        let w = rate as usize / 200;
+        let far = rate as usize / 20;
+        let near = (at - w..at + w).map(d2).fold(0.0f32, f32::max);
+        let around = (at - far..at - w)
+            .chain(at + w..at + far)
+            .map(d2)
+            .fold(0.0f32, f32::max);
+        near / around.max(1e-9)
+    }
+
+    #[test]
+    fn denoise_and_hum_on_a_selection_join_the_clip_without_a_click() {
+        for rate in [44_100u32, 48_000, 96_000] {
+            let (_, x) = amp_take(rate, 6.0);
+            let r = rate as usize;
+            // A selection from 2.13 s to 4.71 s (inside notes).
+            let (a, b) = (r * 213 / 100, r * 471 / 100);
+            let part: Vec<Vec<f32>> = x.iter().map(|c| c[a..b].to_vec()).collect();
+            let fx = VocalFx {
+                hum: Some(crate::dehum::Settings::default()),
+                denoise: Some(crate::denoise::Settings::default()),
+                ..Default::default()
+            };
+            let d = run(&part, rate, &fx, &mut |_| {});
+            assert_eq!(d.chans[0].len(), b - a);
+            // The edges are the original's samples: the new take starts
+            // and ends where the clip around it is.
+            for (o, y) in part.iter().zip(&d.chans) {
+                assert_eq!(o[0], y[0]);
+                assert_eq!(o[o.len() - 1], y[y.len() - 1]);
+            }
+            // Spliced into the clip: no step and no click at either join,
+            // and no DC.
+            for (c, y) in d.chans.iter().enumerate() {
+                let mut s = x[c].clone();
+                s[a..b].copy_from_slice(y);
+                // What the edit changed (zero outside the range) grows in
+                // and out without a step: its sample-to-sample change at
+                // each join is no bigger than inside the range, where the
+                // tool is fully on.
+                let dif: Vec<f32> = s.iter().zip(&x[c]).map(|(p, q)| p - q).collect();
+                let step = |i: usize| (dif[i] - dif[i - 1]).abs();
+                let w = r / 500;
+                let inside = (a + r / 10..b - r / 10).map(step).fold(0.0f32, f32::max);
+                for at in [a, b] {
+                    let near = (at - w..at + w).map(step).fold(0.0f32, f32::max);
+                    assert!(near <= inside, "{rate} ch{c} at {at}: {near} > {inside}");
+                    assert!(
+                        step(at) < 0.05 * inside,
+                        "{rate}: a step of {} at {at}",
+                        step(at)
+                    );
+                }
+                // And the result is as smooth as the original there.
+                for at in [a, b] {
+                    let k = click_ratio(&s, at, rate);
+                    let k0 = click_ratio(&x[c], at, rate);
+                    assert!(
+                        k < k0.max(1.0) * 1.5,
+                        "{rate} ch{c} at {at}: {k} (was {k0})"
+                    );
+                }
+                let dc = y
+                    .iter()
+                    .zip(&part[c])
+                    .map(|(p, q)| (p - q) as f64)
+                    .sum::<f64>()
+                    / y.len() as f64;
+                assert!(dc.abs() < 1e-4, "DC {dc}");
+            }
+            // High-frequency flux at the joins: 2 ms windows of the second
+            // difference's energy, the joins against the median.
+            let mut s = x[0].clone();
+            s[a..b].copy_from_slice(&d.chans[0]);
+            let w = r / 500;
+            let e = |i: usize| -> f64 {
+                (i..i + w)
+                    .map(|j| ((s[j] - 2.0 * s[j - 1] + s[j - 2]) as f64).powi(2))
+                    .sum()
+            };
+            let mut all: Vec<f64> = (1..s.len() / w - 1).map(|k| e(k * w)).collect();
+            all.sort_by(|p, q| p.total_cmp(q));
+            let typical = all[all.len() * 9 / 10];
+            for at in [a, b] {
+                let near = (at - w..at + w)
+                    .step_by(w / 2)
+                    .map(e)
+                    .fold(0.0f64, f64::max);
+                assert!(near < 2.0 * typical, "{rate}: flux {near} vs {typical}");
+            }
+        }
+    }
+
+    #[test]
+    fn clean_up_takes_hum_and_noise_out_and_keeps_the_guitar() {
+        let rate = 48_000;
+        let (clean, x) = amp_take(rate, 8.0);
+        let fx = VocalFx {
+            hum: Some(crate::dehum::Settings::default()),
+            denoise: Some(crate::denoise::Settings::default()),
+            ..Default::default()
+        };
+        assert_eq!(fx.tag(), "CLEAN");
+        let d = run(&x, rate, &fx, &mut |_| {});
+        let f = d.hum.expect("hum found");
+        assert!(f.clear && (f.hz - 50.0).abs() < 0.02, "{f:?}");
+        let rep = d.denoise.expect("denoised");
+        let (sa, sb) = rep.stretch.expect("the quiet start");
+        assert!(sb <= rate as u64);
+        assert!(d
+            .hits
+            .iter()
+            .any(|h| h.kind == Kind::Noise && h.start == sa));
+        // The quiet start: hum and hiss down together.
+        let r = rate as usize;
+        let e = |c: &[f32]| {
+            c[r / 10..r * 9 / 10]
+                .iter()
+                .map(|v| (*v as f64).powi(2))
+                .sum::<f64>()
+        };
+        let down = 10.0 * (e(&x[0]) / e(&d.chans[0])).log10();
+        // The guitar: correlation with the clean one over the notes.
+        let (mut dot, mut ss, mut yy) = (0.0f64, 0.0f64, 0.0f64);
+        for i in r..x[0].len() - r / 2 {
+            let (p, q) = (clean[0][i] as f64, d.chans[0][i] as f64);
+            dot += p * q;
+            ss += p * p;
+            yy += q * q;
+        }
+        let corr = dot / (ss * yy).sqrt();
+        eprintln!(
+            "CLEAN UP: hum {:.2} Hz, floor down {down:.1} dB, guitar correlation {corr:.4}",
+            f.hz
+        );
+        assert!(down > 12.0, "{down}");
+        assert!(corr > 0.995, "{corr}");
+        assert_eq!(
+            VocalFx {
+                denoise: fx.denoise.clone(),
+                ..Default::default()
+            }
+            .tag(),
+            "DENOISE"
+        );
+        assert_eq!(
+            VocalFx {
+                hum: fx.hum,
+                ..Default::default()
+            }
+            .name(),
+            "Remove hum"
+        );
+    }
+
+    #[test]
+    fn long_clips_denoise_and_dehum_whole() {
+        let rate = 48_000;
+        let n = 5 * 60 * rate as usize;
+        let z = crate::denoise::tests::noise(n, 9);
+        let x: Vec<f32> = (0..n)
+            .map(|i| {
+                let th = std::f64::consts::TAU * 50.02 * i as f64 / rate as f64;
+                0.005 * z[i] + (0.01 * th.cos()) as f32
+            })
+            .collect();
+        let fx = VocalFx {
+            hum: Some(crate::dehum::Settings::default()),
+            denoise: Some(crate::denoise::Settings::default()),
+            ..Default::default()
+        };
+        let t = std::time::Instant::now();
+        let h = crate::dehum::run(
+            std::slice::from_ref(&x),
+            rate,
+            &crate::dehum::Settings::default(),
+            &mut |_| {},
+        );
+        let th = t.elapsed().as_secs_f32();
+        let t = std::time::Instant::now();
+        let _ = crate::denoise::run(
+            &h.0,
+            rate,
+            &crate::denoise::Settings::default(),
+            &mut |_| {},
+        );
+        eprintln!(
+            "5 minutes mono: HUM {th:.2} s, DENOISE {:.2} s",
+            t.elapsed().as_secs_f32()
+        );
+        let d = run(&[x], rate, &fx, &mut |_| {});
+        assert_eq!(d.chans[0].len(), n);
+        assert!(d.chans[0].iter().all(|v| v.is_finite()));
+        assert!(d.hum.is_some_and(|f| (f.hz - 50.02).abs() < 0.01));
     }
 }

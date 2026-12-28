@@ -6949,7 +6949,8 @@ impl Engine {
     /// one undo step for all.
     fn range_fxs(&mut self, sels: &[(u32, u64, u64)], fx: crate::audioedit::RangeFx) {
         use crate::audioedit::RangeFx;
-        if sels.len() == 1 {
+        // 1.10.0 denoise: one noise is learned, from the clip clicked.
+        if sels.len() == 1 || (fx == RangeFx::LearnNoise && !sels.is_empty()) {
             let (c, a, b) = sels[0];
             return self.range_fx(c, a, b, fx, None);
         }
@@ -7039,6 +7040,36 @@ impl Engine {
             return self.message("Select some audio first", true);
         }
         match fx {
+            // 1.10.0 denoise
+            RangeFx::LearnNoise => {
+                let piece = crate::model::AudioTake {
+                    file: take.file.clone(),
+                    src: take.src + ae::src_off(&c, f0),
+                };
+                let name = if c.name.is_empty() {
+                    "a clip"
+                } else {
+                    c.name.as_str()
+                };
+                let p = match learn_noise(&self.dir, &piece, f1 - f0, name) {
+                    Ok(p) => p,
+                    Err(e) => return self.message(&format!("Learn noise: {e}"), true),
+                };
+                let (secs, db) = (p.secs, p.level_db());
+                if self.apply(
+                    Op::SetNoise {
+                        profile: Some(Box::new(p)),
+                    },
+                    None,
+                ) {
+                    self.message(
+                        &format!(
+                            "Noise learned from {secs:.1} s ({db:.0} dBFS): DENOISE uses it on any clip (NOISE FROM: LEARNED)"
+                        ),
+                        false,
+                    );
+                }
+            }
             RangeFx::Normalize => {
                 let Ok(m) = crate::engine::media::Media::open(&self.dir.join(&take.file)) else {
                     return self.message("The clip's file is missing", true);
@@ -10284,6 +10315,29 @@ fn render_align(
     Ok(crate::model::AudioTake { file, src: h0 })
 }
 
+// 1.10.0 denoise
+/// LEARN NOISE FROM SELECTION: the noise of `frames` of `take` (at most
+/// `denoise::LEARN_MAX_S`) as a profile for DENOISE.
+fn learn_noise(
+    dir: &Path,
+    take: &crate::model::AudioTake,
+    frames: u64,
+    name: &str,
+) -> Result<crate::denoise::Profile, String> {
+    use crate::engine::media::Media;
+    let m = Media::open(&dir.join(&take.file)).map_err(|_| "the clip's file is missing")?;
+    let n = frames
+        .min((crate::denoise::LEARN_MAX_S * m.rate as f64) as u64)
+        .min(m.frames.saturating_sub(take.src));
+    let chans: Vec<Vec<f32>> = (0..m.channels.clamp(1, 2))
+        .map(|ch| (0..n).map(|f| m.sample(take.src + f, ch)).collect())
+        .collect();
+    if n == 0 || chans.iter().all(|c| c.iter().all(|v| v.abs() < 1e-7)) {
+        return Err("the selection is silent (select a part with only the noise)".into());
+    }
+    crate::denoise::profile(&chans, m.rate, 0, n, name).ok_or_else(|| "nothing to learn".into())
+}
+
 // 1.5.1 vocal
 /// A vocal tool over `frames` of `take` into a new file.
 fn render_vocal(
@@ -10753,6 +10807,66 @@ mod tool_tests {
             zc(10000, 80000)
         );
         assert!((zc(100000, 140000) - 330.0).abs() < 4.0);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    // 1.10.0 denoise
+    #[test]
+    fn learned_noise_cleans_another_take_through_the_engine_render() {
+        let d = dir("denoise");
+        let rate = 48_000u32;
+        let n = 4 * rate as usize;
+        let mut s = 3u32;
+        let mut hiss = || {
+            s ^= s << 13;
+            s ^= s >> 17;
+            s ^= s << 5;
+            0.01 * ((s as f32 / u32::MAX as f32) * 2.0 - 1.0)
+        };
+        // The amp's noise alone (a count-in), and a take with a tone on it.
+        let count_in: Vec<f32> = (0..rate as usize).map(|_| hiss()).collect();
+        let x: Vec<f32> = (0..n)
+            .map(|i| {
+                let t = i as f32 / rate as f32;
+                hiss() + 0.3 * (std::f32::consts::TAU * 220.0 * t).sin() * (t > 2.0) as u8 as f32
+            })
+            .collect();
+        write_wav_f32(&d.join("media/count.wav"), rate, &[&count_in]).unwrap();
+        write_wav_f32(&d.join("media/take.wav"), rate, &[&x]).unwrap();
+        let piece = |f: &str| crate::model::AudioTake {
+            file: f.into(),
+            src: 0,
+        };
+        let p = learn_noise(&d, &piece("media/count.wav"), rate as u64, "GTR").unwrap();
+        assert_eq!((p.rate, p.from.as_str()), (rate, "GTR"));
+        assert!((p.secs - 1.0).abs() < 1e-3);
+        let fx = crate::vocal::VocalFx {
+            denoise: Some(crate::denoise::Settings {
+                profile: Some(p),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let (file, nf) =
+            render_vocal(&d, &piece("media/take.wav"), n as u64, &fx, &mut |_| {}).unwrap();
+        assert_eq!(nf, n as u64);
+        let m = Media::open(&d.join(&file)).unwrap();
+        assert_eq!(m.frames, n as u64);
+        let e = |a: usize, b: usize, f: &dyn Fn(usize) -> f32| -> f64 {
+            (a..b).map(|i| (f(i) as f64).powi(2)).sum()
+        };
+        let r = rate as usize;
+        let before = e(r / 2, 3 * r / 2, &|i| x[i]);
+        let after = e(r / 2, 3 * r / 2, &|i| m.sample(i as u64, 0));
+        let down = 10.0 * (before / after).log10();
+        assert!(down > 10.5, "{down}");
+        // The tone keeps its level.
+        let t0 = e(5 * r / 2, 7 * r / 2, &|i| x[i]);
+        let t1 = e(5 * r / 2, 7 * r / 2, &|i| m.sample(i as u64, 0));
+        assert!((10.0 * (t0 / t1).log10()).abs() < 0.1);
+        // A silent selection learns nothing.
+        write_wav_f32(&d.join("media/zero.wav"), rate, &[&vec![0.0; 4800]]).unwrap();
+        assert!(learn_noise(&d, &piece("media/zero.wav"), 4800, "Z").is_err());
         let _ = std::fs::remove_dir_all(d);
     }
 }
