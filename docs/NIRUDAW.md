@@ -303,6 +303,51 @@ marker or a part gives it its own colour (or "the track's colour" back).
 NIRUX AUDIO settings), Record and Edit get thin wooden cheeks at the sides
 and the CONSOLE a wooden frame. Off, they are plain.
 
+### Scrolling and finding your way in a big session
+
+Made for a laptop with a touchpad as much as for a mouse, and for
+sessions of an hour and more (an album of 47 minutes is 1471 bars).
+
+- **Scroll bars.** Where there is more than fits, a slim bar shows how
+  much is in view (the thumb's length) and where you are. Drag the thumb
+  (it stays under the mouse where you took it), or click the bar beside
+  it to move one view at a time (nine tenths of a view, so a little stays
+  in sight). A bar lights under the mouse and is only there when the
+  content does not fit. Mix has one under the channels in every look
+  (DEFAULT, COMPACT, CONSOLE); Record one at the right of the tracks; Edit
+  one under the piano roll or the wave when the clip is not all in view
+  and one at the roll's right for the keys; long lists in the panels
+  (projects, versions, undo history, presets, the setlist, markers) one at
+  their right (the selection stays in view as the list moves).
+- **Record's SONG row is the sideways scroll bar.** It always shows the
+  whole song with a window for what the timeline shows, so Record needs
+  no bar under the tracks (no room lost on a small screen):
+  - drag the window to scroll (a press on it does not jump);
+  - drag its left or right edge (the small grips, within 4 pixels) to
+    zoom: the other edge stays where it is;
+  - click outside the window to jump there (the view is centred on the
+    click) and keep dragging to go on from there;
+  - double-click shows the whole song; right-click shows or hides FORM.
+- **Touchpad and wheel.** Two-finger scrolling is smooth (it moves by
+  fractions, not in steps) in Record, Edit and Mix; sideways swipes,
+  `Shift`+wheel and a tilting wheel scroll along the song (right and down
+  are later in time, in Record and Edit alike). `Ctrl` zooms smoothly at
+  the mouse. Where the wheel steps something (a fader or knob in Mix, a
+  menu, the tempo row, a preset chip, `Alt` for the fine steps) the
+  touchpad steps it once per wheel click, as a wheel would. A
+  middle-button drag in Record pans the music both ways with the mouse.
+  (Smooth scrolling needs XInput 2.1, which every current X server has;
+  `NIRUDAW_NO_XI2=1` turns it off and gives the classic wheel clicks.)
+- **Following the playhead and scrolling by hand.** While playing with
+  following on, scrolling or zooming the timeline by hand (wheel,
+  touchpad, the SONG row, a middle drag) pauses following, so the view
+  stays where you put it; the line at the bottom says so once. It comes
+  back when play starts again, or with `Ctrl+Shift+F` (while paused that
+  key brings following back and shows the playhead; otherwise it turns
+  following on or off as before). In Edit the same goes for FOLLOW (`F`
+  turns it on or off and ends a pause). Scrolling up and down never
+  pauses it.
+
 ### Snap and the grid
 
 The first chip in Record's toolbar is the snap mode, the second the grid.
@@ -2232,9 +2277,11 @@ Above the tracks Record has these rows, top to bottom:
 
 - **SONG**: the whole song in one thin strip, whatever the zoom: the parts
   in their colours, where there is music, markers, the loop, the playhead
-  and a frame for what the timeline shows. Click or drag in it to go
-  there; double-click shows the whole song; right-click shows or hides
-  the FORM row. A selected part is outlined here too.
+  and a window for what the timeline shows. Drag the window to scroll,
+  drag its edges to zoom, click outside it to jump there (see
+  [Scrolling and finding your way in a big session](#scrolling-and-finding-your-way-in-a-big-session));
+  double-click shows the whole song; right-click shows or hides the FORM
+  row. A selected part is outlined here too.
 - **FORM**: the song's form, its parts in order as tiles of the same
   width with their number, name and length (1 INTRO 4 BARS, 2 VERSE 8
   BARS ...). It shows as soon as the song has parts. Drag a tile before

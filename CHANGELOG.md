@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+- NIRUDAW 1.11.0 nav: slim scroll bars where content can be larger than
+  the view: under Mix's channels in every look (DEFAULT, COMPACT,
+  CONSOLE), at the right of Record's tracks, under Edit's piano roll and
+  wave and at the roll's right, and in the panels' long lists. The thumb
+  shows how much is in view and drags, a click beside it pages, the bar
+  lights under the mouse and is only there when the content does not fit.
+- NIRUDAW 1.11.0 nav: Record's SONG row is the sideways navigator: drag
+  the window to scroll, drag its edges to zoom (the other edge stays),
+  click outside it to jump there and keep dragging; double-click still
+  shows the whole song.
+- NIRUDAW 1.11.0 nav: smooth touchpad scrolling (XInput 2.1 scroll
+  valuators) in Record, Edit and Mix, sideways swipes and Shift+wheel
+  along the song, Ctrl zooms smoothly; knobs, menus and other stepped
+  controls still step once per wheel click. `NIRUDAW_NO_XI2=1` turns it
+  off. A middle-button drag pans Record. Edit's sideways wheel now goes
+  the same way as Record's (right is later).
+- NIRUDAW 1.11.0 nav: scrolling or zooming by hand while playing pauses
+  following the playhead until play starts again or Ctrl+Shift+F (Record)
+  or F (Edit) brings it back, so following no longer pulls the view away
+  while you look around.
+
 ## 0.60.0 (2026-12-28)
 
 - NIRUMASTERLAB: song starts (track markers). One mix file holding two
