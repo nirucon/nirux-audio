@@ -268,6 +268,8 @@ fn layout() -> Vec<(&'static str, Vec<T>)> {
                         K("generate_strip", "GENERATE STRIP"),
                     ],
                 ),
+                // 1.12.0 bass-follow
+                K("bass_follow", "BASS FOLLOW..."),
                 Sep,
                 K("plugin_open", "INSTRUMENT WINDOW"),
                 K("preset_prev", "PREVIOUS PRESET"),
@@ -605,6 +607,12 @@ fn key_why_not(id: &str, h: &Here) -> Option<String> {
             if track.is_none_or(|t| t.instrument.is_none() && t.fx.is_empty()) =>
         {
             return say("Select a track with a plugin first")
+        }
+        // 1.12.0 bass-follow
+        "bass_follow"
+            if crate::bassfollow::source::target_of(ctx.project, ctx.ui.track).is_none() =>
+        {
+            return say("Make an instrument track (NIRUBASS) for the bass first")
         }
         "preset_prev" | "preset_next" | "new_midi_clip"
             if track.is_none_or(|t| t.kind != TrackKind::Instrument) =>

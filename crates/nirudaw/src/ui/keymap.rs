@@ -277,6 +277,14 @@ pub const ACTIONS: &[ActionDef] = &[
         &["Ctrl+Alt+W"],
         None,
     ),
+    // 1.12.0 bass-follow
+    a(
+        "bass_follow",
+        G,
+        "BASS FOLLOW: a bass line from the kick or the guitar (the selected track)",
+        &["Ctrl+Alt+B"],
+        None,
+    ),
     a("save", G, "Save", &["Ctrl+S"], None),
     a("projects", G, "Projects", &["Ctrl+O"], None),
     a("export", G, "Export", &["Ctrl+E"], None),

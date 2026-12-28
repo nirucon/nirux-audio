@@ -2435,6 +2435,11 @@ impl App {
                 }
             }
             (_, Some('h')) if k.ctrl && k.alt && !k.shift => self.open_panel(PanelKind::Tracks),
+            // 1.12.0 bass-follow
+            (_, Some('b')) if k.ctrl && k.alt && !k.shift => {
+                super::cliptools::bassfollow::request(self.ui.track, None);
+                self.act(vec![Action::Redraw]);
+            }
             (_, Some('b')) if k.ctrl => {
                 let n = p.tracks.iter().filter(|t| t.kind == TrackKind::Bus).count() + 1;
                 self.op(Op::AddTrack {
@@ -3733,6 +3738,14 @@ impl App {
         // A clip tool asked for by a view or a menu.
         if let Some(r) = super::cliptools::take_request() {
             let mut out = Vec::new();
+            // 1.12.0 bass-follow: the Record view's time selection.
+            if r.tool == super::cliptools::Tool::BassFollow {
+                let sel = self
+                    .views
+                    .record
+                    .time_selection(&self.conn.st.project, &self.conn.st.tm);
+                super::cliptools::bassfollow::set_selection(sel);
+            }
             let d = {
                 let ctx = ctx!(self);
                 super::cliptools::Dialog::new(r, &ctx, &mut out)
@@ -5637,6 +5650,7 @@ pub fn show_locked_key(k: &KeyEvent) -> Option<&'static str> {
         (_, Some('x')) if k.ctrl => Some("cut"),
         (_, Some('o')) if k.ctrl => Some("opening another project"),
         (_, Some('t')) if k.ctrl => Some("a new track"),
+        (_, Some('b')) if k.ctrl && k.alt => Some("bass follow"), // 1.12.0 bass-follow
         (_, Some('b')) if k.ctrl => Some("a new bus"),
         (_, Some('g')) if k.ctrl && k.shift && !k.alt => Some("a new folder"),
         (_, Some('d')) if k.ctrl && k.alt => Some("a new track"),
