@@ -838,7 +838,9 @@ effect).
 The FX panel slides out at the left: the instrument first, then the
 effects in the order the sound goes through them. Each row has its bypass
 (`B`), OPEN for its window (or a double-click), and remove (`Delete`); drag
-a row to move an effect. `+ ADD EFFECT` adds one at the end.
+a row to move an effect. `+ ADD EFFECT` adds one at the end. The master
+has one too (1.10.0): **+N MORE** on the master's effects in Mix (every
+look) opens it with all of them.
 
 A preset change is one undo step, is saved with the project, and does not
 write automation. Plugin windows open one per plugin, stay above NIRUDAW,
@@ -2780,7 +2782,10 @@ not feed yet.
 
 In every look a folder's strip has an arrow at its top right that hides or
 shows the strips of its tracks (SHOW and HIDE THE FOLDER'S STRIPS in the
-track menu in Mix); a closed folder strip says how many it holds (+5). This
+track menu in Mix); a closed folder strip says how many it holds (+5).
+In CONSOLE (1.10.0) the arrow sits in a box in the folder's colour that
+lights under the pointer, answers a few pixels around it and says what a
+click does. This
 is Mix's own: a folder can be closed in Record and open in Mix. The strips
 of a folder share a band in the folder's colour along their top. Tracks
 hidden in Mix have no strip; the line under the look buttons says how many
@@ -2791,10 +2796,14 @@ are not shown.
   with a VU meter above. The first time you touch a channel's knob,
   NIRUSTRIP is added to the track's effects (one undo step, a plugin like
   any other; remove it in the FX panel). Click a channel's name for a
-  larger channel. The right side is the master section: the desk model
+  larger channel. The right side is the master section: the loudness
+  line under its meters (M, S, I and true peak, as DEFAULT's LCD; GR
+  while the limiter works), the desk model
   (ALBION, REGENT, COAST, VALVE, ROOK, GARAGE, PORTA, IRON, each with its
-  own panel colour), SET EVERY CHANNEL TO THIS DESK, HEAT, the master
-  fader with its level in dB, the limiter and Export. With few tracks the
+  own panel colour), SET EVERY CHANNEL TO THIS DESK, HEAT, the master's
+  **INSERTS** (below), the master
+  fader with its level in dB, the limiter with its ceiling (CEIL, drag or
+  the wheel, a double-click for -1.0 dB), MASTER... and Export. With few tracks the
   channels grow wider, and the rest of the desk is one blanking plate
   with **+ TRACK** (the new track panel, like `N`) and **+ BUS** (a new
   bus, like `Ctrl+B`). Between DYN and SENDS every channel (busses and
@@ -2807,7 +2816,38 @@ are not shown.
   opens the FX panel. Each row has the kind's colour mark and the right
   click menu described above, and each send knob has its bus's short
   name under it.
-  The enlarged channel lists all of them beside its fader. Knob names are
+  An instrument track's instrument is the first INSERTS row (tinted;
+  a click opens it, its light bypasses it, the right click gives its
+  menu; **+ INSTRUMENT** picks one), as it is DEFAULT's first slot.
+  An effect with a main control (DRIVE on NIRUDIST, MIX on a reverb, as
+  DEFAULT's macro knob) has a small **knob at the right end of its row**:
+  drag it (`Shift` fine), the wheel, a double-click for the plugin's
+  default. A click on the word **INSERTS** opens the FX panel (every
+  insert, KEY for a sidechain, RENDER and FREEZE). A click on an insert
+  makes it the one `Delete` removes and `Enter` opens, as in DEFAULT.
+  The enlarged channel lists all of them beside its fader, and has the
+  track's **Trim** knob beside PAN (before every effect, as DEFAULT's
+  TRIM: drag, the wheel, a double-click for 0 dB).
+- **The master's INSERTS in CONSOLE (1.10.0).** Between HEAT and the
+  master fader the master has the same INSERTS block as a channel, with
+  the whole name of each effect: the kind's colour mark, the light that
+  bypasses it, a click opens it, a drag moves it, `+` on the title line
+  (or **+ INSERT**) adds one from the plugin list (NIRURACK, NIRUMASTER, a
+  hardware insert), **+N MORE** and the word INSERTS open the FX panel
+  with every master effect, and the right click gives the insert menu
+  with **MASTER PRESETS...**. A master character reads `HEAT 50%` and its
+  knob turns AMOUNT (drag, the wheel in steps of 5 %, `Ctrl` 1 %, a
+  double-click for 50 %), as in DEFAULT and COMPACT. It shows four rows on
+  a laptop, six on a full HD screen and eight on a tall one. The wheel
+  works on the master fader, HEAT, TONE, DRIFT and CEIL too.
+- **More in CONSOLE (1.10.0)**, so nothing needs another look: the right
+  click on a used send knob gives PRE FADER, BACK TO -12 DB and REMOVE
+  SEND (the wheel moves a send); a track that follows a VCA fader has its
+  tag (V1) at the right end of its scribble strip; a fader a modulator
+  moves has the `~` mark in its top corner (`~P` for the pan); a
+  hardware insert's row says how it is when you point at it; INPUT's `Ø`
+  is lit when the channel is heard flipped, whether the desk or
+  DEFAULT's `Ø` (the track's own) flipped it. Knob names are
   printed large enough to read, and a knob shows its value while you
   point at it or turn it. Double-click a knob to reset it, `Shift` while
   dragging for fine steps, the wheel steps it.
@@ -3009,7 +3049,8 @@ click menu of the master's inserts) opens **MASTER PRESETS** (1.8.0):
 - **AMOUNT** moves the character's settings together, from barely there
   to fully on. Set it on the panel's bar (click or drag it, the wheel,
   `Left` and `Right` in steps of 5%, `Shift` for 1%) or on the master
-  strip in DEFAULT and COMPACT: a character's insert row says `HEAT 50%` and its knob turns
+  in every look (CONSOLE's master INSERTS too, 1.10.0): a character's
+  insert row says `HEAT 50%` and its knob turns
   AMOUNT (drag, the wheel, a double-click for 50%). One drag is one undo
   step. AMOUNT is saved with the project; projects made before 1.8.0 load
   with no master presets.
@@ -3844,6 +3885,7 @@ The defaults:
 | `Tab`, `Shift+Tab` | renaming a track: keep it, rename the next, the previous | | double-click a name | rename the track (Record and Mix) |
 | `Ctrl+Shift+H` | show every hidden track | | `Ctrl+Alt+H` | TRACKS panel (hide, show, folders) |
 | `Ctrl+Alt+W` | MODULATORS for the selected track | | `Ctrl+Alt+F` | Record: every track in the window (FIT) |
+| `V`, `Shift+V` | Mix: the next look, the one before | | `Delete`, `Enter` | Mix: remove, open the insert clicked last (every look) |
 | `Ctrl+Alt+Up`, `Ctrl+Alt+Down` | Record: all tracks one size bigger, smaller | | `Ctrl+Alt+Shift+Up`, `Ctrl+Alt+Shift+Down` | Record: the selected tracks one size bigger, smaller |
 | `Alt+F` | Record: FOCUS on the selected tracks, and back | | `Ctrl+Alt+wheel` | Record: zoom the tracks' heights |
 | `F5` to `F8` | Record: VIEW 1 to 4 | | `Shift+F5` to `Shift+F8` | Record: save VIEW 1 to 4 |

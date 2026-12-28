@@ -21,6 +21,38 @@
   - LOFI: bits, rate (with or without anti-alias), NIRULOFI's media,
     NIRUTAPE's wow, flutter, hiss and wear, a dull top and MIX, with the
     presets CASSETTE DUB, 8-BIT, WORN VHS, RADIO and DEMO TAPE.
+- NIRUDAW 1.10.0, CONSOLE without limits:
+  - The CONSOLE master section has INSERTS, as every channel: the master's
+    effects with their kind mark, bypass light, a click opens, a drag
+    moves, `+` adds (NIRURACK and any other plugin, without switching to
+    DEFAULT), +N MORE opens the FX panel, the right click gives the insert
+    menu with MASTER PRESETS.... A master character reads `HEAT 50%` and
+    its knob turns AMOUNT. Four rows on a laptop, six at full HD, eight on
+    a tall screen.
+  - The CONSOLE master also shows the loudness (M, S, I, true peak, GR)
+    and the limiter's ceiling (CEIL), and the wheel works on its fader,
+    HEAT, TONE, DRIFT, CEIL and AMOUNT (it scrolled the desk).
+  - CONSOLE channels: an instrument track's instrument is the first
+    INSERTS row (+ INSTRUMENT picks one); an effect's main control is a
+    small macro knob on its row, as DEFAULT's; the word INSERTS opens the
+    FX panel; the insert clicked last is the one Delete removes and Enter
+    opens; a used send has a right click menu (PRE FADER, BACK TO -12 DB,
+    REMOVE SEND) and turns on the wheel; the VCA tag (V1) on the scribble
+    strip; the modulator mark (~) on the fader; the wide channel has the
+    track's Trim knob beside PAN; a hardware insert's row says how it is;
+    INPUT's Ø shows the phase as heard (DEFAULT's track Ø counts too).
+  - The CONSOLE folder arrow is larger, lit in the folder's colour under
+    the pointer, answers a few pixels around it, has a tooltip, and a
+    closed folder says how many channels it holds (+5).
+  - The FX panel can show the master (its effects, reorder, bypass,
+    remove, add), and DEFAULT's "+N more" on the master opens it instead
+    of acting on the hidden fourth effect.
+- NIRURACK 1.0.1: `nirurack-fetch sync` succeeds quietly ("no user units
+  on nifelheim yet") when the depot has no `nirurack-user` folder yet,
+  instead of failing with "copying the user pack failed (rsync)"; a depot
+  host that does not answer still fails, with ssh's reason. No
+  `nirurack-user.sync` folder is left behind after a failure, and a stale
+  one is cleared first.
 
 - NIRUDAW 1.10.0, DENOISE and REMOVE HUM (PROCESS > CLEAN UP, and PROCESS
   SELECTION):
