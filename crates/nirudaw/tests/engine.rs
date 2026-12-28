@@ -3508,6 +3508,257 @@ fn clip_effects_render_new_takes() {
     assert_eq!(e.wait_exit(10), Some(0));
 }
 
+// 1.10.0 texture
+/// The texture clip effects in the engine: REVERSE REVERB moves the clip
+/// earlier by its swell (the hit stays on its beat), VARISPEED changes
+/// the length, TAPE STOP and LOFI keep it, FREEZE is as long as asked;
+/// each a new take, one undo step. On a selection only the range gets
+/// the new take (REVERSE REVERB's swell lies over the audio before it).
+/// VARISPEED on a MIDI clip stretches and moves the notes; TAPE STOP
+/// there is refused.
+#[test]
+fn texture_clip_effects_render_new_takes() {
+    use nirudaw::audioedit::RangeFx;
+    use nirudaw::clipfx::ClipFx;
+    use nirudaw::engine::media::{write_wav_f32, Media};
+    let mut e = Engine::start("texture", &[]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "TEX".into(),
+        template: Template::Empty,
+    });
+    let (mut p, dir) = c.project();
+    let op = c.op(Op::AddTrack {
+        kind: TrackKind::Audio,
+        name: "AUD".into(),
+        plugin: None,
+        index: None,
+    });
+    follow(&mut p, &op);
+    let aud = track(&p, "AUD");
+    // Plucks every half second, two seconds, stereo.
+    let n = 96_000usize;
+    let x: Vec<f32> = (0..n)
+        .map(|i| {
+            let t = (i % 24_000) as f32 / 48_000.0;
+            0.5 * (-t * 12.0).exp() * (std::f32::consts::TAU * 196.0 * t).sin()
+        })
+        .collect();
+    std::fs::create_dir_all(dir.join("media")).unwrap();
+    write_wav_f32(&dir.join("media/pluck.wav"), 48_000, &[&x, &x]).unwrap();
+    let audio = |start: f64| Clip {
+        comp: Vec::new(),
+        x: Default::default(),
+        id: 0,
+        start,
+        name: "PLUCK".into(),
+        mute: false,
+        take: 0,
+        color: None,
+        data: ClipData::Audio {
+            frames: n as u64,
+            takes: vec![AudioTake {
+                file: "media/pluck.wav".into(),
+                src: 0,
+            }],
+            fade_in: 0,
+            fade_out: 0,
+            gain_db: 0.0,
+            fade_curve: 0,
+            looped: None,
+            ext: Default::default(),
+        },
+    };
+    // At beat 8 (4 s at 120 BPM).
+    let op = c.op(Op::AddClip {
+        track: aud,
+        clip: audio(8.0),
+    });
+    follow(&mut p, &op);
+    let id = p.track(aud).unwrap().clips[0].id;
+    let first = p.track(aud).unwrap().clips[0].as_ref().clone();
+    let frames = |c: &Clip| match &c.data {
+        ClipData::Audio { frames, .. } => *frames as usize,
+        _ => 0,
+    };
+    let rv = ClipFx::RevVerb {
+        secs: 1.0,
+        space: 1,
+        tone: 0.3,
+        dry: 1.0,
+    };
+    let lofi = nirudaw::texture::PRESETS[0].1;
+    for (fx, len, start) in [
+        (rv, n + 48_000, 6.0),
+        (ClipFx::Varispeed { semitones: -12.0 }, 2 * n, 8.0),
+        (
+            ClipFx::TapeStop {
+                secs: 0.5,
+                curve: 0,
+            },
+            n,
+            8.0,
+        ),
+        (
+            ClipFx::Freeze {
+                at: 24_000,
+                grab_ms: 250.0,
+                secs: 3.0,
+                smear: 0.5,
+                drift: 10.0,
+                grains: false,
+            },
+            3 * 48_000,
+            8.0,
+        ),
+        (ClipFx::Lofi(lofi), n, 8.0),
+    ] {
+        c.send(ToEngine::ClipFx { clip: id, fx });
+        let clip = wait_clip(&mut c, 120.0);
+        assert_eq!(clip.takes(), 2, "{fx:?}");
+        assert_eq!(frames(&clip), len, "{fx:?}");
+        assert!((clip.start - start).abs() < 1e-9, "{fx:?}: {}", clip.start);
+        let ClipData::Audio { takes, .. } = &clip.data else {
+            panic!()
+        };
+        let m = Media::open(&dir.join(&takes[1].file)).unwrap();
+        assert_eq!(m.frames as usize, len, "{fx:?}");
+        assert_eq!(m.channels, 2, "stereo stays stereo");
+        let pk = (0..m.frames)
+            .map(|f| m.sample(f, 0).abs())
+            .fold(0.0f32, f32::max);
+        assert!(pk > 0.05 && pk < 0.5 * 1.42, "{fx:?}: peak {pk}");
+        // Undo: the clip as it was.
+        c.send(ToEngine::Undo);
+        let (u, _) = c.project();
+        let back = u.track(aud).unwrap().clips[0].clone();
+        assert_eq!(back.takes(), 1, "{fx:?}: one undo step");
+        assert_eq!(back.start, first.start);
+    }
+    // A selection: TAPE STOP on 1 s to 1.5 s, the rest of the clip kept.
+    let batch = |c: &mut Conn| {
+        c.wait(60.0, |m| match m {
+            FromEngine::Applied {
+                op: Op::Batch { ops },
+                ..
+            } => Some(ops.clone()),
+            FromEngine::Message { text, error: true } => panic!("engine: {text}"),
+            _ => None,
+        })
+    };
+    let clips_of = |ops: &[Op]| -> Vec<Clip> {
+        let mut v: Vec<Clip> = ops
+            .iter()
+            .filter_map(|o| match o {
+                Op::SetClip { clip } | Op::AddClip { clip, .. } => Some(clip.clone()),
+                _ => None,
+            })
+            .collect();
+        v.sort_by(|a, b| a.start.total_cmp(&b.start));
+        v
+    };
+    c.send(ToEngine::RangeFx {
+        clip: id,
+        f0: 48_000,
+        f1: 72_000,
+        fx: RangeFx::Texture {
+            fx: ClipFx::TapeStop {
+                secs: 0.4,
+                curve: 1,
+            },
+        },
+    });
+    let v = clips_of(&batch(&mut c));
+    assert_eq!(v.len(), 3, "{v:?}");
+    assert_eq!(frames(&v[1]), 24_000);
+    assert_eq!(v[1].takes(), 2);
+    c.send(ToEngine::Undo);
+    let (u, _) = c.project();
+    assert_eq!(u.track(aud).unwrap().clips.len(), 1, "one undo step");
+    // REVERSE REVERB on 1 s to 2 s: its piece starts 0.5 s earlier (the
+    // swell over the audio before), as long as that and the range.
+    c.send(ToEngine::RangeFx {
+        clip: id,
+        f0: 48_000,
+        f1: 96_000,
+        fx: RangeFx::Texture {
+            fx: ClipFx::RevVerb {
+                secs: 0.5,
+                space: 0,
+                tone: 0.5,
+                dry: 1.0,
+            },
+        },
+    });
+    let v = clips_of(&batch(&mut c));
+    assert_eq!(v.len(), 2, "{v:?}");
+    assert_eq!(frames(&v[0]), 24_000);
+    assert_eq!(frames(&v[1]), 72_000);
+    assert!((v[1].start - 9.0).abs() < 1e-9, "{}", v[1].start);
+    c.send(ToEngine::Undo);
+    let (u, _) = c.project();
+    p = u;
+    // MIDI: VARISPEED +12 halves the notes' times and moves them up;
+    // TAPE STOP is for audio only.
+    let op = c.op(Op::AddTrack {
+        kind: TrackKind::Instrument,
+        name: "SYN".into(),
+        plugin: Some("nirusynth".into()),
+        index: None,
+    });
+    follow(&mut p, &op);
+    let syn = track(&p, "SYN");
+    let op = c.op(Op::AddClip {
+        track: syn,
+        clip: Clip {
+            comp: Vec::new(),
+            x: Default::default(),
+            id: 0,
+            start: 0.0,
+            name: "M".into(),
+            mute: false,
+            take: 0,
+            color: None,
+            data: ClipData::Midi {
+                len: 4.0,
+                takes: vec![MidiTake {
+                    notes: vec![Note(0.0, 1.0, 60, 100, 0), Note(2.0, 0.5, 64, 90, 0)],
+                    cc: Vec::new(),
+                }],
+                looped: None,
+            },
+        },
+    });
+    follow(&mut p, &op);
+    let mid = p.track(syn).unwrap().clips[0].id;
+    c.send(ToEngine::ClipFx {
+        clip: mid,
+        fx: ClipFx::Varispeed { semitones: 12.0 },
+    });
+    let clip = wait_clip(&mut c, 10.0);
+    let ClipData::Midi { len, takes, .. } = &clip.data else {
+        panic!("midi")
+    };
+    assert!((*len - 2.0).abs() < 1e-9);
+    assert_eq!(takes[1].notes[1].0, 1.0);
+    assert_eq!(takes[1].notes[1].2, 76);
+    c.send(ToEngine::ClipFx {
+        clip: mid,
+        fx: ClipFx::TapeStop {
+            secs: 1.0,
+            curve: 0,
+        },
+    });
+    let refused = c.wait(10.0, |m| match m {
+        FromEngine::Message { text, error: true } => Some(text.clone()),
+        _ => None,
+    });
+    assert!(refused.contains("audio clips only"), "{refused}");
+    c.send(ToEngine::Bye { quit: true });
+    assert_eq!(e.wait_exit(10), Some(0));
+}
+
 /// STRETCH and PITCH on a selection (1.4.1): only the range is rendered
 /// into a new take; a stretch moves the rest of the clip to its new end.
 /// One undo step each.

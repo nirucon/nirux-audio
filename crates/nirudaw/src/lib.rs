@@ -9,7 +9,8 @@ pub mod autowrite;
 pub mod capture; // 1.9.0 hw
 pub mod ccshape;
 pub mod clipfx;
-// 1.5.2 toms
+pub mod texture; // 1.10.0 texture
+                 // 1.5.2 toms
 pub mod cleanmic;
 pub mod comp;
 pub mod control;

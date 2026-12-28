@@ -13,6 +13,9 @@
 //! - Transpose shifts the pitch by semitones and keeps the length: a
 //!   phase vocoder stretches by the pitch ratio, then a windowed-sinc
 //!   resampler brings it back to the length.
+//!
+//! 1.10.0 texture: REVERSE REVERB, TAPE STOP, TAPE START, VARISPEED,
+//! FREEZE and LOFI render the same way; their sound is in `texture`.
 use crate::model::{CcLane, MidiTake};
 use niruaudio::dsp::fft::{Complex, Fft};
 use serde::{Deserialize, Serialize};
@@ -43,6 +46,49 @@ pub enum ClipFx {
         from_bpm: f32,
         ratio: f32,
     },
+    // 1.10.0 texture
+    /// REVERSE REVERB: a reverb of `secs` swelling into every sound
+    /// (the swell starts `secs` before the audio). `space` indexes
+    /// `texture::SPACES`, `tone` 0 dark to 1 bright, `dry` the level of
+    /// the audio itself (0..1).
+    RevVerb {
+        secs: f32,
+        space: u8,
+        tone: f32,
+        dry: f32,
+    },
+    /// TAPE STOP: speed and pitch ramp down to a stop over the last
+    /// `secs` (`texture::CURVES`), the length kept.
+    TapeStop {
+        secs: f32,
+        curve: u8,
+    },
+    /// TAPE START: up from a stop over the first `secs`; `in_time` the
+    /// audio after the ramp keeps its timing, else it starts from the
+    /// first frame and the rest comes later.
+    TapeStart {
+        secs: f32,
+        curve: u8,
+        in_time: bool,
+    },
+    /// VARISPEED: pitch and length together (-24 to +12 semitones,
+    /// fractions are cents: 25 % to 200 % speed).
+    Varispeed {
+        semitones: f32,
+    },
+    /// FREEZE: `grab_ms` from frame `at` of the take held as a texture
+    /// `secs` long: spectral, or a grain cloud (`grains`); `smear` 0..1,
+    /// `drift` the pitch drift in cents.
+    Freeze {
+        at: u64,
+        grab_ms: f32,
+        secs: f32,
+        smear: f32,
+        drift: f32,
+        grains: bool,
+    },
+    /// LOFI: bits, rate, tape and media in one go.
+    Lofi(crate::texture::Lofi),
 }
 
 /// A pitch in semitones as the menus and take names write it: "+2",
@@ -58,9 +104,36 @@ pub fn pitch_label(semitones: f32) -> String {
 }
 
 impl ClipFx {
-    /// The factor the length changes by.
+    // 1.10.0 texture
+    /// One of the texture effects (rendered by `texture`).
+    pub fn is_texture(&self) -> bool {
+        matches!(
+            self,
+            ClipFx::RevVerb { .. }
+                | ClipFx::TapeStop { .. }
+                | ClipFx::TapeStart { .. }
+                | ClipFx::Varispeed { .. }
+                | ClipFx::Freeze { .. }
+                | ClipFx::Lofi(_)
+        )
+    }
+
+    /// Whether it makes sense on a MIDI clip (VARISPEED: the notes
+    /// longer and moved; the others are sound only).
+    pub fn for_midi(&self) -> bool {
+        !self.is_texture() || matches!(self, ClipFx::Varispeed { .. })
+    }
+
+    /// The factor the length changes by (FREEZE and a delayed TAPE START
+    /// depend on the take: 1 here, the render says).
     pub fn length_factor(&self) -> f64 {
         match self {
+            ClipFx::Varispeed { semitones } => 1.0 / crate::texture::speed_of(*semitones),
+            ClipFx::RevVerb { .. }
+            | ClipFx::TapeStop { .. }
+            | ClipFx::TapeStart { .. }
+            | ClipFx::Freeze { .. }
+            | ClipFx::Lofi(_) => 1.0,
             ClipFx::Reverse | ClipFx::Transpose { .. } => 1.0,
             ClipFx::Tempo { ratio, .. } => ratio.clamp(0.25, 4.0) as f64,
             ClipFx::HalfSpeed => 2.0,
@@ -76,6 +149,12 @@ impl ClipFx {
             ClipFx::Stretch { factor } => format!("X{:.0}", factor.clamp(STRETCH_MIN, STRETCH_MAX)),
             ClipFx::Transpose { semitones } => format!("{} ST", pitch_label(*semitones)),
             ClipFx::Tempo { from_bpm, .. } => format!("{:.0} BPM", from_bpm),
+            ClipFx::RevVerb { .. } => "RVERB".into(),
+            ClipFx::TapeStop { .. } => "TSTOP".into(),
+            ClipFx::TapeStart { .. } => "TSTART".into(),
+            ClipFx::Varispeed { semitones } => format!("VARI {}", pitch_label(*semitones)),
+            ClipFx::Freeze { grains, .. } => if *grains { "GRAINS" } else { "FREEZE" }.into(),
+            ClipFx::Lofi(_) => "LOFI".into(),
         }
     }
 
@@ -94,6 +173,16 @@ impl ClipFx {
                 }
             }
             ClipFx::Tempo { from_bpm, .. } => format!("Stretch from {from_bpm:.1} BPM"),
+            ClipFx::RevVerb { .. } => "Reverse reverb".into(),
+            ClipFx::TapeStop { .. } => "Tape stop".into(),
+            ClipFx::TapeStart { .. } => "Tape start".into(),
+            ClipFx::Varispeed { semitones } => format!(
+                "Varispeed {} ({:.0} %)",
+                pitch_label(*semitones),
+                100.0 * crate::texture::speed_of(*semitones)
+            ),
+            ClipFx::Freeze { grains, .. } => if *grains { "Grain cloud" } else { "Freeze" }.into(),
+            ClipFx::Lofi(_) => "Lofi".into(),
         }
     }
 
@@ -121,6 +210,10 @@ pub fn process(
     let len = chans.first().map(|c| c.len()).unwrap_or(0);
     if len == 0 {
         return Err("the take is empty".into());
+    }
+    // 1.10.0 texture: a whole clip, nothing before it.
+    if fx.is_texture() {
+        return crate::texture::render(fx, chans, &[], rate, true, progress);
     }
     let out_len = (len as f64 * fx.length_factor()).ceil();
     if out_len > MAX_MINUTES * 60.0 * rate as f64 {
@@ -179,6 +272,7 @@ pub fn process(
                 })
                 .collect()
         }
+        _ => return Err("not a clip effect".into()),
     };
     progress(1.0);
     let mut out: Vec<Vec<f32>> = out;
@@ -207,6 +301,12 @@ fn edge_fades(x: &mut [f32], n: usize) {
 /// Windowed-sinc resampling by `ratio` (the output is `ratio` times as
 /// long): ratio 2 plays it at half speed.
 pub fn resample(x: &[f32], ratio: f64) -> Vec<f32> {
+    resample_with(x, ratio, &mut |_| {})
+}
+
+// 1.10.0 texture
+/// [`resample`] with progress (0..1).
+pub fn resample_with(x: &[f32], ratio: f64, progress: &mut dyn FnMut(f32)) -> Vec<f32> {
     if (ratio - 1.0).abs() < 1e-9 || x.is_empty() {
         return x.to_vec();
     }
@@ -215,6 +315,9 @@ pub fn resample(x: &[f32], ratio: f64) -> Vec<f32> {
     let half = 16i64;
     (0..n)
         .map(|i| {
+            if i % 65536 == 0 {
+                progress(i as f32 / n as f32);
+            }
             let t = i as f64 / ratio;
             let c = t.floor() as i64;
             let mut acc = 0.0f64;
@@ -236,7 +339,7 @@ pub fn resample(x: &[f32], ratio: f64) -> Vec<f32> {
         .collect()
 }
 
-fn hann(n: usize) -> Vec<f32> {
+pub(crate) fn hann(n: usize) -> Vec<f32> {
     (0..n)
         .map(|i| {
             let a = std::f64::consts::TAU * i as f64 / n as f64;
@@ -247,10 +350,10 @@ fn hann(n: usize) -> Vec<f32> {
 
 /// A small, fast and deterministic random source (the same render every
 /// time for the same clip).
-struct Rng(u64);
+pub(crate) struct Rng(pub(crate) u64);
 
 impl Rng {
-    fn next(&mut self) -> f32 {
+    pub(crate) fn next(&mut self) -> f32 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
@@ -507,8 +610,9 @@ pub(crate) fn vocoder_map_win(
 /// and its length. Stretch and half speed spread the notes out; transpose
 /// moves keys (and keeps them in 0..127).
 pub fn midi(fx: ClipFx, take: &MidiTake, len: f64) -> (MidiTake, f64) {
-    if matches!(fx, ClipFx::Tempo { .. }) {
-        // MIDI is in beats: it follows the tempo already.
+    if matches!(fx, ClipFx::Tempo { .. }) || !fx.for_midi() {
+        // MIDI is in beats: it follows the tempo already (and the texture
+        // effects are sound only).
         return (take.clone(), len);
     }
     let f = fx.length_factor();
@@ -516,6 +620,33 @@ pub fn midi(fx: ClipFx, take: &MidiTake, len: f64) -> (MidiTake, f64) {
     let mut t = take.clone();
     match fx {
         ClipFx::Tempo { .. } => {}
+        // 1.10.0 texture: VARISPEED longer and lower (or shorter and
+        // higher) like tape; the keys move by whole semitones.
+        ClipFx::Varispeed { semitones } => {
+            for n in t.notes.iter_mut() {
+                n.0 *= f;
+                n.1 *= f;
+            }
+            for l in t.cc.iter_mut() {
+                for p in l.points.iter_mut() {
+                    p.0 *= f;
+                }
+            }
+            let s = semitones.round() as i32;
+            for n in t.notes.iter_mut() {
+                n.2 = (n.2 as i32 + s).clamp(0, 127) as u8;
+            }
+            for l in t.cc.iter_mut() {
+                if let Some(k) = l.key.as_mut() {
+                    *k = (*k as i32 + s).clamp(0, 127) as u8;
+                }
+            }
+        }
+        ClipFx::RevVerb { .. }
+        | ClipFx::TapeStop { .. }
+        | ClipFx::TapeStart { .. }
+        | ClipFx::Freeze { .. }
+        | ClipFx::Lofi(_) => {}
         ClipFx::Reverse => {
             for n in t.notes.iter_mut() {
                 n.0 = (len - (n.0 + n.1)).max(0.0);

@@ -793,6 +793,10 @@ struct ClipFxDone {
     /// One of a selection across clips (1.4.1): the group and how many
     /// it has; the group is applied as one undo step when all are in.
     group: Option<(u32, usize)>,
+    // 1.10.0 texture
+    /// A whole clip's result starts this many frames before the clip
+    /// (REVERSE REVERB's swell): the clip moves that much earlier.
+    lead: u64,
 }
 
 // 1.5.1 align
@@ -7050,7 +7054,27 @@ impl Engine {
                     self.message(&format!("Selection {d:+.1} dB"), false);
                 }
             }
-            RangeFx::Reverse | RangeFx::Pitch { .. } | RangeFx::Stretch { .. } => {
+            RangeFx::Reverse
+            | RangeFx::Pitch { .. }
+            | RangeFx::Stretch { .. }
+            | RangeFx::Texture { .. } => {
+                // 1.10.0 texture: REVERSE REVERB's swell reaches back into
+                // the clip before the selection (as far as the clip goes);
+                // that part is rendered with it, the swell laid on it.
+                let mut lead = Lead::default();
+                let mut f0 = f0;
+                if let RangeFx::Texture {
+                    fx: crate::clipfx::ClipFx::RevVerb { secs, .. },
+                } = fx
+                {
+                    let l = (secs.max(0.0) as f64 * self.project.sample_rate.max(1) as f64) as u64;
+                    let back = l.min(f0).min(ae::src_off(&c, f0));
+                    f0 -= back;
+                    lead = Lead {
+                        frames: back,
+                        audio: true,
+                    };
+                }
                 let off = ae::src_off(&c, f0);
                 if let Some((l, _)) = ae::audio_loop(&c) {
                     if off + (f1 - f0) > l {
@@ -7098,6 +7122,13 @@ impl Engine {
                             ratio: (out_len as f64 / n.max(1) as f64) as f32,
                         }
                     }
+                    // 1.10.0 texture
+                    RangeFx::Texture { fx } => {
+                        if !fx.is_texture() {
+                            return self.message("Not a texture effect", true);
+                        }
+                        fx
+                    }
                     _ => crate::clipfx::ClipFx::Reverse,
                 };
                 let dir = self.dir.clone();
@@ -7119,7 +7150,7 @@ impl Engine {
                             }
                         };
                         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            render_clip_fx(&dir, &piece, n, cfx, map, &mut progress)
+                            render_clip_fx(&dir, &piece, n, cfx, map, lead, false, &mut progress)
                         }))
                         .unwrap_or_else(|_| Err("the effect failed".into()));
                         let _ = ptx.send(FromEngine::Progress {
@@ -7132,6 +7163,7 @@ impl Engine {
                             result,
                             range: Some((f0, f1)),
                             group,
+                            lead: 0,
                         });
                     })
                     .ok();
@@ -7177,8 +7209,12 @@ impl Engine {
                 crate::model::mirror_env(&mut ext.env, *frames);
             }
             // A stretch: the piece is as long as its render, its fades
-            // and envelope scaled, and the rest of the clip after it.
-            if matches!(fx, crate::clipfx::ClipFx::Tempo { .. }) && nf > 0 && nf != *frames {
+            // and envelope scaled, and the rest of the clip after it
+            // (1.10.0 texture: VARISPEED, FREEZE, a delayed TAPE START).
+            if (matches!(fx, crate::clipfx::ClipFx::Tempo { .. }) || fx.is_texture())
+                && nf > 0
+                && nf != *frames
+            {
                 let f = nf as f64 / (*frames).max(1) as f64;
                 *fade_in = ((*fade_in as f64 * f) as u64).min(nf / 2);
                 *fade_out = ((*fade_out as f64 * f) as u64).min(nf / 2);
@@ -7232,6 +7268,10 @@ impl Engine {
                 if matches!(fx, crate::clipfx::ClipFx::Tempo { .. }) {
                     return self.message("A MIDI clip follows the tempo already", false);
                 }
+                // 1.10.0 texture
+                if !fx.for_midi() {
+                    return self.message(&format!("{}: audio clips only", fx.name()), true);
+                }
                 let f = fx.length_factor();
                 // A looped clip: the effect works on its source.
                 let src = looped.unwrap_or(*len);
@@ -7254,6 +7294,20 @@ impl Engine {
                     return;
                 };
                 let (frames, dir) = (*frames, self.dir.clone());
+                // 1.10.0 texture: REVERSE REVERB's swell starts before the
+                // clip, the clip moves that much earlier (not before the
+                // project's start: there the swell is cut short).
+                let mut lead = Lead::default();
+                if let crate::clipfx::ClipFx::RevVerb { secs, .. } = fx {
+                    let tm = self.tempo();
+                    let l = (secs.max(0.0) as f64 * tm.rate) as u64;
+                    let before = tm.beat_to_sample(c.start).max(0.0).floor() as u64;
+                    lead = Lead {
+                        frames: l.min(before),
+                        audio: false,
+                    };
+                }
+                let lead_frames = lead.frames;
                 // STRETCH TO TEMPO follows the tempo map from the clip's
                 // start: output sample o plays the input at the beat o is.
                 let mut fx = fx;
@@ -7297,7 +7351,7 @@ impl Engine {
                             }
                         };
                         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            render_clip_fx(&dir, &take, frames, fx, map, &mut progress)
+                            render_clip_fx(&dir, &take, frames, fx, map, lead, true, &mut progress)
                         }))
                         .unwrap_or_else(|_| Err("the effect failed".into()));
                         let _ = ptx.send(FromEngine::Progress {
@@ -7310,6 +7364,7 @@ impl Engine {
                             result,
                             range: None,
                             group: None,
+                            lead: lead_frames,
                         });
                     })
                     .ok();
@@ -7495,8 +7550,24 @@ impl Engine {
                 self.range_fx_in(r.group, ops, r.fx);
                 continue;
             }
-            let f = r.fx.length_factor();
+            // 1.10.0 texture: the length the render says (FREEZE, a delayed
+            // TAPE START), and REVERSE REVERB's swell before the clip.
+            let lead = r.lead.min(nf);
+            let f = if r.fx.is_texture() {
+                let old = match &c.data {
+                    ClipData::Audio { frames, .. } => *frames,
+                    _ => 0,
+                };
+                (nf - lead) as f64 / old.max(1) as f64
+            } else {
+                r.fx.length_factor()
+            };
             let mut n = c;
+            if lead > 0 {
+                let tm = self.tempo();
+                let s0 = tm.beat_to_sample(n.start) - lead as f64;
+                n.start = tm.sample_to_beat(s0.max(0.0)).max(0.0);
+            }
             if let ClipData::Audio {
                 frames,
                 takes,
@@ -7510,7 +7581,7 @@ impl Engine {
                 *fade_in = ((*fade_in as f64 * f) as u64).min(nf / 2);
                 *fade_out = ((*fade_out as f64 * f) as u64).min(nf / 2);
                 for p in ext.env.iter_mut() {
-                    p.0 = (p.0 as f64 * f) as u64;
+                    p.0 = (p.0 as f64 * f) as u64 + lead;
                 }
                 if r.fx == crate::clipfx::ClipFx::Reverse {
                     crate::model::mirror_env(&mut ext.env, nf);
@@ -10020,12 +10091,25 @@ struct TempoFit {
     map: Box<dyn Fn(f64) -> f64 + std::marker::Send>,
 }
 
+// 1.10.0 texture
+/// What lies before a render (REVERSE REVERB's swell): `frames` of
+/// silence before a clip, or (`audio`) the first `frames` of the piece
+/// read are the clip's own audio before the selection.
+#[derive(Clone, Copy, Debug, Default)]
+struct Lead {
+    frames: u64,
+    audio: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_clip_fx(
     dir: &Path,
     take: &crate::model::AudioTake,
     frames: u64,
     fx: crate::clipfx::ClipFx,
     fit: Option<TempoFit>,
+    lead: Lead,
+    whole: bool,
     progress: &mut dyn FnMut(f32),
 ) -> Result<(String, u64), String> {
     use crate::engine::media::Media;
@@ -10033,6 +10117,39 @@ fn render_clip_fx(
     let n = frames.min(m.frames.saturating_sub(take.src));
     if n == 0 {
         return Err("the take has no audio here".into());
+    }
+    // 1.10.0 texture: FREEZE reads only its moment; REVERSE REVERB gets
+    // what lies before.
+    if fx.is_texture() {
+        let read = |a: u64, len: u64| -> Vec<Vec<f32>> {
+            (0..m.channels.clamp(1, 2))
+                .map(|ch| (a..a + len).map(|f| m.sample(f, ch)).collect())
+                .collect()
+        };
+        let k = m.channels.clamp(1, 2);
+        let (pre, main) = match fx {
+            crate::clipfx::ClipFx::Freeze { at, grab_ms, .. } => {
+                let at = at.min(n.saturating_sub(64));
+                let g = ((grab_ms.max(1.0) as f64 / 1000.0 * m.rate as f64) as u64)
+                    .clamp(64, 120 * m.rate as u64)
+                    .min(n - at);
+                (Vec::new(), read(take.src + at, g))
+            }
+            _ if lead.frames > 0 && lead.audio => {
+                let l = lead.frames.min(n);
+                (read(take.src, l), read(take.src + l, n - l))
+            }
+            _ if lead.frames > 0 => (
+                vec![vec![0.0f32; lead.frames as usize]; k],
+                read(take.src, n),
+            ),
+            _ => (Vec::new(), read(take.src, n)),
+        };
+        if main.first().is_none_or(|c| c.is_empty()) {
+            return Err("the take has no audio here".into());
+        }
+        let out = crate::texture::render(fx, &main, &pre, m.rate, whole, progress)?;
+        return write_take(dir, &take.file, &fx.tag(), m.rate, &out);
     }
     let chans: Vec<Vec<f32>> = (0..m.channels.clamp(1, 2))
         .map(|ch| (0..n).map(|f| m.sample(take.src + f, ch)).collect())
@@ -10607,7 +10724,17 @@ mod tool_tests {
             from_bpm: 120.0,
             ratio: 1.5,
         };
-        let (file, len) = render_clip_fx(&d, &take, n as u64, fx, Some(fit), &mut |_| {}).unwrap();
+        let (file, len) = render_clip_fx(
+            &d,
+            &take,
+            n as u64,
+            fx,
+            Some(fit),
+            Lead::default(),
+            true,
+            &mut |_| {},
+        )
+        .unwrap();
         assert_eq!(len, 144000);
         let m = Media::open(&d.join(file)).unwrap();
         // Still a 330 Hz tone (zero crossings per second) in both halves.

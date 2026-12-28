@@ -54,6 +54,10 @@ pub enum RangeFx {
     /// The range played at `from_bpm` laid on the tempo map (1.4.1; the
     /// rest of the clip after it moves to its new end).
     Stretch { from_bpm: f32 },
+    // 1.10.0 texture
+    /// A texture clip effect on the range only (REVERSE REVERB, TAPE STOP
+    /// and START, VARISPEED, FREEZE, LOFI; a new take).
+    Texture { fx: crate::clipfx::ClipFx },
 }
 
 impl RangeFx {
@@ -63,6 +67,15 @@ impl RangeFx {
             RangeFx::Reverse => "Reverse the selection",
             RangeFx::Pitch { .. } => "Pitch the selection",
             RangeFx::Stretch { .. } => "Stretch the selection to the tempo",
+            RangeFx::Texture { fx } => match fx {
+                crate::clipfx::ClipFx::RevVerb { .. } => "Reverse reverb on the selection",
+                crate::clipfx::ClipFx::TapeStop { .. } => "Tape stop on the selection",
+                crate::clipfx::ClipFx::TapeStart { .. } => "Tape start on the selection",
+                crate::clipfx::ClipFx::Varispeed { .. } => "Varispeed on the selection",
+                crate::clipfx::ClipFx::Freeze { .. } => "Freeze the selection",
+                crate::clipfx::ClipFx::Lofi(_) => "Lofi on the selection",
+                _ => "Process the selection",
+            },
         }
     }
 }
