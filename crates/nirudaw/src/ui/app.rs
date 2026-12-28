@@ -2760,6 +2760,46 @@ impl App {
                 super::panels::settings_tab(super::panels::IO_TAB);
                 self.open_panel(PanelKind::Settings);
             }
+            // 1.11.0 merge: the other 1.11.0 features, through their own
+            // hooks (the same code as their buttons).
+            Run::App(AppCmd::SaveTemplate) => {
+                super::panels::save_template_next();
+                self.open_panel(PanelKind::Project);
+            }
+            Run::App(AppCmd::RaiseBuffer) => match self.conn.st.status.raise_buffer {
+                0 => self.say(
+                    "No buffer advice now: it comes after dropouts from the device",
+                    false,
+                ),
+                buffer => {
+                    self.conn.send(&ToEngine::RaiseBuffer { buffer });
+                    self.perf.hide();
+                    self.say(&format!("Buffer {buffer} for this device ..."), false);
+                }
+            },
+            Run::App(AppCmd::CpuBuffer) => {
+                self.perf.pin = true;
+                self.perf.hide();
+            }
+            Run::App(AppCmd::Export(at)) => {
+                use super::cmds::ExportAt;
+                use super::panels::ExportRng;
+                match at {
+                    ExportAt::Selection => super::panels::open_on(ExportRng::Selection),
+                    ExportAt::Songs => super::panels::open_on(ExportRng::Songs),
+                    ExportAt::Parts => super::panels::open_on(ExportRng::Parts),
+                    ExportAt::Bundle(_) => {}
+                }
+                self.open_panel(PanelKind::Export);
+                if let ExportAt::Bundle(b) = at {
+                    let mut out = Vec::new();
+                    {
+                        let ctx = ctx!(self);
+                        self.panels.export_bundle(b, &self.conn.st, &ctx, &mut out);
+                    }
+                    self.panel_out(out);
+                }
+            }
             Run::Clip(a) => {
                 self.record_shown();
                 let mut out = Vec::new();

@@ -42,6 +42,29 @@ pub enum AppCmd {
     Meter,
     /// Settings on its I/O page.
     IoSettings,
+    // 1.11.0 merge: the other 1.11.0 features in TOOLS and COMMANDS.
+    /// SAVE PROJECT AS TEMPLATE...: the PROJECT panel with the template's
+    /// name field in focus.
+    SaveTemplate,
+    /// RAISE BUFFER: the CPU popover's advice for this device.
+    RaiseBuffer,
+    /// The CPU popover pinned (load, xruns, the buffer advice).
+    CpuBuffer,
+    /// The Export panel on a RANGE, or a QUICK MASTER bundle run.
+    Export(ExportAt),
+}
+
+/// What an export row of TOOLS opens the Export panel on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExportAt {
+    /// RANGE: SELECTION (the time selection or the selected clips).
+    Selection,
+    /// RANGE: SONGS (a file per song).
+    Songs,
+    /// RANGE: PARTS (a file per part).
+    Parts,
+    /// A QUICK MASTER bundle, run on the panel's RANGE.
+    Bundle(crate::ipc::Bundle),
 }
 
 /// A stable name for a command (the recently used list keeps these).
@@ -80,6 +103,8 @@ enum T {
     Process,
     /// SELECTED TRACK: the selected track's own menu.
     TrackMenu,
+    /// 1.11.0 merge: COMPS: the named comps of the selected clip.
+    Comps,
 }
 
 use T::*;
@@ -145,6 +170,8 @@ fn layout() -> Vec<(&'static str, Vec<T>)> {
                 K("disarm_all", "DISARM EVERY TRACK"),
                 K("monitor", "INPUT MONITORING"),
                 K("low_latency", "LOW LATENCY"),
+                A("RAISE BUFFER FOR THIS DEVICE", AppCmd::RaiseBuffer),
+                A("CPU, DROPOUTS AND BUFFER...", AppCmd::CpuBuffer),
                 K("soundcheck", "SOUNDCHECK..."),
                 Sep,
                 K("click", "CLICK"),
@@ -157,6 +184,8 @@ fn layout() -> Vec<(&'static str, Vec<T>)> {
                 Sep,
                 K("next_take", "NEXT TAKE"),
                 K("comp_lanes", "COMP LANES"),
+                K("cycle_comp", "NEXT COMP"),
+                Comps,
                 K("next_clip_mark", "NEXT CLIP MARK"),
                 K("prev_clip_mark", "PREVIOUS CLIP MARK"),
                 K("good_marker", "GOOD MOMENT HERE"),
@@ -301,6 +330,7 @@ fn layout() -> Vec<(&'static str, Vec<T>)> {
                 K("unmute_all", "UNMUTE EVERY TRACK"),
                 Sep,
                 K("export", "EXPORT..."),
+                Sub("QUICK MASTER", quick_master()),
             ],
         ),
         (
@@ -309,10 +339,23 @@ fn layout() -> Vec<(&'static str, Vec<T>)> {
                 K("save", "SAVE"),
                 K("projects", "PROJECTS..."),
                 K("versions", "VERSIONS..."),
-                K("export", "EXPORT..."),
+                A("SAVE PROJECT AS TEMPLATE...", AppCmd::SaveTemplate),
+                Sep,
+                Sub(
+                    "EXPORT",
+                    vec![
+                        K("export", "EXPORT..."),
+                        A("EXPORT SELECTION...", AppCmd::Export(ExportAt::Selection)),
+                        A("EXPORT SONGS...", AppCmd::Export(ExportAt::Songs)),
+                        A("EXPORT PARTS...", AppCmd::Export(ExportAt::Parts)),
+                        Sep,
+                        Sub("QUICK MASTER", quick_master()),
+                    ],
+                ),
                 P("DISK AND MEDIA...", PanelKind::Disk),
                 Sep,
                 A("AUDIO DEVICE AND I/O...", AppCmd::IoSettings),
+                A("RAISE BUFFER FOR THIS DEVICE", AppCmd::RaiseBuffer),
                 P("SETTINGS...", PanelKind::Settings),
                 Sep,
                 K("show_mode", "SHOW MODE"),
@@ -387,6 +430,28 @@ fn layout() -> Vec<(&'static str, Vec<T>)> {
                 Sep,
                 K("show_mode", "SHOW MODE"),
             ],
+        ),
+    ]
+}
+
+/// The QUICK MASTER bundles (one click, a folder of files).
+fn quick_master() -> Vec<T> {
+    vec![
+        A(
+            "QUICK MASTER: BANDCAMP",
+            AppCmd::Export(ExportAt::Bundle(crate::ipc::Bundle::Bandcamp)),
+        ),
+        A(
+            "QUICK MASTER: STREAMING",
+            AppCmd::Export(ExportAt::Bundle(crate::ipc::Bundle::Streaming)),
+        ),
+        A(
+            "QUICK MASTER: CD",
+            AppCmd::Export(ExportAt::Bundle(crate::ipc::Bundle::Cd)),
+        ),
+        A(
+            "QUICK MASTER: DEMO",
+            AppCmd::Export(ExportAt::Bundle(crate::ipc::Bundle::Demo)),
         ),
     ]
 }
@@ -467,13 +532,40 @@ pub fn why_not(r: &Run, h: &Here) -> Option<String> {
     let ctx = h.ctx;
     match r {
         Run::Key(id) => key_why_not(id, h),
-        Run::Open(_) | Run::App(_) => None,
+        Run::Open(_) => None,
+        Run::App(a) => app_why_not(*a, h),
+        Run::Clip(ClipAct::Comp(_)) => sel_clip(ctx)
+            .is_none_or(|c| c.takes() < 2)
+            .then(|| COMPS_FIRST.to_string()),
         Run::Clip(_) => sel_clip(ctx)
             .is_none()
             .then(|| "Select a clip in Record first".to_string()),
         Run::Track(_) => sel_track(ctx)
             .is_none()
             .then(|| "Select a track first".to_string()),
+    }
+}
+
+/// What the COMPS rows say with no clip with takes selected.
+const COMPS_FIRST: &str = "Select a clip with takes in Record first";
+
+fn app_why_not(a: AppCmd, h: &Here) -> Option<String> {
+    let ctx = h.ctx;
+    let say = |s: &str| Some(s.to_string());
+    match a {
+        AppCmd::RaiseBuffer if ctx.status.raise_buffer == 0 => {
+            say("No buffer advice now: it comes after dropouts from the device")
+        }
+        AppCmd::Export(ExportAt::Songs) if ctx.project.songs.is_empty() => {
+            say("No songs: mark them in Record's SONG row first")
+        }
+        AppCmd::Export(ExportAt::Parts) if ctx.project.parts.is_empty() => {
+            say("No parts: double-click Record's parts lane first")
+        }
+        AppCmd::Export(ExportAt::Bundle(
+            crate::ipc::Bundle::Bandcamp | crate::ipc::Bundle::Demo,
+        )) if !crate::mp3::available() => say(crate::mp3::MISSING_HINT),
+        _ => None,
     }
 }
 
@@ -518,6 +610,9 @@ fn key_why_not(id: &str, h: &Here) -> Option<String> {
             if track.is_none_or(|t| t.kind != TrackKind::Instrument) =>
         {
             return say("Select an instrument track first")
+        }
+        "cycle_comp" if sel_clip(ctx).is_none_or(|c| crate::comps::count(c) < 2) => {
+            return say("Select a clip with two comps or more first")
         }
         "edit_clip" | "rename_clip" | "clip_fx" | "nudge_left" | "nudge_right"
         | "nudge_fine_left" | "nudge_fine_right"
@@ -644,6 +739,14 @@ fn dynamic(t: &T, h: &Here) -> Option<Row<Run>> {
                     .collect(),
             ),
             None => Row::off("SELECTED TRACK (SELECT ONE FIRST)"),
+        },
+        Comps => match sel_clip(ctx).filter(|c| c.takes() > 1) {
+            Some(c) => {
+                let key = key_of(&ctx.ui.keys, "cycle_comp");
+                let rows = super::comps_ui::rows(c, None, &key);
+                Row::sub("COMPS", map_rows(rows, &Run::Clip))
+            }
+            None => Row::off("COMPS (SELECT A CLIP WITH TAKES)"),
         },
         _ => return None,
     })
@@ -792,7 +895,26 @@ fn templates(h: &Here, out: &mut Vec<Cmd>) {
             flatten(&tools, "AUDIO", "PROCESS SELECTED CLIP", h, &mut more);
         }
         for c in &mut more {
-            c.off = Some("Select a clip in Record first".into());
+            c.off = Some(match c.run {
+                Run::Clip(ClipAct::Comp(_)) => COMPS_FIRST.into(),
+                _ => "Select a clip in Record first".into(),
+            });
+        }
+    }
+    if sel_clip(ctx).is_none_or(|c| c.takes() < 2) {
+        use super::comps_ui::CompAct;
+        let n = more.len();
+        for (label, a) in [
+            ("NEW COMP FROM A TAKE", CompAct::NewFromTake(0)),
+            ("DUPLICATE COMP", CompAct::Duplicate),
+            ("RENAME COMP...", CompAct::Rename(0)),
+            ("DELETE COMP", CompAct::Delete(0)),
+        ] {
+            let run = Run::Clip(ClipAct::Comp(a));
+            push(&mut more, "RECORD", "COMPS", label, "", run, h);
+        }
+        for c in &mut more[n..] {
+            c.off = Some(COMPS_FIRST.into());
         }
     }
     if sel_track(ctx).is_none() {
@@ -987,6 +1109,63 @@ mod tests {
         for (_, l) in layout() {
             check(&l);
         }
+        // 1.11.0 merge: the other branches' features are reachable from
+        // TOOLS and COMMANDS: templates, comps, the buffer, export ranges
+        // and bundles, follow.
+        use super::super::comps_ui::CompAct;
+        use crate::ipc::Bundle;
+        let mut wanted = vec![
+            Run::App(AppCmd::SaveTemplate),
+            Run::App(AppCmd::RaiseBuffer),
+            Run::App(AppCmd::CpuBuffer),
+            Run::App(AppCmd::Export(ExportAt::Selection)),
+            Run::App(AppCmd::Export(ExportAt::Songs)),
+            Run::App(AppCmd::Export(ExportAt::Parts)),
+            Run::Key("cycle_comp"),
+            Run::Key("follow"),
+            Run::Clip(ClipAct::Comp(CompAct::NewFromTake(0))),
+            Run::Clip(ClipAct::Comp(CompAct::Duplicate)),
+            Run::Clip(ClipAct::Comp(CompAct::Rename(0))),
+            Run::Clip(ClipAct::Comp(CompAct::Delete(0))),
+        ];
+        wanted.extend(
+            Bundle::ALL
+                .into_iter()
+                .map(|b| Run::App(AppCmd::Export(ExportAt::Bundle(b)))),
+        );
+        for w in &wanted {
+            assert!(cmds.iter().any(|c| c.run == *w), "{w:?} is not in COMMANDS");
+        }
+        // ... and in the TOOLS menu (all but the comps, which need a clip
+        // with takes: below).
+        fn runs(rows: &[Row<Run>], out: &mut Vec<Run>) {
+            for r in rows {
+                match r {
+                    Row::Item { act: Some(a), .. } => out.push(a.clone()),
+                    Row::Sub { rows, .. } => runs(rows, out),
+                    _ => {}
+                }
+            }
+        }
+        let mut in_tools = Vec::new();
+        runs(&tools_rows(&h), &mut in_tools);
+        // Greyed rows have no act: the layout holds them.
+        fn layout_runs(list: &[T], out: &mut Vec<Run>) {
+            for t in list {
+                match t {
+                    K(id, _) => out.push(Run::Key(id)),
+                    A(_, a) => out.push(Run::App(*a)),
+                    Sub(_, l) => layout_runs(l, out),
+                    _ => {}
+                }
+            }
+        }
+        for (_, l) in layout() {
+            layout_runs(&l, &mut in_tools);
+        }
+        for w in wanted.iter().filter(|w| !matches!(w, Run::Clip(_))) {
+            assert!(in_tools.contains(w), "{w:?} is not in TOOLS");
+        }
         // Ids are unique.
         let mut ids: Vec<&str> = cmds.iter().map(|c| c.id.as_str()).collect();
         let n = ids.len();
@@ -1081,6 +1260,66 @@ mod tests {
         assert!(found
             .iter()
             .any(|&i| cmds[i].run == Run::Track(Item::Freeze)));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn comps_are_in_record_and_greyed_without_a_clip_with_takes() {
+        use super::super::comps_ui::{self, CompAct};
+        let d = tmpdir("cmds-comps");
+        let mut fx = demo(&d);
+        fx.ui.clips.clear();
+        {
+            // Nothing selected: COMPS is greyed and its rows say why.
+            let ctx = fx.ctx();
+            let h = here(&ctx);
+            let why = why_not(&Run::Clip(ClipAct::Comp(CompAct::Duplicate)), &h);
+            assert_eq!(why.as_deref(), Some(COMPS_FIRST));
+            let rows = tools_rows(&h);
+            let Row::Sub { rows: rec, .. } = &rows[1] else {
+                panic!("RECORD is a submenu")
+            };
+            assert!(rec.iter().any(
+                |r| matches!(r, Row::Item { label, act: None, .. } if label.starts_with("COMPS"))
+            ));
+            let cmds = all(&h);
+            let f = find(&cmds, "duplicate comp", &[]);
+            assert_eq!(cmds[f[0]].run, Run::Clip(ClipAct::Comp(CompAct::Duplicate)));
+            assert_eq!(cmds[f[0]].off.as_deref(), Some(COMPS_FIRST));
+        }
+        // A clip with takes: COMPS is a submenu of its comps; one comp
+        // only: NEXT COMP is greyed.
+        fx.ui.clips = vec![AUDIO];
+        {
+            let ctx = fx.ctx();
+            let h = here(&ctx);
+            let rows = tools_rows(&h);
+            let Row::Sub { rows: rec, .. } = &rows[1] else {
+                panic!()
+            };
+            let comps = rec.iter().find_map(|r| match r {
+                Row::Sub { label, rows } if label == "COMPS" => Some(rows),
+                _ => None,
+            });
+            assert!(comps.expect("COMPS").iter().any(|r| matches!(
+                r,
+                Row::Item {
+                    act: Some(Run::Clip(ClipAct::Comp(CompAct::Duplicate))),
+                    ..
+                }
+            )));
+            assert_eq!(
+                why_not(&Run::Clip(ClipAct::Comp(CompAct::Duplicate)), &h),
+                None
+            );
+            assert!(why_not(&Run::Key("cycle_comp"), &h).is_some());
+        }
+        // Two comps: NEXT COMP runs.
+        let mut out = Vec::new();
+        let _ = comps_ui::act(CompAct::NewFromTake(1), AUDIO, &fx.ctx(), &mut out);
+        fx.apply(&out);
+        let ctx = fx.ctx();
+        assert_eq!(why_not(&Run::Key("cycle_comp"), &here(&ctx)), None);
         let _ = std::fs::remove_dir_all(d);
     }
 

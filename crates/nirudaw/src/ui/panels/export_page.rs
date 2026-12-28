@@ -96,7 +96,13 @@ thread_local! {
 
 /// The next Export opens on SONGS (EXPORT ALBUM... in Record's song menu).
 pub fn open_on_songs() {
-    NEXT_RNG.with(|c| c.set(Some(Rng::Songs)));
+    open_on(Rng::Songs);
+}
+
+/// The next Export opens on RANGE `r` (TOOLS and COMMANDS: EXPORT
+/// SELECTION..., EXPORT SONGS..., EXPORT PARTS...).
+pub fn open_on(r: Rng) {
+    NEXT_RNG.with(|c| c.set(Some(r)));
 }
 
 /// "1:23.4" for a length in seconds.
@@ -111,6 +117,18 @@ impl Panels {
     /// time selection (None: the selected clips count).
     pub fn set_export_selection(&mut self, sel: Option<(f64, f64)>) {
         self.ex.sel = sel.filter(|(a, b)| b > a);
+    }
+
+    /// A QUICK MASTER bundle from TOOLS or COMMANDS, as its button in
+    /// the open Export panel does it (on the panel's RANGE).
+    pub fn export_bundle(
+        &mut self,
+        b: Bundle,
+        st: &EngineState,
+        ctx: &Ctx,
+        out: &mut Vec<PanelOut>,
+    ) {
+        self.export_hit(EHit::Bundle(b), st, ctx, out);
     }
 
     pub(super) fn export_opened(&mut self) {

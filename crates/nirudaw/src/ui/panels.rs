@@ -40,7 +40,7 @@ pub use projtpl_page::save_template_next;
 #[cfg(test)]
 mod strips_shots; // 1.8.0 strips // 1.9.0 hw
 pub use assist_page::{assist_outs, AHit};
-pub use export_page::open_on_songs;
+pub use export_page::{open_on, open_on_songs, Rng as ExportRng};
 pub use strips_page::SHit; // 1.11.0 export
 
 /// What a panel wants done.
