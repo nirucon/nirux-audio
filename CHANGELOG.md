@@ -106,10 +106,11 @@
   first").
 - NIRUDAW 1.11.0: Record zoomed far out stays fast: clips narrower than
   8 pixels draw as blocks per track and pixel column with their waves
-  from the coarse peaks, so a whole album session in view draws in a few
-  milliseconds (a 75 minute, 40 track session with 11,230 clips: the p95
-  frame from 102 ms to under 25 ms at 1920x1080). Clips wide enough to
-  see draw exactly as before.
+  from the coarse peaks and their notes as rows, and bar lines are never
+  closer than 4 pixels. A 75 minute, 40 track session with 11,230 clips
+  in view: the p95 frame went from 97 ms to 12 ms at 1920x1080 and from
+  48 ms to 8 ms at 1366x768. Clips wide enough to see draw exactly as
+  before.
 
 ## 0.60.0 (2026-12-28)
 
