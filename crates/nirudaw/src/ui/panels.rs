@@ -207,6 +207,9 @@ enum Hit {
     Kind(u8),
     Pick(usize),
     Stereo(bool),
+    /// 1.12.0 bass: the new BASS track's tuning and strings.
+    BassTuning(u8),
+    BassFive(bool),
     Add,
     KeyCapture(&'static str),
     KeyReset(&'static str),
@@ -362,6 +365,10 @@ pub struct Panels {
     stems_off: std::collections::BTreeSet<u32>,
     kind: u8,
     stereo: bool,
+    // 1.12.0 bass
+    /// A new BASS track's tuning (0 E, 1 B, 2 F#) and five strings.
+    bass_tuning: u8,
+    bass_five: bool,
     /// Settings > Keys: the action waiting for its new key, and a key
     /// that is taken (the action, the key) waiting for swap or cancel.
     capture: Option<&'static str>,
@@ -519,8 +526,24 @@ thread_local! {
     static NEXT_NEW_KIND: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) };
 }
 
+// 1.12.0 bass
+/// NEW TRACK's kinds: INSTRUMENT, AUDIO, BUS, TEMPLATE, BASS.
+const NEW_KINDS: usize = 5;
+
+/// What each NIRUBASS voice is for (the list beside its name).
+const BASS_VOICES_DOES: [&str; 7] = [
+    "Round and heavy: doom, sludge, rock",
+    "Click and drive: sludge, post-metal",
+    "Growly treble: 70s, prog",
+    "Rasp and bite: drive, stoner",
+    "Bridge pickup growl: post-rock",
+    "Dark, thuddy, short: classic doom, 70s",
+    "Mwah and glides: ambient, drone",
+];
+
 /// The kind NEW TRACK opens on next (0 INSTRUMENT, 1 AUDIO, 2 BUS, 3
-/// TEMPLATE): FROM TEMPLATE... in Record's empty room.
+/// TEMPLATE, 4 BASS): FROM TEMPLATE... and NEW BASS TRACK... in Record's
+/// empty room.
 pub fn new_track_tab(k: u8) {
     NEXT_NEW_KIND.with(|c| c.set(Some(k)));
 }
@@ -644,6 +667,8 @@ impl Panels {
             stems_off: Default::default(),
             kind: 0,
             stereo: false,
+            bass_tuning: 0,
+            bass_five: false,
             capture: None,
             conflict: None,
             fav: Default::default(),
@@ -801,7 +826,7 @@ impl Panels {
         }
         if matches!(kind, PanelKind::NewTrack) {
             if let Some(k) = NEXT_NEW_KIND.with(|c| c.take()) {
-                self.kind = k.min(3);
+                self.kind = k.min(NEW_KINDS as u8 - 1);
             }
         }
         // 1.5.1 di: another panel in its place stops a SOUNDCHECK.
@@ -3997,8 +4022,8 @@ impl Panels {
 
     fn draw_new_track(&mut self, c: &mut Canvas, b: R, st: &EngineState, pal: &Palette) {
         let mut y = b.y;
-        let bw = (b.w - 18.0) / 4.0;
-        for (k, l) in ["INSTRUMENT", "AUDIO", "BUS", "TEMPLATE"]
+        let bw = (b.w - 6.0 * (NEW_KINDS as f32 - 1.0)) / NEW_KINDS as f32;
+        for (k, l) in ["INSTRUMENT", "AUDIO", "BUS", "TEMPLATE", "BASS"]
             .iter()
             .enumerate()
         {
@@ -4017,6 +4042,7 @@ impl Panels {
         self.field(c, R::new(b.x, y, b.w, 24.0), pal, Field::TrackName);
         y += 36.0;
         match self.kind {
+            4 => self.draw_new_bass(c, b, y, pal),
             0 => {
                 Self::section(c, b.x, y, pal, "Instrument  (Up/Down, Enter)");
                 y += 16.0;
@@ -4127,6 +4153,57 @@ impl Panels {
                 );
             }
         }
+    }
+
+    // 1.12.0 bass
+    /// NEW TRACK's BASS: NIRUBASS with its voice, tuning and strings
+    /// chosen at once.
+    fn draw_new_bass(&mut self, c: &mut Canvas, b: R, mut y: f32, pal: &Palette) {
+        Self::section(c, b.x, y, pal, "Tuning");
+        y += 16.0;
+        let tw = (b.w - 12.0) / 3.0;
+        for (k, (_, name)) in crate::bass::TUNINGS.iter().enumerate() {
+            self.btn(
+                c,
+                R::new(b.x + k as f32 * (tw + 6.0), y, tw, 26.0),
+                pal,
+                name,
+                self.bass_tuning == k as u8,
+                Hit::BassTuning(k as u8),
+            );
+        }
+        y += 32.0;
+        let tuning = crate::bass::TUNINGS[self.bass_tuning.min(2) as usize].0;
+        for (k, five) in [false, true].iter().enumerate() {
+            let n = if *five { 5 } else { 4 };
+            let label = format!("{n} STRINGS  {}", crate::bass::strings_text(tuning, n));
+            self.btn(
+                c,
+                R::new(b.x + k as f32 * (b.w / 2.0 + 3.0), y, b.w / 2.0 - 3.0, 26.0),
+                pal,
+                &label,
+                self.bass_five == *five,
+                Hit::BassFive(*five),
+            );
+        }
+        y += 38.0;
+        Self::section(c, b.x, y, pal, "Voice  (Up/Down, Enter adds the track)");
+        y += 16.0;
+        let items: Vec<(String, String)> = nirubass::play::VOICES
+            .iter()
+            .zip(BASS_VOICES_DOES)
+            .map(|(n, d)| (n.to_string(), d.to_string()))
+            .collect();
+        let lr = R::new(b.x, y, b.w, (b.bottom() - y - 44.0).max(40.0));
+        self.list(c, lr, pal, &items);
+        self.btn(
+            c,
+            R::new(b.x, lr.bottom() + 8.0, b.w, 32.0),
+            pal,
+            "ADD BASS TRACK  (Enter)",
+            true,
+            Hit::Add,
+        );
     }
 
     fn picker_items(&self, instrument: bool) -> Vec<&'static crate::plugins::Entry> {
@@ -4602,6 +4679,7 @@ impl Panels {
             PanelKind::Project => st.projects.len(),
             PanelKind::Devices => st.devices.as_ref().map(|d| d.0.len()).unwrap_or(0),
             PanelKind::NewTrack if self.kind == 0 => Self::new_track_items().len(),
+            PanelKind::NewTrack if self.kind == 4 => nirubass::play::VOICES.len(),
             PanelKind::NewTrack if self.kind == 3 => {
                 st.templates.as_ref().map(|v| v.len()).unwrap_or(0)
             }
@@ -4724,7 +4802,8 @@ impl Panels {
                 return true;
             }
             Some(Key::Tab) if matches!(kind, PanelKind::NewTrack) => {
-                self.kind = (self.kind + if k.shift { 3 } else { 1 }) % 4;
+                let n = NEW_KINDS as u8;
+                self.kind = (self.kind + if k.shift { n - 1 } else { 1 }) % n;
                 self.sel = 0;
                 return true;
             }
@@ -5450,6 +5529,8 @@ impl Panels {
                 }
             }
             Hit::Stereo(s) => self.stereo = s,
+            Hit::BassTuning(t) => self.bass_tuning = t.min(2),
+            Hit::BassFive(f) => self.bass_five = f,
             Hit::Add => self.add_track(None, None, ctx, out),
             Hit::Restore(k) => {
                 if let Some(v) = st.versions.as_ref().and_then(|v| v.0.get(k)) {
@@ -5514,6 +5595,7 @@ impl Panels {
             }
             Hit::Pick(k) => match self.open.clone() {
                 Some(PanelKind::Versions) | Some(PanelKind::History) => self.sel = k,
+                Some(PanelKind::NewTrack) if self.kind == 4 => self.sel = k,
                 Some(PanelKind::NewTrack) if self.kind == 3 => {
                     if let Some(t) = st.templates.as_ref().and_then(|v| v.get(k)) {
                         let name = self.track_name.text().trim().to_string();
@@ -5636,7 +5718,27 @@ impl Panels {
     ) {
         let p = ctx.project;
         let typed = self.track_name.text().trim().to_uppercase();
+        // 1.12.0 bass: BASS is NIRUBASS with the chosen voice and tuning.
+        let bass = (self.kind == 4).then(|| {
+            let tuning = crate::bass::TUNINGS[self.bass_tuning.min(2) as usize].0;
+            let strings = if self.bass_five { 5 } else { 4 };
+            (
+                crate::bass::new_state(self.sel, tuning, strings),
+                format!(
+                    "{} {}{}",
+                    nirubass::play::VOICES[self.sel.min(nirubass::play::VOICES.len() - 1)],
+                    tuning.name(),
+                    if self.bass_five { " 5" } else { "" }
+                ),
+            )
+        });
+        let plugin = if bass.is_some() {
+            Some(crate::bass::SLUG)
+        } else {
+            plugin
+        };
         let (kind, default) = match self.kind {
+            4 => (TrackKind::Instrument, "BASS".to_string()),
             0 => (
                 TrackKind::Instrument,
                 plugin
@@ -5702,6 +5804,12 @@ impl Panels {
                 let _ = super::presets::recent(e.slug).push_front(name, niruaudio::browser::RECENT);
             }
         }
+        if let Some((state, _)) = &bass {
+            ops.push(Op::SetSlotState {
+                id: p.next_id + 2,
+                state: state.clone(),
+            });
+        }
         if kind == TrackKind::Audio && self.stereo {
             // The new track's id is the project's next id.
             let id = p.next_id + 1;
@@ -5718,6 +5826,10 @@ impl Panels {
         out.push(PanelOut::Op(op));
         out.push(PanelOut::Select(p.next_id + 1));
         let what = match (plugin.and_then(crate::plugins::find), preset) {
+            _ if bass.is_some() => format!(
+                "{name} · NIRUBASS {} added",
+                bass.as_ref().map(|b| b.1.as_str()).unwrap_or("")
+            ),
             (Some(e), Some(pr)) if kind == TrackKind::Instrument => {
                 format!("{name} · {} · {pr} added", e.name)
             }
@@ -6413,6 +6525,107 @@ mod tests {
         crate::ops::apply(&mut fx.p, &op).unwrap();
         assert!(p.key_pick.is_none());
         drawn(&mut p, &fx, &st);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    // 1.12.0 bass
+    #[test]
+    fn new_track_bass_makes_nirubass_with_the_voice_and_tuning_in_one_step() {
+        let (mut fx, d) = fixture("panels-bass");
+        // Above the demo's hand-made ids (a real project's are all taken
+        // from `next_id`).
+        fx.p.next_id = 1000;
+        let st = EngineState::default();
+        let mut p = Panels::new();
+        new_track_tab(4);
+        p.show(PanelKind::NewTrack, false);
+        assert_eq!(p.kind, 4, "NEW BASS TRACK... opens on BASS");
+        std::thread::sleep(std::time::Duration::from_millis(SLIDE_MS as u64 + 20));
+        let r = drawn(&mut p, &fx, &st);
+        assert!(swallowed(&p).is_empty(), "{:?}", swallowed(&p));
+        let click = |p: &mut Panels, fx: &crate::ui::edit_tests::Fx, h: Hit| {
+            let hr = p
+                .hits
+                .iter()
+                .find(|(_, x)| *x == h)
+                .map(|(r, _)| *r)
+                .unwrap_or_else(|| panic!("{h:?} drawn"));
+            let mut out = Vec::new();
+            let ev = |ev| Mouse {
+                ev,
+                x: hr.cx(),
+                y: hr.cy(),
+                mods: Default::default(),
+            };
+            let press = MouseEv::Down {
+                button: 1,
+                double: false,
+            };
+            p.mouse(&ev(press), r, &st, &fx.ctx(), &mut out);
+            p.mouse(&ev(MouseEv::Up { button: 1 }), r, &st, &fx.ctx(), &mut out);
+            out
+        };
+        click(&mut p, &fx, Hit::BassTuning(2));
+        click(&mut p, &fx, Hit::BassFive(true));
+        drawn(&mut p, &fx, &st);
+        if let Some(dir) = std::env::var_os("NIRUDAW_SHOTS") {
+            let dir = std::path::PathBuf::from(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut pm = tiny_skia::Pixmap::new(1366, 768).unwrap();
+            let mut fonts = Fonts::new();
+            let mut c = Canvas::new(&mut pm, 1.0, &mut fonts);
+            c.rect(R::new(0.0, 0.0, 1366.0, 768.0), fx.pal.chassis, 1.0);
+            p.draw(&mut c, r, &st, &fx.ctx());
+            pm.save_png(dir.join("bass-new-track.png")).unwrap();
+        }
+        // Down to FRETLESS, Enter: one op, the track, its NIRUBASS set.
+        let key = |p: &mut Panels, fx: &crate::ui::edit_tests::Fx, k: Key| {
+            let mut out = Vec::new();
+            p.key(
+                &KeyEvent {
+                    key: Some(k),
+                    ..Default::default()
+                },
+                &st,
+                &fx.ctx(),
+                &mut out,
+            );
+            out
+        };
+        for _ in 0..10 {
+            key(&mut p, &fx, Key::Down);
+        }
+        assert_eq!(p.sel, 6);
+        let out = key(&mut p, &fx, Key::Enter);
+        let ops: Vec<&Op> = out
+            .iter()
+            .filter_map(|o| match o {
+                PanelOut::Op(op) => Some(op),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ops.len(), 1, "one undo step");
+        let id = fx.p.next_id + 1;
+        crate::ops::apply(&mut fx.p, ops[0]).unwrap();
+        let t = fx.p.track(id).expect("the new track").clone();
+        assert_eq!(t.name, "BASS");
+        assert!(crate::bass::is_bass(&t));
+        let (cfg, _) = crate::bass::track_setup(&t).unwrap();
+        assert_eq!(
+            cfg.layout,
+            nirubass::perform::Layout::new(nirubass::perform::Tuning::FSharp, 5)
+        );
+        assert!(cfg.fretless);
+        assert!(out
+            .iter()
+            .any(|o| matches!(o, PanelOut::Say(s, _) if s.contains("FRETLESS F# 5"))));
+        // Tab goes round all five kinds.
+        p.show(PanelKind::NewTrack, false);
+        p.kind = 3;
+        key(&mut p, &fx, Key::Tab);
+        assert_eq!(p.kind, 4);
+        key(&mut p, &fx, Key::Tab);
+        assert_eq!(p.kind, 0);
         let _ = std::fs::remove_dir_all(d);
     }
 }
