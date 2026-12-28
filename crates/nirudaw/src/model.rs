@@ -1083,6 +1083,16 @@ pub struct TrackX {
     /// others share `lanes_h`. Empty in projects from before.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lane_hs: Vec<(u8, u16)>,
+    // 1.12.0 auto
+    /// Record shows the track's automation lanes (saved with the
+    /// project, so they open again as they were). False in projects
+    /// from before.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub auto_open: bool,
+    /// Record's automation lane height in logical pixels (0: the
+    /// default).
+    #[serde(default, skip_serializing_if = "is_zero_u16")]
+    pub auto_h: u16,
 }
 
 impl TrackX {

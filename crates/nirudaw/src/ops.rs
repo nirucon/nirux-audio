@@ -62,6 +62,13 @@ pub enum TrackField {
     /// One Edit lane's own height (`TrackX::lane_hs`; 0 takes it back to
     /// the shared height; not an undo step).
     LaneH(u8, u16),
+    // 1.12.0 auto
+    /// Record shows the track's automation lanes (`TrackX::auto_open`;
+    /// not an undo step).
+    AutoOpen(bool),
+    /// Record's automation lane height (`TrackX::auto_h`; not an undo
+    /// step).
+    AutoH(u16),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -454,7 +461,9 @@ impl Op {
                     | TrackField::Collapsed(_)
                     | TrackField::MixCollapsed(_)
                     | TrackField::LanesH(_)
-                    | TrackField::LaneH(..),
+                    | TrackField::LaneH(..)
+                    | TrackField::AutoOpen(_)
+                    | TrackField::AutoH(_),
                 ..
             } | Op::FollowTempo { .. }
                 | Op::SetHeights { .. }
@@ -1139,6 +1148,8 @@ fn apply_op(p: &mut Project, op: &Op) -> Result<(), String> {
                 TrackField::TimeOffset(v) => t.x.time_offset_ms = clamp_time_offset(v),
                 TrackField::LanesH(v) => t.x.lanes_h = v.min(2000),
                 TrackField::LaneH(cc, v) => t.x.set_lane_h(cc, v),
+                TrackField::AutoOpen(v) => t.x.auto_open = v,
+                TrackField::AutoH(v) => t.x.auto_h = v.min(400),
             }
             if matches!(field, TrackField::Output(_)) && has_cycle(p) {
                 return Err("that would make a loop of busses".into());
@@ -1948,6 +1959,29 @@ pub fn has_cycle(p: &Project) -> bool {
     (0..n).any(|i| visit(i, &edges, &mut state))
 }
 
+// 1.12.0 auto
+/// Undo and redo keep which automation lanes Record shows (and their
+/// height) as they are now: they are how the tracks look, not an edit.
+/// A track that gets a lane back (a removed lane undone) shows its lanes,
+/// so what came back is in sight.
+fn keep_auto_view(now: &Project, to: &mut Project) {
+    for t in to.tracks.iter_mut() {
+        let Some(n) = now.track(t.id) else {
+            continue;
+        };
+        let back = t
+            .automation
+            .iter()
+            .any(|l| !n.automation.iter().any(|x| x.target == l.target));
+        let open = n.x.auto_open || (back && !t.automation.is_empty());
+        if t.x.auto_open != open || t.x.auto_h != n.x.auto_h {
+            let x = &mut std::sync::Arc::make_mut(t).x;
+            x.auto_open = open;
+            x.auto_h = n.x.auto_h;
+        }
+    }
+}
+
 /// The undo history: whole projects (cheap, see `model`).
 pub struct History {
     undo: Vec<(Project, String, Option<String>, std::time::Instant)>,
@@ -2000,14 +2034,16 @@ impl History {
 
     /// Undo one step; returns what was undone.
     pub fn undo(&mut self, p: &mut Project) -> Option<String> {
-        let (before, what, _, _) = self.undo.pop()?;
+        let (mut before, what, _, _) = self.undo.pop()?;
+        keep_auto_view(p, &mut before);
         let now = std::mem::replace(p, before);
         self.redo.push((now, what.clone()));
         Some(what)
     }
 
     pub fn redo(&mut self, p: &mut Project) -> Option<String> {
-        let (after, what) = self.redo.pop()?;
+        let (mut after, what) = self.redo.pop()?;
+        keep_auto_view(p, &mut after);
         let now = std::mem::replace(p, after);
         self.undo
             .push((now, what.clone(), None, std::time::Instant::now()));
@@ -2685,15 +2721,93 @@ mod tests {
             states.push(p.clone());
         }
         let n = states.len();
+        // 1.12.0 auto: undo keeps how the lanes are shown (and opens a
+        // track whose lane came back): the rest is as it was.
+        let plain = |p: &Project| {
+            let mut p = p.clone();
+            for t in p.tracks.iter_mut() {
+                std::sync::Arc::make_mut(t).x.auto_open = false;
+            }
+            p
+        };
         for i in (0..n - 1).rev() {
             assert!(h.undo(&mut p).is_some());
-            assert_eq!(p, states[i], "undo to step {i}");
+            assert_eq!(plain(&p), plain(&states[i]), "undo to step {i}");
         }
         assert!(h.undo(&mut p).is_none());
         for (i, s) in states.iter().enumerate().skip(1) {
             assert!(h.redo(&mut p).is_some());
-            assert_eq!(&p, s, "redo to step {i}");
+            assert_eq!(plain(&p), plain(s), "redo to step {i}");
         }
+    }
+
+    // 1.12.0 auto
+    #[test]
+    fn undo_brings_a_removed_lane_back_in_sight_and_keeps_the_open_lanes() {
+        let mut p = Project::new("t");
+        let mut h = History::default();
+        h.apply(
+            &mut p,
+            &Op::AddTrack {
+                kind: TrackKind::Audio,
+                name: "BASS".into(),
+                plugin: None,
+                index: None,
+            },
+        )
+        .unwrap();
+        let a = p.tracks[0].id;
+        let lane = Lane {
+            target: Target::Pan,
+            points: vec![(0.0, -0.5), (4.0, 0.5), (8.0, -0.2)],
+            on: true,
+        };
+        h.apply(
+            &mut p,
+            &Op::SetLane {
+                track: a,
+                lane: lane.clone(),
+            },
+        )
+        .unwrap();
+        h.seal();
+        // Lanes shown: not an undo step.
+        h.apply(
+            &mut p,
+            &Op::SetTrack {
+                id: a,
+                field: TrackField::AutoOpen(true),
+            },
+        )
+        .unwrap();
+        h.apply(
+            &mut p,
+            &Op::RemoveLane {
+                track: a,
+                target: Target::Pan,
+            },
+        )
+        .unwrap();
+        h.seal();
+        assert!(p.track(a).unwrap().automation.is_empty());
+        // Closed after the removal: undo brings the lane back, shown.
+        h.apply(
+            &mut p,
+            &Op::SetTrack {
+                id: a,
+                field: TrackField::AutoOpen(false),
+            },
+        )
+        .unwrap();
+        assert!(h.undo(&mut p).is_some());
+        let t = p.track(a).unwrap();
+        assert_eq!(t.automation, vec![lane]);
+        assert!(t.x.auto_open, "the lane that came back is in sight");
+        // Undoing the lane itself keeps the lanes open as they are.
+        assert!(h.undo(&mut p).is_some());
+        let t = p.track(a).unwrap();
+        assert!(t.automation.is_empty());
+        assert!(t.x.auto_open);
     }
 
     #[test]
