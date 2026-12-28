@@ -210,6 +210,9 @@ enum Hit {
     /// 1.12.0 bass: the new BASS track's tuning and strings.
     BassTuning(u8),
     BassFive(bool),
+    /// 1.12.0 bass sounds: the new BASS track's SOUND (0 DI ONLY, then
+    /// `bass_sounds::all()` from 1).
+    BassSound(usize),
     Add,
     KeyCapture(&'static str),
     KeyReset(&'static str),
@@ -369,6 +372,11 @@ pub struct Panels {
     /// A new BASS track's tuning (0 E, 1 B, 2 F#) and five strings.
     bass_tuning: u8,
     bass_five: bool,
+    // 1.12.0 bass sounds
+    /// The new BASS track's SOUND (0 DI ONLY, k: sound k - 1) and the
+    /// first row its list shows.
+    bass_sound: usize,
+    bass_sound_scroll: usize,
     /// Settings > Keys: the action waiting for its new key, and a key
     /// that is taken (the action, the key) waiting for swap or cancel.
     capture: Option<&'static str>,
@@ -669,6 +677,8 @@ impl Panels {
             stereo: false,
             bass_tuning: 0,
             bass_five: false,
+            bass_sound: 0,
+            bass_sound_scroll: 0,
             capture: None,
             conflict: None,
             fav: Default::default(),
@@ -4187,23 +4197,126 @@ impl Panels {
             );
         }
         y += 38.0;
-        Self::section(c, b.x, y, pal, "Voice  (Up/Down, Enter adds the track)");
+        // 1.12.0 bass sounds: the voices on the left, the SOUNDS (an amp
+        // chain after the bass) on the right, the chosen sound's words
+        // under them.
+        let vw = ((b.w - 8.0) * 0.42).floor();
+        let sx = b.x + vw + 8.0;
+        let sw = b.w - vw - 8.0;
+        Self::section(c, b.x, y, pal, "Voice  (Up/Down)");
+        Self::section(c, sx, y, pal, "Sound  (Page Up/Down)");
         y += 16.0;
         let items: Vec<(String, String)> = nirubass::play::VOICES
             .iter()
             .zip(BASS_VOICES_DOES)
             .map(|(n, d)| (n.to_string(), d.to_string()))
             .collect();
-        let lr = R::new(b.x, y, b.w, (b.bottom() - y - 44.0).max(40.0));
+        let lh = (b.bottom() - y - 44.0 - 34.0).max(40.0);
+        let lr = R::new(b.x, y, vw, lh);
         self.list(c, lr, pal, &items);
+        self.draw_bass_sounds(c, R::new(sx, y, sw, lh), pal);
+        // What the sound is, and the pack it needs when it is not here.
+        let sounds = crate::bass_sounds::all();
+        let (line, warn) = match self.bass_sound.checked_sub(1).and_then(|k| sounds.get(k)) {
+            Some(s) => match s.needs_note() {
+                Some(n) => (format!("{}. {n}", s.description), true),
+                None => (format!("{}. {}", s.description, s.chain()), false),
+            },
+            None => (
+                "DI ONLY: the dry bass. Choose a SOUND for an amp chain after it.".to_string(),
+                false,
+            ),
+        };
+        w::text_in(
+            c,
+            R::new(b.x, lr.bottom() + 6.0, b.w, 28.0),
+            Face::Sans,
+            9.0,
+            Align::Left,
+            if warn { pal.warn } else { pal.label },
+            1.0,
+            &line,
+        );
         self.btn(
             c,
-            R::new(b.x, lr.bottom() + 8.0, b.w, 32.0),
+            R::new(b.x, lr.bottom() + 42.0, b.w, 32.0),
             pal,
             "ADD BASS TRACK  (Enter)",
             true,
             Hit::Add,
         );
+    }
+
+    // 1.12.0 bass sounds
+    /// The BASS tab's SOUND list: DI ONLY, then every sound by category,
+    /// one row each (name, tuning and amp; NEEDS PACK in the warning
+    /// colour when its capture is not here).
+    fn draw_bass_sounds(&mut self, c: &mut Canvas, r: R, pal: &Palette) {
+        w::well(c, r, pal);
+        let sounds = crate::bass_sounds::all();
+        let n = sounds.len() + 1;
+        let rh = 20.0;
+        let rows = ((r.h - 8.0) / rh).floor().max(1.0) as usize;
+        self.bass_sound = self.bass_sound.min(n - 1);
+        if self.bass_sound >= self.bass_sound_scroll + rows {
+            self.bass_sound_scroll = self.bass_sound + 1 - rows;
+        } else if self.bass_sound < self.bass_sound_scroll {
+            self.bass_sound_scroll = self.bass_sound;
+        }
+        self.bass_sound_scroll = self.bass_sound_scroll.min(n.saturating_sub(rows));
+        for k in self.bass_sound_scroll..(self.bass_sound_scroll + rows).min(n) {
+            let rr = R::new(
+                r.x + 4.0,
+                r.y + 4.0 + (k - self.bass_sound_scroll) as f32 * rh,
+                r.w - 8.0,
+                rh - 2.0,
+            );
+            let lit = k == self.bass_sound;
+            if lit {
+                c.rrect(rr, 3.0, pal.accent, 0.2);
+            }
+            let (name, what, missing) = match k.checked_sub(1).and_then(|i| sounds.get(i)) {
+                Some(s) => (
+                    s.name.clone(),
+                    format!("{}  {}", s.tuning.name(), s.amp),
+                    s.stands_in(),
+                ),
+                None => ("DI ONLY".to_string(), "no amp".to_string(), false),
+            };
+            w::text_in(
+                c,
+                R::new(rr.x + 6.0, rr.y + 2.0, rr.w * 0.45 - 6.0, 14.0),
+                Face::Sans,
+                10.0,
+                Align::Left,
+                if lit { pal.accent } else { pal.text },
+                1.0,
+                &name,
+            );
+            w::text_in(
+                c,
+                R::new(rr.x + rr.w * 0.45, rr.y + 3.0, rr.w * 0.55 - 6.0, 13.0),
+                Face::Sans,
+                8.5,
+                Align::Left,
+                if missing { pal.warn } else { pal.label },
+                1.0,
+                &what,
+            );
+            self.hit(rr, Hit::BassSound(k));
+        }
+    }
+
+    /// Choose SOUND `k` (0 DI ONLY): the voice, tuning and strings follow
+    /// the sound (they can be changed after).
+    fn pick_bass_sound(&mut self, k: usize) {
+        let sounds = crate::bass_sounds::all();
+        self.bass_sound = k.min(sounds.len());
+        if let Some(s) = k.checked_sub(1).and_then(|i| sounds.get(i)) {
+            self.sel = s.voice;
+            self.bass_tuning = s.tuning.index() as u8;
+            self.bass_five = s.strings >= 5;
+        }
     }
 
     fn picker_items(&self, instrument: bool) -> Vec<&'static crate::plugins::Entry> {
@@ -4520,6 +4633,20 @@ impl Panels {
                 }
                 true
             }
+            // 1.12.0 bass sounds: the wheel over the SOUND list steps it.
+            MouseEv::Wheel { dy, .. }
+                if self.hits.iter().any(|(hr, h)| {
+                    matches!(h, Hit::BassSound(_)) && hr.grow(2.0).contains(m.x, m.y)
+                }) =>
+            {
+                let k = if dy > 0.0 {
+                    self.bass_sound.saturating_sub(1)
+                } else {
+                    self.bass_sound + 1
+                };
+                self.pick_bass_sound(k);
+                true
+            }
             // 1.6.5 io: the channel rows scroll.
             MouseEv::Wheel { dy, .. }
                 if self.open == Some(PanelKind::Settings) && self.tab == io_page::IO_TAB =>
@@ -4721,6 +4848,20 @@ impl Panels {
             return true;
         }
         let new_track_presets = matches!(kind, PanelKind::Presets { slot: 0, .. });
+        // 1.12.0 bass sounds: Page Up and Down step the BASS tab's SOUND.
+        if kind == PanelKind::NewTrack && self.kind == 4 {
+            match k.key {
+                Some(Key::PageDown) => {
+                    self.pick_bass_sound(self.bass_sound + 1);
+                    return true;
+                }
+                Some(Key::PageUp) => {
+                    self.pick_bass_sound(self.bass_sound.saturating_sub(1));
+                    return true;
+                }
+                _ => {}
+            }
+        }
         match k.key {
             Some(Key::Up) if new_track_presets && self.sel == 0 => {
                 self.none_sel = true;
@@ -5531,6 +5672,7 @@ impl Panels {
             Hit::Stereo(s) => self.stereo = s,
             Hit::BassTuning(t) => self.bass_tuning = t.min(2),
             Hit::BassFive(f) => self.bass_five = f,
+            Hit::BassSound(k) => self.pick_bass_sound(k),
             Hit::Add => self.add_track(None, None, ctx, out),
             Hit::Restore(k) => {
                 if let Some(v) = st.versions.as_ref().and_then(|v| v.0.get(k)) {
@@ -5719,11 +5861,21 @@ impl Panels {
         let p = ctx.project;
         let typed = self.track_name.text().trim().to_uppercase();
         // 1.12.0 bass: BASS is NIRUBASS with the chosen voice and tuning.
+        // 1.12.0 bass sounds: with a SOUND, its NIRUBASS settings (on the
+        // voice and tuning chosen) and its chain after the bass.
+        let sound = (self.kind == 4)
+            .then(|| self.bass_sound.checked_sub(1))
+            .flatten()
+            .and_then(|k| crate::bass_sounds::all().get(k).cloned());
         let bass = (self.kind == 4).then(|| {
             let tuning = crate::bass::TUNINGS[self.bass_tuning.min(2) as usize].0;
             let strings = if self.bass_five { 5 } else { 4 };
+            let voice = self.sel.min(nirubass::play::VOICES.len() - 1);
             (
-                crate::bass::new_state(self.sel, tuning, strings),
+                match &sound {
+                    Some(s) => s.bass_with(voice, tuning, strings),
+                    None => crate::bass::new_state(voice, tuning, strings),
+                },
                 format!(
                     "{} {}{}",
                     nirubass::play::VOICES[self.sel.min(nirubass::play::VOICES.len() - 1)],
@@ -5810,6 +5962,15 @@ impl Panels {
                 state: state.clone(),
             });
         }
+        if let Some(s) = &sound {
+            // NIRURIG and the rest go on the track the ops above make.
+            let mut q = p.clone();
+            if ops.iter().all(|o| crate::ops::apply(&mut q, o).is_ok()) {
+                if let Ok((more, _)) = crate::bass_sounds::chain_ops(&q, p.next_id + 1, s) {
+                    ops.extend(more);
+                }
+            }
+        }
         if kind == TrackKind::Audio && self.stereo {
             // The new track's id is the project's next id.
             let id = p.next_id + 1;
@@ -5827,8 +5988,12 @@ impl Panels {
         out.push(PanelOut::Select(p.next_id + 1));
         let what = match (plugin.and_then(crate::plugins::find), preset) {
             _ if bass.is_some() => format!(
-                "{name} · NIRUBASS {} added",
-                bass.as_ref().map(|b| b.1.as_str()).unwrap_or("")
+                "{name} · NIRUBASS {}{} added",
+                bass.as_ref().map(|b| b.1.as_str()).unwrap_or(""),
+                sound
+                    .as_ref()
+                    .map(|s| format!(" · {}", crate::bass_sounds::said(s)))
+                    .unwrap_or_default()
             ),
             (Some(e), Some(pr)) if kind == TrackKind::Instrument => {
                 format!("{name} · {} · {pr} added", e.name)
@@ -6626,6 +6791,133 @@ mod tests {
         assert_eq!(p.kind, 4);
         key(&mut p, &fx, Key::Tab);
         assert_eq!(p.kind, 0);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    // 1.12.0 bass sounds
+    #[test]
+    fn new_track_bass_with_a_sound_adds_its_chain_in_one_step() {
+        let (mut fx, d) = fixture("panels-bass-sound");
+        fx.p.next_id = 1000;
+        let st = EngineState::default();
+        let mut p = Panels::new();
+        new_track_tab(4);
+        p.show(PanelKind::NewTrack, false);
+        std::thread::sleep(std::time::Duration::from_millis(SLIDE_MS as u64 + 20));
+        let r = drawn(&mut p, &fx, &st);
+        assert!(swallowed(&p).is_empty(), "{:?}", swallowed(&p));
+        let key = |p: &mut Panels, fx: &crate::ui::edit_tests::Fx, k: Key| {
+            let mut out = Vec::new();
+            p.key(
+                &KeyEvent {
+                    key: Some(k),
+                    ..Default::default()
+                },
+                &st,
+                &fx.ctx(),
+                &mut out,
+            );
+            out
+        };
+        // DI ONLY to start; Page Down steps to the first sound, and the
+        // voice, tuning and strings follow it.
+        assert_eq!(p.bass_sound, 0);
+        key(&mut p, &fx, Key::PageDown);
+        let sounds = crate::bass_sounds::all();
+        let wall = &sounds[0];
+        assert_eq!(wall.name, "FUNERAL WALL");
+        assert_eq!(p.bass_sound, 1);
+        assert_eq!(p.sel, wall.voice);
+        assert_eq!(p.bass_tuning, 2);
+        assert!(p.bass_five);
+        key(&mut p, &fx, Key::PageUp);
+        assert_eq!(p.bass_sound, 0);
+        // A click on FRETLESS DRONE's row.
+        let k = 1 + sounds
+            .iter()
+            .position(|s| s.name == "FRETLESS DRONE")
+            .unwrap();
+        drawn(&mut p, &fx, &st);
+        let hr = p
+            .hits
+            .iter()
+            .find(|(_, x)| *x == Hit::BassSound(k))
+            .map(|(r, _)| *r);
+        // The row may be under the fold: the wheel brings it.
+        let hr = match hr {
+            Some(h) => h,
+            None => {
+                p.pick_bass_sound(k);
+                drawn(&mut p, &fx, &st);
+                p.hits
+                    .iter()
+                    .find(|(_, x)| *x == Hit::BassSound(k))
+                    .map(|(r, _)| *r)
+                    .expect("the chosen row in view")
+            }
+        };
+        let mut out = Vec::new();
+        for ev in [
+            MouseEv::Down {
+                button: 1,
+                double: false,
+            },
+            MouseEv::Up { button: 1 },
+        ] {
+            p.mouse(
+                &Mouse {
+                    ev,
+                    x: hr.cx(),
+                    y: hr.cy(),
+                    mods: Default::default(),
+                },
+                r,
+                &st,
+                &fx.ctx(),
+                &mut out,
+            );
+        }
+        assert_eq!(p.bass_sound, k);
+        assert_eq!(p.sel, 6, "the fretless");
+        drawn(&mut p, &fx, &st);
+        if let Some(dir) = std::env::var_os("NIRUDAW_SHOTS") {
+            let dir = std::path::PathBuf::from(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut pm = tiny_skia::Pixmap::new(1366, 768).unwrap();
+            let mut fonts = Fonts::new();
+            let mut c = Canvas::new(&mut pm, 1.0, &mut fonts);
+            c.rect(R::new(0.0, 0.0, 1366.0, 768.0), fx.pal.chassis, 1.0);
+            p.draw(&mut c, r, &st, &fx.ctx());
+            pm.save_png(dir.join("bass-new-track-sound.png")).unwrap();
+        }
+        let n0 = fx.p.tracks.len();
+        let out = key(&mut p, &fx, Key::Enter);
+        let ops: Vec<&Op> = out
+            .iter()
+            .filter_map(|o| match o {
+                PanelOut::Op(op) => Some(op),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ops.len(), 1, "one undo step");
+        let id = fx.p.next_id + 1;
+        crate::ops::apply(&mut fx.p, ops[0]).unwrap();
+        let t = fx.p.track(id).expect("the new track").clone();
+        assert!(crate::bass::is_bass(&t));
+        let fxs: Vec<&str> = t.fx.iter().map(|x| x.plugin.as_str()).collect();
+        assert_eq!(fxs[0], "nirurig", "the amp first");
+        assert_eq!(fxs.len(), 1 + sounds[k - 1].fx.len());
+        // FRETLESS DRONE sends to a hall and an echo: the returns made.
+        assert_eq!(t.sends.len(), 2);
+        assert_eq!(fx.p.tracks.len(), n0 + 3);
+        assert_eq!(
+            t.instrument.as_ref().unwrap().state,
+            sounds[k - 1].bass,
+            "its NIRUBASS settings"
+        );
+        assert!(out
+            .iter()
+            .any(|o| matches!(o, PanelOut::Say(s, _) if s.contains("FRETLESS DRONE"))));
         let _ = std::fs::remove_dir_all(d);
     }
 }
