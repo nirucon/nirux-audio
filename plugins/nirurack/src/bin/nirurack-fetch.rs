@@ -22,7 +22,10 @@ fn main() {
         }),
         Some("search") if a.len() > 1 => search(&a[1..].join(" ")),
         Some("add") if a.len() > 1 => add(&a[1], a.get(2).map(String::as_str)),
-        Some("sync") => t3k::sync_user_pack(&t3k::host()).map(|_| println!("synced")),
+        Some("sync") => {
+            let h = t3k::host();
+            t3k::sync_user_pack(&h).map(|done| println!("{}", done.say(&h)))
+        }
         _ => {
             eprintln!("{USAGE}");
             std::process::exit(2);

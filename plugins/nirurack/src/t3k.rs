@@ -432,19 +432,152 @@ pub fn run_requests(say: &mut dyn FnMut(&str)) -> Result<usize, String> {
     }
     if added > 0 {
         say("Copying the user pack here...");
-        sync_user_pack(&h)?;
+        let done = sync_user_pack(&h)?;
+        if done == Synced::NoUserUnits {
+            say(&done.say(&h));
+        }
     }
     Ok(added)
 }
 
+/// What became of `sync_user_pack`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Synced {
+    /// The depot's user pack copied here.
+    Copied,
+    /// The depot has no user pack yet (nothing was ever added from
+    /// TONE3000): nothing to copy, nothing here changed.
+    NoUserUnits,
+}
+
+impl Synced {
+    /// What `nirurack-fetch sync` prints.
+    pub fn say(self, host: &str) -> String {
+        match self {
+            Synced::Copied => "synced".into(),
+            Synced::NoUserUnits => {
+                format!("no user units on {host} yet: nothing to copy (ADD FROM TONE3000 adds one)")
+            }
+        }
+    }
+}
+
+/// Whether a folder is on the depot host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Probe {
+    There,
+    Missing,
+    /// The host does not answer, or the check failed: why.
+    Failed(String),
+}
+
+/// 1.0.1: the depot host, as `sync_user_pack` sees it (ssh and rsync;
+/// a fake in tests).
+pub trait Depot {
+    /// Is folder `path` on host `h`?
+    fn probe(&mut self, h: &str, path: &str) -> Probe;
+    /// Copy `h:src/` into `dest/` (as `rsync -a --delete`).
+    fn copy(&mut self, h: &str, src: &str, dest: &std::path::Path) -> Result<(), String>;
+}
+
+/// The real depot: ssh and rsync.
+struct SshDepot;
+
+impl Depot for SshDepot {
+    fn probe(&mut self, h: &str, path: &str) -> Probe {
+        let o = ssh(h)
+            .arg(format!("test -d {}", quote_path(path)))
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output();
+        match o {
+            Err(_) => Probe::Failed("ssh is not installed".into()),
+            Ok(o) => probe_answer(h, o.status.code(), &String::from_utf8_lossy(&o.stderr)),
+        }
+    }
+
+    fn copy(&mut self, h: &str, src: &str, dest: &std::path::Path) -> Result<(), String> {
+        let o = Command::new("rsync")
+            .args([
+                "-a",
+                "--delete",
+                "-e",
+                "ssh -o BatchMode=yes -o ConnectTimeout=15",
+            ])
+            .arg(format!("{h}:{src}/"))
+            .arg(format!("{}/", dest.display()))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()
+            .map_err(|_| "rsync is not installed".to_string())?;
+        if o.status.success() {
+            Ok(())
+        } else {
+            Err(format!(
+                "copying the user pack from {h} failed (rsync {}): {}",
+                o.status.code().unwrap_or(-1),
+                short(&String::from_utf8_lossy(&o.stderr))
+            ))
+        }
+    }
+}
+
+/// A depot path quoted for the remote shell (it is ours: plain
+/// characters only, so this never meets anything odd).
+fn quote_path(p: &str) -> String {
+    format!("'{}'", p.replace('\'', "'\\''"))
+}
+
+/// What `ssh HOST test -d PATH` answered: 0 there, 1 not there, 255 ssh
+/// itself failed (the host does not answer, or refuses the key).
+pub fn probe_answer(h: &str, code: Option<i32>, stderr: &str) -> Probe {
+    match code {
+        Some(0) => Probe::There,
+        Some(1) => Probe::Missing,
+        Some(255) => Probe::Failed(format!(
+            "{h} does not answer (off-line?): {}",
+            short(stderr)
+        )),
+        c => Probe::Failed(format!(
+            "checking the depot on {h} failed (code {}): {}",
+            c.unwrap_or(-1),
+            short(stderr)
+        )),
+    }
+}
+
 /// Copy the depot's user pack into this machine's packs folder (as `t3k
-/// sync` does: into a side folder, then swapped in).
-pub fn sync_user_pack(h: &str) -> Result<(), String> {
+/// sync` does: into a side folder, then swapped in). 1.0.1: a depot
+/// without a user pack yet is no error (nothing to copy, the folder here
+/// is left as it is); a host that does not answer is, with why. The side
+/// folder never stays behind.
+pub fn sync_user_pack(h: &str) -> Result<Synced, String> {
     let packs = niruaudio::packs::packs_root().ok_or("no data folder")?;
-    std::fs::create_dir_all(&packs).map_err(|e| e.to_string())?;
+    sync_user_pack_with(h, &packs, &mut SshDepot)
+}
+
+/// `sync_user_pack` into `packs` through `depot`.
+pub fn sync_user_pack_with(
+    h: &str,
+    packs: &std::path::Path,
+    depot: &mut dyn Depot,
+) -> Result<Synced, String> {
+    let src = format!("{DEPOT}/{USER_PACK}");
+    match depot.probe(h, &src) {
+        Probe::There => {}
+        Probe::Missing => return Ok(Synced::NoUserUnits),
+        Probe::Failed(why) => return Err(why),
+    }
+    std::fs::create_dir_all(packs).map_err(|e| e.to_string())?;
     let dest = packs.join(USER_PACK);
     let tmp = packs.join(format!("{USER_PACK}.sync"));
-    if dest.is_dir() && !tmp.exists() {
+    // A side folder an interrupted sync left: start again from here.
+    if tmp.exists() {
+        std::fs::remove_dir_all(&tmp).map_err(|e| e.to_string())?;
+    }
+    if dest.is_dir() {
+        // Hard links: rsync then sends only what changed.
         let _ = Command::new("cp")
             .arg("-al")
             .arg(&dest)
@@ -452,30 +585,24 @@ pub fn sync_user_pack(h: &str) -> Result<(), String> {
             .stdin(Stdio::null())
             .status();
     }
-    let st = Command::new("rsync")
-        .args([
-            "-a",
-            "--delete",
-            "-e",
-            "ssh -o BatchMode=yes -o ConnectTimeout=15",
-        ])
-        .arg(format!("{h}:{DEPOT}/{USER_PACK}/"))
-        .arg(format!("{}/", tmp.display()))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map_err(|_| "rsync is not installed".to_string())?;
-    if !st.success() {
-        return Err("copying the user pack failed (rsync)".into());
+    if let Err(e) = depot.copy(h, &src, &tmp) {
+        let _ = std::fs::remove_dir_all(&tmp);
+        return Err(e);
     }
     let old = packs.join(format!("{USER_PACK}.old"));
     if dest.is_dir() {
+        let _ = std::fs::remove_dir_all(&old);
         let _ = std::fs::rename(&dest, &old);
     }
-    std::fs::rename(&tmp, &dest).map_err(|e| e.to_string())?;
+    if let Err(e) = std::fs::rename(&tmp, &dest) {
+        let _ = std::fs::remove_dir_all(&tmp);
+        if old.is_dir() && !dest.exists() {
+            let _ = std::fs::rename(&old, &dest);
+        }
+        return Err(e.to_string());
+    }
     let _ = std::fs::remove_dir_all(&old);
-    Ok(())
+    Ok(Synced::Copied)
 }
 
 #[cfg(test)]
@@ -525,5 +652,156 @@ not json
         assert_eq!(guess_category("Pultec EQP-1A"), Cat::Master);
         assert_eq!(guess_category("SSL Bus"), Cat::Bus);
         assert_eq!(guess_category("Neve 1073"), Cat::Channel);
+    }
+
+    /// 1.0.1: a fake depot host.
+    struct Fake {
+        probe: Probe,
+        /// The files the depot's user pack holds (copied on `copy`), or
+        /// the copy's error.
+        copy: Result<Vec<(&'static str, &'static str)>, String>,
+        copied: usize,
+    }
+
+    impl Depot for Fake {
+        fn probe(&mut self, _h: &str, path: &str) -> Probe {
+            assert_eq!(path, format!("{DEPOT}/{USER_PACK}"));
+            self.probe.clone()
+        }
+        fn copy(&mut self, _h: &str, _src: &str, dest: &std::path::Path) -> Result<(), String> {
+            self.copied += 1;
+            let files = self.copy.clone()?;
+            // As rsync --delete: the folder becomes the depot's.
+            std::fs::create_dir_all(dest).unwrap();
+            for e in std::fs::read_dir(dest).unwrap().flatten() {
+                std::fs::remove_file(e.path()).unwrap();
+            }
+            for (n, t) in files {
+                std::fs::write(dest.join(n), t).unwrap();
+            }
+            Ok(())
+        }
+    }
+
+    fn packs_dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("nirurack-sync-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    fn names(d: &std::path::Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(d)
+            .map(|r| {
+                r.flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn a_depot_without_a_user_pack_syncs_quietly() {
+        let d = packs_dir("none");
+        let mut f = Fake {
+            probe: Probe::Missing,
+            copy: Err("never".into()),
+            copied: 0,
+        };
+        assert_eq!(
+            sync_user_pack_with("nifelheim", &d, &mut f),
+            Ok(Synced::NoUserUnits)
+        );
+        assert_eq!(f.copied, 0, "no rsync of a folder that is not there");
+        assert!(!d.join(format!("{USER_PACK}.sync")).exists());
+        assert!(Synced::NoUserUnits
+            .say("nifelheim")
+            .contains("no user units"));
+        // A user pack here already is left as it is.
+        std::fs::create_dir_all(d.join(USER_PACK)).unwrap();
+        std::fs::write(d.join(USER_PACK).join("a.nam"), "x").unwrap();
+        assert_eq!(
+            sync_user_pack_with("nifelheim", &d, &mut f),
+            Ok(Synced::NoUserUnits)
+        );
+        assert_eq!(names(&d.join(USER_PACK)), vec!["a.nam"]);
+        assert_eq!(names(&d), vec![USER_PACK.to_string()]);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn an_unreachable_depot_fails_clearly_and_leaves_nothing() {
+        let d = packs_dir("off");
+        std::fs::create_dir_all(d.join(USER_PACK)).unwrap();
+        std::fs::write(d.join(USER_PACK).join("a.nam"), "x").unwrap();
+        let mut f = Fake {
+            probe: probe_answer(
+                "nifelheim",
+                Some(255),
+                "ssh: connect to host nifelheim port 22: No route to host",
+            ),
+            copy: Err("never".into()),
+            copied: 0,
+        };
+        let e = sync_user_pack_with("nifelheim", &d, &mut f).unwrap_err();
+        assert!(e.contains("nifelheim does not answer"), "{e}");
+        assert!(e.contains("No route to host"), "{e}");
+        assert_eq!(f.copied, 0);
+        assert_eq!(names(&d), vec![USER_PACK.to_string()], "no side folder");
+        assert_eq!(names(&d.join(USER_PACK)), vec!["a.nam"], "kept");
+        // The other answers of `test -d`.
+        assert_eq!(probe_answer("h", Some(0), ""), Probe::There);
+        assert_eq!(probe_answer("h", Some(1), ""), Probe::Missing);
+        assert!(
+            matches!(probe_answer("h", Some(127), "t: not found"), Probe::Failed(w) if w.contains("code 127"))
+        );
+        assert!(matches!(probe_answer("h", None, ""), Probe::Failed(_)));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_failed_copy_leaves_no_side_folder_and_keeps_the_old_pack() {
+        let d = packs_dir("fail");
+        std::fs::create_dir_all(d.join(USER_PACK)).unwrap();
+        std::fs::write(d.join(USER_PACK).join("a.nam"), "x").unwrap();
+        // A side folder an interrupted sync left behind.
+        std::fs::create_dir_all(d.join(format!("{USER_PACK}.sync"))).unwrap();
+        let mut f = Fake {
+            probe: Probe::There,
+            copy: Err("copying the user pack from nifelheim failed (rsync 12)".into()),
+            copied: 0,
+        };
+        let e = sync_user_pack_with("nifelheim", &d, &mut f).unwrap_err();
+        assert!(e.contains("rsync 12"), "{e}");
+        assert_eq!(names(&d), vec![USER_PACK.to_string()]);
+        assert_eq!(names(&d.join(USER_PACK)), vec!["a.nam"]);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_depot_user_pack_is_copied_in() {
+        let d = packs_dir("copy");
+        let mut f = Fake {
+            probe: Probe::There,
+            copy: Ok(vec![("unit.toml", "u"), ("b.nam", "y")]),
+            copied: 0,
+        };
+        // The first time: no pack here yet.
+        assert_eq!(
+            sync_user_pack_with("nifelheim", &d, &mut f),
+            Ok(Synced::Copied)
+        );
+        assert_eq!(names(&d.join(USER_PACK)), vec!["b.nam", "unit.toml"]);
+        // Again over an old pack (a stale side folder too): swapped in.
+        std::fs::write(d.join(USER_PACK).join("gone.nam"), "z").unwrap();
+        std::fs::create_dir_all(d.join(format!("{USER_PACK}.sync"))).unwrap();
+        assert_eq!(
+            sync_user_pack_with("nifelheim", &d, &mut f),
+            Ok(Synced::Copied)
+        );
+        assert_eq!(names(&d.join(USER_PACK)), vec!["b.nam", "unit.toml"]);
+        assert_eq!(names(&d), vec![USER_PACK.to_string()]);
+        let _ = std::fs::remove_dir_all(d);
     }
 }
