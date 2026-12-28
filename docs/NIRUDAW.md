@@ -764,6 +764,22 @@ a gain change is one undo step and the recording stays as it was.
   the audio inside the clip while the clip stays where it is (Shift:
   finer). Handy to line a late note up with the beat without moving the
   cut points.
+- **Warp markers.** WARP in the Edit header (or `Shift+W`) shows the
+  hits of an audio clip as markers on the wave: those QUANTIZE AUDIO
+  made when the clip plays a quantized take, else the hits NIRUDAW finds
+  in the recording (as the track's name suggests: drums, bass or
+  guitar). Drag a marker to move that hit (on the grid when SNAP is on;
+  `Shift`: free); the sound between it and the markers either side
+  follows (drums as slices, bass and guitar stretched in the sustain, as
+  QUANTIZE AUDIO does), and a moved hit shows a faint line where it was
+  played. `Alt+click` or a double-click on the wave adds a marker (it
+  moves nothing until you drag it), `Delete` over a marker removes it
+  (its hit goes back with its neighbours), and a double-click on a
+  marker puts its hit back where it was played. Each drag is one render
+  and one undo step, for the clip and the tracks recorded with it (its
+  edit group, and the clips selected with it), and the recording stays
+  under TAKES. The markers are in Edit, not in Record: Record shows many
+  clips small, where a hit is too close to its neighbours to take.
 - **Nudge.** `Left` and `Right` move the selected clips by the grid;
   `Shift` by 10 ms, `Alt+Shift` by 1 ms. In Edit they move the clip shown.
 - **Loop an audio clip.** Drag the loop corner (top right) of an audio
@@ -1856,32 +1872,52 @@ step.
 - SLICE AT TRANSIENTS: a cut at every attack (on a zero crossing just
   before it). SENSITIVITY finds more or fewer, MIN GAP keeps cuts apart.
   Good for drum loops and plucked parts before you move the hits.
-- QUANTIZE AUDIO: the hits of a drum or riff take moved toward the grid.
-  NIRUDAW finds each attack (where the level jumps, or where a new note
-  starts over a ringing one), cuts the clip on a zero crossing just
-  before it and moves the piece so the attack lands on its grid line.
+- QUANTIZE AUDIO: the hits of a drum, bass or guitar take moved toward
+  the grid. SOURCE says what was played, and is preset from the track's
+  name (KICK, OH, BASS, GTR, DI and so on; anything else is DRUMS /
+  PERCUSSION):
+  - DRUMS / PERCUSSION: each hit is found where the level jumps, cut on a
+    zero crossing just before it and moved whole. The attack is never
+    stretched or faded; where two hits move apart the gap is filled with
+    the ring of the hit before (repeated when the gap is longer than the
+    ring), where they move together the hit before ends a little sooner.
+  - BASS and GUITAR: each note is found where a new note starts, also
+    under a ringing one, on low strings (down to a drop tuned low E), on
+    distorted chords, palm mutes and legato lines. A note that gets
+    longer or shorter is stretched in its sustain, at least 30 ms after
+    its attack, where the wave repeats itself (a whole number of periods,
+    found by correlation): that piece plays twice or is left out, so the
+    pitch stays and the attack is untouched.
   GRID (1/4 to 1/32, triplets too; preset to the view's grid), STRENGTH
   (100 %: on the line, 50 %: halfway), SWING (every second line later, up
   to a triplet feel at 100 %), WINDOW (only hits that close to a line
   move; 100 %: every hit), SENSITIVITY (finds more or fewer hits) and
-  CROSSFADE (each join, 1 to 20 ms). The preview shows the grid, each
-  hit where it is (thin) and where it goes (bright), and the slices under
-  the waveform; the wheel zooms it, `Shift`+wheel scrolls. No hit is
-  played twice and nothing goes silent: where two hits move apart, the
-  later piece starts a little earlier in its file (it plays more of the
-  ring of the hit before), where they move together the earlier piece
-  ends sooner, and the crossfade sits just before each attack, so the
-  attack itself is never faded. On a track in an edit group the hits are
-  found on the sum of the group's clips and every grouped track gets the
-  very same cuts and moves, so the kick in and kick out (or the snare top
-  and bottom, the room mics) stay in phase. PREVIEW (or `Space`) plays
-  the result before you apply it: the clip (summed with its grouped
-  tracks) as it will sound, from its start, through the master; A/B (or
-  `A`) switches between the quantized and the original sound, and a
-  changed setting is heard at once. STOP, APPLY or CANCEL ends it, and
-  nothing in the project changes until APPLY. One undo step; Ctrl+Z and
-  Ctrl+Shift+Z compare before and after. In Edit on an audio clip `Q`
-  opens it (for the selection when there is one), as `Q` quantizes notes.
+  CROSSFADE (each cut, 1 to 20 ms; 4 ms is right for nearly everything).
+  Every cut is a short crossfade just before an attack whose shape
+  follows how alike the two sounds are (straight where they are the
+  same, equal power where they are not), so the level neither dips nor
+  bumps, nothing clicks, nothing goes silent and no hit plays twice. The
+  preview shows the grid and each hit where it is (thin) and where it
+  goes (bright); the wheel zooms it, `Shift`+wheel scrolls.
+  Multitrack drums: the hits are found once, on the sum of the clip and
+  the tracks recorded with it (its edit group, and the clips selected
+  with it: `Ctrl`+click clips, or a `Ctrl+drag` range over several
+  tracks in Record), and every track gets the very same cuts and moves,
+  so the kick in and kick out, snare top and bottom, toms, overheads and
+  room stay in phase. GUIDE (with more than one track) finds the hits on
+  ALL of them or on one (the snare top, say). PREVIEW (or `Space`)
+  plays the result before you apply it (the guide as it will sound, from
+  the clip's start, through the master); A/B (or `A`) switches between
+  the quantized and the original sound, and a changed setting is heard
+  at once. STOP, APPLY or CANCEL ends it, and nothing in the project
+  changes until APPLY.
+  APPLY renders a new take for every track (a few seconds for a song;
+  the status line says when it is done), one undo step for all of them;
+  the recording stays one click away under TAKES. The take keeps its
+  markers, so the hits can be moved one by one afterwards with WARP in
+  Edit, and quantizing it again starts from the recording, never from a
+  render of a render. In Edit on an audio clip `Q` opens it (for the
+  selection when there is one), as `Q` quantizes notes.
 - STRETCH TO TEMPO: audio played at one tempo laid onto the project's
   tempo (the pitch stays). PLAYED AT is the clip's own tempo (NIRUDAW
   guesses it from the audio; a loop of 4, 8, 16 or 32 beats snaps

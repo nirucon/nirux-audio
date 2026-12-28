@@ -71,6 +71,32 @@
   - Both render a new take in one undo step; a selection's result fades
     in and out over 10 ms at its edges.
 
+- NIRUDAW 1.10.0, QUANTIZE AUDIO and warp markers:
+  - QUANTIZE AUDIO has a SOURCE (DRUMS / PERCUSSION, BASS, GUITAR,
+    preset from the track's name). Drums are sliced before each hit and
+    moved whole (the attack is never stretched; gaps are filled with the
+    ring before, looped when needed). Bass and guitar notes are found
+    with a period based detector that also catches low strings (41 Hz),
+    legato, distorted chords and palm mutes, and are stretched in the
+    sustain by whole periods (the pitch and the attack stay).
+  - Every cut is a correlation matched crossfade just before an attack:
+    no dip, no bump, no click, no silence, no double attack. Measured on
+    synthetic takes: drums within 0.4 ms of the grid, bass 0.0 ms (legato
+    2.5 ms), guitar 0.75 ms, the spectral flux at the edits at most
+    2.7 dB over the take's own, 0 frames of phase change between mics.
+  - Multitrack: the clip, its edit group and the clips selected with it
+    (also a `Ctrl+drag` range over several tracks) move by one plan,
+    found on ALL or on one GUIDE track, so the mics stay in phase.
+  - APPLY renders a new take per track from the recording (one undo
+    step, the recording stays under TAKES); PREVIEW and A/B play the
+    rendered guide.
+  - WARP in Edit (`Shift+W`): the hits as markers on the wave. Drag one
+    to move it (SNAP, `Shift` free), `Alt+click` or double-click adds one,
+    `Delete` removes the one under the mouse, a double-click on a marker
+    puts its hit back. One render and one undo step per drag, across the
+    edit group and the selected clips; QUANTIZE AUDIO makes the same
+    markers. A warped take is always rendered again from the recording.
+
 ## 0.58.0 (2026-12-28)
 
 - NIRUDAW 1.9.0, hardware inserts:
