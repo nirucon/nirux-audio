@@ -9,6 +9,8 @@ repository.workspace = true
 
 [dependencies]
 niruaudio.workspace = true
+# AI ASSIST and the MCP server (std only; nothing runs unless asked).
+niruai.workspace = true
 niruio = { path = "../niruio" }
 libc = "0.2"
 # Decoders for importing mixes (all pure Rust), as NIRUSAMPLE uses them:

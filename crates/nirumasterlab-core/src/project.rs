@@ -472,6 +472,18 @@ pub struct Project {
     pub style: String,
     /// 0.14: the reference match (tonal balance and loudness).
     pub matched: Match,
+    /// 0.60: notes for the job (special requests from a client brief,
+    /// things to check), in order.
+    pub notes: Vec<Note>,
+}
+
+/// A note for the job: for the album (`track` 0) or a track (from 1), at
+/// a time in it or not.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Note {
+    pub text: String,
+    pub track: usize,
+    pub at: Option<f64>,
 }
 
 /// A reference match (`refmatch`): the curve's gains at full amount, the
@@ -522,6 +534,7 @@ impl Default for Project {
             watch: String::new(),
             style: String::new(),
             matched: Match::default(),
+            notes: Vec::new(),
         }
     }
 }
@@ -837,6 +850,16 @@ impl Project {
                 o.push_str("selected = true\n");
             }
         }
+        for n in &self.notes {
+            o.push_str("\n[[note]]\n");
+            o.push_str(&format!("text = {}\n", quote(&n.text)));
+            if n.track > 0 {
+                o.push_str(&format!("track = {}\n", n.track));
+            }
+            if let Some(at) = n.at {
+                o.push_str(&format!("at = {}\n", num(at)));
+            }
+        }
         o
     }
 
@@ -1008,6 +1031,19 @@ impl Project {
                 _ => {}
             }
         }
+        for n in doc.array("note") {
+            let text = n.str("text");
+            if !text.is_empty() {
+                p.notes.push(Note {
+                    text,
+                    track: n.num("track", 0.0).max(0.0) as usize,
+                    at: n.get("at").and_then(|v| match v {
+                        toml::Value::Num(x) if x.is_finite() && *x >= 0.0 => Some(*x),
+                        _ => None,
+                    }),
+                });
+            }
+        }
         for r in doc.array("reference") {
             let f = r.str("file");
             if !f.is_empty() {
@@ -1169,6 +1205,7 @@ impl Project {
         t.snapshots.clear();
         t.level_lock = None;
         t.watch.clear();
+        t.notes.clear();
         let a = &mut t.album;
         a.title.clear();
         a.upc.clear();

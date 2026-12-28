@@ -379,6 +379,7 @@ dependencies = [
  "lewton",
  "libc",
  "nanomp3",
+ "niruai",
  "niruaudio",
  "niruhost",
  "niruio",
