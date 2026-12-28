@@ -172,14 +172,16 @@ fn a_client_brief_becomes_the_job() {
     let audio = |p: &Project, i: usize| compose_track(p, i).ok();
     prepare(&mut a.cards, &j.project, &j.lens, &audio);
     // The exact time is kept; "1:42" at the count-in moved to the onset.
+    // A split in the e-mail is a song start (a track marker).
     assert_eq!(
         a.cards[0].commands[0],
-        Command::SplitTrack {
+        Command::AddMarker {
             track: 2,
-            at: 60.95
+            at: 60.95,
+            title: String::new(),
         }
     );
-    let Command::SplitTrack { at, .. } = a.cards[1].commands[0] else {
+    let Command::AddMarker { at, .. } = a.cards[1].commands[0] else {
         panic!()
     };
     assert!((at - 102.477).abs() < 0.02, "{at}");
@@ -197,7 +199,14 @@ fn a_client_brief_becomes_the_job() {
     let n = deck.apply_all(&mut j.project, &j.lens);
     assert_eq!(n, 9);
     let p = &j.project;
-    let titles: Vec<&str> = p.tracks.iter().map(|t| t.title.as_str()).collect();
+    // Two files, four songs: each file is mastered as one piece and cut
+    // on its song start when the files are written.
+    assert_eq!(p.tracks.len(), 2);
+    let titles: Vec<String> = p
+        .songs()
+        .iter()
+        .map(|&(i, k)| p.tracks[i].song_title(k))
+        .collect();
     assert_eq!(
         titles,
         [
@@ -207,10 +216,10 @@ fn a_client_brief_becomes_the_job() {
             "The Black Mist"
         ]
     );
-    assert_eq!(p.tracks[0].end, p.tracks[1].start);
-    assert!((p.tracks[1].start - 102.477).abs() < 0.02);
-    assert_eq!(p.tracks[3].start, 60.95);
-    assert_eq!(p.tracks[2].file, p.tracks[3].file);
+    assert_eq!(p.tracks[0].markers.len(), 1);
+    assert!((p.tracks[0].markers[0].at - 102.477).abs() < 0.02);
+    assert_eq!(p.tracks[1].markers.len(), 1);
+    assert!((p.tracks[1].markers[0].at - 60.95).abs() < 1e-9);
     assert_eq!(p.album.artist, "Funeral Curse");
     assert!(p.deliver.digital && p.deliver.vinyl && p.deliver.tape && !p.deliver.cd);
     assert_eq!(p.notes[0].start, Some(24.0));
@@ -227,8 +236,10 @@ fn a_client_brief_becomes_the_job() {
     let file = j.dir.join("FC.nmlab");
     j.project.save(&file).unwrap();
     let back = Project::load(&file).unwrap();
-    assert_eq!(back.tracks.len(), 4);
+    assert_eq!(back.tracks.len(), 2);
+    assert_eq!(back.songs().len(), 4);
     assert_eq!(back.tracks[0].title, "The Hill of Čachtice");
+    assert_eq!(back.tracks[1].markers[0].title, "The Black Mist");
     assert_eq!(back.notes, j.project.notes);
 }
 

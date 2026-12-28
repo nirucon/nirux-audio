@@ -188,8 +188,24 @@ impl Server {
                     .and_then(|l| l.tracks.get(i))
                     .map(|x| x.end - x.start)
                     .unwrap_or(0.0);
+                // The songs track markers start inside this file, with
+                // their album numbers (the commands' track numbers).
+                let songs: Vec<Value> = t
+                    .markers
+                    .iter()
+                    .enumerate()
+                    .map(|(k, m)| {
+                        obj(vec![
+                            ("track", Value::Num(p.song_number(i, k + 1) as f64)),
+                            ("title", s(&m.title)),
+                            ("starts_in_track_at", s(&command::time_text(m.at))),
+                            ("isrc", s(&m.isrc)),
+                        ])
+                    })
+                    .collect();
                 obj(vec![
-                    ("track", Value::Num((i + 1) as f64)),
+                    ("track", Value::Num(p.song_number(i, 0) as f64)),
+                    ("songs_inside", Value::Arr(songs)),
                     ("title", s(&t.title)),
                     ("file", s(&p.resolve(&t.file).display().to_string())),
                     ("starts_in_file_at", s(&command::time_text(t.start))),
@@ -285,12 +301,12 @@ impl Tools for Server {
             spec("open_project", "Open a project file (.nmlab) to work on.", r#"{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}"#),
             spec("save_project", "Save the project to its own file.", NONE),
             spec("add_files", "Add mix files (WAV, FLAC, AIFF, MP3, Ogg) as tracks at the end, in the order given. The files are read, never changed.", r#"{"type":"object","properties":{"files":{"type":"array","items":{"type":"string"}}},"required":["files"]}"#),
-            spec("read_project", "The project: album, tracks (title, file, start in the file, length, gap), style, preset, target, deliverables folder, notes.", NONE),
+            spec("read_project", "The project: album, tracks (title, file, start in the file, length, gap, and the songs that start inside a file: track numbers count every song), style, preset, target, deliverables folder, notes.", NONE),
             spec("analyze", "Measure tracks (all, or one) as the app does: the mix and the master with the current settings (loudness, range, true peak, PLR, tonal balance against a modern master), the master's rows over time (level and low, mud, harsh and top bands) and its problem spots. Takes a few seconds a track.", r#"{"type":"object","properties":{"track":{"type":"integer","minimum":1}}}"#),
             spec("checks", "The checks of every deliverable (OK, CHECK, FIX, NOTE) with what to do; after render, from the reports.", NONE),
             spec("options", "What can be set: the styles, the deliverable bundles and formats, the album and track fields, and every sound setting with its range.", NONE),
             spec("change", &format!("Change the project: a list of commands, applied in order as ONE undo step (all or nothing). Commands:\n{}", crate::ai::tasks::commands_text()), r#"{"type":"object","properties":{"commands":{"type":"array","items":{"type":"object"}}},"required":["commands"]}"#),
-            spec("refine_time", "Move a time in a track to the nearest onset (a hit starts) or quiet point (a gap) in the audio, within 1.5 s: for split points from a client's text.", r#"{"type":"object","properties":{"track":{"type":"integer","minimum":1},"at":{"type":"string"},"kind":{"type":"string","enum":["onset","quiet"]}},"required":["track","at"]}"#),
+            spec("refine_time", "Move a time in a track to the nearest onset (a hit starts) or quiet point (a gap) in the audio, within 1.5 s: for song starts (add_marker) from a client's text.", r#"{"type":"object","properties":{"track":{"type":"integer","minimum":1},"at":{"type":"string"},"kind":{"type":"string","enum":["onset","quiet"]}},"required":["track","at"]}"#),
             spec("undo", "Take back the last change.", NONE),
             spec("render", "Render every deliverable the project has on to its deliverables folder (it saves the project first). Returns the folder and each report's verdict. Can take minutes.", NONE),
             spec("read_report", "The reports of the last render as text (one kind: Digital, CD, Vinyl, Tape; or all).", r#"{"type":"object","properties":{"kind":{"type":"string"}}}"#),
@@ -385,8 +401,13 @@ impl Tools for Server {
             "read_project" => self.summary(),
             "analyze" => {
                 let p = self.p()?.clone();
+                // A track number counts songs (a song start inside a file
+                // is one): the file's audio is measured.
+                let songs = p.songs();
                 let which: Vec<usize> = match args.get("track").and_then(Value::as_f64) {
-                    Some(t) if t >= 1.0 && (t as usize) <= p.tracks.len() => vec![t as usize - 1],
+                    Some(t) if t >= 1.0 && (t as usize) <= songs.len() => {
+                        vec![songs[t as usize - 1].0]
+                    }
                     Some(t) => return Err(format!("there is no track {t}")),
                     None => (0..p.tracks.len()).collect(),
                 };
@@ -432,8 +453,9 @@ impl Tools for Server {
                 let said = self.change(&label, |p| {
                     let mut said = Vec::new();
                     for c in &cmds {
+                        let before = p.clone();
                         said.push(s(&c.apply(p, &lens)?));
-                        lens = crate::ai::cards::lengths_after(&lens, c, p);
+                        lens = crate::ai::cards::lengths_after(&lens, c, &before, p);
                     }
                     Ok(Value::Arr(said))
                 })?;
@@ -445,9 +467,11 @@ impl Tools for Server {
             "refine_time" => {
                 let p = self.p()?.clone();
                 let t = args.get("track").and_then(Value::as_f64).unwrap_or(0.0) as usize;
-                if t < 1 || t > p.tracks.len() {
+                let Some(&(ti, k)) = p.songs().get(t.wrapping_sub(1)) else {
                     return Err(format!("there is no track {t}"));
-                }
+                };
+                // The time is in the song; the audio is its file's.
+                let base = command::song_base(&p, ti, k);
                 let at = args
                     .get("at")
                     .and_then(command::parse_time)
@@ -455,11 +479,12 @@ impl Tools for Server {
                 let kind = crate::ai::refine::Kind::parse(
                     args.get("kind").and_then(Value::as_str).unwrap_or("quiet"),
                 );
-                let (l, r, rate) = timeline::compose_track(&p, t - 1)?;
-                let x = crate::ai::refine::refine(&l, &r, rate, at, kind);
+                let (l, r, rate) = timeline::compose_track(&p, ti)?;
+                let x = crate::ai::refine::refine(&l, &r, rate, base + at, kind);
+                let got = (x.at - base).max(0.0);
                 Ok(obj(vec![
-                    ("at", s(&command::time_text(x.at))),
-                    ("seconds", Value::Num((x.at * 1000.0).round() / 1000.0)),
+                    ("at", s(&command::time_text(got))),
+                    ("seconds", Value::Num((got * 1000.0).round() / 1000.0)),
                     ("why", s(&x.why)),
                 ]))
             }

@@ -97,8 +97,20 @@ impl App {
         }
     }
 
-    /// The songs' lengths (seconds, their clips joined).
+    /// The songs' lengths (seconds, their clips joined), in album order:
+    /// a track with track markers counts one song per marker more.
     pub fn flow_lengths(&self) -> Vec<f64> {
+        let st = self.state();
+        let lay = st.layout();
+        nirumasterlab_core::timeline::song_spans(&st.project, &lay)
+            .iter()
+            .map(|s| (s.end - s.start).max(0.0))
+            .collect()
+    }
+
+    /// The tracks' lengths (seconds; a track holding several songs is
+    /// one), in the order of `project.tracks`.
+    fn track_lengths(&self) -> Vec<f64> {
         let st = self.state();
         st.layout()
             .tracks
@@ -314,19 +326,30 @@ impl App {
         WITHOUT.store(without as u8, Ordering::Relaxed);
     }
 
-    /// The + MARKER button: a new song starts at the playhead inside
-    /// the selected song's file (the track markers; a hint until then).
+    /// The + MARKER button: a new song starts at the playhead inside the
+    /// file it plays (a track marker, as SONG START and Shift+M on the
+    /// Timeline), one undo step. The new song is selected so its title
+    /// can be typed at once.
     pub fn flow_marker(&self) {
-        self.status(
-            "Song starts inside one file come with the track markers; until then add the file once per song and trim each on the Album page",
-        );
+        self.add_track_marker();
+    }
+
+    /// Select song `n` (0 based, album order) in the TRACKS AND JOINS
+    /// table: its track, and its marker when it starts inside one.
+    pub fn select_song(&self, n: usize) {
+        let Some((i, k)) = self.state().project.songs().get(n).copied() else {
+            return;
+        };
+        self.select(i);
+        self.state().marker = k.checked_sub(1).map(|m| (i, m));
+        self.changed();
     }
 
     // ------------------------------------------------------------ versions
 
     /// The album's loudness from the measured masters (LUFS).
     fn album_lufs(&self) -> Option<f32> {
-        let lens = self.flow_lengths();
+        let lens = self.track_lengths();
         let st = self.state();
         let v: Vec<(f32, f64)> = (0..st.project.tracks.len())
             .filter_map(|i| {
@@ -501,15 +524,17 @@ impl App {
                 return;
             }
         };
+        // One title per song, in album order (the feedback sheet's
+        // headings count the songs a track marker starts).
         let (titles, last) = {
             let st = self.state();
+            let p = &st.project;
             (
-                st.project
-                    .tracks
+                p.songs()
                     .iter()
-                    .map(|t| t.name())
+                    .map(|&(i, k)| p.tracks[i].song_title(k))
                     .collect::<Vec<_>>(),
-                st.project.versions.last().map(|v| v.label()),
+                p.versions.last().map(|v| v.label()),
             )
         };
         let lens = self.flow_lengths();
@@ -547,7 +572,7 @@ impl App {
             st.project
                 .notes
                 .get(k)
-                .map(|n| note_time(n, &lay).unwrap_or(0.0))
+                .map(|n| note_time(n, &st.project, &lay).unwrap_or(0.0))
         };
         if let Some(t) = at {
             self.seek_time(t);
@@ -557,16 +582,25 @@ impl App {
 }
 
 /// Where a note sits on the album's timeline (seconds): the song's
-/// index 1 (where its file starts) plus the time, or the album time.
+/// start plus the time, or the album time. `n.track` is the album's song
+/// number (a track marker starts a song): a track's first song counts
+/// from its index 1 (where its file starts), a song from a marker from
+/// the marker.
 pub fn note_time(
     n: &nirumasterlab_core::client::Note,
+    p: &nirumasterlab_core::project::Project,
     lay: &nirumasterlab_core::timeline::Layout,
 ) -> Option<f64> {
     let t = n.start?;
     if n.track == 0 {
         return Some(t);
     }
-    lay.tracks.get(n.track - 1).map(|s| s.index1 + t)
+    let s = *nirumasterlab_core::timeline::song_spans(p, lay).get(n.track - 1)?;
+    if s.song == 0 {
+        lay.tracks.get(s.track).map(|x| x.index1 + t)
+    } else {
+        Some(s.start + t)
+    }
 }
 
 /// After a render: keep it as a version and open the folder when it was
@@ -673,7 +707,10 @@ pub fn package_info(
             n.text
         ));
     }
-    let tracks = p
+    // The album tracks: one per song (a track marker starts a song, cut
+    // on its sample when the files are written).
+    let songs = p.by_song();
+    let tracks = songs
         .tracks
         .iter()
         .enumerate()
@@ -755,7 +792,7 @@ pub fn make_package(a: &App, mode: Mp3Mode) -> Result<client::Made, String> {
         "The render made no digital masters: tick Bandcamp or Streaming (step 2) and render",
     )?;
     let files = masters(&folder.join("Digital"));
-    if files.len() < p.tracks.len() {
+    if files.len() < p.songs().len() {
         return Err("The Digital folder misses masters: render again".into());
     }
     if !codec::have_lame() && !codec::ffmpeg_has_mp3() {

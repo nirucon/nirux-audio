@@ -150,7 +150,7 @@ pub const GLOSSARY_ENTRIES: &[Entry] = &[
     },
     Entry {
         term: "AI ASSIST",
-        text: "Optional AI help (Ctrl+Alt+A), off until you turn it on. Paste a client's e-mail and get the job as action cards (titles, order, split points moved to the audio's nearest onset or gap, deliverables, notes); say what you hear and get the places and the moves; ask what a check means; draft a reply. WHAT WILL BE SENT shows every request first: numbers and your text, never audio. Every card is one undo step.",
+        text: "Optional AI help (Ctrl+Alt+A), off until you turn it on. Paste a client's e-mail and get the job as action cards (titles, order, song starts moved to the audio's nearest onset or gap, deliverables, notes); say what you hear and get the places and the moves; ask what a check means; draft a reply. WHAT WILL BE SENT shows every request first: numbers and your text, never audio. Every card is one undo step.",
         words: &["ai assist", "action card", "what will be sent", "client's e-mail"],
     },
     Entry {

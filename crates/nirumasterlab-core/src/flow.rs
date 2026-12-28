@@ -106,9 +106,16 @@ pub fn todo(step: Step, p: &Project, f: &Facts) -> Vec<String> {
             }
         }
         Step::Tracks => {
-            for (i, t) in p.tracks.iter().enumerate() {
-                if t.title.trim().is_empty() {
-                    v.push(format!("a title for song {}", i + 1));
+            // Every song, the ones track markers start too (album numbers).
+            for (n, (i, k)) in p.songs().into_iter().enumerate() {
+                let t = &p.tracks[i];
+                let title = if k == 0 {
+                    &t.title
+                } else {
+                    &t.markers[k - 1].title
+                };
+                if title.trim().is_empty() {
+                    v.push(format!("a title for song {}", n + 1));
                 }
             }
         }

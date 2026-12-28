@@ -2,7 +2,7 @@
 //! for a job, off until it is turned on here. Four tasks:
 //!
 //! - CLIENT BRIEF: paste the client's e-mail; the proposed job comes as
-//!   action cards (titles, order, split points refined by the audio,
+//!   action cards (titles, order, song starts refined by the audio,
 //!   deliverables, notes for special requests).
 //! - FEEDBACK: say what you hear; the places it means and the moves.
 //! - EXPLAIN: the checks, a report, a word, in plain language.
@@ -621,8 +621,9 @@ pub fn apply_all() {
 
 // ------------------------------------------------------------ reply
 
-// TODO(mlab-flow): when versions and the client package exist, the reply
-// can name the version sent and the package's files.
+// The reply names the version sent: the data carries the versions kept
+// (`[[version]]`, with their notes) and the notes, the client's feedback
+// among them.
 
 /// EDIT: the draft in the text editor; it is read back when saved.
 fn edit_reply() {

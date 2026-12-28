@@ -167,7 +167,7 @@ fn an_agent_runs_a_whole_job() {
         "change",
         json::parse(
             r#"{"commands":[
-            {"op":"split_track","track":2,"at":"1:00.950"},
+            {"op":"add_marker","track":2,"at":"1:00.950"},
             {"op":"split_track","track":1,"at":"1:42.477"},
             {"op":"set_track","track":1,"field":"title","value":"The Hill of Čachtice"},
             {"op":"set_track","track":2,"field":"title","value":"Blood for the Countess"},
@@ -188,18 +188,27 @@ fn an_agent_runs_a_whole_job() {
     assert!(err);
     assert_eq!(c.srv.project, before);
     let (_, v) = c.tool("read_project", obj(vec![]));
+    // Two files, each with a song start inside (the numbers count songs).
     let tracks = v.get("tracks").and_then(Value::as_arr).unwrap();
-    assert_eq!(tracks.len(), 4);
+    assert_eq!(tracks.len(), 2);
     assert_eq!(
         tracks[0].get("title").and_then(Value::as_str),
         Some("The Hill of Čachtice")
     );
+    assert_eq!(tracks[1].get("track").and_then(Value::as_f64), Some(3.0));
+    let inside = tracks[1].get("songs_inside").and_then(|x| x.at(0)).unwrap();
+    assert_eq!(inside.get("track").and_then(Value::as_f64), Some(4.0));
     assert_eq!(
-        tracks[3].get("starts_in_file_at").and_then(Value::as_str),
+        inside.get("title").and_then(Value::as_str),
+        Some("The Black Mist")
+    );
+    assert_eq!(
+        inside.get("starts_in_track_at").and_then(Value::as_str),
         Some("1:00.950")
     );
-    // The analysis of one track: numbers over time and spots.
-    let (err, v) = c.tool("analyze", obj(vec![("track", Value::Num(2.0))]));
+    // The analysis of one track (song 3: the second file's first song)
+    // measures its file: numbers over time and spots.
+    let (err, v) = c.tool("analyze", obj(vec![("track", Value::Num(3.0))]));
     assert!(!err, "{v:?}");
     let t2 = v.get("tracks").and_then(|t| t.at(1)).unwrap();
     assert!(t2.get("master").and_then(|m| m.get("lufs")).is_some());
@@ -218,7 +227,7 @@ fn an_agent_runs_a_whole_job() {
     // Undo the last change, then do it again.
     let (err, _) = c.tool("undo", obj(vec![]));
     assert!(!err);
-    assert_eq!(c.srv.project.as_ref().unwrap().tracks.len(), 2);
+    assert_eq!(c.srv.project.as_ref().unwrap().songs().len(), 2);
     let (err, _) = c.tool("undo", obj(vec![]));
     assert!(err, "a new project starts with nothing to undo");
     c.srv.project = before;
@@ -233,7 +242,8 @@ fn an_agent_runs_a_whole_job() {
     // The mixes are as they were: nothing deleted or written over.
     assert!(f1.is_file() && f2.is_file());
     let back = Project::load(&proj).unwrap();
-    assert_eq!(back.tracks.len(), 4);
+    assert_eq!(back.tracks.len(), 2);
+    assert_eq!(back.songs().len(), 4);
     assert_eq!(back.album.artist, "Funeral Curse");
     let (err, _) = c.tool("delete_everything", obj(vec![]));
     assert!(err);

@@ -74,8 +74,8 @@
   NAMES. Four tasks:
   - CLIENT BRIEF: paste the client's e-mail (Swedish or English) and get
     the job as action cards: order, titles exactly as written, artist and
-    album, formats, split points moved to the audio's nearest onset or
-    gap, and special requests as notes.
+    album, formats, song starts (track markers) moved to the audio's
+    nearest onset or gap, and special requests as notes.
   - FEEDBACK: say what you hear; the places in the music and small moves
     as cards, with level-matched A/B on every sound change.
   - EXPLAIN: checks, reports and words in plain language.
@@ -87,8 +87,16 @@
   project, add files, analysis, checks, changes as one undo step,
   render, the report). It never deletes files and writes only the
   project and its deliverables.
-- NIRUMASTERLAB, project notes (`[[note]]`), and a file holding several
-  songs can be split into tracks that play on sample exact.
+- NIRUMASTERLAB, one list of notes for the job (`[[note]]`): the
+  client's feedback, a brief's special requests and things to check,
+  each on a song at a time or about a whole song or the release, shown
+  on DELIVER and as flags on the Timeline.
+- NIRUMASTERLAB, the five steps count songs: + MARKER on TRACKS AND
+  JOINS starts a song at the playhead (a track marker, one undo step),
+  the table lists every song with its own title, the client package has
+  an MP3 and a feedback heading per song, and AI ASSIST's song starts are
+  track markers too (the file stays one piece, cut on the sample). AI
+  ASSIST's spots are the PROBLEM SPOTS finder's, with what helps.
 - NIRUDAW ASSIST sends through the shared gate in `niruai` (no change in
   behaviour).
 

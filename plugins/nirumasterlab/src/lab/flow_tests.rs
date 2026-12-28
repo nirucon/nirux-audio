@@ -275,7 +275,7 @@ fn the_client_package_and_the_feedback() {
             // On the timeline: song 2 starts where its index 1 is.
             let t = {
                 let st = a.state();
-                crate::lab::flow_ops::note_time(bells, &st.layout()).unwrap()
+                crate::lab::flow_ops::note_time(bells, &st.project, &st.layout()).unwrap()
             };
             let at = a.state().layout().tracks[1].index1;
             assert!((t - (at + 1.0)).abs() < 1e-6);
@@ -283,6 +283,118 @@ fn the_client_package_and_the_feedback() {
             assert!(a.state().project.notes.last().unwrap().done);
             a.undo();
             assert!(!a.state().project.notes.last().unwrap().done);
+        }
+        Err(e) => assert!(!mp3, "the package failed: {e}"),
+    }
+    finish(a, w, &dir);
+}
+
+/// 0.60 (the merge of the flow and the track markers): + MARKER on
+/// TRACKS AND JOINS starts a song at the playhead (one undo step), and
+/// the table, the steps, the feedback and the client package count songs.
+#[test]
+fn the_flow_counts_the_songs_track_markers_start() {
+    let _one = TEST_APP.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("nmlab-flow-songs-{}", std::process::id()));
+    let (a, w) = setup(&dir, 2);
+    std::env::set_var("NIRUMASTERLAB_NO_OPEN", "1");
+    a.edit("Names", |p, _| {
+        p.album.artist = "Funeral Curse".into();
+        p.album.title = "Nacht".into();
+        p.tracks[0].title = "The Hill of \u{10c}achtice".into();
+        p.tracks[1].title = "Nacht und Nebel".into();
+    });
+    let start0 = a.state().layout().tracks[0].start;
+    a.seek_time(start0 + 3.0);
+    a.flow_marker();
+    assert_eq!(a.state().project.tracks[0].markers.len(), 1);
+    assert!((a.state().project.tracks[0].markers[0].at - 3.0).abs() < 0.01);
+    assert_eq!(a.state().marker, Some((0, 0)), "the new song is selected");
+    // One undo step.
+    a.undo();
+    assert!(a.state().project.tracks[0].markers.is_empty());
+    a.redo();
+    assert_eq!(a.state().project.tracks[0].markers.len(), 1);
+    // Three songs from two files: the lengths, the step's to-do list.
+    assert_eq!(a.flow_lengths().len(), 3);
+    let facts = a.flow_facts();
+    let p = a.state().project.clone();
+    let todo = nirumasterlab_core::flow::todo(Step::Tracks, &p, &facts);
+    assert_eq!(todo, vec!["a title for song 2".to_string()]);
+    a.edit("Song title", |p, _| {
+        p.tracks[0].markers[0].title = "Blood for the Countess".into()
+    });
+    let p = a.state().project.clone();
+    assert!(nirumasterlab_core::flow::todo(Step::Tracks, &p, &facts).is_empty());
+    // The table's rows select songs: a marker's song selects its marker.
+    let sel = |a: &App| {
+        let st = a.state();
+        (st.selected, st.marker)
+    };
+    a.select_song(2);
+    assert_eq!(sel(&a), (1, None));
+    a.select_song(1);
+    assert_eq!(sel(&a), (0, Some((0, 0))));
+    // Feedback by song number: song 2 is the marker's.
+    let f = dir.join("filled.txt");
+    std::fs::write(&f, "[2]\n0:01 hiss\n[3]\n0:02 bells too quiet\n").unwrap();
+    a.import_feedback(&f);
+    let (hiss, bells, t_hiss, t_bells, lay) = {
+        let st = a.state();
+        let lay = st.layout();
+        let n = &st.project.notes;
+        let hiss = n.iter().find(|x| x.text.contains("hiss")).unwrap().clone();
+        let bells = n.iter().find(|x| x.text.contains("bells")).unwrap().clone();
+        let th = crate::lab::flow_ops::note_time(&hiss, &st.project, &lay).unwrap();
+        let tb = crate::lab::flow_ops::note_time(&bells, &st.project, &lay).unwrap();
+        (hiss, bells, th, tb, lay)
+    };
+    assert_eq!((hiss.track, bells.track), (2, 3));
+    let m = a.state().project.tracks[0].markers[0].at;
+    assert!((t_hiss - (lay.tracks[0].start + m + 1.0)).abs() < 1e-6);
+    assert!((t_bells - (lay.tracks[1].index1 + 2.0)).abs() < 1e-6);
+    // The client package: one preview per song, numbered as the album.
+    let lens = a.flow_lengths();
+    let p = a.state().project.clone();
+    let info = crate::lab::flow_ops::package_info(
+        &p,
+        &Default::default(),
+        &lens,
+        nirumasterlab_core::codec::Mp3Mode::V0,
+        0,
+    );
+    let titles: Vec<(usize, String)> = info
+        .tracks
+        .iter()
+        .map(|t| (t.number, t.title.clone()))
+        .collect();
+    assert_eq!(
+        titles,
+        vec![
+            (1, "The Hill of \u{10c}achtice".to_string()),
+            (2, "Blood for the Countess".to_string()),
+            (3, "Nacht und Nebel".to_string()),
+        ]
+    );
+    assert_eq!(info.tracks[1].join, "no gap");
+    render(&a);
+    let mp3 = nirumasterlab_core::codec::have_lame() || nirumasterlab_core::codec::ffmpeg_has_mp3();
+    match crate::lab::flow_ops::make_package(&a, nirumasterlab_core::codec::Mp3Mode::V0) {
+        Ok(m) => {
+            let names: Vec<String> = m
+                .files
+                .iter()
+                .map(|f| f.rsplit('/').next().unwrap_or(f).to_string())
+                .collect();
+            for want in [
+                "01_The_Hill_of_Cachtice.mp3",
+                "02_Blood_for_the_Countess.mp3",
+                "03_Nacht_und_Nebel.mp3",
+            ] {
+                assert!(names.iter().any(|n| n == want), "{want} in {names:?}");
+            }
+            let sheet = std::fs::read_to_string(m.folder.join("Feedback.txt")).unwrap();
+            assert!(sheet.contains("[3]"), "{sheet}");
         }
         Err(e) => assert!(!mp3, "the package failed: {e}"),
     }

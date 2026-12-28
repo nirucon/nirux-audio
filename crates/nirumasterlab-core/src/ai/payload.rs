@@ -100,12 +100,16 @@ fn profile(p: &Profile) -> (Value, Value) {
         .spots
         .iter()
         .map(|x| {
-            o(vec![
+            let mut v = vec![
                 ("kind", s(&x.kind)),
                 ("from", s(&time_text(x.from))),
                 ("to", s(&time_text(x.to))),
                 ("by_db", n1(x.by_db as f64)),
-            ])
+            ];
+            if !x.what.is_empty() {
+                v.push(("what", s(&x.what)));
+            }
+            o(v)
         })
         .collect();
     (Value::Arr(rows), Value::Arr(spots))
@@ -142,8 +146,10 @@ pub fn outgoing(inp: &Input) -> Outgoing {
         .iter()
         .enumerate()
         .map(|(i, t)| {
+            // The album numbers count songs: a track marker starts one
+            // inside the file (the commands use these numbers).
             let mut v = vec![
-                ("track", Value::Num((i + 1) as f64)),
+                ("track", Value::Num(p.song_number(i, 0) as f64)),
                 ("seconds", n3(inp.lengths.get(i).copied().unwrap_or(0.0))),
                 ("starts_in_file_at", n3(t.start)),
                 ("gap_before_s", n1(t.gap)),
@@ -159,7 +165,27 @@ pub fn outgoing(inp: &Input) -> Outgoing {
                 .position(|x| x.file == t.file)
                 .filter(|k| *k != i);
             if let Some(k) = same {
-                v.push(("same_file_as_track", Value::Num((k + 1) as f64)));
+                v.push(("same_file_as_track", Value::Num(p.song_number(k, 0) as f64)));
+            }
+            if !t.markers.is_empty() {
+                let songs: Vec<Value> = t
+                    .markers
+                    .iter()
+                    .enumerate()
+                    .map(|(k, m)| {
+                        let mut w = vec![
+                            ("track", Value::Num(p.song_number(i, k + 1) as f64)),
+                            ("starts_in_track_at", n3(m.at)),
+                        ];
+                        if names {
+                            w.push(("title", s(&m.title)));
+                        } else {
+                            w.push(("has_title", Value::Bool(!m.title.trim().is_empty())));
+                        }
+                        o(w)
+                    })
+                    .collect();
+                v.push(("songs_inside", Value::Arr(songs)));
             }
             if names {
                 v.push(("title", s(&t.title)));
@@ -228,7 +254,8 @@ pub fn outgoing(inp: &Input) -> Outgoing {
         formats.push("opus".into());
     }
     let mut album = vec![
-        ("tracks", Value::Num(p.tracks.len() as f64)),
+        ("tracks", Value::Num(p.songs().len() as f64)),
+        ("files", Value::Num(p.tracks.len() as f64)),
         (
             "seconds",
             n1(inp.lengths.iter().sum::<f64>() + p.tracks.iter().map(|t| t.gap).sum::<f64>()),
@@ -268,6 +295,30 @@ pub fn outgoing(inp: &Input) -> Outgoing {
             o(v)
         })
         .collect();
+    // The versions kept (the five-step flow): what each changed, so a
+    // reply can name the version sent with the client package.
+    let versions: Vec<Value> = p
+        .versions
+        .iter()
+        .map(|v| {
+            let mut w = vec![
+                ("version", s(&v.label())),
+                ("kept", s(&v.created)),
+                (
+                    "note",
+                    s(&if names {
+                        v.note.clone()
+                    } else {
+                        scrub(&v.note, p)
+                    }),
+                ),
+            ];
+            if let Some(l) = v.lufs {
+                w.push(("album_lufs", n1(l as f64)));
+            }
+            o(w)
+        })
+        .collect();
     let doc = o(vec![
         ("schema_version", Value::Num(niruai::SCHEMA_VERSION as f64)),
         ("app", s("NIRUMASTERLAB")),
@@ -297,6 +348,7 @@ pub fn outgoing(inp: &Input) -> Outgoing {
         ),
         ("checks", Value::Arr(checks)),
         ("notes", Value::Arr(notes)),
+        ("versions", Value::Arr(versions)),
     ]);
     let text = doc.to_json();
     let bytes = text.len();

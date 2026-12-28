@@ -86,28 +86,29 @@ impl Card {
         let mut said = Vec::new();
         let mut l = lens.clone();
         for c in &self.commands {
+            let before = q.clone();
             said.push(c.apply(&mut q, &l)?);
-            l = lengths_after(&l, c, &q);
+            l = lengths_after(&l, c, &before, &q);
         }
         *p = q;
         Ok((said, l))
     }
 }
 
-/// The lengths after a command: a split's new track has the split one's
-/// file; a move moves its lengths.
-pub fn lengths_after(lens: &Lengths, c: &Command, p: &Project) -> Lengths {
+/// The lengths after a command: a move moves its track's lengths (a song
+/// start adds no track, so nothing else changes them). `before` is the
+/// project the command was applied to (its numbers count songs).
+pub fn lengths_after(lens: &Lengths, c: &Command, before: &Project, p: &Project) -> Lengths {
     let mut file = lens.file.clone();
     match c {
-        Command::SplitTrack { track, .. } => {
-            if let Some(f) = file.get(track - 1).cloned() {
-                file.insert(*track, f);
-            }
-        }
         Command::MoveTrack { from, to } => {
-            if *from <= file.len() && *to <= file.len() {
-                let f = file.remove(from - 1);
-                file.insert(to - 1, f);
+            let songs = before.songs();
+            let (Some(a), Some(b)) = (songs.get(from - 1), songs.get(to - 1)) else {
+                return lens.clone();
+            };
+            if a.0 < file.len() && b.0 < file.len() {
+                let f = file.remove(a.0);
+                file.insert(b.0, f);
             }
         }
         _ => return lens.clone(),
@@ -125,9 +126,15 @@ pub fn prepare(cards: &mut [Card], project: &Project, lens: &Lengths, audio: &Au
     let mut l = lens.clone();
     for card in cards.iter_mut() {
         for (k, c) in card.commands.iter_mut().enumerate() {
-            let Command::SplitTrack { track, at } = c else {
+            let Command::AddMarker { track, at, .. } = c else {
                 continue;
             };
+            // The song's track and where the song starts in it: the
+            // audio is the track's, the time the song's.
+            let Some(&(ti, song)) = sim.songs().get(track.wrapping_sub(1)) else {
+                continue;
+            };
+            let base = crate::command::song_base(&sim, ti, song);
             let typed = card.typed.get(k).cloned().unwrap_or_default();
             let kind = if refine::is_precise(&typed) {
                 Kind::Exact
@@ -137,16 +144,17 @@ pub fn prepare(cards: &mut [Card], project: &Project, lens: &Lengths, audio: &Au
             if kind == Kind::Exact {
                 continue;
             }
-            if let Some((a, b, rate)) = audio(&sim, *track - 1) {
-                let r = refine::refine(&a, &b, rate, *at, kind);
-                if (r.at - *at).abs() >= 0.005 {
+            if let Some((a, b, rate)) = audio(&sim, ti) {
+                let r = refine::refine(&a, &b, rate, base + *at, kind);
+                let got = (r.at - base).max(0.0);
+                if (got - *at).abs() >= 0.005 {
                     card.refined.push(format!(
                         "{} -> {}: {}",
                         time_text(*at),
-                        time_text(r.at),
+                        time_text(got),
                         r.why
                     ));
-                    *at = (r.at * 1000.0).round() / 1000.0;
+                    *at = (got * 1000.0).round() / 1000.0;
                 } else {
                     card.refined.push(format!("{}: {}", time_text(*at), r.why));
                 }

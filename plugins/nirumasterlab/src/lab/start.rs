@@ -224,10 +224,11 @@ fn step_line(
 ) -> String {
     match s {
         Step::Files => {
-            let n = p.tracks.len();
-            if n == 0 {
+            if p.tracks.is_empty() {
                 return "no mixes yet".into();
             }
+            // Songs, counting the ones track markers start.
+            let n = p.songs().len();
             let mut files: Vec<&str> = p.tracks.iter().map(|t| t.file.as_str()).collect();
             files.sort_unstable();
             files.dedup();
@@ -810,10 +811,21 @@ fn draw_tracks(
     a: &crate::lab::app::App,
     p: &nirumasterlab_core::project::Project,
 ) {
-    let (lay, sel) = {
+    let (lay, sel, marker) = {
         let st = a.state();
-        (st.layout(), st.selected)
+        (st.layout(), st.selected, st.marker)
     };
+    // One row per song: a track marker starts a song inside a track's
+    // file, so the numbers are the album's (as the files and the CD).
+    let songs = nirumasterlab_core::timeline::song_spans(p, &lay);
+    let sel_song = match marker {
+        Some((ti, k)) if ti == sel => (ti, k + 1),
+        _ => (sel, 0),
+    };
+    let sel_row = songs
+        .iter()
+        .position(|s| (s.track, s.song) == sel_song)
+        .unwrap_or(0);
     // The columns.
     let x_no = r.x + 4.0;
     let x_title = r.x + 30.0;
@@ -841,46 +853,62 @@ fn draw_tracks(
     let row_h = 28.0;
     let max_rows = (rows_h / row_h).max(1.0) as usize;
     // Keep the selected row in view.
-    let first = sel.saturating_sub(max_rows.saturating_sub(1));
+    let first = sel_row.saturating_sub(max_rows.saturating_sub(1));
     let mut y = y0 + 14.0;
-    for (i, t) in p.tracks.iter().enumerate().skip(first).take(max_rows) {
+    for (n, s) in songs.iter().enumerate().skip(first).take(max_rows) {
+        let (i, k) = (s.track, s.song);
+        let Some(t) = p.tracks.get(i) else { continue };
+        let Some(ts) = lay.tracks.get(i) else {
+            continue;
+        };
         let rr = R::new(r.x, y, r.w, row_h - 2.0);
-        let on = i == sel;
+        let on = n == sel_row;
         c.rrect(
             rr,
             3.0,
             if on { pal.accent } else { Rgb::BLACK },
             if on {
                 0.2
-            } else if i % 2 == 0 {
+            } else if n % 2 == 0 {
                 0.14
             } else {
                 0.0
             },
         );
-        hit(ID_START, rr, Act::Pick(SELECT, i), "Select this song");
-        say(c, x_no, rr.y + 6.0, 11.0, pal, 1.0, &format!("{}", i + 1));
+        hit(ID_START, rr, Act::Pick(SELECT, n), "Select this song");
+        say(c, x_no, rr.y + 6.0, 11.0, pal, 1.0, &format!("{}", n + 1));
         let tr = R::new(x_title, rr.y + 2.0, w_title, rr.h - 4.0);
         if on {
+            let (id, value) = if k == 0 {
+                (FieldId::TrackTitle, t.title.clone())
+            } else {
+                (FieldId::MarkerTitle, t.markers[k - 1].title.clone())
+            };
             fields::field(
                 c,
                 ID_START,
                 tr,
                 pal,
                 "",
-                FieldId::TrackTitle,
-                &t.title,
+                id,
+                &value,
                 "The song's title (CD-Text and tags)",
             );
         } else {
-            let s = fit(c, &t.name(), 10.5, w_title);
+            let s = fit(c, &t.song_title(k), 10.5, w_title);
             say(c, x_title + 4.0, rr.y + 6.0, 10.5, pal, 1.0, &s);
         }
         let file = std::path::Path::new(&t.file)
             .file_name()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_default();
-        let from = if t.start > 0.0 || t.end > 0.0 {
+        let from = if k > 0 {
+            // Where the marker is in the file (the track's own clip).
+            format!(
+                "{file}, from {}",
+                nirumasterlab_core::client::clock(t.start + t.markers[k - 1].at)
+            )
+        } else if t.start > 0.0 || t.end > 0.0 {
             format!(
                 "{file}, {}-{}",
                 nirumasterlab_core::client::clock(t.start),
@@ -895,29 +923,40 @@ fn draw_tracks(
         };
         let from = fit(c, &from, 8.5, w_from);
         say(c, x_from, rr.y + 8.0, 8.5, pal, 0.7, &from);
-        if let Some(s) = lay.tracks.get(i) {
-            c.text(
-                Face::Mono,
-                9.5,
-                x_start,
-                rr.y + 7.0,
-                Align::Left,
-                ink(pal),
-                0.9,
-                &mmss(s.index1),
+        // A track's first song starts at its index 1, a marker's song on
+        // the marker.
+        let starts = if k == 0 { ts.index1 } else { s.start };
+        c.text(
+            Face::Mono,
+            9.5,
+            x_start,
+            rr.y + 7.0,
+            Align::Left,
+            ink(pal),
+            0.9,
+            &mmss(starts),
+        );
+        c.text(
+            Face::Mono,
+            9.5,
+            x_len,
+            rr.y + 7.0,
+            Align::Left,
+            ink(pal),
+            0.9,
+            &mmss(s.end - s.start),
+        );
+        if k > 0 {
+            say(
+                c,
+                x_join,
+                rr.y + 8.0,
+                8.5,
+                pal,
+                0.55,
+                "inside the file: no gap (a song start)",
             );
-            c.text(
-                Face::Mono,
-                9.5,
-                x_len,
-                rr.y + 7.0,
-                Align::Left,
-                ink(pal),
-                0.9,
-                &mmss(s.end - s.start),
-            );
-        }
-        if i > 0 {
+        } else if i > 0 {
             let jw = (w_join - 8.0) / 3.0;
             let kind = if t.crossfade > 0.0 {
                 2
@@ -939,44 +978,47 @@ fn draw_tracks(
                     "CROSSFADE".into()
                 },
             ];
-            for (k, l) in labels.iter().enumerate() {
+            for (j, l) in labels.iter().enumerate() {
                 btn(
                     c,
                     ID_START,
-                    R::new(x_join + k as f32 * (jw + 4.0), rr.y + 3.0, jw, rr.h - 6.0),
+                    R::new(x_join + j as f32 * (jw + 4.0), rr.y + 3.0, jw, rr.h - 6.0),
                     pal,
                     l,
-                    k == kind,
-                    Act::Pick(JOIN, i * 3 + k),
+                    j == kind,
+                    Act::Pick(JOIN, i * 3 + j),
                     "Gap: silence between (2 s); no gap: one runs into the next; crossfade: they overlap (3 s)",
                 );
             }
         } else {
             say(c, x_join, rr.y + 8.0, 8.5, pal, 0.55, "the first song");
         }
-        btn(
-            c,
-            ID_START,
-            R::new(r.right() - 60.0, rr.y + 3.0, 28.0, rr.h - 6.0),
-            pal,
-            "UP",
-            false,
-            Act::Pick(MOVE_UP, i),
-            "Move this song up",
-        );
-        btn(
-            c,
-            ID_START,
-            R::new(r.right() - 30.0, rr.y + 3.0, 28.0, rr.h - 6.0),
-            pal,
-            "DN",
-            false,
-            Act::Pick(MOVE_DOWN, i),
-            "Move this song down",
-        );
+        // The order moves whole files (a file's songs stay together).
+        if k == 0 {
+            btn(
+                c,
+                ID_START,
+                R::new(r.right() - 60.0, rr.y + 3.0, 28.0, rr.h - 6.0),
+                pal,
+                "UP",
+                false,
+                Act::Pick(MOVE_UP, i),
+                "Move this song up (with the songs after it in the same file)",
+            );
+            btn(
+                c,
+                ID_START,
+                R::new(r.right() - 30.0, rr.y + 3.0, 28.0, rr.h - 6.0),
+                pal,
+                "DN",
+                false,
+                Act::Pick(MOVE_DOWN, i),
+                "Move this song down (with the songs after it in the same file)",
+            );
+        }
         y += row_h;
     }
-    if p.tracks.len() > max_rows {
+    if songs.len() > max_rows {
         say(
             c,
             r.x,
@@ -987,8 +1029,8 @@ fn draw_tracks(
             &format!(
                 "Songs {} to {} of {}: Up and Down on the Album page, or select a song here",
                 first + 1,
-                (first + max_rows).min(p.tracks.len()),
-                p.tracks.len()
+                (first + max_rows).min(songs.len()),
+                songs.len()
             ),
         );
     }
@@ -996,46 +1038,84 @@ fn draw_tracks(
     let d = R::new(r.x, r.bottom() - detail_h, r.w, detail_h);
     c.rrect(d, 4.0, Rgb::BLACK, 0.18);
     let Some(t) = p.tracks.get(sel) else { return };
+    let (_, k) = sel_song;
     caption(
         c,
         d.x + 10.0,
         d.y + 8.0,
         pal,
-        &format!("SONG {}: {}", sel + 1, t.name().to_uppercase()),
+        &format!("SONG {}: {}", sel_row + 1, t.song_title(k).to_uppercase()),
     );
     let fw = 110.0;
-    if sel > 0 {
+    if k > 0 {
+        // A song from a track marker: its own artist, ISRC and start.
+        for (j, (label, id, help)) in [
+            (
+                "ARTIST",
+                FieldId::MarkerArtist,
+                "The song's artist (empty: the track's)",
+            ),
+            ("ISRC", FieldId::MarkerIsrc, "The song's ISRC"),
+            (
+                "STARTS AT (IN THE TRACK)",
+                FieldId::MarkerAt,
+                "Where the song starts in the track (m:ss.mmm); the Timeline snaps it to the attack",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let m = &t.markers[k - 1];
+            let value = match id {
+                FieldId::MarkerArtist => m.artist.clone(),
+                FieldId::MarkerIsrc => m.isrc.clone(),
+                _ => format!("{}:{:06.3}", (m.at / 60.0) as u32, m.at % 60.0),
+            };
+            fields::field(
+                c,
+                ID_START,
+                R::new(d.x + 10.0 + j as f32 * (fw + 10.0), d.y + 24.0, fw, 34.0),
+                pal,
+                label,
+                id,
+                &value,
+                help,
+            );
+        }
+    } else {
+        if sel > 0 {
+            fields::field(
+                c,
+                ID_START,
+                R::new(d.x + 10.0, d.y + 24.0, fw, 34.0),
+                pal,
+                "GAP BEFORE (S)",
+                FieldId::Num(crate::lab::app::Num::Gap),
+                &format!("{:.1}", t.gap),
+                "Silence before the song (seconds; the CD pregap)",
+            );
+            fields::field(
+                c,
+                ID_START,
+                R::new(d.x + 20.0 + fw, d.y + 24.0, fw, 34.0),
+                pal,
+                "CROSSFADE (S)",
+                FieldId::Num(crate::lab::app::Num::Crossfade),
+                &format!("{:.1}", t.crossfade),
+                "Overlap with the song before (seconds, equal power)",
+            );
+        }
         fields::field(
             c,
             ID_START,
-            R::new(d.x + 10.0, d.y + 24.0, fw, 34.0),
+            R::new(d.x + 30.0 + 2.0 * fw, d.y + 24.0, fw, 34.0),
             pal,
-            "GAP BEFORE (S)",
-            FieldId::Num(crate::lab::app::Num::Gap),
-            &format!("{:.1}", t.gap),
-            "Silence before the song (seconds; the CD pregap)",
-        );
-        fields::field(
-            c,
-            ID_START,
-            R::new(d.x + 20.0 + fw, d.y + 24.0, fw, 34.0),
-            pal,
-            "CROSSFADE (S)",
-            FieldId::Num(crate::lab::app::Num::Crossfade),
-            &format!("{:.1}", t.crossfade),
-            "Overlap with the song before (seconds, equal power)",
+            "FADE OUT (S)",
+            FieldId::Num(crate::lab::app::Num::FadeOut),
+            &format!("{:.1}", t.fade_out),
+            "Fade at the end of the file's last song (seconds)",
         );
     }
-    fields::field(
-        c,
-        ID_START,
-        R::new(d.x + 30.0 + 2.0 * fw, d.y + 24.0, fw, 34.0),
-        pal,
-        "FADE OUT (S)",
-        FieldId::Num(crate::lab::app::Num::FadeOut),
-        &format!("{:.1}", t.fade_out),
-        "Fade at the song's end (seconds)",
-    );
     let mx = d.x + 40.0 + 3.0 * fw + 10.0;
     big(
         c,
@@ -1055,7 +1135,7 @@ fn draw_tracks(
         8.5,
         pal,
         0.7,
-        "One file holding several songs: + MARKER marks where each starts (with the track markers). The Timeline (Ctrl+3) shows every join and fade up close.",
+        "One file holding several songs: play to where the next song starts and press + MARKER (Shift+M on the Timeline). It is mastered as one piece and cut on the sample. The Timeline (Ctrl+3) moves and snaps it.",
     );
     let ph = a.playhead();
     say(
@@ -1827,7 +1907,7 @@ fn activate(a: &crate::lab::app::App, act: Act, shared: &Shared) -> bool {
         Act::Cmd(BACK) => a.flow_back(),
         Act::Pick(KIND, n) => a.flow_kind(n.checked_sub(1).map(|k| Kind::ALL[k.min(2)])),
         Act::Pick(DEST, n) => a.flow_dest(Dest::ALL[n.min(5)]),
-        Act::Pick(SELECT, i) => a.select(i),
+        Act::Pick(SELECT, n) => a.select_song(n),
         Act::Pick(JOIN, k) => {
             let (i, kind) = (k / 3, k % 3);
             a.edit("Join", |p, _| {
@@ -1853,15 +1933,18 @@ fn activate(a: &crate::lab::app::App, act: Act, shared: &Shared) -> bool {
                 }
             });
             a.select(i);
+            a.state().marker = None;
         }
         Act::Pick(MOVE_UP, i) if i > 0 => {
             a.move_track(i, i - 1);
             a.select(i - 1);
+            a.state().marker = None;
         }
         Act::Pick(MOVE_DOWN, i) => {
             if i + 1 < a.state().project.tracks.len() {
                 a.move_track(i, i + 1);
                 a.select(i + 1);
+                a.state().marker = None;
             }
         }
         Act::Cmd(MARKER) => a.flow_marker(),

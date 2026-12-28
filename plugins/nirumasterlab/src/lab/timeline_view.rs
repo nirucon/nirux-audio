@@ -679,10 +679,11 @@ pub fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
             );
         }
     }
-    // 0.60: the client's notes (feedback read on Start's DELIVER step):
-    // an amber flag at the time, a bar over a range, the words beside it.
+    // 0.60: the notes (the client's feedback read on Start's DELIVER
+    // step, AI ASSIST's notes): an amber flag at the time, a bar over a
+    // range, the words beside it.
     for n in st.project.notes.iter().filter(|n| !n.done) {
-        let Some(t0) = crate::lab::flow_ops::note_time(n, &lay) else {
+        let Some(t0) = crate::lab::flow_ops::note_time(n, &st.project, &lay) else {
             continue;
         };
         let x = tx(&v, &g, t0);

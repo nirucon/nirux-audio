@@ -1341,8 +1341,11 @@ quiet`, also with "to" or a dash) becomes a note at that time in the
 song whose heading it is under (`[2]`, `Track 2`, `Song 2` or its
 title); a line without a time is about the whole song; `#` lines are
 skipped. The notes show on DELIVER (PLAY from the time, DONE) and as
-amber flags on the Timeline, are kept in the project as `[[feedback]]`
-and come in one undo step. A time past a song's end is kept and says so.
+amber flags on the Timeline, are kept in the project as `[[note]]` (the
+same notes AI ASSIST adds) and come in one undo step. The headings
+count songs: a song a track marker starts inside a file has its own
+heading, number and MP3 in the package, and + MARKER on TRACKS AND JOINS
+puts a song start at the playhead (as SONG START on the Timeline). A time past a song's end is kept and says so.
 
 ## AI ASSIST and the MCP server
 
@@ -1389,9 +1392,10 @@ NIRUDAW now sends through the same gate.
   English) and PROPOSE THE JOB. The answer is a short
   summary and ACTION CARDS: the order, titles and artist exactly as
   written (Č, å, ö kept), album fields, the format list
-  (`set_deliverables`), split points for files that hold several songs,
+  (`set_deliverables`), song starts (track markers) for files that hold
+  several songs,
   and special requests as notes (with a word when it is better done in
-  the mix: a NIRUDAW round trip). A split time is moved to the audio
+  the mix: a NIRUDAW round trip). A song start's time is moved to the audio
   (`ai::refine`): to the nearest onset (the strongest rise within 1.5 s)
   or the nearest quiet 50 ms, unless the time was given to the
   millisecond ("1:42.477") or the card says it is exact; the card says
@@ -1409,8 +1413,8 @@ NIRUDAW now sends through the same gate.
 ### Action cards and the command layer
 
 Cards are lists of commands (`nirumasterlab_core::command`):
-`set_album`, `set_track`, `move_track`, `split_track` (alias
-`add_marker`), `set_style`, `set_target`, `set_param` (alias
+`set_album`, `set_track`, `move_track`, `add_marker` (alias
+`split_track`), `set_style`, `set_target`, `set_param` (alias
 `set_macro`), `set_deliverables` and `add_note`, each with JSON in and
 out, a check against the project, a plain description and `apply`.
 Unknown ops or fields drop the card (the answer says what was left out).
@@ -1423,13 +1427,27 @@ A card that changes the sound has A/B: B is the card heard, A the sound
 before, both in the listening log, so they play level matched; APPLY
 while B plays keeps it as the one step. Nothing changes without APPLY.
 
-A file holding two songs becomes two tracks from the same file, the
-second starting at the split with no gap and no fade, so the album plays
-on sample exact (tested). The project's `[[note]]` entries keep the
-notes. Hooks for work in flight are marked in the code:
-`TODO(mlab-core)` (split points as markers), `TODO(mlab-spots)` (the
-problem-spot finder), `TODO(mlab-flow)` (the five-step flow, versions
-and the client package).
+A file holding two songs gets a song start (a track marker,
+`add_marker`; `split_track` is read as the same): the file stays one
+track, mastered as one piece and cut on the sample when the files are
+written, so the album plays on bit exact. The command numbers count
+songs as the album does (song 2 of a file holding two is track 2): a
+song's title, artist, composer and ISRC are its own, its gap, fades and
+place are its file's (a file moves whole). An `at` counts from the
+song's start; times from the e-mail are refined on the file's audio.
+
+Notes are one list (`Project::notes`, saved as `[[note]]`): the
+client's feedback read on Start, a brief's special requests from AI
+ASSIST and the ones typed, each with its song number (0: the release),
+a time or a range, where it came from and whether it is done. They show
+as amber flags on the Timeline and on DELIVER, and go to the model.
+
+The spots in the data are the problem spot finder's (`spots::find`, as
+on the Ready page, with the words and the fix for each); the simpler
+spots from the rows stay where they say something the finder does not.
+The data also lists the versions kept with their notes, so a reply can
+name the version sent. Commands for the five steps, versions and the
+client package are not in the command layer yet.
 
 ### `nirumasterlab mcp`
 

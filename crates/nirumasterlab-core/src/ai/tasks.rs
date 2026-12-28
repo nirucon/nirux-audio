@@ -1,7 +1,7 @@
 //! The four things AI ASSIST does, each one request and one answer:
 //!
 //! - CLIENT BRIEF: a pasted e-mail becomes a proposed job (order, titles,
-//!   artist and album, deliverables, split points, special requests).
+//!   artist and album, deliverables, song starts inside files, special requests).
 //! - FEEDBACK: plain feedback ("the lows get boomy when the double kicks
 //!   come in") becomes the places it means and moves to fix them.
 //! - EXPLAIN: reports, warnings and settings in plain words.
@@ -90,11 +90,11 @@ const ANSWER: &str = "Answer with ONE JSON object and nothing else:
 /// The commands in words, for the model and the MCP `change` tool.
 pub fn commands_text() -> String {
     format!(
-        "Commands (tracks are numbered from 1; times are \"m:ss.mmm\" into the track):
+        "Commands (tracks are numbered from 1 as the album counts songs: a song that starts inside a file is a track; times are \"m:ss.mmm\" into the track):
 {{\"op\":\"set_album\",\"field\":F,\"value\":\"...\"}} F one of {}
 {{\"op\":\"set_track\",\"track\":N,\"field\":F,\"value\":\"...\"}} F one of {} or a number: {}
 {{\"op\":\"move_track\",\"from\":N,\"to\":M}}
-{{\"op\":\"split_track\",\"track\":N,\"at\":\"1:42.477\"}} a file holding several songs: a new track starts there (the rest of the track becomes track N+1 and the tracks after it move up one)
+{{\"op\":\"add_marker\",\"track\":N,\"at\":\"1:42.477\",\"title\":\"...\"}} a file holding several songs: a new song starts there (a song start; the file is mastered as one piece and cut on the sample). The rest of track N becomes track N+1 (with the title when given) and the tracks after it move up one
 {{\"op\":\"set_style\",\"style\":\"Black Metal\"}} a style by name
 {{\"op\":\"set_target\",\"lufs\":-11}} or {{\"op\":\"set_target\",\"word\":\"Dynamic|Balanced|Loud\"}}
 {{\"op\":\"set_param\",\"key\":K,\"value\":X}} a setting below (the macros are loudness, weight, warmth, air, glue, width, clarity, tape)
@@ -117,13 +117,13 @@ pub fn system(task: Task) -> String {
         Task::Brief => "The user pasted a client's e-mail about a mastering job. Propose the job as cards:
 - the track order and each track's title (one card per title), the artist and the album title;
 - the deliverables (Bandcamp, vinyl, cassette, CD and so on) as one set_deliverables card;
-- split points: when a file holds several songs (the e-mail says where one ends), a split_track card at that time. Put the split cards FIRST and from the LAST track to the first, so the track numbers before each split stay the same; then number the titles as the tracks will be after every split;
+- song starts: when a file holds several songs (the e-mail says where one ends), an add_marker card at that time. Put the add_marker cards FIRST and from the LAST track to the first, so the track numbers before each stay the same; then number the titles as the tracks will be after every song start;
 - special requests (\"add church bells at 0:24\") as add_note cards with the track and time; when it needs recording or sound design, say in why that it is a NIRUDAW round trip (open the track in NIRUDAW, add it there, send it back);
 - a style or target only when the e-mail asks for one.
-Use the track list and times in the data: \"seconds\" is each track's length, \"same_file_as_track\" marks tracks from one file.",
+Use the track list and times in the data: \"seconds\" is each file's length, \"same_file_as_track\" marks tracks from one file, \"songs_inside\" lists the songs that already start inside a file (with their track numbers).",
         Task::Feedback => "The user tells you what they hear. First find where in the music it is: the rows (each track's level and band levels over time) and spots (places that stand out) in the data. Say when (\"2:10 to 2:40 in track 3: the low band is 4 dB above the rest of the song\"). Then propose small moves as cards: set_param on the macros or the dynamic EQ, multiband and de-esser settings, or set_target. One move per card, small steps (a macro by 10 to 20, a gain by 1 to 2 dB).",
         Task::Explain => "Explain what the user asks about (a report, a warning, a check, a setting, a word) in plain words for a musician, using the project's numbers when they help. Put the explanation in say. No cards unless the user asks for a change.",
-        Task::Reply => "Draft a reply to the client from the person mastering: what was done (the style, the loudness, the deliverables, the split points, the notes), what to listen for, and the versions. Put the draft in reply as plain text (no markdown), in the language the client wrote (the user's text has the e-mail when there is one), friendly and short. No cards.",
+        Task::Reply => "Draft a reply to the client from the person mastering: what was done (the style, the loudness, the deliverables, the songs that start inside a file, the notes), what to listen for, and the versions. Put the draft in reply as plain text (no markdown), in the language the client wrote (the user's text has the e-mail when there is one), friendly and short. No cards.",
     };
     let mut o = format!(
         "You are AI ASSIST in NIRUMASTERLAB, an app for mastering albums. You get the project as JSON numbers (never audio) and the user's text.\n\n{what}\n\n{ANSWER}\n\n{}",

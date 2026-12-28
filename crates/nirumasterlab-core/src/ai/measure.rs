@@ -30,13 +30,46 @@ pub struct Row {
 /// A place that stands out from the rest of its track.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Spot {
-    /// "low", "mud", "harsh", "top" (a band louder than usual) or "loud"
-    /// and "quiet" (the level).
+    /// From the problem spot finder (`crate::spots`, as on the Ready
+    /// page): "boom", "harsh_top", "sibilance", "phase", "jump",
+    /// "quiet_passage", "clipping". Else, from the rows: "low", "mud",
+    /// "harsh", "top" (a band louder than usual) or "loud" and "quiet"
+    /// (the level).
     pub kind: String,
     pub from: f64,
     pub to: f64,
-    /// How far above (or below) the track's usual (dB).
+    /// How far above (or below) the track's usual (dB); 0 for phase and
+    /// clipping (their numbers are in `what`).
     pub by_db: f32,
+    /// The spot finder's words with how much and its fix (empty for the
+    /// ones from the rows). No names, only numbers.
+    pub what: String,
+}
+
+/// The spot finder's kind as a word for the data.
+pub fn kind_key(k: crate::spots::SpotKind) -> &'static str {
+    use crate::spots::SpotKind::*;
+    match k {
+        Clipping => "clipping",
+        Phase => "phase",
+        Boom => "boom",
+        Harsh => "harsh_top",
+        Sibilance => "sibilance",
+        Jump => "jump",
+        Quiet => "quiet_passage",
+    }
+}
+
+/// The row spots a finder spot of `kind` stands for (they say the same).
+fn same_family(finder: &str, rows: &str) -> bool {
+    matches!(
+        (finder, rows),
+        ("boom", "low")
+            | ("harsh_top", "harsh" | "top")
+            | ("sibilance", "top")
+            | ("quiet_passage", "quiet")
+            | ("jump", "loud")
+    )
 }
 
 /// A track's rows and spots.
@@ -110,8 +143,42 @@ pub fn profile(l: &[f32], r: &[f32], rate: u32) -> Profile {
         }
         start = end;
     }
-    let spots = spots(&rows, step);
-    Profile { step, rows, spots }
+    // The problem spot finder's spots first (what the Ready page shows,
+    // with the fix for each), then the rows' own where they add a place
+    // or a kind the finder does not cover.
+    let mut out: Vec<Spot> = crate::spots::find(&l[..n], &r[..n], rate)
+        .into_iter()
+        .map(|x| {
+            let key = kind_key(x.kind);
+            Spot {
+                kind: key.to_string(),
+                from: x.start,
+                to: x.end,
+                by_db: match x.kind {
+                    crate::spots::SpotKind::Phase | crate::spots::SpotKind::Clipping => 0.0,
+                    crate::spots::SpotKind::Quiet => -x.value,
+                    _ => x.value,
+                },
+                what: format!("{} What helps: {}", x.what(), x.advice()),
+            }
+        })
+        .collect();
+    let found = out.clone();
+    for s in spots(&rows, step) {
+        let said = found
+            .iter()
+            .any(|f| same_family(&f.kind, &s.kind) && f.from < s.to && s.from < f.to);
+        if !said {
+            out.push(s);
+        }
+    }
+    out.truncate(16);
+    out.sort_by(|a, b| a.from.total_cmp(&b.from));
+    Profile {
+        step,
+        rows,
+        spots: out,
+    }
 }
 
 fn median(mut v: Vec<f32>) -> f32 {
@@ -124,9 +191,8 @@ fn median(mut v: Vec<f32>) -> f32 {
 
 /// The spans where a band is at least 3 dB above its track's median (in
 /// rows that are not quiet), or the level 6 dB above or below; next rows
-/// join. The strongest first, at most 12.
-// TODO(mlab-spots): the problem spots of this release's spot finder go
-// here when it is merged; these simple ones stay as the fallback.
+/// join. The strongest first, at most 12. The fallback beside the
+/// problem spot finder (`crate::spots`), which `profile` asks first.
 pub fn spots(rows: &[Row], step: f64) -> Vec<Spot> {
     let loud: Vec<&Row> = rows.iter().filter(|r| r.level_db > -60.0).collect();
     if loud.len() < 3 {
@@ -153,6 +219,7 @@ pub fn spots(rows: &[Row], step: f64) -> Vec<Spot> {
                         from: at,
                         to: at + step,
                         by_db: by,
+                        what: String::new(),
                     });
                 }
             }
@@ -220,17 +287,46 @@ mod tests {
         let p = profile(&l, &r, 22050);
         assert_eq!(p.step, 2.0);
         assert_eq!(p.rows.len(), 20);
+        // The spot finder's (as on the Ready page), with its words.
         let s = p
             .spots
             .iter()
-            .find(|s| s.kind == "low")
-            .expect("a low spot");
+            .find(|s| s.kind == "boom")
+            .expect("a boom spot");
         assert!(
-            s.from >= 18.0 && s.from <= 20.0 && s.to >= 26.0 && s.to <= 28.0,
+            s.from >= 18.0 && s.from <= 21.0 && s.to >= 25.0 && s.to <= 28.0,
             "{s:?}"
         );
-        assert!(s.by_db > 6.0);
+        assert!(s.by_db > 3.0, "{s:?}");
+        assert!(
+            s.what.contains("lows") && s.what.contains("What helps"),
+            "{s:?}"
+        );
+        // The rows' low spot says the same: it is left out.
+        assert!(!p.spots.iter().any(|s| s.kind == "low"), "{:?}", p.spots);
         assert!(!p.spots.iter().any(|s| s.kind == "harsh"));
+        // The rows' own spots stay as the fallback.
+        let rows = spots(&p.rows, p.step);
+        assert!(rows.iter().any(|s| s.kind == "low" && s.what.is_empty()));
         assert_eq!(step_for(600.0), 4.0);
+    }
+
+    #[test]
+    fn the_spot_finder_marks_a_phase_problem() {
+        let rate = 44100;
+        let (mut l, mut r) = crate::presets::test_mix(rate as f32, 12.0);
+        for i in 4 * rate as usize..7 * rate as usize {
+            let v = 0.3 * (i as f32 * 0.07).sin() * (i as f32 * 0.0013).sin();
+            l[i] += v;
+            r[i] -= v;
+        }
+        let p = profile(&l, &r, rate);
+        let s = p
+            .spots
+            .iter()
+            .find(|s| s.kind == "phase")
+            .unwrap_or_else(|| panic!("a phase spot in {:?}", p.spots));
+        assert!(s.from < 5.0 && s.to > 6.0, "{s:?}");
+        assert!(s.what.contains("phase"), "{s:?}");
     }
 }

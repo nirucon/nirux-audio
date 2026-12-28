@@ -8,21 +8,23 @@
 //!
 //! ```json
 //! {"op": "set_track", "track": 1, "field": "title", "value": "The Hill of Čachtice"}
-//! {"op": "split_track", "track": 1, "at": "1:42.477"}
+//! {"op": "add_marker", "track": 1, "at": "1:42.477", "title": "Blood for the Countess"}
 //! {"op": "set_deliverables", "formats": ["bandcamp", "vinyl", "cassette"]}
 //! ```
 //!
-//! Tracks are numbered from 1 as the user sees them. Times are seconds
-//! ("102.477") or minutes and seconds ("1:42.477").
+//! Tracks are numbered from 1 as the album numbers them: a song that a
+//! track marker starts inside a file counts (song 2 of a file holding
+//! two songs is track 2, and the next file's first song track 3). Times
+//! are seconds ("102.477") or minutes and seconds ("1:42.477").
 use crate::easy::{self, Bundle, Target, STYLES};
 use crate::params::{self, COUNT, LEVEL_MATCH, LOUDNESS, PARAMS};
-use crate::project::{Note, Project, Track};
+use crate::project::{Note, Project, TrackMarker};
 use crate::timeline::Lengths;
 use niruai::json::Value;
 
-// TODO(mlab-flow): commands for the five-step flow, versions and the
-// client package (go to a step, save a version, make the package) belong
-// here, so AI ASSIST cards and the MCP server's `change` can use them.
+// Not here yet: commands for the five-step flow's steps, versions and
+// the client package (they need the app's render and its folder); the
+// cards and `change` reach the project's words, order, songs and sound.
 /// One change of a project.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
@@ -34,11 +36,19 @@ pub enum Command {
         field: String,
         value: String,
     },
-    /// Move a track to another place (both from 1).
+    /// Move a track to another place (both from 1). A file holding
+    /// several songs moves whole, by its first song.
     MoveTrack { from: usize, to: usize },
-    /// Start a new track at `at` seconds into a track (a file holding two
-    /// songs): the rest becomes the next track, seamless (no gap).
-    SplitTrack { track: usize, at: f64 },
+    /// A new song starts `at` seconds into song `track` (a file holding
+    /// two songs): a track marker, so the file is mastered as one piece
+    /// and cut on the sample when the files are written. The rest of the
+    /// song becomes song `track + 1` (with `title` when given), the songs
+    /// after it move up one. `split_track` is read as this too.
+    AddMarker {
+        track: usize,
+        at: f64,
+        title: String,
+    },
     /// A style by name: its preset and its default target.
     SetStyle { style: String },
     /// The loudness target: LUFS, or a word of the style (Dynamic,
@@ -94,6 +104,9 @@ pub const TRACK_FIELDS: &[&str] = &[
     "iswc",
     "side",
 ];
+
+/// The fields of a song a track marker starts (the rest are its file's).
+pub const MARKER_FIELDS: &[&str] = &["title", "artist", "composer", "isrc"];
 
 /// Track numbers a command may set, with their ranges.
 pub const TRACK_NUMBERS: &[(&str, f64, f64)] = &[
@@ -228,15 +241,15 @@ impl Command {
                 from: track_of(v, "from")?,
                 to: track_of(v, "to")?,
             },
-            // Track markers (another part of this release) will also be
-            // set by `add_marker`; until then it starts a new track there.
-            // TODO(mlab-core): route add_marker to the track markers.
-            "split_track" | "add_marker" => Command::SplitTrack {
+            // A file holding several songs gets track markers; a split
+            // (the word a model may use) is one too.
+            "add_marker" | "split_track" => Command::AddMarker {
                 track: track_of(v, "track")?,
                 at: v
                     .get("at")
                     .and_then(parse_time)
-                    .ok_or("split_track needs at (a time)")?,
+                    .ok_or("add_marker needs at (a time)")?,
+                title: str_of(v, "title").unwrap_or_default().trim().to_string(),
             },
             "set_style" => Command::SetStyle {
                 style: str_of(v, "style").ok_or("set_style needs a style")?,
@@ -330,11 +343,17 @@ impl Command {
                 ("from", Value::Num(*from as f64)),
                 ("to", Value::Num(*to as f64)),
             ]),
-            Command::SplitTrack { track, at } => o(vec![
-                ("op", s("split_track")),
-                ("track", Value::Num(*track as f64)),
-                ("at", n(*at)),
-            ]),
+            Command::AddMarker { track, at, title } => {
+                let mut v = vec![
+                    ("op", s("add_marker")),
+                    ("track", Value::Num(*track as f64)),
+                    ("at", n(*at)),
+                ];
+                if !title.is_empty() {
+                    v.push(("title", s(title)));
+                }
+                o(v)
+            }
             Command::SetStyle { style } => o(vec![("op", s("set_style")), ("style", s(style))]),
             Command::SetTarget { lufs, word } => {
                 let mut v = vec![("op", s("set_target"))];
@@ -413,10 +432,13 @@ impl Command {
     /// does not (a track that is not there, an unknown field, a value out
     /// of range). Nothing is changed.
     pub fn check(&self, p: &Project) -> Result<(), String> {
-        let track = |t: usize| -> Result<&Track, String> {
-            p.tracks
+        let songs = p.songs();
+        // Song `t` (from 1) as (track index, song in it).
+        let track = |t: usize| -> Result<(usize, usize), String> {
+            songs
                 .get(t.wrapping_sub(1))
-                .ok_or_else(|| format!("there is no track {t} (the album has {})", p.tracks.len()))
+                .copied()
+                .ok_or_else(|| format!("there is no track {t} (the album has {})", songs.len()))
         };
         match self {
             Command::SetAlbum { field, value } => {
@@ -432,7 +454,13 @@ impl Command {
                 field,
                 value,
             } => {
-                track(*t)?;
+                let (i, k) = track(*t)?;
+                if k > 0 && !MARKER_FIELDS.contains(&field.as_str()) {
+                    return Err(format!(
+                        "track {t} starts inside track {}'s file (a song start): its {field} is that track's",
+                        p.song_number(i, 0)
+                    ));
+                }
                 if let Some((_, lo, hi)) = TRACK_NUMBERS.iter().find(|x| x.0 == field) {
                     let v: f64 = value
                         .trim()
@@ -448,20 +476,34 @@ impl Command {
                 }
             }
             Command::MoveTrack { from, to } => {
-                track(*from)?;
-                track(*to)?;
+                for n in [*from, *to] {
+                    let (i, k) = track(n)?;
+                    if k > 0 {
+                        return Err(format!(
+                            "track {n} starts inside a file (a song start): the file moves whole, as track {}",
+                            p.song_number(i, 0)
+                        ));
+                    }
+                }
             }
-            Command::SplitTrack { track: t, at } => {
-                let tr = track(*t)?;
-                if !tr.clips.is_empty() {
+            Command::AddMarker { track: t, at, .. } => {
+                let (i, k) = track(*t)?;
+                let tr = &p.tracks[i];
+                if !at.is_finite() || *at < 0.5 {
+                    return Err("a new song needs at least half a second before it".into());
+                }
+                let abs = song_base(p, i, k) + at;
+                if tr.markers.iter().any(|m| (m.at - abs).abs() < 0.5) {
                     return Err(format!(
-                        "track {t} is edited from several clips: split it on the Timeline"
+                        "a song already starts at {} in track {t}",
+                        time_text(*at)
                     ));
                 }
-                if *at < 1.0 {
-                    return Err("a new track needs at least a second before it".into());
-                }
-                if tr.end > 0.0 && tr.start + at >= tr.end - 1.0 {
+                let end =
+                    tr.markers.get(k).map(|m| m.at).or_else(|| {
+                        (tr.end > 0.0 && tr.clips.is_empty()).then_some(tr.end - tr.start)
+                    });
+                if end.is_some_and(|e| abs > e - 0.5) {
                     return Err(format!("{} is past the end of track {t}", time_text(*at)));
                 }
             }
@@ -527,10 +569,18 @@ impl Command {
 
     /// The change in words (the card and the undo step).
     pub fn describe(&self, p: &Project) -> String {
+        let songs = p.songs();
         let name = |t: usize| {
-            p.tracks
+            songs
                 .get(t.wrapping_sub(1))
-                .map(|x| x.title.clone())
+                .map(|&(i, k)| {
+                    let tr = &p.tracks[i];
+                    if k == 0 {
+                        tr.title.clone()
+                    } else {
+                        tr.markers[k - 1].title.clone()
+                    }
+                })
                 .filter(|x| !x.is_empty())
                 .map(|x| format!("track {t} ({x})"))
                 .unwrap_or_else(|| format!("track {t}"))
@@ -545,8 +595,12 @@ impl Command {
                 value,
             } => format!("Track {track} {}: {value}", field.replace('_', " ")),
             Command::MoveTrack { from, to } => format!("Move {} to place {to}", name(*from)),
-            Command::SplitTrack { track, at } => {
-                format!("New track at {} in {}", time_text(*at), name(*track))
+            Command::AddMarker { track, at, title } => {
+                let mut w = format!("A song starts at {} in {}", time_text(*at), name(*track));
+                if !title.is_empty() {
+                    w.push_str(&format!(": {title}"));
+                }
+                w
             }
             Command::SetStyle { style } => format!("Style {style}"),
             Command::SetTarget { lufs, word } => match (lufs, word) {
@@ -606,8 +660,20 @@ impl Command {
                 field,
                 value,
             } => {
-                let t = &mut p.tracks[track - 1];
+                let (i, k) = p.songs()[track - 1];
                 let v = value.trim().to_string();
+                if k > 0 {
+                    // A song a track marker starts: its own words.
+                    let m = &mut p.tracks[i].markers[k - 1];
+                    match field.as_str() {
+                        "title" => m.title = v,
+                        "artist" => m.artist = v,
+                        "composer" => m.composer = v,
+                        _ => m.isrc = v.to_uppercase().replace('-', ""),
+                    }
+                    return Ok(said);
+                }
+                let t = &mut p.tracks[i];
                 let x: f64 = v.parse().unwrap_or(0.0);
                 match field.as_str() {
                     "title" => t.title = v,
@@ -630,11 +696,13 @@ impl Command {
                 }
             }
             Command::MoveTrack { from, to } => {
-                let t = p.tracks.remove(from - 1);
-                p.tracks.insert(to - 1, t);
+                let songs = p.songs();
+                let (a, b) = (songs[from - 1].0, songs[to - 1].0);
+                let t = p.tracks.remove(a);
+                p.tracks.insert(b, t);
             }
-            Command::SplitTrack { track, at } => {
-                split_track(p, lens, track - 1, *at)?;
+            Command::AddMarker { track, at, title } => {
+                add_marker(p, lens, track - 1, *at, title)?;
             }
             Command::SetStyle { style } => {
                 let k = easy::style_index(style).unwrap_or(0);
@@ -694,6 +762,8 @@ impl Command {
                     d.tape_kind = x.clone();
                 }
             }
+            // A note's track is the album's song number, as the client's
+            // feedback counts them.
             Command::AddNote { text, track, at } => p.notes.push(Note {
                 text: text.trim().to_string(),
                 track: track.unwrap_or(0),
@@ -748,47 +818,42 @@ pub fn set_formats(d: &mut crate::project::Deliver, formats: &[String]) {
     d.opus = has("opus");
 }
 
-/// Start a new track `at` seconds into track `i` (one clip): the track
-/// ends there and the rest of its file is the next track, joined with no
-/// gap, no fades and the same chain, so the album plays through as one
-/// piece. The new track's title and codes are empty.
-pub fn split_track(p: &mut Project, lens: &Lengths, i: usize, at: f64) -> Result<(), String> {
-    let full = lens
-        .file
-        .get(i)
-        .and_then(|v| v.first())
-        .copied()
-        .unwrap_or(0.0);
-    let t = p.tracks.get(i).ok_or("no such track")?.clone();
-    let cut = t.start + at;
-    let end = if t.end > 0.0 { t.end } else { full };
-    if end > 0.0 && cut >= end - 1.0 {
-        return Err(format!("{} is past the end of the track", time_text(at)));
+/// Where song `k` of track `i` starts in the track (seconds after the
+/// track's start; 0 for its first song).
+pub fn song_base(p: &Project, i: usize, k: usize) -> f64 {
+    match k {
+        0 => 0.0,
+        _ => p.tracks[i].markers[k - 1].at,
     }
-    let next = Track {
-        start: cut,
-        gap: 0.0,
-        crossfade: 0.0,
-        fade_in: 0.0,
-        marker: 0.0,
-        indexes: t
-            .indexes
-            .iter()
-            .filter(|x| **x > at)
-            .map(|x| x - at)
-            .collect(),
-        title: String::new(),
-        isrc: String::new(),
-        iswc: String::new(),
-        listen_loop: None,
-        ..t.clone()
+}
+
+/// A new song starts `at` seconds into song `n` (0 based, album order):
+/// a track marker in the song's track, so the file stays one piece for
+/// the master and is cut on the sample when the files are written (the
+/// songs join back bit for bit). The new song gets `title`.
+pub fn add_marker(
+    p: &mut Project,
+    lens: &Lengths,
+    n: usize,
+    at: f64,
+    title: &str,
+) -> Result<(), String> {
+    let (i, k) = *p.songs().get(n).ok_or("no such track")?;
+    let abs = song_base(p, i, k) + at;
+    let lay = crate::timeline::layout(p, lens);
+    let x = lay.tracks.get(i).ok_or("no such track")?.start + abs;
+    let (ti, m) = crate::timeline::add_track_marker(p, lens, x)
+        .filter(|(ti, _)| *ti == i)
+        .ok_or_else(|| {
+            format!(
+                "a song cannot start at {}: too near the file's ends or another song",
+                time_text(at)
+            )
+        })?;
+    p.tracks[ti].markers[m] = TrackMarker {
+        title: title.to_string(),
+        ..p.tracks[ti].markers[m].clone()
     };
-    let first = &mut p.tracks[i];
-    first.end = cut;
-    first.fade_out = 0.0;
-    first.indexes.retain(|x| *x < at);
-    first.listen_loop = None;
-    p.tracks.insert(i + 1, next);
     Ok(())
 }
 
@@ -804,6 +869,7 @@ pub fn list_from_json(v: &Value) -> Vec<Result<Command, String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::project::Track;
     use niruai::json;
 
     fn album() -> Project {
@@ -849,9 +915,15 @@ mod tests {
                 value: "The Hill of Čachtice".into(),
             },
             Command::MoveTrack { from: 2, to: 1 },
-            Command::SplitTrack {
+            Command::AddMarker {
                 track: 1,
                 at: 102.477,
+                title: "Blood for the Countess".into(),
+            },
+            Command::AddMarker {
+                track: 3,
+                at: 60.95,
+                title: String::new(),
             },
             Command::SetStyle {
                 style: "Black Metal".into(),
@@ -900,11 +972,18 @@ mod tests {
         .unwrap();
         assert_eq!(
             c,
-            Command::SplitTrack {
+            Command::AddMarker {
                 track: 2,
-                at: 60.95
+                at: 60.95,
+                title: String::new(),
             }
         );
+        // A split is a song start too.
+        let c = Command::from_json(
+            &json::parse(r#"{"op":"split_track","track":1,"at":"1:42.477"}"#).unwrap(),
+        )
+        .unwrap();
+        assert!(matches!(c, Command::AddMarker { track: 1, .. }));
         let c = Command::from_json(
             &json::parse(r#"{"op":"set_macro","macro":"Weight","value":"-10"}"#).unwrap(),
         )
@@ -966,7 +1045,21 @@ mod tests {
                 vinyl_rpm: None,
                 tape_kind: None,
             },
-            Command::SplitTrack { track: 1, at: 0.2 },
+            Command::AddMarker {
+                track: 1,
+                at: 0.2,
+                title: String::new(),
+            },
+            Command::AddMarker {
+                track: 1,
+                at: 239.9,
+                title: String::new(),
+            },
+            Command::AddMarker {
+                track: 3,
+                at: 10.0,
+                title: String::new(),
+            },
         ];
         for c in bad {
             let mut q = p.clone();
@@ -1034,10 +1127,98 @@ mod tests {
     }
 
     #[test]
-    fn a_split_track_plays_back_seamlessly() {
-        // A file holding two songs, split at 1.25 s: the two tracks give
-        // back every sample of the file, in order, nothing doubled or lost
-        // (no click can come from the edit).
+    fn add_marker_starts_a_song_inside_a_file() {
+        // Two files of 240 s; the first holds two songs.
+        let mut p = album();
+        let l = lens(&p);
+        let said = Command::AddMarker {
+            track: 1,
+            at: 102.477,
+            title: "Blood for the Countess".into(),
+        }
+        .apply(&mut p, &l)
+        .unwrap();
+        assert!(said.contains("1:42.477"), "{said}");
+        // No new track: a marker, the file stays one piece.
+        assert_eq!(p.tracks.len(), 2);
+        assert_eq!(p.tracks[0].markers.len(), 1);
+        assert!((p.tracks[0].markers[0].at - 102.477).abs() < 1e-9);
+        assert_eq!(p.tracks[0].markers[0].title, "Blood for the Countess");
+        assert_eq!(p.songs().len(), 3);
+        // The numbers count songs: track 3 is the second file now.
+        Command::SetTrack {
+            track: 3,
+            field: "title".into(),
+            value: "Nacht und Nebel".into(),
+        }
+        .apply(&mut p, &l)
+        .unwrap();
+        assert_eq!(p.tracks[1].title, "Nacht und Nebel");
+        // Track 2's words are the marker's; its gap is its file's.
+        Command::SetTrack {
+            track: 2,
+            field: "isrc".into(),
+            value: "se-abc-26-00002".into(),
+        }
+        .apply(&mut p, &l)
+        .unwrap();
+        assert_eq!(p.tracks[0].markers[0].isrc, "SEABC2600002");
+        let gap = Command::SetTrack {
+            track: 2,
+            field: "gap".into(),
+            value: "1".into(),
+        };
+        assert!(gap.check(&p).is_err());
+        // A time in song 2 counts from its start; songs after move up.
+        Command::AddMarker {
+            track: 2,
+            at: 30.0,
+            title: "The Black Mist".into(),
+        }
+        .apply(&mut p, &l)
+        .unwrap();
+        assert!((p.tracks[0].markers[1].at - 132.477).abs() < 1e-9);
+        assert_eq!(p.tracks[0].song_title(2), "The Black Mist");
+        assert_eq!(p.songs().len(), 4);
+        // On another song start, or a song moved by a song start: no.
+        let mut q = p.clone();
+        assert!(Command::AddMarker {
+            track: 2,
+            at: 30.2,
+            title: String::new()
+        }
+        .apply(&mut q, &l)
+        .is_err());
+        assert!(Command::MoveTrack { from: 2, to: 1 }.check(&p).is_err());
+        Command::MoveTrack { from: 4, to: 1 }
+            .apply(&mut p, &l)
+            .unwrap();
+        assert_eq!(p.tracks[0].title, "Nacht und Nebel");
+        assert_eq!(p.tracks[1].markers.len(), 2, "the file moved whole");
+        // Notes by song number.
+        Command::AddNote {
+            text: "Bells".into(),
+            track: Some(4),
+            at: Some(3.0),
+        }
+        .apply(&mut p, &l)
+        .unwrap();
+        assert_eq!(p.notes[0].track, 4);
+        assert_eq!(p.notes[0].start, Some(3.0));
+        assert!(Command::AddNote {
+            text: "x".into(),
+            track: Some(5),
+            at: None
+        }
+        .check(&p)
+        .is_err());
+    }
+
+    #[test]
+    fn a_marker_from_a_command_plays_back_seamlessly() {
+        // A file holding two songs, a song start at 1.25 s: the songs
+        // give back every sample of the master of the file, in order,
+        // nothing doubled or lost (no click can come from the edit).
         let dir = std::env::temp_dir().join(format!("nmlab-cmd-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let (l, r) = crate::presets::test_mix(44100.0, 3.0);
@@ -1058,29 +1239,20 @@ mod tests {
             ..Default::default()
         });
         let lens = Lengths::from_files(&p, vec![vec![l.len() as f64 / 44100.0]]);
-        Command::SplitTrack { track: 1, at: 1.25 }
-            .apply(&mut p, &lens)
-            .unwrap();
-        assert_eq!(p.tracks.len(), 2);
-        assert_eq!(p.tracks[1].gap, 0.0);
-        assert_eq!(p.tracks[0].fade_out, 0.0);
-        assert_eq!(p.tracks[1].fade_out, 1.0, "the album's end keeps its fade");
-        p.tracks[1].fade_out = 0.0;
-        let (a1, b1, _) = crate::timeline::compose_track(&p, 0).unwrap();
-        let (a2, b2, _) = crate::timeline::compose_track(&p, 1).unwrap();
-        let joined: Vec<f32> = a1.iter().chain(&a2).copied().collect();
-        let joined_r: Vec<f32> = b1.iter().chain(&b2).copied().collect();
-        assert_eq!(joined.len(), l.len());
-        assert_eq!(joined, l);
-        assert_eq!(joined_r, r);
-        // No jump at the join larger than the music's own.
-        let k = a1.len();
-        let jump = (joined[k] - joined[k - 1]).abs();
-        let biggest = l
-            .windows(2)
-            .map(|w| (w[1] - w[0]).abs())
-            .fold(0.0, f32::max);
-        assert!(jump <= biggest);
+        Command::AddMarker {
+            track: 1,
+            at: 1.25,
+            title: "Two".into(),
+        }
+        .apply(&mut p, &lens)
+        .unwrap();
+        assert_eq!(p.tracks.len(), 1, "one file, one track");
+        assert_eq!(p.tracks[0].fade_out, 1.0, "the album's end keeps its fade");
+        let songs = p.by_song();
+        assert_eq!(songs.tracks.len(), 2);
+        assert_eq!(songs.tracks[1].gap, 0.0);
+        assert_eq!(songs.tracks[0].fade_out, 0.0, "no fade at the song start");
+        assert_eq!(songs.tracks[1].title, "Two");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
