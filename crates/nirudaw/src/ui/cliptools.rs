@@ -194,6 +194,18 @@ fn take_also() -> Vec<u32> {
     ALSO.with(|a| std::mem::take(&mut *a.borrow_mut()))
 }
 
+// 1.10.0 quant
+thread_local! {
+    static ACROSS: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Open `tool` for clip `clip` with clips `others` selected with it on
+/// other tracks (QUANTIZE AUDIO moves them all the same).
+pub fn open_across(clip: u32, tool: Tool, range: Option<(u64, u64)>, others: Vec<u32>) {
+    ACROSS.with(|a| *a.borrow_mut() = others);
+    open(clip, tool, range);
+}
+
 /// The tool asked for (once).
 pub fn take_request() -> Option<Req> {
     REQ.with(|r| r.borrow_mut().take())
@@ -430,7 +442,13 @@ pub fn act(a: &ToolAct, ids: &[u32], clip: u32, ctx: &Ctx, out: &mut Vec<Action>
         }
     };
     match a {
-        ToolAct::Open(t) => open(clip, *t, None),
+        // 1.10.0 quant: the clips selected with it go along.
+        ToolAct::Open(t) => open_across(
+            clip,
+            *t,
+            None,
+            ids.iter().copied().filter(|i| *i != clip).collect(),
+        ),
         ToolAct::Stereo(k) => {
             let k = *k;
             each(&move |e| e.stereo = k);
@@ -605,12 +623,11 @@ enum Preview {
     Env(Vec<(u64, f32)>, Vec<(u64, u64)>),
     Phrases(Vec<at::Phrase>),
     // 1.5.0 groove
-    /// QUANTIZE AUDIO: the attacks (frames of the clip), where each one
-    /// goes, and the slices that make it.
+    /// QUANTIZE AUDIO: the attacks (frames of the clip) and how far
+    /// each one goes (1.10.0: rendered by `warp`).
     Quant {
         attacks: Vec<u64>,
         moves: Vec<i64>,
-        slices: Vec<crate::groove::Slice>,
     },
     /// TEMPO FROM PLAYING: the beats (frames of the range), the user's
     /// corrections included.
@@ -689,6 +706,15 @@ pub struct Dialog {
     tracked_near: f32,
     /// Grouped partner files read with the clip (QUANTIZE AUDIO).
     partners: usize,
+    // 1.10.0 quant
+    /// QUANTIZE AUDIO: the clip and the clips moved with it (its edit
+    /// group's, those selected with it) and their recordings.
+    qclips: Vec<u32>,
+    qfiles: Vec<(String, u64)>,
+    /// The GUIDE the sum was read for (0: all).
+    guide: usize,
+    /// The hits found, for (SOURCE, SENSITIVITY in tenths of a percent).
+    qhits: Option<((usize, u32), Vec<u64>)>,
     // 1.5.1 time
     /// QUANTIZE AUDIO's PREVIEW: None silent, Some(true) the quantized
     /// sound playing, Some(false) the original (A/B).
@@ -830,6 +856,8 @@ fn params_of(t: Tool, ctx: &Ctx) -> Vec<Param> {
                 .position(|(_, b)| (b - ctx.ui.grid).abs() < 1e-6)
                 .unwrap_or(2);
             vec![
+                // 1.10.0 quant: what is played (how it is found and moved).
+                Param::choice("SOURCE", &crate::warp::SOURCES, 0),
                 Param::choice("GRID", &GRID_NAMES, g),
                 Param::new(
                     "STRENGTH",
@@ -998,7 +1026,42 @@ impl Dialog {
         // every mic gets the same cuts (`groove`).
         let mut files = files;
         let mut partners = 0;
-        if (r.tool == Tool::Quantize || r.tool == Tool::Toms) && !ctx.status.groups_off {
+        // 1.10.0 quant: and on the clips selected with it (recorded
+        // together: the same start and length), read from their
+        // recordings (a warped take is quantized again from it).
+        let across = ACROSS.with(|a| std::mem::take(&mut *a.borrow_mut()));
+        let mut qclips = Vec::new();
+        let mut qnames = Vec::new();
+        if r.tool == Tool::Quantize {
+            files = crate::warp::base_of(c).into_iter().collect();
+            qclips.push(c.id);
+            qnames.push(t.name.clone());
+            let mut cands: Vec<u32> = Vec::new();
+            if !ctx.status.groups_off {
+                for m in crate::groups::mates(ctx.project, t.id) {
+                    if let Some(x) = crate::groups::partner(ctx.project, c, m, false) {
+                        cands.push(x.id);
+                    }
+                }
+            }
+            cands.extend(across);
+            for id in cands {
+                let Some((xt, x)) = ctx.project.find_clip(id) else {
+                    continue;
+                };
+                let together = (x.start - c.start).abs() < 1e-9 && clip_frames(x) == *frames;
+                if qclips.contains(&id) || !together || !x.comp.is_empty() {
+                    continue;
+                }
+                if let Some(b) = crate::warp::base_of(x) {
+                    files.push(b);
+                    qclips.push(id);
+                    qnames.push(xt.name.clone());
+                    partners += 1;
+                }
+            }
+        }
+        if r.tool == Tool::Toms && !ctx.status.groups_off {
             for m in crate::groups::mates(ctx.project, t.id) {
                 if let Some(x) = crate::groups::partner(ctx.project, c, m, false) {
                     if let Some(k) = x.audio() {
@@ -1008,6 +1071,11 @@ impl Dialog {
                 }
             }
         }
+        let qfiles = if r.tool == Tool::Quantize {
+            files.clone()
+        } else {
+            Vec::new()
+        };
         // 1.5.2 drums: the other close mics are read with it.
         let mut drum = None;
         let mut drum_files = Vec::new();
@@ -1056,6 +1124,16 @@ impl Dialog {
         if tool == Tool::Freeze && range != (0, *frames) {
             params.truncate(5);
         }
+        // 1.10.0 quant: the SOURCE the track's name suggests, and the
+        // GUIDE when more tracks move.
+        if tool == Tool::Quantize {
+            params[0].set(crate::warp::Source::for_name(&t.name).index() as f32);
+            if partners > 0 {
+                let mut names = vec!["ALL".to_string()];
+                names.extend(qnames);
+                params.push(Param::named("GUIDE", names));
+            }
+        }
         // 1.5.1 tune: the takes it marks.
         if tool == Tool::Tuning && takes.len() >= 2 {
             params.push(Param::choice("TAKES", &TUNE_TAKES, 0));
@@ -1096,6 +1174,10 @@ impl Dialog {
             beat_drag: None,
             tracked_near: 0.0,
             partners,
+            qclips,
+            qfiles,
+            guide: 0,
+            qhits: None,
             listen: None,
             sends: Vec::new(),
             source,
@@ -1151,6 +1233,10 @@ impl Dialog {
             beat_drag: None,
             tracked_near: 0.0,
             partners: 0,
+            qclips: Vec::new(),
+            qfiles: Vec::new(),
+            guide: 0,
+            qhits: None,
             listen: None,
             sends: Vec::new(),
             source: 0,
@@ -1284,6 +1370,40 @@ impl Dialog {
         self.update_toms();
     }
 
+    // 1.10.0 quant
+    /// QUANTIZE AUDIO's settings.
+    fn quant(&self, ctx: &Ctx) -> crate::groove::Quant {
+        let v = |i: usize| self.params.get(i).map(|p| p.value).unwrap_or(0.0);
+        crate::groove::Quant {
+            grid: crate::groove::GRIDS
+                [(v(1).round().max(0.0) as usize).min(crate::groove::GRIDS.len() - 1)]
+            .1,
+            strength: v(2) as f64 / 100.0,
+            swing: v(3) as f64 / 100.0,
+            window: v(4) as f64 / 100.0,
+            xf: self.ms_frames(ctx, v(6)).max(1),
+        }
+    }
+
+    /// QUANTIZE AUDIO's SOURCE.
+    fn source(&self) -> crate::warp::Source {
+        crate::warp::Source::of(self.params[0].value.round().max(0.0) as usize)
+    }
+
+    /// The markers APPLY renders: (frame of a hit, frame it plays at),
+    /// frames of the clip, the hits that stay included (they hold the
+    /// sound around the ones that move).
+    fn quant_marks(&self) -> Vec<(u64, u64)> {
+        match &self.preview {
+            Preview::Quant { attacks, moves } => attacks
+                .iter()
+                .zip(moves)
+                .map(|(a, m)| (*a, (*a as i64 + m).max(0) as u64))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
     fn ms_frames(&self, ctx: &Ctx, ms: f32) -> u64 {
         (ms as f64 * ctx.project.sample_rate as f64 / 1000.0)
             .round()
@@ -1311,6 +1431,34 @@ impl Dialog {
         if self.tool.is_texture() {
             self.tex_update(ctx);
             return;
+        }
+        // 1.10.0 quant: another GUIDE reads its sum.
+        if self.tool == Tool::Quantize && self.params.len() > 7 && self.rx.is_none() {
+            let g = self.params[7].value.round().max(0.0) as usize;
+            if g != self.guide && g <= self.qfiles.len() {
+                self.guide = g;
+                let files = if g == 0 {
+                    self.qfiles.clone()
+                } else {
+                    vec![self.qfiles[g - 1].clone()]
+                };
+                self.prog.store(0, std::sync::atomic::Ordering::Relaxed);
+                self.data = None;
+                self.qhits = None;
+                self.preview = Preview::None;
+                self.rx = spawn_load(
+                    ctx.dir.to_path_buf(),
+                    files,
+                    self.range,
+                    Tool::Quantize,
+                    self.prog.clone(),
+                    LYRIC_CODES[0],
+                    None,
+                    Vec::new(),
+                    None,
+                );
+                return;
+            }
         }
         // 1.5.2 lyrics: another LANGUAGE hears the take again.
         if self.tool == Tool::Lyrics {
@@ -1419,51 +1567,34 @@ impl Dialog {
                 }
                 Preview::Phrases(ph)
             }
+            // 1.10.0 quant: the hits found as the SOURCE plays (`warp`),
+            // the moves as before.
             Tool::Quantize => {
-                let rate = f.rate.max(1) as usize;
-                let ms = (rate / 1000).max(1);
                 let a0 = self.range.0;
-                let flux = at::transients(f, v(4) / 100.0, 40.0);
-                let atk = crate::groove::hits(&d.mono, f.rate, v(4) / 100.0, 40.0, &flux);
-                let mut cuts: Vec<u64> = atk
-                    .iter()
-                    .map(|s| {
-                        crate::groove::zero_before(&d.mono, (*s as usize).saturating_sub(ms), ms)
-                            as u64
-                            + a0
-                    })
-                    .collect();
-                let mut attacks: Vec<u64> = atk.iter().map(|s| s + a0).collect();
-                let q = crate::groove::Quant {
-                    grid: crate::groove::GRIDS
-                        [(v(0).round().max(0.0) as usize).min(crate::groove::GRIDS.len() - 1)]
-                    .1,
-                    strength: v(1) as f64 / 100.0,
-                    swing: v(2) as f64 / 100.0,
-                    window: v(3) as f64 / 100.0,
-                    xf: self.ms_frames(ctx, v(5)).max(1),
+                let src = (v(0).round().max(0.0) as usize).min(crate::warp::SOURCES.len() - 1);
+                let key = (src, (v(5) * 10.0).round().max(0.0) as u32);
+                let hits = match &self.qhits {
+                    Some((k, h)) if *k == key => h.clone(),
+                    _ => {
+                        let h = crate::warp::detect(
+                            &d.mono,
+                            f.rate,
+                            crate::warp::Source::of(src),
+                            v(5) / 100.0,
+                        );
+                        self.qhits = Some((key, h.clone()));
+                        h
+                    }
                 };
-                let clip = ctx.project.find_clip(self.clip).map(|x| x.1.clone());
-                let (s0, frames) = clip
-                    .as_ref()
-                    .map(|c| (ctx.tm.beat_to_sample(c.start), clip_frames(c)))
-                    .unwrap_or((0.0, self.range.1));
-                let mut moves = crate::groove::moves(&attacks, s0, ctx.tm, &q);
-                let shown = attacks.len();
-                // A selection: what is after it stays where it is.
-                if self.range.1 < frames {
-                    attacks.push(self.range.1);
-                    cuts.push(self.range.1);
-                    moves.push(0);
-                }
-                let slices = crate::groove::slices(frames, &attacks, &cuts, &moves, q.xf);
-                attacks.truncate(shown);
-                moves.truncate(shown);
-                Preview::Quant {
-                    attacks,
-                    moves,
-                    slices,
-                }
+                let attacks: Vec<u64> = hits.iter().map(|s| s + a0).collect();
+                let q = self.quant(ctx);
+                let s0 = ctx
+                    .project
+                    .find_clip(self.clip)
+                    .map(|x| ctx.tm.beat_to_sample(x.1.start))
+                    .unwrap_or(0.0);
+                let moves = crate::groove::moves(&attacks, s0, ctx.tm, &q);
+                Preview::Quant { attacks, moves }
             }
             Tool::Beats => {
                 let near = v(0);
@@ -1675,12 +1806,29 @@ impl Dialog {
             return;
         };
         let mut x = if quant {
-            match &self.preview {
-                Preview::Quant { slices, .. } => {
-                    crate::groove::render_slices(&d.mono, self.range.0, slices)
-                }
-                _ => return,
+            // 1.10.0 quant: rendered as APPLY will (on the guide's sum).
+            if !matches!(self.preview, Preview::Quant { .. }) {
+                return;
             }
+            let a0 = self.range.0;
+            let n = d.mono.len() as u64;
+            let mut w = crate::warp::Warp {
+                file: String::new(),
+                base: String::new(),
+                off: 0,
+                how: self.source().how(),
+                span: (0, n),
+                marks: self
+                    .quant_marks()
+                    .iter()
+                    .map(|(f, t)| (f.saturating_sub(a0), t.saturating_sub(a0)))
+                    .collect(),
+                xf: self.quant(ctx).xf,
+            };
+            let rate = d.feats.first().map(|f| f.rate).unwrap_or(48_000);
+            w.tidy((rate as u64 / 100).max(1));
+            let plan = crate::warp::plan(&d.mono, rate, &w);
+            crate::warp::render(&d.mono, &plan)
         } else {
             d.mono.clone()
         };
@@ -1892,33 +2040,36 @@ impl Dialog {
                     )
                 }
             }
-            (
-                Preview::Quant {
-                    attacks,
-                    moves,
-                    slices,
-                },
-                _,
-            ) => {
+            (Preview::Quant { attacks, moves }, _) => {
                 let moved: Vec<i64> = moves.iter().copied().filter(|m| *m != 0).collect();
                 let most = moved.iter().map(|m| m.unsigned_abs()).max().unwrap_or(0);
-                let on = if self.partners > 0 {
-                    format!(" (on the sum of {} grouped tracks)", self.partners + 1)
-                } else {
-                    String::new()
+                let on = match self.guide {
+                    _ if self.partners == 0 => String::new(),
+                    0 => format!(" (on the sum of {} tracks)", self.partners + 1),
+                    g => format!(
+                        " (on {})",
+                        self.params
+                            .get(7)
+                            .and_then(|p| p.names.get(g))
+                            .cloned()
+                            .unwrap_or_default()
+                    ),
+                };
+                let how = match self.source().how() {
+                    crate::warp::How::Slice => "sliced before each hit",
+                    crate::warp::How::Stretch => "stretched in the sustain",
                 };
                 if attacks.is_empty() {
-                    format!("No attacks found{on} (more SENSITIVITY finds more)")
+                    format!("No hits found{on} (more SENSITIVITY finds more)")
                 } else {
                     format!(
-                        "{} {}{on}: {} move (up to {:.1} ms), {} slices{}",
+                        "{} {}{on}: {} move (up to {:.1} ms), {how}{}",
                         attacks.len(),
                         if attacks.len() == 1 { "hit" } else { "hits" },
                         moved.len(),
                         most as f64 * 1000.0 / rate,
-                        slices.len(),
                         if self.partners > 0 {
-                            ", the same on every grouped track"
+                            ", every track the same"
                         } else {
                             ""
                         }
@@ -2688,26 +2839,27 @@ impl Dialog {
                     "The suggested comp plays (Alt+T shows the comp lanes, Ctrl+Z undoes)".into(),
                 ));
             }
-            Preview::Quant { slices, moves, .. } => {
+            // 1.10.0 quant: the engine renders every track from its
+            // recording with one plan; one undo step when all are done.
+            Preview::Quant { moves, .. } => {
                 if moves.iter().all(|m| *m == 0) {
                     out.push(Action::Say("Quantize audio: nothing to move".into()));
                     return Some(out);
                 }
-                match crate::groove::quantize_ops(t.id, &c, slices, ctx.tm) {
-                    Some(op) => {
-                        out.push(Action::Op(op));
-                        out.push(Action::Say(format!(
-                            "Quantize audio: {} hits on the grid{} (Ctrl+Z undoes)",
-                            moves.iter().filter(|m| **m != 0).count(),
-                            if self.partners > 0 {
-                                ", every grouped track the same"
-                            } else {
-                                ""
-                            }
-                        )));
-                    }
-                    None => out.push(Action::Say("Quantize audio: not on this clip".into())),
-                }
+                let guide = match self.guide {
+                    0 => Vec::new(),
+                    g => self.qclips.get(g - 1).into_iter().copied().collect(),
+                };
+                out.push(Action::Send(ToEngine::Warp {
+                    what: "Quantize audio".into(),
+                    clips: self.qclips.clone(),
+                    guide,
+                    marks: self.quant_marks(),
+                    span: self.range,
+                    how: self.source().how(),
+                    xf: self.quant(ctx).xf,
+                    replace: crate::warp::warp_of(&c).is_some(),
+                }));
             }
             Preview::Beats(b) => match self.beats_ops(ctx, b) {
                 Ok((ops, shift)) => {
@@ -3253,17 +3405,13 @@ impl Dialog {
                     }
                 }
             }
-            Preview::Quant {
-                attacks,
-                moves,
-                slices,
-            } => {
+            Preview::Quant { attacks, moves } => {
                 let a0 = self.range.0 as i64;
                 let rel = |f: i64| xf((f - a0).max(0) as u64);
                 // The grid lines (where they are far enough apart).
                 if let Some((_, clip)) = ctx.project.find_clip(self.clip) {
                     let s0 = ctx.tm.beat_to_sample(clip.start) + a0 as f64;
-                    let g = crate::groove::GRIDS[(self.params[0].value.round().max(0.0) as usize)
+                    let g = crate::groove::GRIDS[(self.params[1].value.round().max(0.0) as usize)
                         .min(crate::groove::GRIDS.len() - 1)]
                     .1;
                     let b0 = ctx.tm.sample_to_beat(s0 + self.view.0 as f64);
@@ -3287,20 +3435,6 @@ impl Dialog {
                             k += 1.0;
                         }
                     }
-                }
-                // The slices: bands under the waveform where each plays.
-                for (i, sl) in slices.iter().enumerate() {
-                    let (x0, x1) = (rel(sl.at), rel(sl.end()));
-                    if x1 < pr.x || x0 > pr.right() {
-                        continue;
-                    }
-                    let x0 = x0.max(pr.x);
-                    let x1 = x1.min(pr.right());
-                    c.rect(
-                        R::new(x0, pr.bottom() - 5.0, (x1 - x0).max(1.0), 3.0),
-                        if i % 2 == 0 { col } else { pal.text },
-                        0.7,
-                    );
                 }
                 // Each hit: where it was (thin) and where it goes (bright,
                 // joined at the top).
@@ -4795,7 +4929,7 @@ mod tests {
             "the original is late: {first}"
         );
         // A setting changes what is heard at once.
-        d.params[1].set(50.0);
+        d.params[2].set(50.0);
         d.update(&ctx);
         assert_eq!(auditions(&d.take_sends()).len(), 1);
         assert_eq!(fx.p.time.tempo.len(), 1, "nothing in the project changed");
@@ -4966,6 +5100,120 @@ mod tests {
             .unwrap_or((1280.0, 720.0))
     }
 
+    // 1.10.0 quant
+    /// QUANTIZE AUDIO's pictures (`NIRUDAW_SHOTS=<dir>`): a drum clip
+    /// with an overhead selected with it (SOURCE, GUIDE), at 1366x768
+    /// and 1920x1080.
+    #[test]
+    fn quantize_pictures() {
+        use crate::ui::peaks::PeakCache;
+        use crate::ui::record::RecordView;
+        use crate::ui::view::View;
+        use niruaudio::gui::canvas::Fonts;
+        let Some(dir_out) = std::env::var_os("NIRUDAW_SHOTS") else {
+            return;
+        };
+        let outd = std::path::PathBuf::from(dir_out);
+        std::fs::create_dir_all(&outd).unwrap();
+        let dir = tmpdir("quantize-shots");
+        let offs = [700i64, -500, 350, -800, 450, -300, 600, -650];
+        let mut x = vec![0.0f32; 200_000];
+        for (k, o) in offs.iter().enumerate() {
+            burst(&mut x, ((k as i64 + 1) * 20_000 + o) as usize, 0.6, 220.0);
+        }
+        let room: Vec<f32> = std::iter::repeat_n(0.0, 30)
+            .chain(x.iter().map(|v| v * 0.4))
+            .take(x.len())
+            .collect();
+        for theme in ["niru-noir", "niru-carl-larsson"] {
+            for (w, h) in [(1366.0f32, 768.0f32), (1920.0, 1080.0)] {
+                let mut fx = demo(&dir);
+                fx.theme(theme);
+                fx.ui.grid = 0.5;
+                with_sound(&mut fx, &x);
+                let oh = other_track(&mut fx, "OH", "media/oh.wav", &room);
+                ACROSS.with(|a| *a.borrow_mut() = vec![oh]);
+                let mut d = ready(&fx, Tool::Quantize);
+                d.view = (0, 200_000);
+                d.update(&fx.ctx());
+                let mut pm = tiny_skia::Pixmap::new(w as u32, h as u32).unwrap();
+                let mut fonts = Fonts::new();
+                let mut c = Canvas::new(&mut pm, 1.0, &mut fonts);
+                c.rect(R::new(0.0, 0.0, w, h), fx.pal.chassis, 1.0);
+                let r = R::new(0.0, 41.0, w, h - 65.0);
+                let mut rv = RecordView::new(
+                    Default::default(),
+                    std::rc::Rc::new(RefCell::new(PeakCache::new())),
+                );
+                let ctx = fx.ctx();
+                rv.draw(&mut c, r, &ctx);
+                d.draw(&mut c, r, &ctx);
+                let short = if theme == "niru-noir" {
+                    "noir"
+                } else {
+                    "light"
+                };
+                pm.save_png(outd.join(format!(
+                    "quantize-audio-{short}-{}x{}.png",
+                    w as u32, h as u32
+                )))
+                .unwrap();
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The clips selected with it are read and moved with it (GUIDE
+    /// chooses which are heard for the hits).
+    #[test]
+    fn quantize_audio_moves_the_clips_selected_with_it() {
+        let dir = tmpdir("quantize-across");
+        let mut fx = demo(&dir);
+        fx.ui.grid = 0.5;
+        let mut x = vec![0.0f32; 200_000];
+        for k in 1..=8i64 {
+            burst(&mut x, (k * 20_000 + 400) as usize, 0.6, 220.0);
+        }
+        with_sound(&mut fx, &x);
+        let oh = other_track(&mut fx, "OH", "media/oh.wav", &x);
+        ACROSS.with(|a| *a.borrow_mut() = vec![oh]);
+        let mut d = ready(&fx, Tool::Quantize);
+        assert_eq!(d.params.len(), 8, "SOURCE .. CROSSFADE and GUIDE");
+        assert_eq!(d.params[7].text(), "ALL");
+        assert!(d.summary(&fx.ctx()).contains("sum of 2 tracks"));
+        // GUIDE: OH alone (read again).
+        d.params[7].set(2.0);
+        d.update(&fx.ctx());
+        let t = std::time::Instant::now();
+        while d.busy() {
+            d.poll(&fx.ctx());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            assert!(t.elapsed().as_secs() < 30);
+        }
+        assert!(
+            d.summary(&fx.ctx()).contains("on OH"),
+            "{}",
+            d.summary(&fx.ctx())
+        );
+        let enter = KeyEvent {
+            key: Some(Key::Enter),
+            ..Default::default()
+        };
+        let out = d.key(&enter, &fx.ctx()).expect("applied");
+        let (clips, guide) = out
+            .iter()
+            .find_map(|a| match a {
+                Action::Send(ToEngine::Warp { clips, guide, .. }) => {
+                    Some((clips.clone(), guide.clone()))
+                }
+                _ => None,
+            })
+            .expect("a warp");
+        assert_eq!(clips, vec![AUDIO, oh]);
+        assert_eq!(guide, vec![oh]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn align_pictures() {
         use crate::ui::peaks::PeakCache;
@@ -5049,13 +5297,8 @@ mod tests {
         }
         with_sound(&mut fx, &x);
         let mut d = ready(&fx, Tool::Quantize);
-        assert_eq!(d.params[0].text(), "1/8");
-        let Preview::Quant {
-            attacks,
-            moves,
-            slices,
-        } = d.preview.clone()
-        else {
+        assert_eq!(d.params[1].text(), "1/8");
+        let Preview::Quant { attacks, moves } = d.preview.clone() else {
             panic!("{:?}", d.preview)
         };
         assert_eq!(attacks.len(), 8, "{attacks:?}");
@@ -5069,7 +5312,7 @@ mod tests {
             d.summary(&fx.ctx())
         );
         // Half strength halves the moves (the preview follows).
-        d.params[1].set(50.0);
+        d.params[2].set(50.0);
         d.update(&fx.ctx());
         let Preview::Quant { moves: half, .. } = d.preview.clone() else {
             panic!()
@@ -5077,7 +5320,7 @@ mod tests {
         for (h, m) in half.iter().zip(&moves) {
             assert!((h * 2 - m).abs() <= 2, "{h} {m}");
         }
-        d.params[1].set(100.0);
+        d.params[2].set(100.0);
         d.update(&fx.ctx());
         // The wheel zooms the preview.
         let area = R::new(0.0, 0.0, 1200.0, 800.0);
@@ -5095,14 +5338,24 @@ mod tests {
             ..Default::default()
         };
         let out = d.key(&enter, &fx.ctx()).expect("applied");
-        assert_eq!(ops(&out).len(), 1, "one undo step");
-        fx.apply(&out);
-        let t =
-            fx.p.tracks
-                .iter()
-                .find(|t| t.clips.len() > 2)
-                .expect("sliced");
-        assert_eq!(t.clips.len(), slices.len());
+        // 1.10.0 quant: the engine renders it (one undo step there).
+        assert!(ops(&out).is_empty());
+        let warp = out
+            .iter()
+            .find_map(|a| match a {
+                Action::Send(ToEngine::Warp {
+                    clips, marks, how, ..
+                }) => Some((clips.clone(), marks.clone(), *how)),
+                _ => None,
+            })
+            .expect("a warp");
+        assert_eq!(warp.0, vec![AUDIO]);
+        assert_eq!(warp.1.len(), 8);
+        for ((f, t), o) in warp.1.iter().zip(offs) {
+            assert!((*t as i64 - (*f as i64 - o)).abs() <= 40, "{f} to {t}");
+            assert_eq!(*t % 20_000, 0, "on an eighth: {t}");
+        }
+        assert_eq!(warp.2, crate::warp::How::Slice);
     }
 
     #[test]

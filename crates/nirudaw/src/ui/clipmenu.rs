@@ -1451,6 +1451,26 @@ pub fn act_across(a: &ClipAct, sels: &[Sel], ctx: &Ctx, out: &mut Vec<Action>) -
             }));
             Local::None
         }
+        // 1.10.0 quant: the tracks selected together move as one, by
+        // the same hits.
+        ClipAct::ToolRange(s, super::cliptools::Tool::Quantize) => {
+            let me = all
+                .iter()
+                .find(|x| x.2.clip == s.clip)
+                .map(|x| x.2)
+                .unwrap_or(*s);
+            super::cliptools::open_across(
+                s.clip,
+                super::cliptools::Tool::Quantize,
+                Some((me.f0, me.f1)),
+                all.iter()
+                    .map(|x| x.2.clip)
+                    .filter(|c| *c != s.clip)
+                    .collect(),
+            );
+            out.push(Action::Redraw);
+            Local::None
+        }
         ClipAct::RangeLoop(_) => {
             out.push(Action::Op(Op::SetLoop {
                 range: Range {
