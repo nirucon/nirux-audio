@@ -23,15 +23,20 @@
 //! - [`ledger`]: the monthly spend behind the cost cap.
 //! - [`probe`]: "test this model".
 //! - [`base64`]: the encoder for attachments (audio excerpts).
+//! - [`gate`]: the send gate every app's ASSIST shares (off and MANUAL
+//!   refuse, capabilities, the monthly cap, the spend count).
+//! - [`mcp`]: a small MCP server core (stdio JSON-RPC) for an app's tools.
 pub mod agent;
 pub mod base64;
 pub mod chat;
 pub mod connect;
 pub mod exchange;
 pub mod fetch;
+pub mod gate;
 pub mod http;
 pub mod json;
 pub mod ledger;
+pub mod mcp;
 pub mod mock;
 pub mod models;
 pub mod net;

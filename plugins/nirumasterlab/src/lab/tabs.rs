@@ -23,7 +23,7 @@ pub const MENU_PAGE: u32 = 77;
 
 /// Every page in the order shown: the tabs, then the MORE menu. Pro mode
 /// shows them all in this order; Ctrl+1..9 go to the first nine.
-pub const ORDER: [usize; 12] = [
+pub const ORDER: [usize; 13] = [
     PAGE_START,
     PAGE_ALBUM,
     PAGE_TIMELINE,
@@ -35,6 +35,7 @@ pub const ORDER: [usize; 12] = [
     PAGE_INSERTS,
     PAGE_DISC,
     PAGE_REPORT,
+    PAGE_AI,
     PAGE_HELP,
 ];
 /// How many of `ORDER` are tabs in the everyday row.
@@ -42,7 +43,9 @@ pub const MAIN_LEN: usize = 6;
 /// The everyday pages, in order.
 pub const MAIN: [usize; MAIN_LEN] = [ORDER[0], ORDER[1], ORDER[2], ORDER[3], ORDER[4], ORDER[5]];
 /// The pages in the MORE menu, in order.
-pub const MORE_PAGES: [usize; 6] = [ORDER[6], ORDER[7], ORDER[8], ORDER[9], ORDER[10], ORDER[11]];
+pub const MORE_PAGES: [usize; 7] = [
+    ORDER[6], ORDER[7], ORDER[8], ORDER[9], ORDER[10], ORDER[11], ORDER[12],
+];
 
 /// The MORE menu is open.
 static MENU_OPEN: AtomicBool = AtomicBool::new(false);
@@ -93,6 +96,7 @@ pub fn name(k: usize) -> &'static str {
         PAGE_DELIVER => "DELIVER",
         PAGE_DISC => "DISC",
         PAGE_REPORT => "REPORT",
+        PAGE_AI => "AI ASSIST",
         _ => "HELP",
     }
 }
@@ -111,6 +115,7 @@ fn help(k: usize) -> &'static str {
         PAGE_INSERTS => "Your own plugins before or after the master (Ctrl+9)",
         PAGE_DISC => "Read, check and burn a CD image (DDP)",
         PAGE_REPORT => "What the last render made and measured",
+        PAGE_AI => "Optional AI help: client briefs, feedback, explanations, replies (Ctrl+Alt+A)",
         _ => "How to master an album, words explained, every key (F1)",
     }
 }

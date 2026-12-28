@@ -67,6 +67,30 @@
   version notes) and a feedback sheet. READ THE CLIENT'S FEEDBACK turns
   its timed lines ("1:42 too loud", "0:24-0:31 bells too quiet") into
   notes on DELIVER and amber flags on the Timeline.
+- NIRUMASTERLAB, AI ASSIST (optional, off until turned on; Ctrl+Alt+A or
+  MORE > AI ASSIST), on NIRUDAW's ASSIST models, keys and levels (MANUAL
+  sends nothing). Every request is shown first in WHAT WILL BE SENT and
+  carries measurements and your text, never audio; names only with SEND
+  NAMES. Four tasks:
+  - CLIENT BRIEF: paste the client's e-mail (Swedish or English) and get
+    the job as action cards: order, titles exactly as written, artist and
+    album, formats, split points moved to the audio's nearest onset or
+    gap, and special requests as notes.
+  - FEEDBACK: say what you hear; the places in the music and small moves
+    as cards, with level-matched A/B on every sound change.
+  - EXPLAIN: checks, reports and words in plain language.
+  - REPLY: a draft reply to the client with COPY and EDIT IN EDITOR.
+  Every card is one undo step and follows Ctrl+Z; nothing changes
+  without APPLY.
+- NIRUMASTERLAB, `nirumasterlab mcp`: an MCP server for Claude Code and
+  OpenCode that runs a whole job without the window (create or open a
+  project, add files, analysis, checks, changes as one undo step,
+  render, the report). It never deletes files and writes only the
+  project and its deliverables.
+- NIRUMASTERLAB, project notes (`[[note]]`), and a file holding several
+  songs can be split into tracks that play on sample exact.
+- NIRUDAW ASSIST sends through the shared gate in `niruai` (no change in
+  behaviour).
 
 ## 0.59.1 (2026-12-28)
 

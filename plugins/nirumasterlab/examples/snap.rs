@@ -342,6 +342,42 @@ fn snap_app(
         "sim" => lab::monitor::shared()
             .sim
             .store(3, std::sync::atomic::Ordering::Relaxed),
+        // 0.60: AI ASSIST: off (its settings), a brief's cards (one
+        // applied, one heard as B), what will be sent, a reply draft.
+        // Canned answers: no model is asked.
+        "ai-off" | "ai-cards" | "ai-send" | "ai-reply" => {
+            use nirumasterlab_core::ai::{tasks::Task, Level, Settings};
+            let mut v = lab::ai_view::view();
+            v.settings = Settings {
+                enabled: state != "ai-off",
+                level: Level::Step,
+                ..Settings::default()
+            };
+            v.brief = AI_BRIEF.into();
+            drop(v);
+            if state == "ai-cards" || state == "ai-reply" {
+                lab::ai_view::answered(&app, Task::Brief, AI_CARDS);
+                lab::ai_view::apply(0);
+                lab::ai_view::apply(1);
+                lab::ai_view::ab(4);
+            }
+            if state == "ai-send" {
+                lab::ai_view::view().task = Task::Feedback;
+                let s = lab::ai_view::view().settings.clone();
+                let p = lab::ai_view::build(
+                    &app,
+                    Task::Feedback,
+                    "the lows get boomy in the second song",
+                    &s,
+                )
+                .expect("a request");
+                lab::ai_view::view().pending = Some(p);
+            }
+            if state == "ai-reply" {
+                lab::ai_view::answered(&app, Task::Reply, AI_REPLY);
+                lab::ai_view::view().task = Task::Reply;
+            }
+        }
         "snapshots" => {
             app.take_snapshot("Warm and wide");
             app.shared.edit(
@@ -457,3 +493,20 @@ fn snap_app(
     let _ = worker.join();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A client's e-mail for the AI ASSIST shots (made up).
+const AI_BRIEF: &str = "Hej!\n\nHär kommer två filer med vår EP, två låtar i varje fil. Fil 1 delas vid 1:42.477, fil 2 vid 1:00.950.\n\nLåtarna i ordning:\n1. The Hill of Čachtice\n2. Blood for the Countess\n3. Nacht und Nebel\n4. The Black Mist\n\nArtist: Funeral Curse. Vi vill ha WAV för streaming och en DDP. Kyrkklockorna i början av låt 3 ska höras tydligt!\n\nMvh, Funeral Curse";
+
+/// A canned answer to the brief (no model is asked for the shots).
+const AI_CARDS: &str = r#"{"say": "Fyra låtar i två filer. Jag delar filerna där låtarna byts, sätter titlar och artist, väljer WAV och DDP och noterar kyrkklockorna.",
+ "cards": [
+  {"title": "Artist", "why": "The e-mail is signed Funeral Curse", "commands": [{"op": "set_album", "field": "artist", "value": "Funeral Curse"}]},
+  {"title": "Title 1", "commands": [{"op": "set_track", "track": 1, "field": "title", "value": "The Hill of Čachtice"}]},
+  {"title": "Title 2", "commands": [{"op": "set_track", "track": 2, "field": "title", "value": "Blood for the Countess"}]},
+  {"title": "WAV and DDP", "why": "Streaming and a CD master", "commands": [{"op": "set_deliverables", "formats": ["wav", "ddp"]}]},
+  {"title": "Less low end", "why": "Leave room for the bells", "commands": [{"op": "set_param", "key": "weight", "value": -15}]},
+  {"title": "Church bells", "why": "Keep them clear (NIRUDAW round trip if the mix needs it)", "commands": [{"op": "add_note", "text": "Church bells at the start must be clearly heard", "track": 3, "at": "0:00"}]}
+ ]}"#;
+
+/// A canned reply draft.
+const AI_REPLY: &str = r#"{"say": "", "cards": [], "reply": "Hej!\n\nTack för filerna. Jag har delat dem i fyra låtar, satt titlarna och artisten och gör WAV för streaming och en DDP för CD. Kyrkklockorna i början av Nacht und Nebel får ligga tydligt i mixen.\n\nJag hör av mig när första versionen är klar.\n\nMvh"}"#;

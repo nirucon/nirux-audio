@@ -1714,7 +1714,7 @@ fn draw_deliver(
     );
     let mut y = y + 38.0;
     let open: Vec<(usize, &nirumasterlab_core::client::Note)> = p
-        .feedback
+        .notes
         .iter()
         .enumerate()
         .filter(|(_, n)| !n.done)
@@ -1727,11 +1727,11 @@ fn draw_deliver(
         &format!(
             "NOTES ({} OPEN, {} DONE)",
             open.len(),
-            p.feedback.len() - open.len()
+            p.notes.len() - open.len()
         ),
     );
     y += 13.0;
-    if p.feedback.is_empty() {
+    if p.notes.is_empty() {
         para(
             c,
             c3.x,

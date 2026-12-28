@@ -5,6 +5,7 @@
 // DSP loops index several arrays in step; ranges read clearer there.
 #![allow(clippy::needless_range_loop, clippy::too_many_arguments)]
 
+pub mod ai;
 pub mod analysis;
 /// NIRUSAMPLE's audio buffer and repair tools (noise, hum, clicks),
 /// shared from its source so both apps repair the same way.
@@ -22,6 +23,7 @@ pub mod checks;
 pub mod client;
 pub mod codec;
 pub mod codec_audition;
+pub mod command;
 pub mod ddp;
 pub mod decode;
 pub mod deliver;
@@ -39,6 +41,7 @@ pub mod limiter;
 pub mod livetap;
 pub mod loudhist;
 pub mod loudness;
+pub mod mcp;
 pub mod md5;
 pub mod monitor;
 pub mod mp4tag;

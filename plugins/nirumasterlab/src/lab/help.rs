@@ -149,6 +149,16 @@ pub const GLOSSARY_ENTRIES: &[Entry] = &[
         words: &["pregap", "index", "gap"],
     },
     Entry {
+        term: "AI ASSIST",
+        text: "Optional AI help (Ctrl+Alt+A), off until you turn it on. Paste a client's e-mail and get the job as action cards (titles, order, split points moved to the audio's nearest onset or gap, deliverables, notes); say what you hear and get the places and the moves; ask what a check means; draft a reply. WHAT WILL BE SENT shows every request first: numbers and your text, never audio. Every card is one undo step.",
+        words: &["ai assist", "action card", "what will be sent", "client's e-mail"],
+    },
+    Entry {
+        term: "MCP",
+        text: "Model Context Protocol: how an agent program (Claude Code, OpenCode) uses an app's tools. nirumasterlab mcp lets one run a whole job without the window: claude mcp add nirumasterlab -- nirumasterlab mcp. It never deletes files and writes only the project and its deliverables.",
+        words: &["mcp", "agent"],
+    },
+    Entry {
         term: "Codec",
         text: "The method that makes a file smaller (MP3, AAC, Opus). It leaves out what it expects you not to hear and can raise the peaks, so the codec check measures the true peak after encoding.",
         words: &["codec", "mp3", "aac", "opus"],
@@ -355,6 +365,20 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Click a band's SOLO", "Hear only that band; never rendered"),
             ("Click BANDS / OUTPUT", "Advanced's row: EQ curve, dither"),
             ("Click LIVE ANALYSIS", "Master: spectrum, vectorscope, PSR"),
+        ],
+    ),
+    (
+        "AI ASSIST (OPTIONAL, OFF UNTIL TURNED ON)",
+        &[
+            ("Ctrl+Alt+A", "AI ASSIST (again: back to the page before)"),
+            (
+                "Ctrl+V (AI ASSIST)",
+                "Paste the client's e-mail (CLIENT BRIEF)",
+            ),
+            (
+                "Ctrl+Enter",
+                "Send what WHAT WILL BE SENT shows (Escape: send nothing)",
+            ),
         ],
     ),
     (

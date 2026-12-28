@@ -524,7 +524,7 @@ impl App {
         }
         let n = notes.len();
         let timed = notes.iter().filter(|x| x.start.is_some()).count();
-        self.edit("Feedback from the client", |p, _| p.feedback.extend(notes));
+        self.edit("Feedback from the client", |p, _| p.notes.extend(notes));
         self.status(&format!(
             "{n} comments read, {timed} at a time: they are on the timeline and in DELIVER"
         ));
@@ -533,7 +533,7 @@ impl App {
     /// A note dealt with (or not), one undo step.
     pub fn toggle_note_done(&self, k: usize) {
         self.edit("Note done", |p, _| {
-            if let Some(n) = p.feedback.get_mut(k) {
+            if let Some(n) = p.notes.get_mut(k) {
                 n.done = !n.done;
             }
         });
@@ -545,7 +545,7 @@ impl App {
             let st = self.state();
             let lay = st.layout();
             st.project
-                .feedback
+                .notes
                 .get(k)
                 .map(|n| note_time(n, &lay).unwrap_or(0.0))
         };
@@ -657,7 +657,7 @@ pub fn package_info(
             .collect();
         listen_for.push(format!("What was fixed: {}.", names.join(", ")));
     }
-    for n in p.feedback.iter().filter(|n| !n.done) {
+    for n in p.notes.iter().filter(|n| !n.done) {
         listen_for.push(format!(
             "Your note{}{}: {}",
             if n.track > 0 {

@@ -284,7 +284,7 @@ pub fn ledger() -> niruai::Ledger {
 /// the monthly cap): API models; not agent programs (the subscription
 /// pays) or the mock.
 pub fn is_paid(entry: &ModelEntry) -> bool {
-    entry.provider.api().is_some()
+    niruai::gate::is_paid(entry)
 }
 
 /// What this month has cost so far (USD) and the cap.
@@ -300,16 +300,7 @@ pub fn month_spend(settings: &AssistSettings) -> (f64, Option<f64>) {
 /// checked against the monthly cap first (its estimate), and its cost is
 /// counted afterwards.
 pub fn send(settings: &AssistSettings, entry: &ModelEntry, ex: &Exchange) -> Result<Reply, Error> {
-    if !settings.active() {
-        return Err(Error::new(ErrorKind::Off, "ASSIST is off"));
-    }
-    let missing = entry.caps.missing(&ex.needs());
-    if !missing.is_empty() {
-        return Err(Error::new(
-            ErrorKind::Unsupported,
-            format!("{} has no {}", entry.name, missing.join(", ")),
-        ));
-    }
+    niruai::gate::check(gate(settings), entry, ex)?;
     send_counted(settings, entry, ex)
 }
 
@@ -322,7 +313,8 @@ fn send_counted(
 }
 
 /// [`send`] after its checks, with the ledger and the adapter given (so
-/// tests use their own).
+/// tests use their own). The cap and the spend count are the shared gate's
+/// (`niruai::gate`), as NIRUMASTERLAB uses them.
 pub(crate) fn send_with(
     settings: &AssistSettings,
     entry: &ModelEntry,
@@ -330,26 +322,15 @@ pub(crate) fn send_with(
     ledger: &niruai::Ledger,
     make: impl FnOnce() -> Result<Box<dyn Client>, Error>,
 ) -> Result<Reply, Error> {
-    let month = niruai::ledger::this_month();
-    let paid = is_paid(entry);
-    if paid {
-        // Before the adapter is made: no key is read for a request the
-        // cap refuses.
-        ledger.check(
-            settings.monthly_cap,
-            niruai::chat::estimate_cost(&entry.caps, ex),
-            &month,
-        )?;
+    niruai::gate::send_counted(gate(settings), entry, ex, ledger, make)
+}
+
+/// The shared gate's view of the settings.
+pub fn gate(settings: &AssistSettings) -> niruai::gate::Gate {
+    niruai::gate::Gate {
+        active: settings.active(),
+        monthly_cap: settings.monthly_cap,
     }
-    let reply = make()?.send(ex)?;
-    if paid {
-        if let Some(c) = reply.cost {
-            // A failed write must not lose the answer; the next check
-            // reads what is there.
-            let _ = ledger.record(&month, c, &entry.name, &ex.task);
-        }
-    }
-    Ok(reply)
 }
 
 /// "Test this model": a tiny fixed request (answer, time, tool calls).

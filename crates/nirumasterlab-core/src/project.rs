@@ -2,6 +2,7 @@
 //! the deliverables, saved as human-readable TOML (`.nmlab`) with paths
 //! relative to the project file where possible, so a project folder can
 //! be moved or copied to another machine.
+pub use crate::client::Note;
 use crate::params::{self, PARAMS};
 use crate::toml::{self, num, quote};
 use std::path::{Component, Path, PathBuf};
@@ -544,11 +545,15 @@ pub struct Project {
     pub style: String,
     /// 0.14: the reference match (tonal balance and loudness).
     pub matched: Match,
-    /// 0.60: the five-step flow's choices (`[flow]`), the versions
-    /// (`[[version]]`) and the comments at times (`[[feedback]]`).
+    /// 0.60: the five-step flow's choices (`[flow]`) and the versions
+    /// (`[[version]]`).
     pub flow: crate::flow::Flow,
     pub versions: Vec<crate::versions::Version>,
-    pub feedback: Vec<crate::client::Note>,
+    /// 0.60: notes for the job, in order (`[[note]]`): the client's
+    /// feedback read on Start's DELIVER step, special requests from a
+    /// brief and things to check from AI ASSIST, at a time in a song or
+    /// about a whole song or the release.
+    pub notes: Vec<Note>,
 }
 
 /// A reference match (`refmatch`): the curve's gains at full amount, the
@@ -601,7 +606,7 @@ impl Default for Project {
             matched: Match::default(),
             flow: Default::default(),
             versions: Vec::new(),
-            feedback: Vec::new(),
+            notes: Vec::new(),
         }
     }
 }
@@ -943,7 +948,7 @@ impl Project {
             }
         }
         o.push_str(&self.flow.to_toml());
-        for n in &self.feedback {
+        for n in &self.notes {
             o.push_str(&n.to_toml());
         }
         for v in &self.versions {
@@ -1110,7 +1115,7 @@ impl Project {
                 ("insert", true) => p.inserts.push(read_insert(t)),
                 ("flow", false) => p.flow = crate::flow::Flow::from_table(t),
                 ("version", true) => p.versions.push(crate::versions::Version::from_table(t)),
-                ("feedback", true) => p.feedback.push(crate::client::Note::from_table(t)),
+                ("note", true) => p.notes.push(Note::from_table(t)),
                 ("snapshot", true) => {
                     let mut master = params::defaults();
                     read_params(t, &mut master);
@@ -1379,7 +1384,7 @@ impl Project {
         t.level_lock = None;
         t.watch.clear();
         t.versions.clear();
-        t.feedback.clear();
+        t.notes.clear();
         t.flow = Default::default();
         let a = &mut t.album;
         a.title.clear();

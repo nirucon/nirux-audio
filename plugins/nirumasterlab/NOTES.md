@@ -1344,6 +1344,123 @@ skipped. The notes show on DELIVER (PLAY from the time, DONE) and as
 amber flags on the Timeline, are kept in the project as `[[feedback]]`
 and come in one undo step. A time past a song's end is kept and says so.
 
+## AI ASSIST and the MCP server
+
+Optional AI help, built on NIRUDAW's ASSIST (the `niruai` crate: the
+model list, the clients, the agent programs, the cost ledger and, new
+here, the send gate and a small MCP server core, all shared). It is OFF
+until it is turned on, and the app works the same without it.
+
+### Turning it on
+
+Ctrl+Alt+A (or MORE > AI ASSIST) opens the page; while it is off the page
+shows its settings: ON/OFF, the level (MANUAL sends nothing and offers
+nothing, STEP is one task and one card at a time, FULL adds APPLY ALL),
+SEND NAMES (off: requests carry track numbers, not titles, artist or
+file names), the monthly cost cap for API models, and the model list.
+The list is `~/.config/nirux-audio/nirumasterlab/assist/models.toml` when
+there is one, else NIRUDAW's (`~/.config/nirudaw/assist/models.toml`),
+else the shipped one; keys are NIRUDAW's key files (one per file, chmod
+600). Claude Code and OpenCode count as models and use your own login;
+in the app they answer text only (no tools), so what WHAT WILL BE SENT
+shows is all they get. FOR MASTER picks the model for briefs, feedback
+and replies, FOR HELP the one for explanations; TEST THIS MODEL sends a
+fixed one-word test. The settings are in `assist.conf` beside the list.
+
+### What is sent
+
+Every request is shown first (WHAT WILL BE SENT: the model, the size, the
+cost or "your subscription", a one-line summary and the exact text,
+wheel to scroll); SEND (Ctrl+Enter) or CANCEL (Escape). A request
+carries numbers and your text, never audio: the album and its tracks
+(lengths, where each starts in its file, gaps, fades, which tracks share
+a file), each track's mix and master analysis (loudness, true peak, PLR,
+tonal balance), rows over time (`ai::measure`: level and the low, mud,
+harsh and top bands every 2 s, doubled until at most 150 rows), the
+spots that stand out (a band 3 dB over its median, a level 6 dB off),
+the Ready checks, the master's style, macros and deliverables, and the
+notes. Names only with SEND NAMES. The gate (`niruai::gate`) refuses
+before anything is made when AI ASSIST is off or the cap is reached;
+NIRUDAW now sends through the same gate.
+
+### The four tasks
+
+* CLIENT BRIEF: paste the client's e-mail (PASTE or Ctrl+V; Swedish or
+  English) and PROPOSE THE JOB. The answer is a short
+  summary and ACTION CARDS: the order, titles and artist exactly as
+  written (Č, å, ö kept), album fields, the format list
+  (`set_deliverables`), split points for files that hold several songs,
+  and special requests as notes (with a word when it is better done in
+  the mix: a NIRUDAW round trip). A split time is moved to the audio
+  (`ai::refine`): to the nearest onset (the strongest rise within 1.5 s)
+  or the nearest quiet 50 ms, unless the time was given to the
+  millisecond ("1:42.477") or the card says it is exact; the card says
+  where it moved and why.
+* FEEDBACK: say what you hear ("the lows get boomy in the second song",
+  chips for common words) and FIND AND FIX. The answer names the places
+  (from the rows and spots) and proposes small moves as cards.
+* EXPLAIN: a check, a report, a number or a word in plain language, in
+  the language you wrote in.
+* REPLY: a draft reply to the client (the pasted e-mail gives the
+  language and the asks); COPY puts it on the clipboard, EDIT IN EDITOR
+  opens it as a text file next to the project and the page follows the
+  saved file.
+
+### Action cards and the command layer
+
+Cards are lists of commands (`nirumasterlab_core::command`):
+`set_album`, `set_track`, `move_track`, `split_track` (alias
+`add_marker`), `set_style`, `set_target`, `set_param` (alias
+`set_macro`), `set_deliverables` and `add_note`, each with JSON in and
+out, a check against the project, a plain description and `apply`.
+Unknown ops or fields drop the card (the answer says what was left out).
+Each card is checked in order against the project as the cards before
+it leave it; one that needs an earlier card says "apply the cards above
+it first", one that cannot fit says why. APPLY is one undo step named
+"AI 3: title" (Ctrl+Z takes it back and the card shows PROPOSED again;
+UNDO on the card works while it is the newest change). SKIP leaves it.
+A card that changes the sound has A/B: B is the card heard, A the sound
+before, both in the listening log, so they play level matched; APPLY
+while B plays keeps it as the one step. Nothing changes without APPLY.
+
+A file holding two songs becomes two tracks from the same file, the
+second starting at the split with no gap and no fade, so the album plays
+on sample exact (tested). The project's `[[note]]` entries keep the
+notes. Hooks for work in flight are marked in the code:
+`TODO(mlab-core)` (split points as markers), `TODO(mlab-spots)` (the
+problem-spot finder), `TODO(mlab-flow)` (the five-step flow, versions
+and the client package).
+
+### `nirumasterlab mcp`
+
+An MCP server on stdin and stdout (protocol 2025-06-18) for agent
+programs, for a whole job without the window:
+
+```sh
+claude mcp add nirumasterlab -- nirumasterlab mcp
+claude mcp add nirumasterlab -- nirumasterlab mcp --project ~/Jobs/EP/EP.nmlab
+```
+
+OpenCode (`~/.config/opencode/opencode.json`):
+
+```json
+{ "mcp": { "nirumasterlab": { "type": "local",
+  "command": ["nirumasterlab", "mcp"], "enabled": true } } }
+```
+
+Tools: `create_project`, `open_project`, `save_project`, `add_files`,
+`read_project`, `analyze` (the same data as a request, with names),
+`checks`, `options` (styles, targets, settings, formats), `change` (a
+list of commands, one undo step, all or nothing), `refine_time` (a time
+moved to the nearest onset or quiet), `undo`, `render` and
+`read_report`. It is safe by default: it never deletes a file; it writes
+only the open project's own file (`save_project`, and `render`, which
+saves first) and the deliverables folder (`render`); `create_project`
+refuses an existing file and makes only `.nmlab` files; `add_files`
+only reads. The server does
+not depend on the AI ASSIST setting: it runs only when an agent program
+you set up starts it.
+
 ## Known limits
 
 * The suggestion's style priors are hand voiced from the presets' intent,
@@ -1371,6 +1488,11 @@ and come in one undo step. A time past a song's end is kept and says so.
 * xdotool cannot type capital Å, Ä or Ö on a bare X server (it binds them
   to a spare key without a capital), so the GUI smoke test types them in
   lower case; real keyboards type them.
+
+* AI ASSIST was tested with canned answers (no model, no network); the
+  quality of real answers depends on the model. A split that is two
+  tracks from one file renders each track's master on its own, so a
+  limiter's state is not carried over the split.
 
 * The DDP writer follows public descriptions; verify images with a DDP
   player or the plant.

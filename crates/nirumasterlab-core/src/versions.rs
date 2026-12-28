@@ -67,7 +67,7 @@ impl Version {
 pub fn settings_text(p: &Project) -> String {
     let mut q = p.clone();
     q.versions.clear();
-    q.feedback.clear();
+    q.notes.clear();
     q.flow = Default::default();
     q.snapshots.clear();
     q.references.clear();
@@ -126,7 +126,7 @@ pub fn restore(cur: &Project, v: &Version) -> Result<Project, String> {
     let mut q = Project::from_toml(&v.settings, cur.path.as_deref())?;
     q.path = cur.path.clone();
     q.versions = cur.versions.clone();
-    q.feedback = cur.feedback.clone();
+    q.notes = cur.notes.clone();
     q.snapshots = cur.snapshots.clone();
     q.references = cur.references.clone();
     q.reference_sel = cur.reference_sel;

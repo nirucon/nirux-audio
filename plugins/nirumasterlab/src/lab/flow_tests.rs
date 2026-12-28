@@ -260,9 +260,9 @@ fn the_client_package_and_the_feedback() {
             }
             let f = dir.join("filled.txt");
             std::fs::write(&f, filled).unwrap();
-            let before = a.state().project.feedback.len();
+            let before = a.state().project.notes.len();
             a.import_feedback(&f);
-            let notes = a.state().project.feedback.clone();
+            let notes = a.state().project.notes.clone();
             assert!(notes.len() > before, "the comments were read");
             let bells = notes
                 .iter()
@@ -280,9 +280,9 @@ fn the_client_package_and_the_feedback() {
             let at = a.state().layout().tracks[1].index1;
             assert!((t - (at + 1.0)).abs() < 1e-6);
             a.toggle_note_done(notes.len() - 1);
-            assert!(a.state().project.feedback.last().unwrap().done);
+            assert!(a.state().project.notes.last().unwrap().done);
             a.undo();
-            assert!(!a.state().project.feedback.last().unwrap().done);
+            assert!(!a.state().project.notes.last().unwrap().done);
         }
         Err(e) => assert!(!mp3, "the package failed: {e}"),
     }

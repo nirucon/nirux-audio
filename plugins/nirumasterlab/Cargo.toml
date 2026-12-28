@@ -16,6 +16,8 @@ path = "src/bin/nirumasterlab/main.rs"
 
 [dependencies]
 niruaudio.workspace = true
+# AI ASSIST (optional; nothing runs unless the user sends a request).
+niruai.workspace = true
 nirumasterlab-core = { path = "../../crates/nirumasterlab-core" }
 niruhost = { path = "../../crates/niruhost" }
 libc = "0.2"

@@ -77,6 +77,9 @@ pub enum FieldId {
     MatchAmount,
     /// 0.60: the newest version's note (Start, DELIVER).
     VersionNote,
+    /// 0.60: what is typed for AI ASSIST (feedback, a question, a note
+    /// for the reply); Enter asks.
+    AiAsk,
 }
 
 /// The field being edited.
@@ -398,7 +401,8 @@ pub fn current(f: FieldId) -> String {
         | FieldId::TemplateName
         | FieldId::PresetName
         | FieldId::PresetStyle
-        | FieldId::BurnSpeed => {
+        | FieldId::BurnSpeed
+        | FieldId::AiAsk => {
             drop(st);
             scratch(f)
         }
@@ -446,7 +450,8 @@ fn apply(f: FieldId, text: &str) {
         | FieldId::TemplateName
         | FieldId::PresetName
         | FieldId::PresetStyle
-        | FieldId::BurnSpeed => {
+        | FieldId::BurnSpeed
+        | FieldId::AiAsk => {
             set_scratch(f, &v);
             return;
         }
@@ -704,6 +709,7 @@ fn run_action(f: FieldId) {
         }
         FieldId::TemplateName => crate::lab::sound::save_template(),
         FieldId::PresetName => crate::lab::sound::save_preset_as(),
+        FieldId::AiAsk => crate::lab::ai_view::ask(),
         _ => {}
     }
 }

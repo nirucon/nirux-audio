@@ -430,6 +430,7 @@ name = "nirumasterlab"
 version = "0.59.1"
 dependencies = [
  "libc",
+ "niruai",
  "niruaudio",
  "niruhost",
  "nirumasterlab-core",
@@ -443,6 +444,7 @@ dependencies = [
  "lewton",
  "libc",
  "nanomp3",
+ "niruai",
  "niruaudio",
  "niruhost",
  "niruio",

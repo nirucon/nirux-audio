@@ -10,14 +10,16 @@
 //! A filled-in sheet comes back as text: `parse_feedback` turns every
 //! line with a time ("1:42 too loud", "0:24-0:31 bells too quiet") into a
 //! note at that time in its song; the app shows the notes on the timeline
-//! and keeps them in the project (`[[feedback]]`).
+//! and keeps them in the project (`[[note]]`, `Project::notes`, the same
+//! notes AI ASSIST adds).
 use crate::pdf::{self, Column, Font, Layout};
 use crate::toml::{num, quote, Table};
 use std::path::{Path, PathBuf};
 
 // ---------------------------------------------------------------- notes
 
-/// A comment at a time: from a client's feedback sheet, or typed.
+/// A note for the job, at a time or not: from a client's feedback sheet,
+/// typed, or added by AI ASSIST (a special request from a brief).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Note {
     /// The song (from 1); 0: the whole release, its times on the album.
@@ -43,7 +45,7 @@ impl Note {
     }
 
     pub fn to_toml(&self) -> String {
-        let mut o = String::from("\n[[feedback]]\n");
+        let mut o = String::from("\n[[note]]\n");
         o.push_str(&format!("track = {}\n", self.track));
         if let Some(s) = self.start {
             o.push_str(&format!("start = {}\n", num(s)));
@@ -1113,7 +1115,7 @@ mod tests {
         let toml: String = n.iter().map(|x| x.to_toml()).collect();
         let doc = crate::toml::parse(&toml).unwrap();
         let back: Vec<Note> = doc
-            .array("feedback")
+            .array("note")
             .into_iter()
             .map(Note::from_table)
             .collect();
