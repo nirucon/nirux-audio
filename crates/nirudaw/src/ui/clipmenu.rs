@@ -625,6 +625,13 @@ pub fn rows_across(
         Tool::RemoveClicks,
         Tool::CleanVocal,
         Tool::Drums, // 1.5.2 drums
+        // 1.10.0 texture
+        Tool::RevVerb,
+        Tool::TapeStop,
+        Tool::TapeStart,
+        Tool::Varispeed,
+        Tool::Freeze,
+        Tool::Lofi,
     ]
     .into_iter()
     .filter(|t| *t != Tool::BestTake || clip.takes() > 1)
@@ -1704,6 +1711,7 @@ mod tests {
                 "VOCAL",
                 "CLEAN UP",
                 "MIDI AND INSTRUMENTS",
+                "TEXTURE", // 1.10.0 texture
                 "CHANNELS",
                 "CROSSFADES"
             ]

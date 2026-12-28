@@ -26,6 +26,8 @@ use std::sync::mpsc;
 
 // 1.5.2 drums
 mod drums;
+// 1.10.0 texture
+pub mod texture;
 
 /// A tool with a dialog (or, for MAKE AN INSTRUMENT, none).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +74,19 @@ pub enum Tool {
     /// CLEAN TOMS: the bleed between a close mic's hits turned down with
     /// the gain envelope, every tail kept (`cleanmic`).
     Toms,
+    // 1.10.0 texture (`texture`): clip effects with a dialog.
+    /// REVERSE REVERB: a reverb swelling into every sound.
+    RevVerb,
+    /// TAPE STOP: speed and pitch ramp down to a stop at the end.
+    TapeStop,
+    /// TAPE START: up from a stop at the start.
+    TapeStart,
+    /// VARISPEED: pitch and length together, like tape.
+    Varispeed,
+    /// FREEZE: a moment held as an endless texture.
+    Freeze,
+    /// LOFI: bits, rate, tape and media.
+    Lofi,
 }
 
 // 1.5.1 align
@@ -112,6 +127,13 @@ impl Tool {
             Tool::Lyrics => "SYNC LYRICS",
             Tool::Drums => "DRUMS TO MIDI", // 1.5.2 drums
             Tool::Toms => "CLEAN TOMS",
+            // 1.10.0 texture
+            Tool::RevVerb => "REVERSE REVERB",
+            Tool::TapeStop => "TAPE STOP",
+            Tool::TapeStart => "TAPE START",
+            Tool::Varispeed => "VARISPEED",
+            Tool::Freeze => "FREEZE",
+            Tool::Lofi => "LOFI",
         }
     }
 }
@@ -141,12 +163,27 @@ pub struct Req {
 
 thread_local! {
     static REQ: RefCell<Option<Req>> = const { RefCell::new(None) };
+    // 1.10.0 texture
+    static ALSO: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Open `tool` for clip `clip` (frames `range` of it, None: all). The
 /// frame shows the dialog once the view's actions are done.
 pub fn open(clip: u32, tool: Tool, range: Option<(u64, u64)>) {
     REQ.with(|r| *r.borrow_mut() = Some(Req { clip, tool, range }));
+    ALSO.with(|a| a.borrow_mut().clear());
+}
+
+// 1.10.0 texture
+/// Open `tool` for the whole clip `clip`; APPLY does it on the clips
+/// `also` too (CLIP EFFECTS on a selection of clips).
+pub fn open_for(clip: u32, tool: Tool, also: Vec<u32>) {
+    open(clip, tool, None);
+    ALSO.with(|a| *a.borrow_mut() = also);
+}
+
+fn take_also() -> Vec<u32> {
+    ALSO.with(|a| std::mem::take(&mut *a.borrow_mut()))
 }
 
 /// The tool asked for (once).
@@ -215,6 +252,13 @@ pub fn rows<A>(clip: &Clip, ctx: &Ctx, wrap: impl Fn(ToolAct) -> A) -> Vec<Row<A
         ),
         // 1.5.2 drums
         o(Tool::Drums),
+        // 1.10.0 texture
+        o(Tool::RevVerb),
+        o(Tool::TapeStop),
+        o(Tool::TapeStart),
+        o(Tool::Varispeed),
+        o(Tool::Freeze),
+        o(Tool::Lofi),
     ];
     let extra = vec![(
         CLEAN_UP,
@@ -283,7 +327,16 @@ pub const ALIGN: &str = "ALIGN";
 pub const VOCAL: &str = "VOCAL";
 pub const CLEAN_UP: &str = "CLEAN UP";
 pub const MIDI_AND_INSTRUMENTS: &str = "MIDI AND INSTRUMENTS";
-pub const GROUPS: [&str; 5] = [TIME_AND_PITCH, ALIGN, VOCAL, CLEAN_UP, MIDI_AND_INSTRUMENTS];
+// 1.10.0 texture
+pub const TEXTURE: &str = "TEXTURE";
+pub const GROUPS: [&str; 6] = [
+    TIME_AND_PITCH,
+    ALIGN,
+    VOCAL,
+    CLEAN_UP,
+    MIDI_AND_INSTRUMENTS,
+    TEXTURE,
+];
 
 impl Tool {
     /// The PROCESS group the tool is listed in.
@@ -306,6 +359,12 @@ impl Tool {
             | Tool::BestTake => VOCAL,
             Tool::RemoveClicks | Tool::Toms => CLEAN_UP,
             Tool::Instrument | Tool::Drums => MIDI_AND_INSTRUMENTS,
+            Tool::RevVerb
+            | Tool::TapeStop
+            | Tool::TapeStart
+            | Tool::Varispeed
+            | Tool::Freeze
+            | Tool::Lofi => TEXTURE,
         }
     }
 }
@@ -517,6 +576,9 @@ struct Loaded {
     /// CLEAN TOMS: the edit group's other mics, the same frames (bleed
     /// references).
     refs: Vec<Vec<f32>>,
+    // 1.10.0 texture
+    /// The texture tools: the audio their preview is made from.
+    tex: Option<std::sync::Arc<texture::Audio>>,
 }
 
 /// The result of the settings, shown and applied.
@@ -642,6 +704,14 @@ pub struct Dialog {
     toms: Option<crate::cleanmic::Levels>,
     /// CLEAN TOMS: the marks clicked (attack, open).
     toms_forced: Vec<(u64, bool)>,
+    // 1.10.0 texture
+    tex: Option<texture::Tex>,
+    /// LOFI: the PRESET the rows were last set from.
+    tex_preset: usize,
+    /// Other clips APPLY does it on (CLIP EFFECTS on several clips).
+    also: Vec<u32>,
+    /// VARISPEED on a MIDI clip (no audio, no preview).
+    midi: bool,
 }
 
 /// The settings each tool has.
@@ -702,6 +772,13 @@ fn params_of(t: Tool, ctx: &Ctx) -> Vec<Param> {
             ]
         }
         Tool::Drums => drums::params(), // 1.5.2 drums
+        // 1.10.0 texture
+        Tool::RevVerb
+        | Tool::TapeStop
+        | Tool::TapeStart
+        | Tool::Varispeed
+        | Tool::Freeze
+        | Tool::Lofi => texture::params(t),
         // 1.5.2 toms
         Tool::Toms => {
             let d = crate::cleanmic::Settings::of(0);
@@ -826,6 +903,11 @@ impl Dialog {
     /// clip, or a tool without a dialog, done at once into `out`).
     pub fn new(r: Req, ctx: &Ctx, out: &mut Vec<Action>) -> Option<Dialog> {
         let (t, c) = ctx.project.find_clip(r.clip)?;
+        // 1.10.0 texture: VARISPEED on a MIDI clip (its notes; nothing to
+        // read or preview).
+        if r.tool == Tool::Varispeed && matches!(c.data, ClipData::Midi { .. }) {
+            return Some(Dialog::midi_varispeed(r.clip, &c.name, &t.name, ctx));
+        }
         let ClipData::Audio { frames, takes, .. } = &c.data else {
             out.push(Action::Say(format!("{}: an audio clip", r.tool.name())));
             return None;
@@ -927,6 +1009,8 @@ impl Dialog {
             .map(|p| p[0].value.round().max(0.0) as usize)
             .unwrap_or(0);
         let relisten = (tool == Tool::Lyrics).then(|| (dir.clone(), files.clone(), lang));
+        // 1.10.0 texture: FREEZE's moment at the play position.
+        let play = texture::play_frame(c, ctx);
         let rx = spawn_load(
             dir,
             files,
@@ -936,6 +1020,7 @@ impl Dialog {
             LYRIC_CODES[lang.min(1)],
             al.clone(),
             drum_files,
+            play,
         )?;
         let name = if c.name.trim().is_empty() {
             t.name.clone()
@@ -943,6 +1028,10 @@ impl Dialog {
             c.name.clone()
         };
         let mut params = params_for(tool, ctx, al.as_ref());
+        // 1.10.0 texture: a selection is FREEZE's moment (no FROM, GRAB).
+        if tool == Tool::Freeze && range != (0, *frames) {
+            params.truncate(5);
+        }
         // 1.5.1 tune: the takes it marks.
         if tool == Tool::Tuning && takes.len() >= 2 {
             params.push(Param::choice("TAKES", &TUNE_TAKES, 0));
@@ -992,20 +1081,78 @@ impl Dialog {
             drum,
             toms: None,
             toms_forced: Vec::new(),
+            tex: None,
+            tex_preset: 1,
+            also: take_also(),
+            midi: false,
         })
+    }
+
+    // 1.10.0 texture
+    /// VARISPEED's dialog for a MIDI clip.
+    fn midi_varispeed(clip: u32, clip_name: &str, track: &str, ctx: &Ctx) -> Dialog {
+        Dialog {
+            tool: Tool::Varispeed,
+            clip,
+            name: if clip_name.trim().is_empty() {
+                track.to_string()
+            } else {
+                clip_name.to_string()
+            },
+            range: (0, 0),
+            rx: None,
+            prog: std::sync::Arc::new(std::sync::atomic::AtomicU32::new(1000)),
+            data: Some(Loaded {
+                feats: Vec::new(),
+                mono: Vec::new(),
+                tempo: None,
+                beats: None,
+                pitch: Vec::new(),
+                align: None,
+                vocal: None,
+                heard: None,
+                drums: None,
+                refs: Vec::new(),
+                tex: None,
+            }),
+            err: None,
+            params: params_of(Tool::Varispeed, ctx),
+            sel: 0,
+            hover: None,
+            drag: None,
+            preview: Preview::None,
+            tuned: true,
+            view: (0, 1),
+            beat_drag: None,
+            tracked_near: 0.0,
+            partners: 0,
+            listen: None,
+            sends: Vec::new(),
+            source: 0,
+            al: None,
+            voc: None,
+            relisten: None,
+            drum: None,
+            toms: None,
+            toms_forced: Vec::new(),
+            tex: None,
+            tex_preset: 1,
+            also: take_also(),
+            midi: true,
+        }
     }
 
     /// Still measuring (the frame polls it).
     pub fn busy(&self) -> bool {
-        // 1.5.1 vocal
-        self.rx.is_some() || self.vocal_running()
+        // 1.5.1 vocal; 1.10.0 texture
+        self.rx.is_some() || self.vocal_running() || self.tex_running()
     }
 
     /// Take the worker's result: true when the look changed.
     pub fn poll(&mut self, ctx: &Ctx) -> bool {
         let Some(rx) = &self.rx else {
-            // 1.5.1 vocal
-            return self.vocal_poll();
+            // 1.5.1 vocal; 1.10.0 texture
+            return self.vocal_poll() | self.tex_poll(ctx);
         };
         match rx.try_recv() {
             Ok(Ok(d)) => {
@@ -1134,6 +1281,11 @@ impl Dialog {
             self.vocal_update();
             return;
         }
+        // 1.10.0 texture
+        if self.tool.is_texture() {
+            self.tex_update(ctx);
+            return;
+        }
         // 1.5.2 lyrics: another LANGUAGE hears the take again.
         if self.tool == Tool::Lyrics {
             let lang = self.params[0].value.round().max(0.0) as usize;
@@ -1154,6 +1306,7 @@ impl Dialog {
                         LYRIC_CODES[lang.min(1)],
                         None,
                         Vec::new(),
+                        None,
                     );
                     return;
                 }
@@ -1317,6 +1470,13 @@ impl Dialog {
             Tool::Tempo | Tool::Pitch | Tool::Instrument | Tool::Lyrics | Tool::Drums => {
                 Preview::None
             }
+            // 1.10.0 texture (its preview is in `tex`)
+            Tool::RevVerb
+            | Tool::TapeStop
+            | Tool::TapeStart
+            | Tool::Varispeed
+            | Tool::Freeze
+            | Tool::Lofi => Preview::None,
             // 1.5.1 align
             Tool::Align | Tool::Tighten | Tool::Phase => match (&self.al, &d.align) {
                 (Some(s), Some(fd)) => {
@@ -1426,16 +1586,21 @@ impl Dialog {
     pub fn take_sends(&mut self) -> Vec<Action> {
         let mut out = std::mem::take(&mut self.sends);
         out.extend(self.vocal_sends());
+        out.extend(self.tex_sends()); // 1.10.0 texture
         out
     }
 
     /// The dialog closes: the preview stops and its files go.
     pub fn stop(&mut self) -> Vec<Action> {
         let mut out = self.take_sends();
-        let vocal = self.vocal_played();
+        let vocal = self.vocal_played() || self.tex_played();
         if let Some(v) = self.voc.as_mut() {
             v.played = false;
         }
+        if let Some(v) = self.tex.as_mut() {
+            v.played = false;
+        }
+        let _ = std::fs::remove_file(Self::tex_listen_path());
         if self.listen.take().is_some() || vocal {
             out.push(Action::Send(ToEngine::Audition { path: None }));
         }
@@ -1569,6 +1734,10 @@ impl Dialog {
         // 1.5.1 vocal
         if self.tool.is_vocal() && self.err.is_none() && self.data.is_some() {
             return self.vocal_summary();
+        }
+        // 1.10.0 texture
+        if self.tool.is_texture() && self.data.is_some() {
+            return self.tex_summary(ctx);
         }
         let rate = ctx.project.sample_rate.max(1) as f64;
         let secs = |f: u64| f as f64 / rate;
@@ -1838,8 +2007,10 @@ impl Dialog {
         let prev_h =
             if self.tool == Tool::BestTake || (self.tool == Tool::Tuning && self.takes() > 1) {
                 (self.takes() as f32 * 46.0).clamp(120.0, 300.0)
-            } else if matches!(self.tool, Tool::Tempo | Tool::Pitch) {
+            } else if matches!(self.tool, Tool::Tempo | Tool::Pitch) || self.midi {
                 110.0
+            } else if self.tool.is_texture() {
+                150.0
             } else {
                 190.0
             };
@@ -1916,6 +2087,10 @@ impl Dialog {
             if l.ab.contains(x, y) {
                 return Some(Hit::Ab);
             }
+        }
+        // 1.10.0 texture: PLAY the preview.
+        if self.tool.is_texture() && !self.midi && Self::vocal_play_rect(&l).contains(x, y) {
+            return Some(Hit::Play);
         }
         // 1.5.1 vocal
         if self.tool.is_vocal() {
@@ -2072,6 +2247,15 @@ impl Dialog {
             {
                 self.vocal_play()
             }
+            // 1.10.0 texture
+            _ if self.tool.is_texture()
+                && !k.ctrl
+                && !k.alt
+                && k.key.is_none()
+                && k.text.as_deref() == Some(" ") =>
+            {
+                self.tex_play()
+            }
             Some(Key::Up) if n > 0 => self.sel = (self.sel + n - 1) % n,
             Some(Key::Down) | Some(Key::Tab) if n > 0 => self.sel = (self.sel + 1) % n,
             Some(Key::Left) | Some(Key::Right) if n > 0 => {
@@ -2150,7 +2334,11 @@ impl Dialog {
                         self.sel = i;
                         if double {
                             let p = &mut self.params[i];
-                            let d = params_of(self.tool, ctx)[i].value;
+                            // (Rows added when the dialog opened keep theirs.)
+                            let d = params_of(self.tool, ctx)
+                                .get(i)
+                                .map(|q| q.value)
+                                .unwrap_or(p.value);
                             p.set(d);
                             self.update(ctx);
                         } else if button == 1 {
@@ -2161,6 +2349,7 @@ impl Dialog {
                     Some(Hit::Row(i)) => self.sel = i,
                     // 1.5.1 vocal
                     Some(Hit::Mark(i)) if self.tool.is_vocal() => self.vocal_toggle(i),
+                    Some(Hit::Play) if self.tool.is_texture() => self.tex_play(),
                     Some(Hit::Play) => self.vocal_play(),
                     Some(Hit::Cell(i, k)) => {
                         if let Preview::Phrases(ph) = &mut self.preview {
@@ -2258,6 +2447,10 @@ impl Dialog {
         // 1.5.1 vocal
         if self.tool.is_vocal() {
             return self.data.is_some().then(|| self.vocal_apply());
+        }
+        // 1.10.0 texture
+        if self.tool.is_texture() {
+            return self.data.is_some().then(|| self.tex_apply(ctx));
         }
         let mut out = Vec::new();
         let Some((t, c)) = ctx.project.find_clip(self.clip) else {
@@ -2607,6 +2800,17 @@ impl Dialog {
             );
         }
         let ready = self.data.is_some() || matches!(self.tool, Tool::Tempo | Tool::Pitch);
+        // 1.10.0 texture
+        if self.tool.is_texture() && !self.midi {
+            w::button(
+                c,
+                Self::vocal_play_rect(&l),
+                pal,
+                "PLAY",
+                self.hover == Some(Hit::Play),
+                false,
+            );
+        }
         // 1.5.1 vocal
         if self.tool.is_vocal() {
             let label = if self.vocal_listen_removed() {
@@ -2682,6 +2886,12 @@ impl Dialog {
             }
             return;
         };
+        // 1.10.0 texture
+        if self.tool.is_texture() {
+            let _ = d;
+            self.tex_draw(c, pr, ctx);
+            return;
+        }
         // 1.5.1 align
         if let (Preview::Align(s), Some(sp), Some(fd), Some(f)) =
             (&self.preview, &self.al, &d.align, d.feats.first())
@@ -3230,6 +3440,7 @@ fn load(
             heard: None,
             drums: None,
             refs: Vec::new(),
+            tex: None,
         });
     }
     // 1.5.2 toms: the clip (the first file) and the group's other mics.
@@ -3282,6 +3493,7 @@ fn load(
             vocal: None,
             heard: None,
             drums: None,
+            tex: None,
         });
     }
     let n = files.len().max(1) as f32;
@@ -3354,6 +3566,7 @@ fn load(
         heard: None,
         drums: None,
         refs: Vec::new(),
+        tex: None,
     })
 }
 
@@ -3370,6 +3583,7 @@ fn spawn_load(
     lang: &'static str,
     al: Option<super::aligntools::Spec>,
     drum_files: Vec<(String, i64)>,
+    play: Option<u64>,
 ) -> Option<mpsc::Receiver<Result<Loaded, String>>> {
     let (tx, rx) = mpsc::channel();
     let (a, b) = range;
@@ -3380,6 +3594,8 @@ fn spawn_load(
                 Some(s) => load_align(&dir, s, &prog),
                 // 1.5.2 drums
                 None if tool == Tool::Drums => drums::load(&dir, &drum_files, a, b, &prog),
+                // 1.10.0 texture
+                None if tool.is_texture() => texture::load(&dir, &files, a, b, play, &prog),
                 None => load(&dir, &files, a, b, tool, &prog, lang),
             }))
             .unwrap_or_else(|_| Err("the analysis failed".into()));
@@ -3435,6 +3651,7 @@ fn load_lyrics(
         vocal: None,
         drums: None,
         refs: Vec::new(),
+        tex: None,
     })
 }
 
@@ -3480,6 +3697,7 @@ fn load_align(
         heard: None,
         drums: None,
         refs: Vec::new(),
+        tex: None,
     })
 }
 

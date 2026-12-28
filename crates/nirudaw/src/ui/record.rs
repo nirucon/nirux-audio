@@ -390,6 +390,10 @@ enum MenuAct {
     Color(ColorOf, u8),
     /// A clip effect into a new take of these clips.
     ClipFx(Vec<u32>, crate::clipfx::ClipFx),
+    // 1.10.0 texture
+    /// A texture clip effect's dialog for a clip (and the other clips
+    /// APPLY does it on).
+    FxTool(u32, Vec<u32>, super::cliptools::Tool),
     /// Part morphing: keep the mixer as the part's snapshot, forget it,
     /// or the bars the glide into the part takes.
     PartSnap(u32),
@@ -6131,7 +6135,7 @@ impl View for RecordView {
                         .hover
                         .filter(|(x, y)| r.contains(*x, *y))
                         .unwrap_or((r.cx(), r.y + 80.0));
-                    self.open_fx_menu(ctx.ui.clips.clone(), x, y, out);
+                    self.open_fx_menu(ctx.ui.clips.clone(), x, y, ctx, out);
                 }
                 return true;
             }
@@ -6894,11 +6898,27 @@ impl RecordView {
 
     /// The palette as a menu at (x, y).
     /// The clip effects menu for `ids` (each effect makes a new take).
-    fn open_fx_menu(&mut self, ids: Vec<u32>, x: f32, y: f32, out: &mut Vec<Action>) {
-        let items: Vec<(String, MenuAct)> = crate::clipfx::ClipFx::menu()
+    fn open_fx_menu(&mut self, ids: Vec<u32>, x: f32, y: f32, ctx: &Ctx, out: &mut Vec<Action>) {
+        let mut items: Vec<(String, MenuAct)> = crate::clipfx::ClipFx::menu()
             .into_iter()
             .map(|fx| (fx.name().to_uppercase(), MenuAct::ClipFx(ids.clone(), fx)))
             .collect();
+        // 1.10.0 texture: the effects with a dialog (for the first clip,
+        // APPLY does it on all); a MIDI clip gets VARISPEED only.
+        if let Some(first) = ids.first().copied() {
+            let audio = ctx
+                .project
+                .find_clip(first)
+                .is_some_and(|(_, c)| matches!(c.data, ClipData::Audio { .. }));
+            for t in super::cliptools::texture::TOOLS {
+                if audio || t == super::cliptools::Tool::Varispeed {
+                    items.push((
+                        format!("{}...", t.name()),
+                        MenuAct::FxTool(first, ids[1..].to_vec(), t),
+                    ));
+                }
+            }
+        }
         let r = self.last_r.get();
         let h = (items.len() as f32 * 20.0 + 8.0).min(r.h - 20.0);
         self.menu = Some(Menu {
@@ -7043,6 +7063,9 @@ impl RecordView {
                         for id in ids {
                             out.push(Action::Send(ToEngine::ClipFx { clip: *id, fx: *fx }));
                         }
+                    } else if let Some((_, MenuAct::FxTool(clip, also, t))) = menu.items.get(i) {
+                        super::cliptools::open_for(*clip, *t, also.clone());
+                        out.push(Action::Redraw);
                     } else if let Some((_, MenuAct::Color(of, ci))) = menu.items.get(i) {
                         Self::apply_color(of, *ci, ctx, out);
                     } else if let Some((_, act)) = menu.items.get(i).filter(|it| {
@@ -7595,7 +7618,10 @@ impl RecordView {
                     if !ids.contains(&clip.id) {
                         ids = vec![clip.id];
                     }
-                    self.open_fx_menu(ids, x, y, out);
+                    // 1.10.0 texture: the clip clicked first (its dialog).
+                    ids.retain(|i| *i != clip.id);
+                    ids.insert(0, clip.id);
+                    self.open_fx_menu(ids, x, y, ctx, out);
                     return true;
                 }
                 // A comp boundary's crossfade: drag it (or its edges),
