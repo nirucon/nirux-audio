@@ -640,6 +640,28 @@ pub const ACTIONS: &[ActionDef] = &[
         &["Shift+Z"],
         None,
     ),
+    // 1.11.0 tools
+    a(
+        "tracks_taller",
+        REC,
+        "Every track a little taller (like Ctrl+Alt+wheel)",
+        &["Alt++", "Alt+="],
+        None,
+    ),
+    a(
+        "tracks_shorter",
+        REC,
+        "Every track a little shorter",
+        &["Alt+-"],
+        None,
+    ),
+    a(
+        "context_menu",
+        REC,
+        "The menu of the selected clip (or of the selected track)",
+        &["Shift+F10"],
+        None,
+    ),
     a(
         "rename_clip",
         REC,
@@ -939,6 +961,42 @@ pub const ACTIONS: &[ActionDef] = &[
         G,
         "Show mode: lock deleting, new tracks, other projects and undo",
         &["Ctrl+Shift+L"],
+        None,
+    ),
+    // 1.11.0 tools
+    a(
+        "palette",
+        G,
+        "COMMANDS: search every action and run it",
+        &["Ctrl+K", "Ctrl+Shift+P"],
+        None,
+    ),
+    a(
+        "tools_menu",
+        G,
+        "The TOOLS menu (every tool by kind)",
+        &["F10"],
+        None,
+    ),
+    a(
+        "unsolo_all",
+        G,
+        "Unsolo every track",
+        &["Alt+Shift+S"],
+        None,
+    ),
+    a(
+        "unmute_all",
+        G,
+        "Unmute every track",
+        &["Alt+Shift+U"],
+        None,
+    ),
+    a(
+        "disarm_all",
+        G,
+        "Disarm every track (nothing records)",
+        &["Alt+Shift+A"],
         None,
     ),
 ];

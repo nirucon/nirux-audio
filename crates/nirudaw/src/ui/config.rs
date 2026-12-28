@@ -48,6 +48,10 @@ pub struct UiConfig {
     /// 1.6.3 rec: audio splits and trims do not snap to zero crossings.
     #[serde(default)]
     pub no_zero: bool,
+    /// 1.11.0 tools: the commands run last from TOOLS or COMMANDS (first
+    /// the latest), shown first in COMMANDS.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_cmds: Vec<String>,
 }
 
 pub fn dir() -> PathBuf {

@@ -976,6 +976,20 @@ impl TrackMenu {
         }
     }
 
+    // 1.11.0 tools
+    /// Item `it` chosen as if clicked (TOOLS and COMMANDS): a page item
+    /// opens its page and the menu stays; an item the menu does not have
+    /// leaves it open as it is.
+    pub fn choose_item(&mut self, it: Item) -> Out {
+        match self.items.iter().position(|i| *i == it) {
+            Some(i) => {
+                self.hover = Some(Pos::Item(i));
+                self.choose(Pos::Item(i))
+            }
+            None => Out::Keep,
+        }
+    }
+
     /// A press at (x, y): outside closes it.
     pub fn click(&mut self, x: f32, y: f32) -> Out {
         if let Some(e) = self.export.as_mut() {
