@@ -5793,6 +5793,8 @@ impl Engine {
             ToEngine::Export { spec } => self.export(Some(spec), None),
             ToEngine::ExportTracks { spec, job } => self.export(Some(spec), Some(job)),
             ToEngine::ExportRpp => self.export(None, None),
+            // 1.11.0 export
+            ToEngine::ExportCheck { spec } => self.export_check(spec),
             ToEngine::Devices => {
                 let (tx, rx) = mpsc::channel();
                 let current = self.current_device();
@@ -8478,7 +8480,13 @@ impl Engine {
                             }
                             None => crate::export::export_report(&p, &dir, s, &mut progress),
                         }
-                        .map(|r| r.message())
+                        .map(|r| {
+                            // 1.11.0 export: the RELEASE CHECK of the files.
+                            if let Some(check) = r.check.clone() {
+                                let _ = tx2.send(FromEngine::ExportCheck { check });
+                            }
+                            r.message()
+                        })
                     }
                     None => crate::rpp::write(&p, &dir).map(|f| {
                         format!("{what}: {}", f.strip_prefix(&dir).unwrap_or(&f).display())
@@ -8486,6 +8494,65 @@ impl Engine {
                 }));
                 let text = match run {
                     Ok(Ok(line)) => (line, false),
+                    Ok(Err(e)) => (format!("{what}: {e}"), true),
+                    Err(e) if crate::export::was_cancelled(&*e) => {
+                        (format!("{what} cancelled"), false)
+                    }
+                    Err(_) => (format!("{what} failed"), true),
+                };
+                let _ = tx.send(FromEngine::Progress {
+                    what: what.into(),
+                    done: 1.0,
+                });
+                let _ = tx.send(FromEngine::Message {
+                    text: text.0,
+                    error: text.1,
+                });
+            })
+            .ok();
+        self.workers.push(rx);
+    }
+
+    // 1.11.0 export
+    /// RELEASE CHECK before export on a worker thread: render what `spec`
+    /// would write and measure it (nothing is written).
+    fn export_check(&mut self, spec: ExportSpec) {
+        self.flush_states();
+        let (p, dir) = (self.project.clone(), self.dir.clone());
+        let (tx, rx) = mpsc::channel();
+        let what = "Release check";
+        let live = self.live_renderer("Release check");
+        std::thread::Builder::new()
+            .name("nirudaw-check".into())
+            .spawn(move || {
+                if let Some(l) = live {
+                    crate::export::set_live(Some(Box::new(l)));
+                }
+                let tx2 = tx.clone();
+                let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let mut last = Instant::now();
+                    let mut progress = |f: f32| {
+                        if last.elapsed() > Duration::from_millis(100) {
+                            last = Instant::now();
+                            let _ = tx2.send(FromEngine::Progress {
+                                what: what.into(),
+                                done: f.min(0.999),
+                            });
+                        }
+                    };
+                    crate::export::check_only(&p, &dir, &spec, &mut progress)
+                }));
+                let text = match run {
+                    Ok(Ok(check)) => {
+                        let n = check.warnings.len()
+                            + check.files.iter().map(|f| f.warnings.len()).sum::<usize>();
+                        let _ = tx.send(FromEngine::ExportCheck { check });
+                        match n {
+                            0 => ("Release check: no warnings".to_string(), false),
+                            1 => ("Release check: 1 warning".to_string(), false),
+                            n => (format!("Release check: {n} warnings"), false),
+                        }
+                    }
                     Ok(Err(e)) => (format!("{what}: {e}"), true),
                     Err(e) if crate::export::was_cancelled(&*e) => {
                         (format!("{what} cancelled"), false)

@@ -3283,20 +3283,45 @@ done locally (on the CPU; a GPU is used when there is one).
 
 ## Export
 
-`Ctrl+E` opens Export:
+`Ctrl+E` opens Export. From the top:
 
-- **Mix**: the whole project, or **Region**: the loop, a part or a song.
-- **Album**: one file per song of the project (the SONGS row), named
-  `01 Song.wav`, `02 Next Song.wav` and so on, in a folder
-  `<Project>-album-<date>`. Each file is its song with its own ring-out:
-  the next song's clips are left out of the render, so its tail never
-  carries the next song. **GAP** adds 2 or 4 s of silence after each song
-  but the last. Loudness normalize treats each song on its own. MP3s are
-  tagged with the song as the title, the project as the album, the track
-  number ("2/9") and the artist.
-- **Stems**: one file per track and per bus, each with its own reverb and
-  echo tails. A button per track (every one lit at first) leaves a track
-  out; ALL takes them all again.
+- **RANGE (1.11.0)**: what the export covers, in one place.
+  - **PROJECT**: from the start to the end of the last clip, plus the
+    tail.
+  - **SELECTION**: the time selection (Ctrl+drag over audio in Record),
+    or, without one, the selected clips from the first one's start to
+    the last one's end.
+  - **LOOP**: the loop range (whether the loop is on or not).
+  - **SONGS**: songs of the SONGS row, one file each, named
+    `01 Song.wav`, `02 Next Song.wav` and so on, in a folder
+    `<Project>-album-<date>` (this is EXPORT ALBUM). Every song is lit at
+    first; a click on a song picks that one alone, more clicks add or
+    leave out songs, ALL takes them all again. A file keeps its song's
+    number, so `03 Song.wav` stays 3 when only it is exported. Each file
+    is its song with its own ring-out: the next song's clips are left
+    out of the render, so its tail never carries the next song. **GAP**
+    (next to TAIL) adds 2 or 4 s of silence after each song but the
+    last. MP3s are tagged with the song as the title, the project as the
+    album, the track number ("2/9") and the artist.
+  - **PARTS**: parts of the parts lane, picked the same way, one file
+    each (`01 Intro.wav`, `02 Verse.wav`) in `<Project>-parts-<date>`.
+  - The line under the buttons says what the range is in time.
+- **TAIL (1.11.0)**: **AUTO** renders on after the end until the mix has
+  stayed under -90 dBFS for a second (at most 30 s) and ends the file at
+  its last sample above -90 dBFS; **OFF** cuts at the end of the range;
+  **FIXED** renders exactly 5 s after it (click again for 10, 20 and 2
+  s). A range in the middle of a song (SELECTION, LOOP, PARTS) rings out
+  without what comes after it: clips that start at its end are left out,
+  MIDI clips that play on over the end stop there (their notes end and
+  ring out through the instrument's release), and audio clips over the
+  end fade out over 10 ms after it, so the cut never clicks. Inside the
+  range nothing changes.
+- **WHAT**: **MIX** through the master, or **STEMS**: one file per track
+  and per bus, each with its own reverb and echo tails, before the
+  master. A button per track (every one lit at first) leaves a track
+  out; ALL takes them all again. Stems follow the RANGE: with SONGS or
+  PARTS each song or part gets a folder of its own inside the stems
+  folder.
 - **One track or one clip**: EXPORT TRACK... in the track menu, EXPORT
   CLIP... in the clip menu (see the track menu and the clip menu).
 - **MIDI**: Export > MIDI FILE (.MID) writes the project's MIDI as a
@@ -3306,12 +3331,22 @@ done locally (on the CPU; a GPU is used when there is one).
   meters. EXPORT AS MIDI FILE in the clip menu writes the chosen MIDI
   clips, from the first one's start, with the tempo and meter there. The
   files are `<Project>.mid` and `<Project> - <clip>.mid` in `export/`.
-- **Format**: WAV 24-bit, WAV 32-bit float or FLAC 24-bit for masters,
-  or MP3 for listening and sharing: **MP3 320** (320 kbps constant bit
-  rate, the default MP3) or **MP3 V0** (the best variable bit rate). The
-  MP3 tag carries the project name as the title (stems: "PROJECT: STEM")
-  and the **ARTIST** typed under the MP3 buttons (remembered in
+- **FORMAT**: **WAV 24**, **WAV 32F** (32-bit float) or **FLAC 24** for
+  masters, **WAV 16** and **FLAC 16** (1.11.0) for CD and streaming, or
+  MP3 for listening and sharing: **MP3 320** (320 kbps constant bit rate,
+  the default MP3) or **MP3 V0** (the best variable bit rate). The MP3
+  tag carries the project name as the title (stems: "PROJECT: STEM") and
+  the **ARTIST** typed under the MP3 buttons (remembered in
   `settings.json`).
+  - 16-bit files are dithered: **DITHER TPDF** (triangular, one step each
+    way: the noise is -101 dBFS and never follows the music, so quiet
+    fades keep no grit) or **DITHER SHAPED** (the same, noise shaped
+    F-weighted: 12 to 25 dB less noise where the ear hears best, more
+    above 14 kHz). Digital silence stays silence. 24-bit files keep
+    their fine TPDF dither as before.
+  - **RATE** converts the files to **44.1 K** or **48 K** with
+    NIRUMASTERLAB's resampler (flat to 20 kHz, nothing folds back: more
+    than 120 dB down). Click it to step PROJECT, 44.1 K, 48 K.
 - **Speed (1.5.0)**: exports use the engine's worker threads for the
   tracks (one per core but one, at most seven), and the file is the same
   bit for bit as from one thread. `NIRUDAW_EXPORT_THREADS=0` (or DSP
@@ -3321,8 +3356,47 @@ done locally (on the CPU; a GPU is used when there is one).
   exported on one thread, as before 1.5.0, so the file never depends on
   the threads; the export message then ends with "one thread: NIRUSPACE
   loads in the background" (or the plugin it found).
-- **Loudness**: as it is, or normalized to an integrated loudness (for
-  example -14 LUFS), never above -1 dB true peak.
+- **LOUDNESS**: **AS MIXED**, or a target (-23, -16, -14, -9 LUFS
+  integrated). Without LEVEL SONGS one gain per file brings it to the
+  target, but never above the **CEILING** (-1 dBTP; click for -0.3 and
+  -2.0): then the file stays under the target and the message says so.
+  Every song or part is treated on its own.
+- **LEVEL SONGS (1.11.0)**: every file reaches the target: a gain, and
+  where the peaks would go over the ceiling, a final true-peak limiter
+  (NIRUMASTERLAB's, program dependent release) holds them, the gain
+  corrected until the loudness is within a few hundredths of a LU. With
+  AS MIXED the songs meet at their average loudness (so an album keeps
+  its overall level and its songs sit together). Nothing else is done
+  to the sound: no fades, and every tail rings out as rendered. Stems
+  are never limited (they would no longer add up).
+- **QUICK MASTER (1.11.0)**: for simple releases without NIRUMASTERLAB,
+  one click writes a folder `<Project>-<bundle>-<date>` with the RANGE
+  (one file for PROJECT, SELECTION or LOOP, named after the project; a
+  file per song or part):
+  - **BANDCAMP**: WAV 24 (FLAC 24 when a FLAC format is chosen) at the
+    project's rate in `WAV/` (or `FLAC/`), and MP3 320 in `MP3/`, with
+    the loudness chosen.
+  - **STREAMING**: WAV 16-bit 44.1 kHz, dithered, -14 LUFS with LEVEL
+    SONGS and -1 dBTP, whatever is chosen above.
+  - **CD**: WAV 16-bit 44.1 kHz with the album's gaps (GAP, 2 s when
+    none is set), the loudness chosen.
+  - **DEMO**: MP3 320.
+  MP3s carry the tags as above. Without LAME, BANDCAMP and DEMO are
+  greyed like the MP3 buttons.
+- **EXPORT** writes the files; **CHECK** renders and measures them first
+  without writing anything (a long album takes as long as its export).
+- **RELEASE CHECK (1.11.0)**: under the buttons, a line per file with
+  its integrated loudness (LUFS), true peak (dBTP), loudness range (LRA,
+  LU) and PLR (true peak minus loudness, dB), after CHECK or after every
+  export (of the mix, songs, parts and bundles). Plain warnings in the
+  accent colour: samples that clip at 0 dBFS, a true peak over -1 dBTP
+  ("it can distort as MP3 or on streaming"), louder than streaming plays
+  (-14 LUFS, and how much it is turned down), a limiter taking more than
+  6 dB, little room for peaks (PLR under 7 dB), almost silent files, and
+  songs further apart than 3 LU. The status line counts the warnings.
+- **NEED MORE? NIRUMASTERLAB** (bottom row, after an export, when
+  NIRUMASTERLAB is installed) opens NIRUMASTERLAB with the exported files
+  (the lossless ones of a bundle) for a full master.
 - **Real time (1.9.0)**: with a hardware insert on, the export plays
   through the unit in real time (see Hardware inserts) and the panel says
   so above EXPORT. Escape cancels.
@@ -4038,7 +4112,7 @@ Settings and on the `?` card.
 
 `nirudaw --help` lists the commands that work without a window:
 `nirudaw new NAME --template ensamverk`, `nirudaw render DIR OUT.wav`,
-`nirudaw export DIR --stems --flac --normalize -14` (or `--mp3`, `--mp3-v0`, `--artist NAME`; `--album [--gap SECS]` writes one file per song; `--midi` writes the project's MIDI as a `.mid`), `nirudaw rpp DIR`,
+`nirudaw export DIR --stems --flac --normalize -14` (or `--mp3`, `--mp3-v0`, `--artist NAME`; `--album [--gap SECS]` writes one file per song; `--midi` writes the project's MIDI as a `.mid`; 1.11.0: `--range project|loop|songs|parts|BEAT:BEAT`, `--songs all|1,3`, `--parts all|2`, `--tail auto|off|SECS`, `--wav16` or `--flac16` with `--shaped`, `--rate 44100|48000`, `--normalize LUFS --level-songs`, `--ceiling DBTP`, `--bundle bandcamp|streaming|cd|demo`, and `--check` for the RELEASE CHECK alone; every export prints the release check after the files), `nirudaw rpp DIR`,
 `nirudaw info DIR`, `nirudaw disk DIR`, `nirudaw collect DIR`,
 `nirudaw archive DIR [OUT]`, `nirudaw devices`, `nirudaw --bench [DIR] [--json]` (see [This machine](#this-machine-the-performance-profile)), `nirudaw loopback-test --out N --in N`
 (the cable test, see [Loopback test](#loopback-test-check-the-interface-with-a-cable)), and `nirudaw ctl ...`, which talks

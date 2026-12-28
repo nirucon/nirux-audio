@@ -158,9 +158,7 @@ pub fn pick(m: &mut Menu<ExpAct>, a: ExpAct, track: u32) -> Option<ToEngine> {
                     range: None,
                     normalize: None,
                     tail: true,
-                    dir: None,
-                    artist: None,
-                    gap: 0.0,
+                    ..Default::default()
                 },
                 job: TrackJob {
                     tracks: vec![track],

@@ -2798,6 +2798,12 @@ impl App {
     }
 
     fn open_panel(&mut self, kind: PanelKind) {
+        // 1.11.0 export: SELECTION is Record's time selection.
+        if matches!(kind, PanelKind::Export) {
+            let st = &self.conn.st;
+            let sel = self.views.record.time_selection(&st.project, &st.tm);
+            self.panels.set_export_selection(sel);
+        }
         for m in self.panels.show(kind, false) {
             self.conn.send(&m);
         }

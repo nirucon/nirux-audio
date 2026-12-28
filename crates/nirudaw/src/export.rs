@@ -44,7 +44,10 @@ use crate::engine::dsp::{integrated, TruePeak};
 use crate::engine::host::pair;
 use crate::engine::program::BLOCK;
 use crate::engine::rt::Cmd;
-use crate::ipc::{ExportFormat, ExportSpec, ExportWhat, TrackJob, TrackRange, TrackSound};
+use crate::ipc::{
+    Bundle, ExportFormat, ExportSpec, ExportWhat, FileCheck, ReleaseCheck, TrackJob, TrackRange,
+    TrackSound,
+};
 use crate::model::{clip_end, Monitor, Project, Target, TrackKind};
 use crate::tempo::TempoMap;
 use std::path::{Path, PathBuf};
@@ -85,6 +88,9 @@ pub struct Report {
     /// Rendered on one thread because of this plugin (its name), which
     /// loads in the background (1.5.0).
     pub one_thread: Option<&'static str>,
+    /// 1.11.0 export: RELEASE CHECK of the files (the mix, songs, parts
+    /// and bundles; None for stems and tracks).
+    pub check: Option<ReleaseCheck>,
 }
 
 impl Report {
@@ -108,9 +114,18 @@ impl Report {
             ),
             None => format!("Exported {what}"),
         };
-        match self.one_thread {
+        let line = match self.one_thread {
             Some(name) => format!("{line} (one thread: {name} loads in the background)"),
             None => line,
+        };
+        // 1.11.0 export: the release check's warnings, counted.
+        let warn = self.check.as_ref().map_or(0, |c| {
+            c.warnings.len() + c.files.iter().map(|f| f.warnings.len()).sum::<usize>()
+        });
+        match warn {
+            0 => line,
+            1 => format!("{line}; RELEASE CHECK: 1 warning (Ctrl+E)"),
+            n => format!("{line}; RELEASE CHECK: {n} warnings (Ctrl+E)"),
         }
     }
 }
@@ -145,208 +160,629 @@ pub fn export_report_only(
     only: Option<&[u32]>,
     progress: &mut dyn FnMut(f32),
 ) -> Result<Report, String> {
-    let tm = TempoMap::new(&p.time, p.sample_rate);
-    let (a, b) = match (spec.what, spec.range) {
-        (_, Some(r)) => r,
-        (ExportWhat::Region, None) => (p.looping.start, p.looping.end),
-        _ => (0.0, p.end_beat(&tm)),
-    };
-    let (a, b) = (a.min(b).max(0.0), a.max(b).max(0.0));
-    let from = tm.beat_to_sample(a).round() as i64;
-    let frames = (tm.beat_to_sample(b).round() as i64 - from).max(0) as usize;
-    if frames == 0 && !spec.tail {
-        return Err("Nothing to export: the range is empty".into());
+    run(p, dir, spec, only, false, progress)
+}
+
+// 1.11.0 export
+/// RELEASE CHECK before export: render what `spec` would write, level it
+/// as the export would, and measure it; nothing is written.
+pub fn check_only(
+    p: &Project,
+    dir: &Path,
+    spec: &ExportSpec,
+    progress: &mut dyn FnMut(f32),
+) -> Result<ReleaseCheck, String> {
+    if spec.what == ExportWhat::Stems {
+        return Err("RELEASE CHECK is for the mix, songs and parts (not stems)".into());
     }
-    let out = spec.dir.clone().unwrap_or_else(|| dir.join("export"));
-    let base = safe_name(&p.name);
-    let stamp = stamp();
-    let ext = match spec.format {
-        ExportFormat::Flac24 => "flac",
-        ExportFormat::Mp3Cbr320 | ExportFormat::Mp3V0 => "mp3",
-        _ => "wav",
-    };
-    if spec.format.is_mp3() && !crate::mp3::available() {
+    run(p, dir, spec, None, true, progress).map(|r| r.check.unwrap_or_default())
+}
+
+/// The export, or (`dry`) only its release check.
+fn run(
+    p: &Project,
+    dir: &Path,
+    spec: &ExportSpec,
+    only: Option<&[u32]>,
+    dry: bool,
+    progress: &mut dyn FnMut(f32),
+) -> Result<Report, String> {
+    let tm = TempoMap::new(&p.time, p.sample_rate);
+    let pieces = pieces(p, spec, &tm)?;
+    let outs = outs(spec);
+    if outs.iter().any(|o| o.format.is_mp3()) && !crate::mp3::available() {
         return Err(crate::mp3::MISSING_HINT.into());
     }
-    let artist = spec.artist.clone().unwrap_or_default();
-    let tags = |title: String| crate::mp3::Tags {
-        title,
-        artist: artist.clone(),
-        ..Default::default()
-    };
-    let mix_copy = offline_copy(p);
+    if spec.bundle.is_some() && spec.what == ExportWhat::Stems {
+        return Err("Bundles are for the mix, songs and parts: choose MIX".into());
+    }
+    let out = spec.dir.clone().unwrap_or_else(|| dir.join("export"));
     let mut report = Report {
         one_thread: one_thread_note(p),
         ..Report::default()
     };
-    match spec.what {
-        ExportWhat::Mix | ExportWhat::Region => {
-            let (mut l, mut r) = render(&mix_copy, dir, None, from, frames, spec.tail, &mut |f| {
-                progress(f * 0.95)
-            });
-            if let Some(target) = spec.normalize {
-                let (g, n) = normalize_gain(&l, &r, p.sample_rate, target);
-                apply_gain(&mut l, &mut r, g);
-                report.normalized = Some(finish_norm(n, g, &[(&l, &r)], p.sample_rate));
-            }
-            std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
-            let kind = if spec.what == ExportWhat::Region {
-                "-region"
-            } else {
-                ""
-            };
-            let path = out.join(format!("{base}{kind}-{stamp}.{ext}"));
-            write_file(
-                &path,
-                spec.format,
-                p.sample_rate,
-                &l,
-                &r,
-                &tags(p.name.clone()),
-            )?;
-            report.seconds = l.len() as f64 / p.sample_rate as f64;
-            report.files.push(path);
-        }
-        ExportWhat::Stems => {
-            let stem_dir = out.join(format!("{base}-stems-{stamp}"));
-            let mut stems = stem_list(p);
-            if let Some(o) = only {
-                stems.retain(|(id, _)| o.contains(id));
-            }
-            if stems.is_empty() {
-                return Err("Nothing to export: no tracks".into());
-            }
-            let total = stems.len() + usize::from(spec.normalize.is_some());
-            let mut gain = 1.0f32;
-            let mut norm = None;
-            if let Some(target) = spec.normalize {
-                let (l, r) = render(&mix_copy, dir, None, from, frames, spec.tail, &mut |f| {
-                    progress(f / total as f32 * 0.95)
-                });
-                let (g, n) = normalize_gain(&l, &r, p.sample_rate, target);
-                gain = g;
-                norm = Some((n, l, r));
-            }
-            let mut rendered: Vec<(String, String, Vec<f32>, Vec<f32>)> = Vec::new();
-            for (k, (id, name)) in stems.iter().enumerate() {
-                let done = k + usize::from(spec.normalize.is_some());
-                let (copy, only) = stem_copy(p, *id);
-                let (l, r) = render(&copy, dir, only, from, frames, spec.tail, &mut |f| {
-                    progress((done as f32 + f) / total as f32 * 0.95)
-                });
-                rendered.push((
-                    format!("{:02}-{}.{ext}", k + 1, safe_name(name)),
-                    name.clone(),
-                    l,
-                    r,
-                ));
-            }
-            if let Some((n, mut ml, mut mr)) = norm {
-                // The peak limit holds for the mix and for every stem.
-                let mut peak = true_peak_db(&ml, &mr);
-                for (_, _, l, r) in &rendered {
-                    peak = peak.max(true_peak_db(l, r));
-                }
-                let mut g = gain;
-                let room = db_to_lin(NORMALIZE_PEAK_DB - peak);
-                if g > room {
-                    g = room;
-                }
-                for (_, _, l, r) in rendered.iter_mut() {
-                    apply_gain(l, r, g);
-                }
-                apply_gain(&mut ml, &mut mr, g);
-                let mut all: Vec<(&[f32], &[f32])> = vec![(&ml, &mr)];
-                all.extend(
-                    rendered
-                        .iter()
-                        .map(|(_, _, l, r)| (l.as_slice(), r.as_slice())),
-                );
-                let mut res = finish_norm(n, g, &all, p.sample_rate);
-                res.after = loudness(&ml, &mr, p.sample_rate);
-                report.normalized = Some(res);
-            }
-            std::fs::create_dir_all(&stem_dir)
-                .map_err(|e| format!("{}: {e}", stem_dir.display()))?;
-            for (name, stem, l, r) in &rendered {
-                let path = stem_dir.join(name);
-                let t = tags(format!("{}: {stem}", p.name));
-                write_file(&path, spec.format, p.sample_rate, l, r, &t)?;
-                if report.files.is_empty() {
-                    report.seconds = l.len() as f64 / p.sample_rate as f64;
-                }
-                report.files.push(path);
-            }
-        }
-        ExportWhat::Album => album(p, dir, spec, &out, ext, &mut report, progress)?,
+    if spec.what == ExportWhat::Stems {
+        stems(
+            p,
+            dir,
+            spec,
+            only,
+            &tm,
+            &pieces,
+            &out,
+            &mut report,
+            progress,
+        )?;
+    } else {
+        mixes(
+            p,
+            dir,
+            spec,
+            &tm,
+            &pieces,
+            &outs,
+            &out,
+            dry,
+            &mut report,
+            progress,
+        )?;
     }
     progress(1.0);
     Ok(report)
 }
 
-/// EXPORT ALBUM: every song of the project (`model::Song`) as its own
-/// file in `<out>/<Project>-album-<stamp>/`, "01 Song.ext", the song's
-/// range with its own tail (the next song's clips are left out of the
-/// render, `songs::alone`), each normalized to the target on its own,
-/// MP3s tagged with the album (the project), title and track number, and
-/// `spec.gap` seconds of silence after each song but the last.
-fn album(
+/// How a piece is rendered apart from what comes after it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Iso {
+    /// The project as it is (the whole project).
+    Whole,
+    /// A song: clips that start at or after its end are left out
+    /// (`songs::alone`), so its tail is its own ring-out.
+    Song,
+    /// A range in the middle (selection, loop, part) with a tail: also
+    /// the clips that play on over its end stop there (`cut_after`).
+    Cut,
+}
+
+/// One file's worth of the project (a song, a part, the range).
+#[derive(Clone, Debug)]
+struct Piece {
+    /// The file name without the extension.
+    name: String,
+    /// The MP3 title.
+    title: String,
+    /// The MP3 track number ("2/9"), empty for none.
+    track: String,
+    a: f64,
+    b: f64,
+    iso: Iso,
+    /// Silence after it (`spec.gap`; songs but the last).
+    gap: bool,
+}
+
+/// The pieces of an export and the folder kind (None: one file straight
+/// in the export folder, as before 1.11.0).
+struct Pieces {
+    list: Vec<Piece>,
+    folder: Option<&'static str>,
+}
+
+/// What `spec` covers (docs/NIRUDAW.md, Export: RANGE).
+fn pieces(p: &Project, spec: &ExportSpec, tm: &TempoMap) -> Result<Pieces, String> {
+    let tail = spec.tail;
+    let bundle = spec.bundle.is_some();
+    if spec.what == ExportWhat::Album || !spec.songs.is_empty() {
+        let all = crate::songs::album(p);
+        if all.is_empty() {
+            return Err(
+                "Nothing to export: the project has no songs (the SONGS row in Record)".into(),
+            );
+        }
+        let n = all.len();
+        let chosen: Vec<_> = all
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| spec.songs.is_empty() || spec.songs.contains(i))
+            .collect();
+        if chosen.is_empty() {
+            return Err("Nothing to export: no such songs".into());
+        }
+        let last = chosen.len() - 1;
+        let list = chosen
+            .into_iter()
+            .enumerate()
+            .map(|(k, (i, (num, stem, a, b)))| Piece {
+                name: stem,
+                title: p.songs[i].name.clone(),
+                track: format!("{num}/{n}"),
+                a,
+                b,
+                iso: Iso::Song,
+                gap: k < last,
+            })
+            .collect();
+        return Ok(Pieces {
+            list,
+            folder: Some("album"),
+        });
+    }
+    if !spec.parts.is_empty() {
+        let mut list = Vec::new();
+        for (i, part) in p.parts.iter().enumerate() {
+            if !spec.parts.contains(&i) {
+                continue;
+            }
+            let name = safe_name(&part.name).replace('_', " ");
+            list.push(Piece {
+                name: format!("{:02} {name}", i + 1),
+                title: part.name.clone(),
+                track: String::new(),
+                a: part.start,
+                b: part.end,
+                iso: if tail { Iso::Cut } else { Iso::Whole },
+                gap: false,
+            });
+        }
+        if list.is_empty() {
+            return Err("Nothing to export: no such parts".into());
+        }
+        return Ok(Pieces {
+            list,
+            folder: Some("parts"),
+        });
+    }
+    let (a, b) = match (spec.what, spec.range) {
+        (_, Some(r)) => r,
+        (ExportWhat::Region, None) => (p.looping.start, p.looping.end),
+        _ => (0.0, p.end_beat(tm)),
+    };
+    let (a, b) = (a.min(b).max(0.0), a.max(b).max(0.0));
+    let from = tm.beat_to_sample(a).round() as i64;
+    let frames = (tm.beat_to_sample(b).round() as i64 - from).max(0) as usize;
+    if frames == 0 && !tail {
+        return Err("Nothing to export: the range is empty".into());
+    }
+    let ranged = spec.range.is_some() || spec.what == ExportWhat::Region;
+    let kind = if spec.what == ExportWhat::Region {
+        "-region"
+    } else {
+        ""
+    };
+    let name = if bundle {
+        file_title(&p.name)
+    } else {
+        format!("{}{kind}-{}", safe_name(&p.name), stamp())
+    };
+    Ok(Pieces {
+        list: vec![Piece {
+            name,
+            title: p.name.clone(),
+            track: String::new(),
+            a,
+            b,
+            iso: if ranged && tail { Iso::Cut } else { Iso::Whole },
+            gap: false,
+        }],
+        folder: None,
+    })
+}
+
+/// One kind of file an export writes (a bundle writes several).
+#[derive(Clone, Debug, PartialEq)]
+struct OutKind {
+    /// A folder of its own inside the export's folder (BANDCAMP: "WAV",
+    /// "MP3").
+    sub: Option<&'static str>,
+    format: ExportFormat,
+    /// The sample rate (None: the project's).
+    rate: Option<u32>,
+}
+
+/// The loudness an export is brought to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Loud {
+    target: Option<f32>,
+    level: bool,
+    ceiling: f32,
+    gap: f32,
+    shaped: bool,
+}
+
+/// The files `spec` writes per piece (the bundle's, or its format).
+fn outs(spec: &ExportSpec) -> Vec<OutKind> {
+    let one = |format, rate| OutKind {
+        sub: None,
+        format,
+        rate,
+    };
+    match spec.bundle {
+        None => vec![one(spec.format, spec.rate)],
+        Some(Bundle::Bandcamp) => {
+            let flac = matches!(spec.format, ExportFormat::Flac24 | ExportFormat::Flac16);
+            vec![
+                OutKind {
+                    sub: Some(if flac { "FLAC" } else { "WAV" }),
+                    format: if flac {
+                        ExportFormat::Flac24
+                    } else {
+                        ExportFormat::Wav24
+                    },
+                    rate: spec.rate,
+                },
+                OutKind {
+                    sub: Some("MP3"),
+                    format: ExportFormat::Mp3Cbr320,
+                    rate: spec.rate,
+                },
+            ]
+        }
+        Some(Bundle::Streaming) | Some(Bundle::Cd) => vec![one(ExportFormat::Wav16, Some(44100))],
+        Some(Bundle::Demo) => vec![one(ExportFormat::Mp3Cbr320, spec.rate)],
+    }
+}
+
+/// The loudness of `spec` (STREAMING: -14 LUFS, -1 dBTP, leveled; CD:
+/// a 2 s gap when none is set).
+fn loud(spec: &ExportSpec) -> Loud {
+    let mut l = Loud {
+        target: spec.normalize,
+        level: spec.level,
+        ceiling: spec.ceiling.unwrap_or(NORMALIZE_PEAK_DB).clamp(-12.0, 0.0),
+        gap: spec.gap.clamp(0.0, 30.0),
+        shaped: spec.shaped,
+    };
+    match spec.bundle {
+        Some(Bundle::Streaming) => {
+            l.target = Some(STREAMING_LUFS);
+            l.level = true;
+            l.ceiling = NORMALIZE_PEAK_DB;
+        }
+        Some(Bundle::Cd) if l.gap == 0.0 => l.gap = 2.0,
+        _ => {}
+    }
+    l
+}
+
+/// The tail of `spec`.
+fn tail_of(spec: &ExportSpec) -> Tail {
+    match (spec.tail, spec.tail_secs) {
+        (false, _) => Tail::Off,
+        (true, None) => Tail::Auto,
+        (true, Some(s)) => Tail::Secs(s.clamp(0.0, TAIL_MAX_SECS as f32) as f64),
+    }
+}
+
+/// The project piece `pc` renders from (clips after it left out).
+fn piece_copy(p: &Project, pc: &Piece, tm: &TempoMap) -> Project {
+    match pc.iso {
+        Iso::Whole => offline_copy(p),
+        Iso::Song => offline_copy(&crate::songs::alone(p, pc.b)),
+        Iso::Cut => offline_copy(&cut_after(p, pc.b, tm)),
+    }
+}
+
+/// The samples (from, frames) of beats `a..b`.
+fn span(tm: &TempoMap, a: f64, b: f64) -> (i64, usize) {
+    let from = tm.beat_to_sample(a).round() as i64;
+    let frames = (tm.beat_to_sample(b).round() as i64 - from).max(0) as usize;
+    (from, frames)
+}
+
+/// MIX, a range, songs, parts or a bundle: one file per piece and kind.
+#[allow(clippy::too_many_arguments)]
+fn mixes(
     p: &Project,
     dir: &Path,
     spec: &ExportSpec,
+    tm: &TempoMap,
+    pieces: &Pieces,
+    outs: &[OutKind],
     out: &Path,
-    ext: &str,
+    dry: bool,
     report: &mut Report,
     progress: &mut dyn FnMut(f32),
 ) -> Result<(), String> {
-    let songs = crate::songs::album(p);
-    if songs.is_empty() {
-        return Err("Nothing to export: the project has no songs (the SONGS row in Record)".into());
+    let lo = loud(spec);
+    let tail = tail_of(spec);
+    let base = safe_name(&p.name);
+    let folder = match (spec.bundle, pieces.folder) {
+        (Some(b), _) => out.join(format!(
+            "{base}-{}-{}",
+            b.name().to_ascii_lowercase(),
+            stamp()
+        )),
+        (None, Some(kind)) => out.join(format!("{base}-{kind}-{}", stamp())),
+        (None, None) => out.to_path_buf(),
+    };
+    let artist = spec.artist.clone().unwrap_or_default();
+    let n = pieces.list.len();
+    let rate = p.sample_rate;
+    // AS MIXED with LEVEL SONGS: the songs meet at their average
+    // loudness, so every song is measured first.
+    let mut target = lo.target;
+    let mut spill: Vec<PathBuf> = Vec::new();
+    let share = if lo.level && lo.target.is_none() && n > 1 {
+        0.5
+    } else {
+        0.0
+    };
+    if share > 0.0 {
+        let mut energy = Vec::new();
+        for (k, pc) in pieces.list.iter().enumerate() {
+            let (from, frames) = span(tm, pc.a, pc.b);
+            let copy = piece_copy(p, pc, tm);
+            let (l, r) = render(&copy, dir, None, from, frames, tail, &mut |f| {
+                progress((k as f32 + f) / n as f32 * share * 0.97)
+            });
+            let lufs = loudness(&l, &r, rate);
+            if lufs > -70.0 {
+                energy.push(lufs);
+            }
+            let tmp = std::env::temp_dir().join(format!(
+                "nirudaw-export-{}-{k}-{}.f32",
+                std::process::id(),
+                stamp()
+            ));
+            spill_write(&tmp, &l, &r)?;
+            spill.push(tmp);
+        }
+        target = Some(mean_lufs(&energy));
     }
-    let tm = TempoMap::new(&p.time, p.sample_rate);
-    let folder = out.join(format!("{}-album-{}", safe_name(&p.name), stamp()));
-    std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-    let n = songs.len();
-    let gap = (spec.gap.clamp(0.0, 30.0) as f64 * p.sample_rate as f64) as usize;
+    let done_spill = |spill: &[PathBuf]| {
+        for f in spill {
+            let _ = std::fs::remove_file(f);
+        }
+    };
+    let mut checks = Vec::new();
+    let mut paths = Vec::new();
     let mut peak = f32::MIN;
     let mut first_norm: Option<Normalized> = None;
-    for (k, (num, stem, a, b)) in songs.iter().enumerate() {
-        let from = tm.beat_to_sample(*a).round() as i64;
-        let frames = (tm.beat_to_sample(*b).round() as i64 - from).max(0) as usize;
-        let copy = offline_copy(&crate::songs::alone(p, *b));
-        let (mut l, mut r) = render(&copy, dir, None, from, frames, spec.tail, &mut |f| {
-            progress((k as f32 + f) / n as f32 * 0.97)
-        });
-        if let Some(target) = spec.normalize {
-            let (g, nn) = normalize_gain(&l, &r, p.sample_rate, target);
-            apply_gain(&mut l, &mut r, g);
-            let res = finish_norm(nn, g, &[(&l, &r)], p.sample_rate);
-            peak = peak.max(res.true_peak);
-            if first_norm.is_none() {
-                first_norm = Some(res);
-            }
-        }
-        if k + 1 < n && gap > 0 {
-            l.resize(l.len() + gap, 0.0);
-            r.resize(r.len() + gap, 0.0);
-        }
-        let title = p.songs[k].name.clone();
-        let tags = crate::mp3::Tags {
-            title,
-            artist: spec.artist.clone().unwrap_or_default(),
-            album: p.name.clone(),
-            track: format!("{num}/{n}"),
-        };
-        let path = folder.join(format!("{stem}.{ext}"));
-        write_file(&path, spec.format, p.sample_rate, &l, &r, &tags)?;
-        if report.files.is_empty() {
-            report.seconds = l.len() as f64 / p.sample_rate as f64;
-        }
-        report.files.push(path);
+    if !dry {
+        std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     }
+    let result = (|| -> Result<(), String> {
+        for (k, pc) in pieces.list.iter().enumerate() {
+            let at = |f: f32| share + (k as f32 + f) / n as f32 * (1.0 - share);
+            let (l0, r0) = match spill.get(k) {
+                Some(f) => spill_read(f)?,
+                None => {
+                    let (from, frames) = span(tm, pc.a, pc.b);
+                    let copy = piece_copy(p, pc, tm);
+                    render(&copy, dir, None, from, frames, tail, &mut |f| {
+                        progress(at(f * 0.9) * 0.97)
+                    })
+                }
+            };
+            // Each rate once: converted, brought to the loudness, written
+            // in every kind at that rate.
+            let mut rates: Vec<u32> = Vec::new();
+            for o in outs {
+                let r = o.rate.unwrap_or(rate);
+                if !rates.contains(&r) {
+                    rates.push(r);
+                }
+            }
+            for (ri, &orate) in rates.iter().enumerate() {
+                let (mut l, mut r) = if orate == rate {
+                    (l0.clone(), r0.clone())
+                } else {
+                    nirumasterlab_core::src::convert_stereo(&l0, &r0, rate, orate)
+                };
+                let mut limited = 0.0;
+                if let Some(t) = target {
+                    if lo.level {
+                        let (g, lim) = level(&mut l, &mut r, orate, t, lo.ceiling);
+                        limited = lim;
+                        let res = Normalized {
+                            target: t,
+                            before: loudness(&l0, &r0, rate),
+                            gain_db: g,
+                            after: loudness(&l, &r, orate),
+                            true_peak: true_peak_db(&l, &r),
+                            peak_limited: false,
+                        };
+                        peak = peak.max(res.true_peak);
+                        first_norm.get_or_insert(res);
+                    } else {
+                        let (g, nn) = normalize_gain(&l, &r, orate, t, lo.ceiling);
+                        apply_gain(&mut l, &mut r, g);
+                        let res = finish_norm(nn, g, &[(&l, &r)], orate);
+                        peak = peak.max(res.true_peak);
+                        first_norm.get_or_insert(res);
+                    }
+                } else if lo.level {
+                    // One piece AS MIXED: its own loudness, the peaks held.
+                    let t = loudness(&l, &r, orate);
+                    if t > -70.0 && true_peak_db(&l, &r) > lo.ceiling {
+                        limited = level(&mut l, &mut r, orate, t, lo.ceiling).1;
+                    }
+                }
+                if pc.gap && lo.gap > 0.0 {
+                    let g = (lo.gap as f64 * orate as f64) as usize;
+                    l.resize(l.len() + g, 0.0);
+                    r.resize(r.len() + g, 0.0);
+                }
+                let ext_of = |o: &OutKind| o.format.ext();
+                let first = outs
+                    .iter()
+                    .find(|o| o.rate.unwrap_or(rate) == orate)
+                    .map(|o| format!("{}.{}", pc.name, ext_of(o)))
+                    .unwrap_or_default();
+                if ri == 0 {
+                    checks.push(file_check(&first, &l, &r, orate, limited));
+                }
+                if dry {
+                    continue;
+                }
+                for o in outs.iter().filter(|o| o.rate.unwrap_or(rate) == orate) {
+                    let into = match o.sub {
+                        Some(s) => folder.join(s),
+                        None => folder.clone(),
+                    };
+                    std::fs::create_dir_all(&into)
+                        .map_err(|e| format!("{}: {e}", into.display()))?;
+                    let path = into.join(format!("{}.{}", pc.name, ext_of(o)));
+                    let tags = crate::mp3::Tags {
+                        title: pc.title.clone(),
+                        artist: artist.clone(),
+                        album: if pc.track.is_empty() {
+                            String::new()
+                        } else {
+                            p.name.clone()
+                        },
+                        track: pc.track.clone(),
+                    };
+                    write_as(&path, o.format, orate, lo.shaped, &l, &r, &tags)?;
+                    if report.files.is_empty() {
+                        report.seconds = l.len() as f64 / orate as f64;
+                    }
+                    paths.push(path.clone());
+                    report.files.push(path);
+                }
+            }
+            progress(at(1.0) * 0.97);
+        }
+        Ok(())
+    })();
+    done_spill(&spill);
+    result?;
     if let Some(mut nn) = first_norm {
         nn.true_peak = peak;
         report.normalized = Some(nn);
+    }
+    let warnings = group_warnings(&checks, lo.level);
+    report.check = Some(ReleaseCheck {
+        files: checks,
+        warnings,
+        written: !dry,
+        paths,
+    });
+    Ok(())
+}
+
+/// STEMS: one file per track and bus for each piece (songs and parts:
+/// a folder per piece inside the stems folder).
+#[allow(clippy::too_many_arguments)]
+fn stems(
+    p: &Project,
+    dir: &Path,
+    spec: &ExportSpec,
+    only: Option<&[u32]>,
+    tm: &TempoMap,
+    pieces: &Pieces,
+    out: &Path,
+    report: &mut Report,
+    progress: &mut dyn FnMut(f32),
+) -> Result<(), String> {
+    let tail = tail_of(spec);
+    let base = safe_name(&p.name);
+    let stem_dir = out.join(format!("{base}-stems-{}", stamp()));
+    let mut list = stem_list(p);
+    if let Some(o) = only {
+        list.retain(|(id, _)| o.contains(id));
+    }
+    if list.is_empty() {
+        return Err("Nothing to export: no tracks".into());
+    }
+    let ceiling = spec.ceiling.unwrap_or(NORMALIZE_PEAK_DB).clamp(-12.0, 0.0);
+    let orate = spec.rate.unwrap_or(p.sample_rate);
+    let ext = spec.format.ext();
+    let artist = spec.artist.clone().unwrap_or_default();
+    let np = pieces.list.len();
+    for (pi, pc) in pieces.list.iter().enumerate() {
+        let (from, frames) = span(tm, pc.a, pc.b);
+        let src = match pc.iso {
+            Iso::Whole => p.clone(),
+            Iso::Song => crate::songs::alone(p, pc.b),
+            Iso::Cut => cut_after(p, pc.b, tm),
+        };
+        let into = if pieces.folder.is_some() {
+            stem_dir.join(&pc.name)
+        } else {
+            stem_dir.clone()
+        };
+        let total = list.len() + usize::from(spec.normalize.is_some());
+        let at = |f: f32| (pi as f32 + f) / np as f32 * 0.95;
+        let mut gain = 1.0f32;
+        let mut norm = None;
+        let conv = |l: Vec<f32>, r: Vec<f32>| {
+            if orate == p.sample_rate {
+                (l, r)
+            } else {
+                nirumasterlab_core::src::convert_stereo(&l, &r, p.sample_rate, orate)
+            }
+        };
+        if let Some(target) = spec.normalize {
+            let (l, r) = render(
+                &offline_copy(&src),
+                dir,
+                None,
+                from,
+                frames,
+                tail,
+                &mut |f| progress(at(f / total as f32)),
+            );
+            let (l, r) = conv(l, r);
+            let (g, n) = normalize_gain(&l, &r, orate, target, ceiling);
+            gain = g;
+            norm = Some((n, l, r));
+        }
+        let mut rendered: Vec<(String, String, Vec<f32>, Vec<f32>)> = Vec::new();
+        for (k, (id, name)) in list.iter().enumerate() {
+            let done = k + usize::from(spec.normalize.is_some());
+            let (copy, only) = stem_copy(&src, *id);
+            let (l, r) = render(&copy, dir, only, from, frames, tail, &mut |f| {
+                progress(at((done as f32 + f) / total as f32))
+            });
+            let (l, r) = conv(l, r);
+            rendered.push((
+                format!("{:02}-{}.{ext}", k + 1, safe_name(name)),
+                name.clone(),
+                l,
+                r,
+            ));
+        }
+        if let Some((n, mut ml, mut mr)) = norm {
+            // The peak limit holds for the mix and for every stem.
+            let mut peak = true_peak_db(&ml, &mr);
+            for (_, _, l, r) in &rendered {
+                peak = peak.max(true_peak_db(l, r));
+            }
+            let mut g = gain;
+            let room = db_to_lin(ceiling - peak);
+            if g > room {
+                g = room;
+            }
+            for (_, _, l, r) in rendered.iter_mut() {
+                apply_gain(l, r, g);
+            }
+            apply_gain(&mut ml, &mut mr, g);
+            let mut all: Vec<(&[f32], &[f32])> = vec![(&ml, &mr)];
+            all.extend(
+                rendered
+                    .iter()
+                    .map(|(_, _, l, r)| (l.as_slice(), r.as_slice())),
+            );
+            let mut res = finish_norm(n, g, &all, orate);
+            res.after = loudness(&ml, &mr, orate);
+            if report.normalized.is_none() {
+                report.normalized = Some(res);
+            }
+        }
+        std::fs::create_dir_all(&into).map_err(|e| format!("{}: {e}", into.display()))?;
+        for (name, stem, l, r) in &rendered {
+            let path = into.join(name);
+            let t = crate::mp3::Tags {
+                title: format!("{}: {stem}", p.name),
+                artist: artist.clone(),
+                ..Default::default()
+            };
+            write_as(&path, spec.format, orate, spec.shaped, l, r, &t)?;
+            if report.files.is_empty() {
+                report.seconds = l.len() as f64 / orate as f64;
+            }
+            report.files.push(path);
+        }
     }
     Ok(())
 }
@@ -394,7 +830,7 @@ pub fn render_track(
     if frames == 0 {
         return Err("nothing to render".into());
     }
-    let (l, r) = render(&q, dir, None, 0, frames, true, progress);
+    let (l, r) = render(&q, dir, None, 0, frames, Tail::Auto, progress);
     let media = dir.join("media");
     std::fs::create_dir_all(&media).map_err(|e| format!("{}: {e}", media.display()))?;
     let base = format!("render-{}-{}", safe_name(&t.name), stamp());
@@ -571,11 +1007,8 @@ pub fn export_tracks(
     let from = tm.beat_to_sample(a).round() as i64;
     let frames = (tm.beat_to_sample(b).round() as i64 - from).max(0) as usize;
     let out = spec.dir.clone().unwrap_or_else(|| dir.join("export"));
-    let ext = match spec.format {
-        ExportFormat::Flac24 => "flac",
-        ExportFormat::Mp3Cbr320 | ExportFormat::Mp3V0 => "mp3",
-        _ => "wav",
-    };
+    let ext = spec.format.ext();
+    let orate = spec.rate.unwrap_or(p.sample_rate);
     let mut report = Report {
         one_thread: one_thread_note(p),
         ..Report::default()
@@ -584,13 +1017,17 @@ pub fn export_tracks(
     for (k, id) in job.tracks.iter().enumerate() {
         let t = p.track(*id).ok_or("no such track")?;
         let copy = track_copy(p, *id, job.sound, &job.clips);
-        let (mut l, mut r) = render(&copy, dir, None, from, frames, spec.tail, &mut |f| {
+        let (mut l, mut r) = render(&copy, dir, None, from, frames, tail_of(spec), &mut |f| {
             progress((k as f32 + f) / n as f32 * 0.95)
         });
+        if orate != p.sample_rate {
+            (l, r) = nirumasterlab_core::src::convert_stereo(&l, &r, p.sample_rate, orate);
+        }
         if let Some(target) = spec.normalize {
-            let (g, nn) = normalize_gain(&l, &r, p.sample_rate, target);
+            let ceiling = spec.ceiling.unwrap_or(NORMALIZE_PEAK_DB).clamp(-12.0, 0.0);
+            let (g, nn) = normalize_gain(&l, &r, orate, target, ceiling);
             apply_gain(&mut l, &mut r, g);
-            report.normalized = Some(finish_norm(nn, g, &[(&l, &r)], p.sample_rate));
+            report.normalized = Some(finish_norm(nn, g, &[(&l, &r)], orate));
         }
         let track = if t.name.trim().is_empty() {
             format!("TRACK {}", k + 1)
@@ -611,10 +1048,11 @@ pub fn export_tracks(
         std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
         let path = free_path(&out, &file_title(&title), ext);
         let artist = spec.artist.clone().unwrap_or_default();
-        write_file(
+        write_as(
             &path,
             spec.format,
-            p.sample_rate,
+            orate,
+            spec.shaped,
             &l,
             &r,
             &crate::mp3::Tags {
@@ -624,7 +1062,7 @@ pub fn export_tracks(
             },
         )?;
         if report.files.is_empty() {
-            report.seconds = l.len() as f64 / p.sample_rate as f64;
+            report.seconds = l.len() as f64 / orate as f64;
         }
         report.files.push(path);
     }
@@ -680,7 +1118,7 @@ pub fn render_track_with(
     if frames == 0 {
         return Err("nothing to render".into());
     }
-    let (l, r) = render(&q, dir, None, from, frames, true, progress);
+    let (l, r) = render(&q, dir, None, from, frames, Tail::Auto, progress);
     let media = dir.join("media");
     std::fs::create_dir_all(&media).map_err(|e| format!("{}: {e}", media.display()))?;
     let kind = if fx { "render" } else { "dry" };
@@ -770,7 +1208,7 @@ pub fn render_range(
         Some(id) => stem_copy(p, id),
         None => (offline_copy(p), None),
     };
-    render(&copy, dir, only, from, frames, false, &mut |_| {})
+    render(&copy, dir, only, from, frames, Tail::Off, &mut |_| {})
 }
 
 /// Render `p` offline from `from` for `frames` (and the tail): (left,
@@ -829,21 +1267,30 @@ fn render(
     only: Option<u32>,
     from: i64,
     frames: usize,
-    tail: bool,
+    tail: impl Into<Tail>,
     progress: &mut dyn FnMut(f32),
 ) -> (Vec<f32>, Vec<f32>) {
+    let tail: Tail = tail.into();
     // 1.9.0 hw: through the hardware in real time when a hardware insert
     // plays in this render.
     let live = LIVE.with(|l| l.borrow_mut().take());
     if let Some(mut lr) = live {
         let out = if lr.wants(p) {
-            Some(lr.render(p, only, from, frames, tail, progress))
+            Some(lr.render(p, only, from, frames, tail != Tail::Off, progress))
         } else {
             None
         };
         LIVE.with(|l| *l.borrow_mut() = Some(lr));
         match out {
-            Some(Some(x)) => return x,
+            Some(Some(mut x)) => {
+                // 1.11.0 export: a fixed tail is that long.
+                if let Tail::Secs(s) = tail {
+                    let n = frames + (s * p.sample_rate as f64).round() as usize;
+                    x.0.resize(n, 0.0);
+                    x.1.resize(n, 0.0);
+                }
+                return x;
+            }
             Some(None) => std::panic::resume_unwind(Box::new(Cancelled)),
             None => {}
         }
@@ -897,10 +1344,11 @@ fn render_on(
     only: Option<u32>,
     from: i64,
     frames: usize,
-    tail: bool,
+    tail: impl Into<Tail>,
     progress: &mut dyn FnMut(f32),
     workers: usize,
 ) -> (Vec<f32>, Vec<f32>) {
+    let tail: Tail = tail.into();
     let rate = p.sample_rate.max(1);
     // 1.7.0 timing: started again (up to `RENDER_RETRIES` times) when a
     // plugin's latency comes out other than it said when it was made, so
@@ -921,13 +1369,21 @@ fn render_on(
         // 1.7.0 timing: the whole mix delay (the plugins' latency as well
         // as the limiter's look-ahead), so the export is on the grid.
         let lat = host.mix_delay.max(rt.latency());
-        let max_tail = if tail {
-            (TAIL_MAX_SECS * rate as f64) as usize
-        } else {
-            0
+        let max_tail = match tail {
+            Tail::Off => 0,
+            Tail::Auto => (TAIL_MAX_SECS * rate as f64) as usize,
+            // 1.11.0 export: a fixed tail.
+            Tail::Secs(s) => (s.clamp(0.0, TAIL_MAX_SECS) * rate as f64).round() as usize,
         };
+        let fixed = matches!(tail, Tail::Secs(_));
         let main = frames + lat;
-        let mut l: Vec<f32> = Vec::with_capacity(main + if tail { rate as usize * 2 } else { 0 });
+        let mut l: Vec<f32> = Vec::with_capacity(
+            main + if tail != Tail::Off {
+                (rate as usize * 2).max(max_tail * usize::from(fixed))
+            } else {
+                0
+            },
+        );
         let mut r: Vec<f32> = Vec::with_capacity(l.capacity());
         let mut cl = vec![0.0f32; BLOCK];
         let mut cr = vec![0.0f32; BLOCK];
@@ -938,7 +1394,8 @@ fn render_on(
             let at = l.len();
             let n = if at < main {
                 BLOCK.min(main - at)
-            } else if tail && at < main + max_tail && quiet < rate as usize {
+            } else if tail != Tail::Off && at < main + max_tail && (fixed || quiet < rate as usize)
+            {
                 BLOCK.min(main + max_tail - at)
             } else {
                 break;
@@ -979,7 +1436,7 @@ fn render_on(
     };
     l.drain(..lat.min(l.len()));
     r.drain(..lat.min(r.len()));
-    if tail {
+    if tail == Tail::Auto {
         // End at the last sample above the floor (never before the range).
         let last = (0..l.len())
             .rev()
@@ -1043,15 +1500,15 @@ pub fn true_peak_db(l: &[f32], r: &[f32]) -> f32 {
 }
 
 /// The gain (linear) that brings the signal to `target` LUFS without
-/// going above -1 dBTP, and the loudness before.
-fn normalize_gain(l: &[f32], r: &[f32], rate: u32, target: f32) -> (f32, (f32, f32)) {
+/// going above `ceiling` dBTP (-1 unless set), and the loudness before.
+fn normalize_gain(l: &[f32], r: &[f32], rate: u32, target: f32, ceiling: f32) -> (f32, (f32, f32)) {
     let before = loudness(l, r, rate);
     if before <= -100.0 {
         return (1.0, (target, before));
     }
     let want = target - before;
     let peak = true_peak_db(l, r);
-    let gain = want.min(NORMALIZE_PEAK_DB - peak);
+    let gain = want.min(ceiling - peak);
     (db_to_lin(gain), (target, before))
 }
 
@@ -1074,6 +1531,387 @@ fn finish_norm(n: (f32, f32), g: f32, files: &[(&[f32], &[f32])], rate: u32) -> 
         true_peak,
         peak_limited: before > -100.0 && gain_db < target - before - 0.01,
     }
+}
+
+// 1.11.0 export
+/// The tail after a range.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Tail {
+    /// Cut at the end of the range.
+    Off,
+    /// On until the output has stayed under -90 dBFS for one second (at
+    /// most 30 s); the file ends at the last sample above -90 dBFS.
+    Auto,
+    /// Exactly this many seconds after the end.
+    Secs(f64),
+}
+
+impl From<bool> for Tail {
+    fn from(on: bool) -> Tail {
+        if on {
+            Tail::Auto
+        } else {
+            Tail::Off
+        }
+    }
+}
+
+/// The fade (seconds) at the end of an audio clip that `cut_after` stops
+/// at a range's end, so the cut never clicks into the tail.
+pub const CUT_FADE_SECS: f64 = 0.010;
+
+/// The project as a range ending at beat `end` renders with its tail:
+/// clips that start at or after `end` are left out (as a song alone), and
+/// clips that play on over it stop there: MIDI clips at `end` (their
+/// notes end there and ring out through their release), audio clips
+/// `CUT_FADE_SECS` after it with a fade over that time. What plays inside
+/// the range is unchanged; the tail is only its effects' ring-out and
+/// the instruments' release, never the next part of the song.
+pub fn cut_after(p: &Project, end: f64, tm: &TempoMap) -> Project {
+    const EPS: f64 = 1e-9;
+    let mut q = crate::songs::alone(p, end);
+    let fade = (CUT_FADE_SECS * q.sample_rate as f64).round() as u64;
+    let end_s = tm.beat_to_sample(end);
+    let audio_cut = tm.sample_to_beat(end_s + fade as f64);
+    for t in q.tracks.iter_mut() {
+        let over: Vec<usize> = t
+            .clips
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| {
+                let cut = match c.data {
+                    crate::model::ClipData::Audio { .. } => audio_cut,
+                    crate::model::ClipData::Midi { .. } => end,
+                };
+                c.start < end - EPS && clip_end(c, tm) > cut + EPS
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if over.is_empty() {
+            continue;
+        }
+        let t = Arc::make_mut(t);
+        for i in over {
+            let c = &t.clips[i];
+            let audio = matches!(c.data, crate::model::ClipData::Audio { .. });
+            let at = if audio { audio_cut } else { end };
+            let (mut left, _) = crate::ops::split_clip(c, at, c.id, tm);
+            if let crate::model::ClipData::Audio {
+                frames, fade_out, ..
+            } = &mut left.data
+            {
+                *fade_out = fade.min(*frames);
+            }
+            t.clips[i] = Arc::new(left);
+        }
+    }
+    q
+}
+
+/// The loudness the songs meet AS MIXED with LEVEL SONGS: the power
+/// average of their integrated loudness (LUFS).
+fn mean_lufs(v: &[f32]) -> f32 {
+    if v.is_empty() {
+        return -23.0;
+    }
+    let e: f64 = v.iter().map(|x| 10f64.powf(*x as f64 / 10.0)).sum::<f64>() / v.len() as f64;
+    (10.0 * e.log10()) as f32
+}
+
+/// A rendered piece kept on disk between the passes of AS MIXED (raw
+/// little-endian f32, left then right).
+fn spill_write(path: &Path, l: &[f32], r: &[f32]) -> Result<(), String> {
+    let mut b = Vec::with_capacity(8 + (l.len() + r.len()) * 4);
+    b.extend_from_slice(&(l.len() as u64).to_le_bytes());
+    for x in l.iter().chain(r.iter()) {
+        b.extend_from_slice(&x.to_le_bytes());
+    }
+    std::fs::write(path, b).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn spill_read(path: &Path) -> Result<(Vec<f32>, Vec<f32>), String> {
+    let b = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let bad = || format!("{}: damaged", path.display());
+    let n = u64::from_le_bytes(b.get(..8).ok_or_else(bad)?.try_into().map_err(|_| bad())?) as usize;
+    if b.len() != 8 + n * 8 {
+        return Err(bad());
+    }
+    let f = |k: usize| f32::from_le_bytes(b[8 + k * 4..12 + k * 4].try_into().unwrap_or([0; 4]));
+    Ok(((0..n).map(f).collect(), (n..2 * n).map(f).collect()))
+}
+
+/// The final true-peak limiter of LEVEL SONGS (NIRUMASTERLAB's, program
+/// dependent release, no drive) over `l`/`r` in place, its look-ahead
+/// compensated (the output lines up with the input, same length).
+/// Returns the most it took off (dB).
+pub fn limit(l: &mut [f32], r: &mut [f32], rate: u32, ceiling: f32) -> f32 {
+    use nirumasterlab_core::limiter::Limiter;
+    let mut lim = Limiter::new(rate as f32);
+    lim.set(true, 0.0, ceiling, LEVEL_RELEASE_MS, true);
+    lim.jump();
+    let lat = lim.latency();
+    let n = l.len().min(r.len());
+    for i in 0..n + lat {
+        if i % 64 == 0 {
+            lim.update_release();
+        }
+        let (a, b) = if i < n { (l[i], r[i]) } else { (0.0, 0.0) };
+        let (ya, yb) = lim.tick(a, b);
+        if i >= lat {
+            l[i - lat] = ya;
+            r[i - lat] = yb;
+        }
+    }
+    lim.peak_gr
+}
+
+/// The limiter's release (ms; program dependent around it).
+const LEVEL_RELEASE_MS: f32 = 120.0;
+
+/// LEVEL SONGS: bring `l`/`r` to `target` LUFS with the true peak at or
+/// under `ceiling`: a gain, and when the peaks go over, the final
+/// true-peak limiter, the gain corrected until the loudness is within
+/// 0.03 LU (at most 8 rounds). Nothing else is touched: no fades, the
+/// tail rings out as rendered. Returns (gain dB, most limited dB).
+fn level(l: &mut [f32], r: &mut [f32], rate: u32, target: f32, ceiling: f32) -> (f32, f32) {
+    let before = loudness(l, r, rate);
+    if before <= -70.0 {
+        return (0.0, 0.0);
+    }
+    let (sl, sr) = (l.to_vec(), r.to_vec());
+    let mut g = (target - before).min(MAX_LEVEL_DB);
+    let mut limited = 0.0;
+    // The last (gain, loudness): the slope for the next step (secant;
+    // under the limiter a dB of gain gives less than a dB of loudness).
+    let mut last: Option<(f32, f32)> = None;
+    for _ in 0..12 {
+        l.copy_from_slice(&sl);
+        r.copy_from_slice(&sr);
+        apply_gain(l, r, db_to_lin(g));
+        limited = 0.0;
+        if true_peak_db(l, r) > ceiling {
+            limited = limit(l, r, rate, ceiling);
+        }
+        let now = loudness(l, r, rate);
+        let miss = target - now;
+        if miss.abs() < 0.03 || (g >= MAX_LEVEL_DB && miss > 0.0) {
+            break;
+        }
+        let slope = match last {
+            Some((g0, l0)) if (g - g0).abs() > 1e-3 => ((now - l0) / (g - g0)).clamp(0.05, 1.0),
+            _ => 1.0,
+        };
+        last = Some((g, now));
+        g = (g + miss / slope).min(MAX_LEVEL_DB);
+    }
+    (g, limited)
+}
+
+/// The most gain LEVEL SONGS gives (dB).
+const MAX_LEVEL_DB: f32 = 40.0;
+
+/// RELEASE CHECK of one file (its float samples at `rate`).
+fn file_check(name: &str, l: &[f32], r: &[f32], rate: u32, limited: f32) -> FileCheck {
+    let mut m = nirumasterlab_core::loudness::Meter::new(rate as f32, 2);
+    m.set_true_peak(false);
+    m.process(l, r);
+    let lufs = m.integrated().max(-120.0);
+    let tp = nirumasterlab_core::truepeak::true_peak_db(l, r).max(-120.0);
+    let clipped = l.iter().chain(r.iter()).filter(|x| x.abs() >= 1.0).count() as u64;
+    let mut c = FileCheck {
+        name: name.to_string(),
+        seconds: l.len() as f64 / rate.max(1) as f64,
+        lufs,
+        true_peak: tp,
+        lra: m.lra(),
+        plr: if lufs > -70.0 { tp - lufs } else { 0.0 },
+        clipped,
+        limited_db: limited,
+        warnings: Vec::new(),
+    };
+    c.warnings = file_warnings(&c);
+    c
+}
+
+/// The loudness streaming services play at (LUFS).
+pub const STREAMING_LUFS: f32 = -14.0;
+
+/// Plain warnings for one file.
+fn file_warnings(c: &FileCheck) -> Vec<String> {
+    let mut w = Vec::new();
+    if c.lufs <= -70.0 {
+        w.push("almost silent".to_string());
+        return w;
+    }
+    if c.clipped > 0 {
+        w.push(format!(
+            "clips: {} samples at full scale (0 dBFS)",
+            c.clipped
+        ));
+    }
+    if c.true_peak > -1.0 + 0.05 {
+        w.push(format!(
+            "true peak {:.1} dBTP is over -1 dBTP: it can distort as MP3 or on streaming",
+            c.true_peak
+        ));
+    }
+    if c.lufs > STREAMING_LUFS + 1.0 {
+        w.push(format!(
+            "{:.1} LUFS is louder than streaming plays (-14): it is turned down {:.1} dB",
+            c.lufs,
+            c.lufs - STREAMING_LUFS
+        ));
+    }
+    if c.limited_db > 6.0 {
+        w.push(format!(
+            "the limiter takes up to {:.1} dB: listen for pumping and soft drums",
+            c.limited_db
+        ));
+    }
+    if c.plr < 7.0 {
+        w.push(format!(
+            "little room for peaks (PLR {:.1} dB): it may sound squashed",
+            c.plr
+        ));
+    }
+    w
+}
+
+/// Warnings about the files together: songs far apart in loudness.
+fn group_warnings(files: &[FileCheck], leveled: bool) -> Vec<String> {
+    let loud: Vec<&FileCheck> = files.iter().filter(|c| c.lufs > -70.0).collect();
+    let mut w = Vec::new();
+    if loud.len() < 2 {
+        return w;
+    }
+    let hi = loud
+        .iter()
+        .max_by(|a, b| a.lufs.total_cmp(&b.lufs))
+        .copied();
+    let lo = loud
+        .iter()
+        .min_by(|a, b| a.lufs.total_cmp(&b.lufs))
+        .copied();
+    if let (Some(hi), Some(lo)) = (hi, lo) {
+        let d = hi.lufs - lo.lufs;
+        if d > SONGS_APART_LU {
+            w.push(format!(
+                "the files differ by {d:.1} LU ({} loudest, {} quietest){}",
+                hi.name,
+                lo.name,
+                if leveled {
+                    ""
+                } else {
+                    ": LEVEL SONGS evens them"
+                }
+            ));
+        }
+    }
+    w
+}
+
+/// Songs further apart than this (LU) get a warning.
+pub const SONGS_APART_LU: f32 = 3.0;
+
+/// Write `l`/`r` as `format` at `rate`: WAV 16 and FLAC 16 dithered to
+/// 16 bits (TPDF, or noise shaped with `shaped`); the rest as
+/// `write_file` (unchanged since 1.10).
+fn write_as(
+    path: &Path,
+    format: ExportFormat,
+    rate: u32,
+    shaped: bool,
+    l: &[f32],
+    r: &[f32],
+    tags: &crate::mp3::Tags,
+) -> Result<(), String> {
+    if !format.is_16() {
+        return write_file(path, format, rate, l, r, tags);
+    }
+    let err = |e: String| format!("{}: {e}", path.display());
+    let (li, ri) = to_16(l, r, shaped);
+    if format == ExportFormat::Flac16 {
+        let meta = nirumasterlab_core::flac::FlacMeta {
+            vendor: "NIRUDAW".into(),
+            tags: Vec::new(),
+            picture: None,
+        };
+        let mut w = nirumasterlab_core::flac::FlacWriter::create(path, rate, 16, 2, &meta, None)
+            .map_err(err)?;
+        for (a, b) in li.chunks(1 << 16).zip(ri.chunks(1 << 16)) {
+            w.write(&[a, b]).map_err(err)?;
+        }
+        return w.finish().map(|_| ()).map_err(err);
+    }
+    let n = li.len();
+    let data_len = n * 4;
+    if data_len as u64 + 36 > u32::MAX as u64 {
+        return Err(err("too long for a WAV file (4 GB); use FLAC".into()));
+    }
+    let mut out = wav_header(rate, 16, false, data_len);
+    out.reserve(data_len);
+    for i in 0..n {
+        out.extend_from_slice(&(li[i] as i16).to_le_bytes());
+        out.extend_from_slice(&(ri[i] as i16).to_le_bytes());
+    }
+    write_atomic(path, &out).map_err(err)
+}
+
+/// The seed of the 16-bit dither (fixed: exports are repeatable).
+const DITHER16_SEED: u32 = 0x4E49_5255;
+
+/// Float samples to 16-bit integers through NIRUMASTERLAB's dither
+/// (`nirumasterlab_core::dither`): TPDF of one LSB each way (the error
+/// is LSB/2 RMS, -101.1 dBFS, and does not depend on the signal: no
+/// truncation distortion), or the 9-tap F-weighted noise shaping.
+/// Digital silence stays silence.
+pub fn to_16(l: &[f32], r: &[f32], shaped: bool) -> (Vec<i32>, Vec<i32>) {
+    use nirumasterlab_core::dither::{Dither as D16, DitherKind};
+    let kind = if shaped {
+        DitherKind::Shaped
+    } else {
+        DitherKind::Tpdf
+    };
+    let mut d = D16::new(16, kind, DITHER16_SEED);
+    let n = l.len().min(r.len());
+    let mut li = Vec::with_capacity(n);
+    let mut ri = Vec::with_capacity(n);
+    for i in 0..n {
+        let (a, b) = d.tick(l[i], r[i]);
+        li.push((a as f64 * 32768.0).round() as i32);
+        ri.push((b as f64 * 32768.0).round() as i32);
+    }
+    (li, ri)
+}
+
+/// The 44-byte header of a stereo WAV file with `data_len` bytes.
+fn wav_header(rate: u32, bits: u16, float: bool, data_len: usize) -> Vec<u8> {
+    let bytes = (bits / 8) as usize;
+    let mut out = Vec::with_capacity(44);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&((36 + data_len) as u32).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&(if float { 3u16 } else { 1 }).to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&rate.to_le_bytes());
+    out.extend_from_slice(&(rate * 2 * bytes as u32).to_le_bytes());
+    out.extend_from_slice(&(2 * bytes as u16).to_le_bytes());
+    out.extend_from_slice(&bits.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&(data_len as u32).to_le_bytes());
+    out
+}
+
+/// Write `bytes` to a temporary name and rename it into place.
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let tmp = path.with_extension("part");
+    let mut f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+    f.write_all(bytes).map_err(|e| e.to_string())?;
+    f.sync_all().map_err(|e| e.to_string())?;
+    drop(f);
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
 }
 
 /// A deterministic TPDF dither source (+-1 LSB, triangular).
@@ -1120,6 +1958,10 @@ fn write_file(
         ExportFormat::Mp3V0 => {
             crate::mp3::write(path, rate, l, r, crate::mp3::Mp3Mode::V0, tags).map_err(err)
         }
+        // 1.11.0 export: the 16-bit formats (dithered their own way).
+        ExportFormat::Wav16 | ExportFormat::Flac16 => {
+            write_as(path, format, rate, false, l, r, tags)
+        }
         ExportFormat::Wav32f => write_wav(path, rate, 32, true, l, r, &mut d).map_err(err),
         ExportFormat::Wav24 => write_wav(path, rate, 24, false, l, r, &mut d).map_err(err),
         ExportFormat::Flac24 => {
@@ -1153,26 +1995,14 @@ fn write_wav(
     r: &[f32],
     d: &mut Dither,
 ) -> Result<(), String> {
-    use std::io::Write;
     let n = l.len().min(r.len());
     let bytes = (bits / 8) as usize;
     let data_len = n * 2 * bytes;
     if data_len as u64 + 36 > u32::MAX as u64 {
         return Err("too long for a WAV file (4 GB); use FLAC".into());
     }
-    let mut out = Vec::with_capacity(44 + data_len);
-    out.extend_from_slice(b"RIFF");
-    out.extend_from_slice(&((36 + data_len) as u32).to_le_bytes());
-    out.extend_from_slice(b"WAVEfmt ");
-    out.extend_from_slice(&16u32.to_le_bytes());
-    out.extend_from_slice(&(if float { 3u16 } else { 1 }).to_le_bytes());
-    out.extend_from_slice(&2u16.to_le_bytes());
-    out.extend_from_slice(&rate.to_le_bytes());
-    out.extend_from_slice(&(rate * 2 * bytes as u32).to_le_bytes());
-    out.extend_from_slice(&(2 * bytes as u16).to_le_bytes());
-    out.extend_from_slice(&bits.to_le_bytes());
-    out.extend_from_slice(b"data");
-    out.extend_from_slice(&(data_len as u32).to_le_bytes());
+    let mut out = wav_header(rate, bits, float, data_len);
+    out.reserve(data_len);
     if float {
         for i in 0..n {
             out.extend_from_slice(&l[i].to_le_bytes());
@@ -1186,12 +2016,7 @@ fn write_wav(
             out.extend_from_slice(&ri[i].to_le_bytes()[..3]);
         }
     }
-    let tmp = path.with_extension("part");
-    let mut f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
-    f.write_all(&out).map_err(|e| e.to_string())?;
-    f.sync_all().map_err(|e| e.to_string())?;
-    drop(f);
-    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    write_atomic(path, &out)
 }
 
 /// A name safe for files: letters, digits, `-` and `_` kept, spaces and
@@ -1267,6 +2092,172 @@ fn civil(z: i64) -> (i64, u32, u32) {
     let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
     let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
     (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+// 1.11.0 export
+/// `nirudaw export DIR ...`: the spec of the command line's flags
+/// (`nirudaw --help`; docs/NIRUDAW.md, Export). Songs and parts are
+/// numbered from 1 as on screen.
+pub fn spec_from_args(args: &[String], p: &Project) -> Result<ExportSpec, String> {
+    let has = |f: &str| args.iter().any(|a| a == f);
+    let opt = |f: &str| {
+        args.iter()
+            .position(|a| a == f)
+            .map(|i| {
+                args.get(i + 1)
+                    .map(String::as_str)
+                    .ok_or(format!("{f}: a value"))
+            })
+            .transpose()
+    };
+    let mut s = ExportSpec {
+        what: if has("--stems") {
+            ExportWhat::Stems
+        } else if has("--album") {
+            ExportWhat::Album
+        } else {
+            ExportWhat::Mix
+        },
+        format: if has("--flac") {
+            ExportFormat::Flac24
+        } else if has("--flac16") {
+            ExportFormat::Flac16
+        } else if has("--wav16") {
+            ExportFormat::Wav16
+        } else if has("--mp3") {
+            ExportFormat::Mp3Cbr320
+        } else if has("--mp3-v0") {
+            ExportFormat::Mp3V0
+        } else if has("--wav32") {
+            ExportFormat::Wav32f
+        } else {
+            ExportFormat::Wav24
+        },
+        shaped: has("--shaped"),
+        level: has("--level-songs"),
+        artist: opt("--artist")?.map(str::to_string),
+        ..Default::default()
+    };
+    let num = |f: &str, v: &str| v.trim().parse::<f32>().map_err(|_| format!("{f}: {v}?"));
+    if let Some(v) = opt("--normalize")? {
+        s.normalize = Some(num("--normalize", v)?);
+    }
+    if let Some(v) = opt("--gap")? {
+        s.gap = num("--gap", v)?.clamp(0.0, 30.0);
+    }
+    if let Some(v) = opt("--ceiling")? {
+        s.ceiling = Some(num("--ceiling", v)?.clamp(-12.0, 0.0));
+    }
+    if let Some(v) = opt("--rate")? {
+        let r = num("--rate", v)?;
+        let r = if r < 1000.0 { r * 1000.0 } else { r };
+        s.rate = Some(r.round() as u32);
+        if !matches!(s.rate, Some(44100 | 48000 | 88200 | 96000)) {
+            return Err(format!("--rate: {v}? (44100 or 48000)"));
+        }
+    }
+    if let Some(v) = opt("--tail")? {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "auto" | "on" => {}
+            "off" | "0" | "none" => s.tail = false,
+            x => {
+                let secs = num("--tail", x.trim_end_matches('s'))?;
+                s.tail_secs = Some(secs.clamp(0.0, TAIL_MAX_SECS as f32));
+            }
+        }
+    }
+    if let Some(v) = opt("--bundle")? {
+        s.bundle = Some(
+            Bundle::parse(v).ok_or(format!("--bundle: {v}? (bandcamp, streaming, cd or demo)"))?,
+        );
+    }
+    let pick = |f: &str, v: &str, n: usize| -> Result<Vec<usize>, String> {
+        if v.trim().eq_ignore_ascii_case("all") {
+            return Ok((0..n).collect());
+        }
+        let mut out = Vec::new();
+        for x in v.split(',').filter(|x| !x.trim().is_empty()) {
+            let k: usize = x.trim().parse().map_err(|_| format!("{f}: {x}?"))?;
+            if k == 0 || k > n {
+                return Err(format!("{f}: no number {k} (the project has {n})"));
+            }
+            if !out.contains(&(k - 1)) {
+                out.push(k - 1);
+            }
+        }
+        Ok(out)
+    };
+    if let Some(v) = opt("--range")? {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "project" | "song" | "all" => {}
+            "loop" => {
+                s.range = Some((p.looping.start, p.looping.end));
+                if s.what == ExportWhat::Mix {
+                    s.what = ExportWhat::Region;
+                }
+            }
+            "songs" => s.songs = (0..p.songs.len()).collect(),
+            "parts" => s.parts = (0..p.parts.len()).collect(),
+            x => {
+                let (a, b) = x.split_once(':').ok_or(format!(
+                    "--range: {v}? (project, loop, songs, parts or BEAT:BEAT)"
+                ))?;
+                let a: f64 = a.trim().parse().map_err(|_| format!("--range: {v}?"))?;
+                let b: f64 = b.trim().parse().map_err(|_| format!("--range: {v}?"))?;
+                if b <= a || a < 0.0 {
+                    return Err(format!("--range: {v}: the end must come after the start"));
+                }
+                s.range = Some((a, b));
+                if s.what == ExportWhat::Mix {
+                    s.what = ExportWhat::Region;
+                }
+            }
+        }
+    }
+    if let Some(v) = opt("--songs")? {
+        s.songs = pick("--songs", v, p.songs.len())?;
+    }
+    if let Some(v) = opt("--parts")? {
+        s.parts = pick("--parts", v, p.parts.len())?;
+    }
+    if (has("--range") || has("--songs")) && s.what == ExportWhat::Album && s.songs.is_empty() {
+        s.songs = (0..p.songs.len()).collect();
+    }
+    if !s.songs.is_empty() && s.what == ExportWhat::Mix {
+        s.what = ExportWhat::Album;
+    }
+    if (s.songs.is_empty() && has("--songs")) || (s.parts.is_empty() && has("--parts")) {
+        return Err("Nothing to export: no songs or parts chosen".into());
+    }
+    Ok(s)
+}
+
+/// RELEASE CHECK as text (the CLI): a line per file and the warnings.
+pub fn check_text(c: &ReleaseCheck) -> String {
+    let mut out = String::new();
+    out.push_str(if c.written {
+        "RELEASE CHECK (as written)\n"
+    } else {
+        "RELEASE CHECK (before export)\n"
+    });
+    for f in &c.files {
+        out.push_str(&format!(
+            "  {:<36} {:>6.1} LUFS {:>6.1} dBTP  LRA {:>4.1} LU  PLR {:>4.1} dB  {}\n",
+            f.name,
+            f.lufs,
+            f.true_peak,
+            f.lra,
+            f.plr,
+            crate::tempo::format_secs(f.seconds)
+        ));
+        for w in &f.warnings {
+            out.push_str(&format!("    ! {w}\n"));
+        }
+    }
+    for w in &c.warnings {
+        out.push_str(&format!("  ! {w}\n"));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1400,12 +2391,7 @@ pub(crate) mod tests {
         ExportSpec {
             what,
             format,
-            range: None,
-            normalize: None,
-            tail: true,
-            dir: None,
-            artist: None,
-            gap: 0.0,
+            ..Default::default()
         }
     }
 
@@ -2147,6 +3133,878 @@ pub(crate) mod tests {
             let on = (k as f64 * 0.125 * 24000.0) as usize;
             let after = rms(&x, on + 240, on + 1440);
             assert!(after > 0.01, "hit {k} of the ratchet: {after}");
+        }
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    // ----- 1.11.0 export -----
+
+    /// A sine sample (`f` Hz at 48 kHz) with an exact phase (f64).
+    fn sine(i: usize, f: f64, amp: f32) -> f32 {
+        amp * ((i as f64 * f / 48000.0).fract() * std::f64::consts::TAU).sin() as f32
+    }
+
+    /// A mono media file `name` at 48 kHz from `f(i)`.
+    fn media(dir: &Path, name: &str, n: usize, f: impl Fn(usize) -> f32) -> String {
+        let x: Vec<f32> = (0..n).map(f).collect();
+        write_wav_f32(&dir.join("media").join(name), 48000, &[&x]).unwrap();
+        format!("media/{name}")
+    }
+
+    /// An audio clip of `file` (`frames` long) at beat `start`.
+    fn audio_clip(file: &str, start: f64, frames: u64, fades: u64) -> Clip {
+        Clip {
+            color: None,
+            comp: Vec::new(),
+            x: Default::default(),
+            id: 0,
+            start,
+            name: file.into(),
+            mute: false,
+            take: 0,
+            data: ClipData::Audio {
+                frames,
+                takes: vec![AudioTake {
+                    file: file.into(),
+                    src: 0,
+                }],
+                fade_in: fades,
+                fade_out: fades,
+                gain_db: 0.0,
+                fade_curve: 0,
+                looped: None,
+                ext: Default::default(),
+            },
+        }
+    }
+
+    /// A project with one dry audio track (no plugins anywhere) named
+    /// `name`, 120 BPM at 48 kHz.
+    fn dry_project(name: &str) -> (Project, u32) {
+        let mut p = Project::new(name);
+        op(
+            &mut p,
+            Op::AddTrack {
+                kind: TrackKind::Audio,
+                name: "A".into(),
+                plugin: None,
+                index: None,
+            },
+        );
+        let id = id_of(&p, "A");
+        (p, id)
+    }
+
+    fn add(p: &mut Project, track: u32, c: Clip) {
+        op(p, Op::AddClip { track, clip: c });
+    }
+
+    /// Drum-like material (a decaying 55 Hz kick with a click every half
+    /// second over a quiet bass): a high crest factor, so loud targets
+    /// need the limiter.
+    fn drums(i: usize, gain: f32) -> f32 {
+        let t = i as f32 / 48000.0;
+        let k = t % 0.5;
+        let kick = (-k * 18.0).exp() * (k * 55.0 * std::f32::consts::TAU).sin();
+        let click = (-k * 400.0).exp() * ((i * 7919 % 97) as f32 / 48.0 - 1.0);
+        let bass = 0.05 * (t * 82.4 * std::f32::consts::TAU).sin();
+        gain * (0.8 * kick + 0.3 * click + bass)
+    }
+
+    fn rms(x: &[f32]) -> f64 {
+        (x.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / x.len().max(1) as f64).sqrt()
+    }
+
+    /// The power of `x` at `f` Hz (Hann window, Goertzel), relative.
+    fn tone_power(x: &[f64], rate: f64, f: f64) -> f64 {
+        let n = x.len();
+        let w = 2.0 * std::f64::consts::PI * f / rate;
+        let (mut s1, mut s2) = (0.0f64, 0.0f64);
+        for (i, v) in x.iter().enumerate() {
+            let h = 0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / n as f64).cos();
+            let s0 = v * h + 2.0 * w.cos() * s1 - s2;
+            s2 = s1;
+            s1 = s0;
+        }
+        (s1 * s1 + s2 * s2 - 2.0 * w.cos() * s1 * s2) / (n as f64 * n as f64)
+    }
+
+    /// The default MIX export (WAV 24, tail AUTO, as mixed) is the render
+    /// written exactly as before 1.11.0: the same bytes.
+    #[test]
+    fn the_default_paths_write_the_same_bytes_as_before() {
+        let d = tmp("same");
+        let p = small_project(&d);
+        let tm = TempoMap::new(&p.time, p.sample_rate);
+        let frames = tm.beat_to_sample(p.end_beat(&tm)).round() as usize;
+        let (l, r) = render(&offline_copy(&p), &d, None, 0, frames, true, &mut |_| {});
+        for f in [
+            ExportFormat::Wav24,
+            ExportFormat::Wav32f,
+            ExportFormat::Flac24,
+        ] {
+            let want = d.join(format!("want.{}", f.ext()));
+            write_file(&want, f, 48000, &l, &r, &crate::mp3::Tags::default()).unwrap();
+            let got = export(&p, &d, &spec(ExportWhat::Mix, f), &mut |_| {}).unwrap();
+            assert_eq!(
+                std::fs::read(&want).unwrap(),
+                std::fs::read(&got[0]).unwrap(),
+                "{f:?}"
+            );
+        }
+        // An album song: its own render (songs::alone) written as before.
+        let mut q = small_project(&d);
+        op(
+            &mut q,
+            Op::SetSongs {
+                songs: vec![Song {
+                    name: "One".into(),
+                    start: 0.0,
+                    end: 2.0,
+                    ..Default::default()
+                }],
+            },
+        );
+        let (l, r) = render(
+            &offline_copy(&crate::songs::alone(&q, 2.0)),
+            &d,
+            None,
+            0,
+            48000,
+            true,
+            &mut |_| {},
+        );
+        let want = d.join("song.wav");
+        write_file(
+            &want,
+            ExportFormat::Wav24,
+            48000,
+            &l,
+            &r,
+            &crate::mp3::Tags::default(),
+        )
+        .unwrap();
+        let got = export(
+            &q,
+            &d,
+            &spec(ExportWhat::Album, ExportFormat::Wav24),
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read(&want).unwrap(),
+            std::fs::read(&got[0]).unwrap()
+        );
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// WAV 16 and FLAC 16: TPDF dither of one LSB each way. The error is
+    /// LSB/2 RMS (-101.1 dBFS), centred, and does not follow the signal:
+    /// a sine of a few LSB keeps no harmonics (plain rounding makes
+    /// them), and digital silence stays silence. Shaped dither moves the
+    /// noise up: less of it below 4 kHz.
+    #[test]
+    fn sixteen_bit_dither_has_no_truncation_distortion_and_the_right_noise() {
+        let n = 1 << 16;
+        let rate = 48000.0;
+        let lsb = 1.0 / 32768.0;
+        // 1 kHz: 48 samples a period, so rounding alone repeats its error
+        // every period and makes harmonics.
+        let f0 = 1000.0;
+        let x: Vec<f32> = (0..n)
+            .map(|i| (3.3 * lsb * (2.0 * std::f64::consts::PI * f0 * i as f64 / rate).sin()) as f32)
+            .collect();
+        let (li, _) = to_16(&x, &x, false);
+        let err: Vec<f64> = li
+            .iter()
+            .zip(&x)
+            .map(|(q, v)| *q as f64 / 32768.0 - *v as f64)
+            .collect();
+        let e_rms = (err.iter().map(|e| e * e).sum::<f64>() / n as f64).sqrt();
+        assert!(
+            (e_rms / lsb - 0.5).abs() < 0.03,
+            "error RMS {} LSB",
+            e_rms / lsb
+        );
+        let mean = err.iter().sum::<f64>() / n as f64;
+        assert!(mean.abs() < 0.01 * lsb, "{mean}");
+        // No harmonics: rounding alone repeats its error every period, all
+        // of it on the harmonics; with the dither they hold only noise.
+        let out: Vec<f64> = li.iter().map(|q| *q as f64 / 32768.0).collect();
+        let plain: Vec<f64> = x
+            .iter()
+            .map(|v| (*v as f64 * 32768.0).round() / 32768.0)
+            .collect();
+        let fund = tone_power(&out, rate, f0);
+        let harm = |y: &[f64]| {
+            (2..24)
+                .map(|h| tone_power(y, rate, f0 * h as f64))
+                .sum::<f64>()
+        };
+        let (d, r) = (harm(&out), harm(&plain));
+        assert!(r > fund * 1e-3, "rounding makes harmonics: {r} {fund}");
+        assert!(d < r * 1e-2, "dithered harmonics {d} vs rounded {r}");
+        assert!(d < fund * 1e-3, "the harmonics are noise: {d} {fund}");
+        // Digital silence stays silence.
+        let z = vec![0.0f32; 4096];
+        let (zl, zr) = to_16(&z, &z, false);
+        assert!(zl.iter().chain(&zr).all(|v| *v == 0));
+        // Shaped: the noise below 4 kHz is lower than plain TPDF's.
+        let quiet: Vec<f32> = (0..n)
+            .map(|i| {
+                (0.25 * lsb * (2.0 * std::f64::consts::PI * 437.0 * i as f64 / rate).sin()) as f32
+            })
+            .collect();
+        let low = |v: &[i32]| -> f64 {
+            [300.0, 900.0, 1700.0, 2600.0, 3500.0]
+                .iter()
+                .map(|f| {
+                    let e: Vec<f64> = v
+                        .iter()
+                        .zip(&quiet)
+                        .map(|(q, s)| *q as f64 / 32768.0 - *s as f64)
+                        .collect();
+                    tone_power(&e, rate, *f)
+                })
+                .sum()
+        };
+        let flat = low(&to_16(&quiet, &quiet, false).0);
+        let shaped = low(&to_16(&quiet, &quiet, true).0);
+        assert!(shaped < flat * 0.3, "shaped {shaped} flat {flat}");
+        // Full scale is clamped, not wrapped.
+        let (big, _) = to_16(&[1.5, -1.5, 0.99999], &[0.0; 3], false);
+        assert_eq!(&big[..2], &[32767, -32768]);
+    }
+
+    /// WAV 16 and FLAC 16 files read back on the 16-bit grid, within the
+    /// dither of the float mix.
+    #[test]
+    fn wav16_and_flac16_read_back() {
+        let d = tmp("w16");
+        let p = small_project(&d);
+        let f32s = export(
+            &p,
+            &d,
+            &spec(ExportWhat::Mix, ExportFormat::Wav32f),
+            &mut |_| {},
+        )
+        .unwrap();
+        let (fl, _, _) = read(&f32s[0]);
+        for f in [ExportFormat::Wav16, ExportFormat::Flac16] {
+            let got = export(&p, &d, &spec(ExportWhat::Mix, f), &mut |_| {}).unwrap();
+            let (l, _, rate) = read(&got[0]);
+            assert_eq!(rate, 48000);
+            assert_eq!(l.len(), fl.len(), "{f:?}");
+            for (a, b) in l.iter().zip(&fl) {
+                let q = *a as f64 * 32768.0;
+                assert!((q - q.round()).abs() < 1e-6, "{f:?}: off the grid");
+                assert!((a - b).abs() <= 2.0 / 32768.0 + 1e-6, "{f:?}: {a} {b}");
+            }
+            if f == ExportFormat::Wav16 {
+                // A real 16-bit file: 2 bytes a sample.
+                let bytes = std::fs::read(&got[0]).unwrap();
+                assert_eq!(u16::from_le_bytes([bytes[34], bytes[35]]), 16);
+                assert_eq!(bytes.len(), 44 + l.len() * 4);
+            }
+        }
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// RATE: 48 kHz to 44.1 kHz keeps the length (in time) and the level
+    /// of a tone in the band, and lets nothing above 22.05 kHz fold back.
+    #[test]
+    fn a_sample_rate_conversion_keeps_length_and_level_and_does_not_alias() {
+        let d = tmp("src");
+        let (mut p, a) = dry_project("Src");
+        let n = 96000;
+        let lo = media(&d, "lo.wav", n, |i| sine(i, 1000.0, 0.5));
+        add(&mut p, a, audio_clip(&lo, 0.0, n as u64, 4800));
+        let mut s = spec(ExportWhat::Mix, ExportFormat::Wav32f);
+        s.tail = false;
+        let base = export(&p, &d, &s, &mut |_| {}).unwrap();
+        let (bl, _, _) = read(&base[0]);
+        s.rate = Some(44100);
+        let got = export(&p, &d, &s, &mut |_| {}).unwrap();
+        let (l, r, rate) = read(&got[0]);
+        assert_eq!(rate, 44100);
+        let want = (bl.len() as f64 * 44100.0 / 48000.0).round() as usize;
+        assert_eq!(l.len(), want);
+        assert_eq!(r.len(), want);
+        // The tone's level in the middle: the same within 0.01 dB.
+        let mid = |x: &[f32], rate: f64| {
+            let a = (0.5 * rate) as usize;
+            rms(&x[a..a + (rate * 0.5) as usize])
+        };
+        let db = 20.0 * (mid(&l, 44100.0) / mid(&bl, 48000.0)).log10();
+        assert!(db.abs() < 0.01, "{db} dB");
+        // 23 kHz (over the new Nyquist) is gone: more than 100 dB down,
+        // nothing folds back to 21.1 kHz.
+        let (mut q, b) = dry_project("Src");
+        let hi = media(&d, "hi.wav", n, |i| sine(i, 23000.0, 0.5));
+        add(&mut q, b, audio_clip(&hi, 0.0, n as u64, 4800));
+        let got = export(&q, &d, &s, &mut |_| {}).unwrap();
+        let (l, _, _) = read(&got[0]);
+        let left = mid(&l, 44100.0);
+        let before = rms(&bl[24000..48000]);
+        assert!(
+            20.0 * (left / before).log10() < -100.0,
+            "{} dB",
+            20.0 * (left / before).log10()
+        );
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// TAIL: AUTO rings out until the mix stays under -90 dBFS (the file
+    /// ends at its last sample above), OFF cuts at the end, FIXED is that
+    /// long exactly, and a sound that never stops is cut at 30 s.
+    #[test]
+    fn the_tail_is_auto_off_or_fixed() {
+        let d = tmp("tail");
+        let p = small_project(&d);
+        let frames = 48000;
+        let auto = render_on(&p, &d, None, 0, frames, Tail::Auto, &mut |_| {}, 0);
+        assert!(auto.0.len() > frames + 4800, "{}", auto.0.len());
+        let last = auto.0.len() - 1;
+        assert!(auto.0[last].abs() >= TAIL_FLOOR || auto.1[last].abs() >= TAIL_FLOOR);
+        let off = render_on(&p, &d, None, 0, frames, Tail::Off, &mut |_| {}, 0);
+        assert_eq!(off.0.len(), frames);
+        let fixed = render_on(&p, &d, None, 0, frames, Tail::Secs(3.0), &mut |_| {}, 0);
+        assert_eq!(fixed.0.len(), frames + 3 * 48000);
+        // The fixed tail is the same sound as AUTO's, as far as both go.
+        let k = auto.0.len().min(fixed.0.len());
+        assert!(auto.0[..k] == fixed.0[..k]);
+        // The spec's tail: OFF, AUTO, FIXED.
+        let mut s = spec(ExportWhat::Mix, ExportFormat::Wav24);
+        assert_eq!(tail_of(&s), Tail::Auto);
+        s.tail_secs = Some(5.0);
+        assert_eq!(tail_of(&s), Tail::Secs(5.0));
+        s.tail = false;
+        assert_eq!(tail_of(&s), Tail::Off);
+        // A tone that goes on past the range: AUTO stops at 30 s.
+        let (mut q, a) = dry_project("Long");
+        let f = media(&d, "long.wav", 48000 * 40, |i| sine(i, 220.0, 0.2));
+        add(&mut q, a, audio_clip(&f, 0.0, 48000 * 40, 0));
+        let long = render_on(&q, &d, None, 0, 4800, Tail::Auto, &mut |_| {}, 0);
+        assert_eq!(long.0.len(), 4800 + 30 * 48000);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// A range in the middle (selection, loop, part) rings out without
+    /// what comes after it: the next clip is left out, a clip that plays
+    /// on over the end fades out over 10 ms after it (no click), and the
+    /// range itself sounds exactly as without the tail.
+    #[test]
+    fn a_range_tail_never_carries_the_next_clips() {
+        let d = tmp("cut");
+        let (mut p, a) = dry_project("Cut");
+        // A pad (220 Hz) from 0 for 4 s, the next clip (1 kHz) at beat 4.
+        let pad = media(&d, "pad.wav", 4 * 48000, |i| sine(i, 220.0, 0.3));
+        let next = media(&d, "next.wav", 48000, |i| sine(i, 1000.0, 0.5));
+        add(&mut p, a, audio_clip(&pad, 0.0, 4 * 48000, 0));
+        op(
+            &mut p,
+            Op::AddTrack {
+                kind: TrackKind::Audio,
+                name: "B".into(),
+                plugin: None,
+                index: None,
+            },
+        );
+        let b = id_of(&p, "B");
+        add(&mut p, b, audio_clip(&next, 4.0, 48000, 0));
+        // The selection 1 s .. 2 s (beats 2 .. 4), tail AUTO.
+        let mut s = spec(ExportWhat::Region, ExportFormat::Wav32f);
+        s.range = Some((2.0, 4.0));
+        let with = export(&p, &d, &s, &mut |_| {}).unwrap();
+        let (l, _, _) = read(&with[0]);
+        s.tail = false;
+        let without = export(&p, &d, &s, &mut |_| {}).unwrap();
+        let (l0, _, _) = read(&without[0]);
+        assert_eq!(l0.len(), 48000);
+        assert!(l[..48000] == l0[..], "the range sounds as without the tail");
+        // The pad fades out over 10 ms after the end, then silence: no
+        // next clip in the tail.
+        let fade = (CUT_FADE_SECS * 48000.0) as usize;
+        assert!(l.len() <= 48000 + fade + 1, "{}", l.len());
+        // No click: no jump larger than the pad's own steepest step.
+        let steep = 0.3 * 220.0 * std::f32::consts::TAU / 48000.0 * 1.05;
+        let worst = l
+            .windows(2)
+            .skip(48000 - 64)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0f32, f32::max);
+        assert!(worst <= steep, "{worst} > {steep}");
+        // The cut ends at zero (no DC step at the file's end).
+        assert!(l.last().unwrap().abs() < 0.01, "{}", l.last().unwrap());
+        // Before 1.11.0 the tail carried the next clip: render the
+        // project as it is for the same time to see it there.
+        let old = render_on(&p, &d, None, 48000, 48000, Tail::Secs(0.5), &mut |_| {}, 0);
+        assert!(rms(&old.0[48000..]) > 0.1, "the next clip would play there");
+        // A MIDI clip over the end is cut at the end (its notes too).
+        let q = small_project(&d);
+        let tm = TempoMap::new(&q.time, q.sample_rate);
+        let c = cut_after(&q, 0.75, &tm);
+        let synth = id_of(&c, "SYNTH");
+        let mc = &c.track(synth).unwrap().clips[0];
+        let ClipData::Midi { len, takes, .. } = &mc.data else {
+            panic!("midi")
+        };
+        assert!((len - 0.75).abs() < 1e-9);
+        assert_eq!(takes[0].notes.len(), 1);
+        assert!((takes[0].notes[0].1 - 0.5).abs() < 1e-9);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// LEVEL SONGS: every song reaches the target within 0.2 LU (the
+    /// final true-peak limiter where gain alone would go over), the true
+    /// peak stays at the ceiling, and the tail keeps its length.
+    #[test]
+    fn level_songs_reaches_the_target_under_the_ceiling() {
+        let d = tmp("level");
+        let (mut p, a) = dry_project("Level");
+        let loud = media(&d, "loud.wav", 4 * 48000, |i| drums(i, 0.5));
+        let soft = media(&d, "soft.wav", 4 * 48000, |i| drums(i, 0.2));
+        add(&mut p, a, audio_clip(&loud, 0.0, 4 * 48000, 480));
+        add(&mut p, a, audio_clip(&soft, 16.0, 4 * 48000, 480));
+        op(
+            &mut p,
+            Op::SetSongs {
+                songs: vec![
+                    Song {
+                        name: "Loud".into(),
+                        start: 0.0,
+                        end: 8.0,
+                        ..Default::default()
+                    },
+                    Song {
+                        name: "Soft".into(),
+                        start: 16.0,
+                        end: 24.0,
+                        ..Default::default()
+                    },
+                ],
+            },
+        );
+        let mut s = spec(ExportWhat::Album, ExportFormat::Wav32f);
+        let plain = export_report(&p, &d, &s, &mut |_| {}).unwrap();
+        let check = plain.check.clone().unwrap();
+        assert_eq!(check.files.len(), 2);
+        assert!(
+            check.warnings.iter().any(|w| w.contains("differ")),
+            "{check:?}"
+        );
+        for target in [-14.0f32, -9.0] {
+            s.normalize = Some(target);
+            s.level = true;
+            let r = export_report(&p, &d, &s, &mut |_| {}).unwrap();
+            for (k, f) in r.files.iter().enumerate() {
+                let (l, rr, _) = read(f);
+                let lufs = loudness(&l, &rr, 48000);
+                assert!(
+                    (lufs - target).abs() < 0.2,
+                    "{target}: {} {lufs}",
+                    f.display()
+                );
+                let tp = nirumasterlab_core::truepeak::true_peak_db(&l, &rr);
+                assert!(tp <= -1.0 + 0.05, "{target}: {} {tp} dBTP", f.display());
+                // The same length as the song as mixed: the tail stays.
+                assert_eq!(l.len(), read(&plain.files[k]).0.len());
+            }
+            let c = r.check.unwrap();
+            assert!(c.warnings.is_empty(), "{c:?}");
+            // Loud targets need the limiter on the drums.
+            assert!(c.files.iter().any(|f| f.limited_db > 0.5), "{c:?}");
+        }
+        // AS MIXED: the songs meet at their average loudness.
+        s.normalize = None;
+        let r = export_report(&p, &d, &s, &mut |_| {}).unwrap();
+        let l: Vec<f32> = r
+            .files
+            .iter()
+            .map(|f| {
+                let (l, rr, _) = read(f);
+                loudness(&l, &rr, 48000)
+            })
+            .collect();
+        assert!((l[0] - l[1]).abs() < 0.3, "{l:?}");
+        // Gain alone (LEVEL off) stops at the ceiling: quieter.
+        s.level = false;
+        s.normalize = Some(-9.0);
+        let r = export_report(&p, &d, &s, &mut |_| {}).unwrap();
+        let (l, rr, _) = read(&r.files[0]);
+        assert!(loudness(&l, &rr, 48000) < -9.5);
+        assert!(r.normalized.unwrap().true_peak <= -1.0 + 0.02);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// The final limiter holds a ceiling on hot material (a true peak
+    /// between the samples included) and keeps the length and timing.
+    #[test]
+    fn the_final_limiter_holds_the_true_peak_ceiling() {
+        let n = 48000 * 3;
+        // Inter-sample peaks: a sine at fs/4 with a 45 degree phase.
+        let mut l: Vec<f32> = (0..n)
+            .map(|i| {
+                1.4 * ((i as f32 + 0.5) * std::f32::consts::FRAC_PI_2).sin()
+                    * drums(i, 1.0).abs().min(1.0)
+            })
+            .collect();
+        let mut r = l.clone();
+        for ceiling in [-1.0f32, -0.3, -2.0] {
+            let (mut a, mut b) = (l.clone(), r.clone());
+            let gr = limit(&mut a, &mut b, 48000, ceiling);
+            assert!(gr > 1.0);
+            assert_eq!(a.len(), n);
+            let tp = nirumasterlab_core::truepeak::true_peak_db(&a, &b);
+            assert!(tp <= ceiling + 0.05, "{ceiling}: {tp}");
+        }
+        // Quiet material passes untouched in time (the look-ahead is
+        // taken out).
+        for x in l.iter_mut().chain(r.iter_mut()) {
+            *x *= 0.01;
+        }
+        let (mut a, mut b) = (l.clone(), r.clone());
+        limit(&mut a, &mut b, 48000, -1.0);
+        let err = a
+            .iter()
+            .zip(&l)
+            .chain(b.iter().zip(&r))
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0f32, f32::max);
+        assert!(err < 1e-6, "{err}");
+    }
+
+    /// SONGS and PARTS: the ones picked, one file each, named and in
+    /// their folders; a song alone keeps its number.
+    #[test]
+    fn songs_and_parts_one_file_each() {
+        let d = tmp("pick");
+        let mut p = small_project(&d);
+        let tone = id_of(&p, "TONE");
+        let mut c = (*p.track(tone).unwrap().clips[0]).clone();
+        c.id = 0;
+        c.start = 8.0;
+        add(&mut p, tone, c);
+        op(
+            &mut p,
+            Op::SetSongs {
+                songs: vec![
+                    Song {
+                        name: "First".into(),
+                        start: 0.0,
+                        end: 2.0,
+                        ..Default::default()
+                    },
+                    Song {
+                        name: "Second".into(),
+                        start: 8.0,
+                        end: 10.0,
+                        ..Default::default()
+                    },
+                ],
+            },
+        );
+        op(
+            &mut p,
+            Op::SetParts {
+                parts: vec![
+                    Part {
+                        id: 0,
+                        name: "Intro".into(),
+                        start: 0.0,
+                        end: 1.0,
+                        hold: false,
+                        change: Default::default(),
+                        fade_ms: 0,
+                        color: 0,
+                    },
+                    Part {
+                        id: 0,
+                        name: "Verse".into(),
+                        start: 1.0,
+                        end: 2.0,
+                        hold: false,
+                        change: Default::default(),
+                        fade_ms: 0,
+                        color: 0,
+                    },
+                ],
+            },
+        );
+        let mut s = spec(ExportWhat::Mix, ExportFormat::Wav32f);
+        s.songs = vec![1];
+        let f = export(&p, &d, &s, &mut |_| {}).unwrap();
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].file_name().unwrap(), "02 Second.wav");
+        let mut s = spec(ExportWhat::Mix, ExportFormat::Wav32f);
+        s.parts = vec![0, 1];
+        s.tail = false;
+        let f = export(&p, &d, &s, &mut |_| {}).unwrap();
+        let names: Vec<_> = f
+            .iter()
+            .map(|x| x.file_name().unwrap().to_owned())
+            .collect();
+        assert_eq!(names, vec!["01 Intro.wav", "02 Verse.wav"]);
+        assert!(f[0]
+            .parent()
+            .unwrap()
+            .to_string_lossy()
+            .contains("Small_test_1-parts-"));
+        assert_eq!(read(&f[1]).0.len(), 24000);
+        // Stems of the songs: a folder per song.
+        let mut s = spec(ExportWhat::Stems, ExportFormat::Wav24);
+        s.songs = vec![0, 1];
+        let f = export(&p, &d, &s, &mut |_| {}).unwrap();
+        assert_eq!(f.len(), 6);
+        assert_eq!(f[0].parent().unwrap().file_name().unwrap(), "01 First");
+        assert_eq!(f[5].parent().unwrap().file_name().unwrap(), "02 Second");
+        s.parts = vec![5];
+        s.songs.clear();
+        assert!(export(&p, &d, &s, &mut |_| {}).is_err());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// QUICK MASTER bundles: STREAMING is 16-bit 44.1 kHz at -14 LUFS
+    /// under -1 dBTP, CD 16-bit 44.1 kHz with gaps, BANDCAMP and DEMO
+    /// add MP3s (when the system has LAME).
+    #[test]
+    fn bundles_write_a_folder_of_files() {
+        let d = tmp("bundle");
+        let (mut p, a) = dry_project("Bundle Test");
+        let x = media(&d, "x.wav", 4 * 48000, |i| drums(i, 0.3));
+        add(&mut p, a, audio_clip(&x, 0.0, 4 * 48000, 480));
+        add(&mut p, a, audio_clip(&x, 16.0, 4 * 48000, 480));
+        op(
+            &mut p,
+            Op::SetSongs {
+                songs: vec![
+                    Song {
+                        name: "A".into(),
+                        start: 0.0,
+                        end: 8.0,
+                        ..Default::default()
+                    },
+                    Song {
+                        name: "B".into(),
+                        start: 16.0,
+                        end: 24.0,
+                        ..Default::default()
+                    },
+                ],
+            },
+        );
+        let mut s = spec(ExportWhat::Album, ExportFormat::Wav24);
+        s.bundle = Some(Bundle::Streaming);
+        let r = export_report(&p, &d, &s, &mut |_| {}).unwrap();
+        assert_eq!(r.files.len(), 2);
+        assert!(r.files[0]
+            .parent()
+            .unwrap()
+            .to_string_lossy()
+            .contains("Bundle_Test-streaming-"));
+        for f in &r.files {
+            let bytes = std::fs::read(f).unwrap();
+            assert_eq!(u16::from_le_bytes([bytes[34], bytes[35]]), 16);
+            let (l, rr, rate) = read(f);
+            assert_eq!(rate, 44100);
+            let lufs = loudness(&l, &rr, 44100);
+            assert!((lufs + 14.0).abs() < 0.2, "{lufs}");
+            assert!(nirumasterlab_core::truepeak::true_peak_db(&l, &rr) <= -1.0 + 0.05);
+        }
+        assert!(r.check.unwrap().written);
+        // CD: 2 s gaps between the songs (none set).
+        s.bundle = Some(Bundle::Cd);
+        let r = export_report(&p, &d, &s, &mut |_| {}).unwrap();
+        let a0 = read(&r.files[0]).0;
+        let b0 = read(&r.files[1]).0;
+        assert!(
+            a0.len() >= b0.len() + 2 * 44100 - 2,
+            "{} {}",
+            a0.len(),
+            b0.len()
+        );
+        // Silence after the dither's hold (16384 samples of zero).
+        assert!(a0[a0.len() - 44100..].iter().all(|v| *v == 0.0));
+        // One file of the whole project: named after it.
+        let mut one = spec(ExportWhat::Mix, ExportFormat::Wav24);
+        one.bundle = Some(Bundle::Streaming);
+        let r = export_report(&p, &d, &one, &mut |_| {}).unwrap();
+        assert_eq!(r.files[0].file_name().unwrap(), "Bundle Test.wav");
+        // BANDCAMP and DEMO: WAV 24 (or FLAC 24) and MP3 320.
+        s.bundle = Some(Bundle::Bandcamp);
+        s.format = ExportFormat::Flac24;
+        match export_report(&p, &d, &s, &mut |_| {}) {
+            Ok(r) => {
+                assert!(crate::mp3::available());
+                let names: Vec<String> = r
+                    .files
+                    .iter()
+                    .map(|f| {
+                        format!(
+                            "{}/{}",
+                            f.parent().unwrap().file_name().unwrap().to_string_lossy(),
+                            f.file_name().unwrap().to_string_lossy()
+                        )
+                    })
+                    .collect();
+                assert_eq!(
+                    names,
+                    vec![
+                        "FLAC/01 A.flac",
+                        "MP3/01 A.mp3",
+                        "FLAC/02 B.flac",
+                        "MP3/02 B.mp3"
+                    ]
+                );
+                assert_eq!(read(&r.files[0]).2, 48000);
+            }
+            Err(e) => assert!(!crate::mp3::available(), "{e}"),
+        }
+        s.bundle = Some(Bundle::Demo);
+        match export(&p, &d, &s, &mut |_| {}) {
+            Ok(f) => assert!(f.iter().all(|f| f.extension().unwrap() == "mp3")),
+            Err(e) => assert_eq!(e, crate::mp3::MISSING_HINT),
+        }
+        // Stems are not bundled.
+        let mut st = spec(ExportWhat::Stems, ExportFormat::Wav24);
+        st.bundle = Some(Bundle::Cd);
+        assert!(export(&p, &d, &st, &mut |_| {}).is_err());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// RELEASE CHECK before export writes nothing and measures what the
+    /// export then writes; its warnings say what is wrong in plain words.
+    #[test]
+    fn the_release_check_before_matches_after() {
+        let d = tmp("check");
+        let p = small_project(&d);
+        let mut s = spec(ExportWhat::Mix, ExportFormat::Wav24);
+        s.normalize = Some(-16.0);
+        s.dir = Some(d.join("out"));
+        let before = check_only(&p, &d, &s, &mut |_| {}).unwrap();
+        assert!(!before.written && before.paths.is_empty());
+        assert!(!d.join("out").exists(), "nothing written");
+        let after = export_report(&p, &d, &s, &mut |_| {})
+            .unwrap()
+            .check
+            .unwrap();
+        assert!(after.written);
+        assert_eq!(after.paths.len(), 1);
+        assert_eq!(before.files.len(), 1);
+        let (b, a) = (&before.files[0], &after.files[0]);
+        assert_eq!((b.lufs, b.true_peak, b.lra), (a.lufs, a.true_peak, a.lra));
+        assert!((a.lufs + 16.0).abs() < 0.5, "{a:?}");
+        assert!(a.plr > 0.0 && a.seconds > 1.0);
+        // Read back: the check agrees with the file.
+        let (l, r, _) = read(&after.paths[0]);
+        assert!((loudness(&l, &r, 48000) - a.lufs).abs() < 0.2);
+        // Stems are not checked.
+        let st = spec(ExportWhat::Stems, ExportFormat::Wav24);
+        assert!(check_only(&p, &d, &st, &mut |_| {}).is_err());
+        // The warnings.
+        let hot = FileCheck {
+            name: "hot.wav".into(),
+            lufs: -6.0,
+            true_peak: 0.4,
+            plr: 6.4,
+            clipped: 12,
+            limited_db: 8.0,
+            ..Default::default()
+        };
+        let w = file_warnings(&hot);
+        let hot = FileCheck {
+            warnings: w.clone(),
+            ..hot
+        };
+        assert_eq!(w.len(), 5, "{w:?}");
+        assert!(w[0].contains("12 samples"));
+        assert!(w[1].contains("over -1 dBTP"));
+        assert!(w[2].contains("turned down 8.0 dB"));
+        let fine = FileCheck {
+            lufs: -14.0,
+            true_peak: -1.2,
+            plr: 12.8,
+            ..Default::default()
+        };
+        assert!(file_warnings(&fine).is_empty());
+        let g = group_warnings(&[fine.clone(), hot.clone()], false);
+        assert!(g[0].contains("differ by 8.0 LU") && g[0].contains("LEVEL SONGS"));
+        assert!(group_warnings(&[fine.clone(), fine], false).is_empty());
+        let rep = Report {
+            files: vec![d.join("a.wav")],
+            check: Some(ReleaseCheck {
+                files: vec![hot],
+                ..Default::default()
+            }),
+            ..Report::default()
+        };
+        assert!(rep
+            .message()
+            .ends_with("RELEASE CHECK: 5 warnings (Ctrl+E)"));
+        assert!(check_text(&before).contains("LUFS"));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// `nirudaw export` flags.
+    #[test]
+    fn the_command_line_flags() {
+        let d = tmp("cli");
+        let mut p = small_project(&d);
+        op(
+            &mut p,
+            Op::SetSongs {
+                songs: vec![
+                    Song {
+                        name: "A".into(),
+                        start: 0.0,
+                        end: 1.0,
+                        ..Default::default()
+                    },
+                    Song {
+                        name: "B".into(),
+                        start: 1.0,
+                        end: 2.0,
+                        ..Default::default()
+                    },
+                ],
+            },
+        );
+        let a = |s: &str| -> Vec<String> { s.split_whitespace().map(String::from).collect() };
+        let s = spec_from_args(&a("DIR"), &p).unwrap();
+        assert_eq!(s, ExportSpec::default());
+        let s = spec_from_args(
+            &a("DIR --wav16 --shaped --rate 44.1 --tail 4 --level-songs --normalize -14 --ceiling -0.5"),
+            &p,
+        )
+        .unwrap();
+        assert_eq!(s.format, ExportFormat::Wav16);
+        assert!(s.shaped && s.level);
+        assert_eq!(s.rate, Some(44100));
+        assert_eq!(s.tail_secs, Some(4.0));
+        assert_eq!(s.normalize, Some(-14.0));
+        assert_eq!(s.ceiling, Some(-0.5));
+        let s = spec_from_args(&a("DIR --songs 2"), &p).unwrap();
+        assert_eq!((s.what, s.songs.clone()), (ExportWhat::Album, vec![1]));
+        let s = spec_from_args(&a("DIR --range songs --stems"), &p).unwrap();
+        assert_eq!((s.what, s.songs), (ExportWhat::Stems, vec![0, 1]));
+        let s = spec_from_args(&a("DIR --range 4:8 --tail off --flac16"), &p).unwrap();
+        assert_eq!(s.what, ExportWhat::Region);
+        assert_eq!(s.range, Some((4.0, 8.0)));
+        assert!(!s.tail);
+        assert_eq!(s.format, ExportFormat::Flac16);
+        let s = spec_from_args(&a("DIR --bundle Streaming --album"), &p).unwrap();
+        assert_eq!(s.bundle, Some(Bundle::Streaming));
+        assert_eq!(s.what, ExportWhat::Album);
+        for bad in [
+            "DIR --songs 3",
+            "DIR --parts 1",
+            "DIR --range 8:4",
+            "DIR --rate 22050",
+            "DIR --bundle tape",
+            "DIR --tail soon",
+            "DIR --normalize",
+        ] {
+            assert!(spec_from_args(&a(bad), &p).is_err(), "{bad}");
         }
         let _ = std::fs::remove_dir_all(d);
     }
