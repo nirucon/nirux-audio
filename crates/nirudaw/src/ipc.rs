@@ -597,6 +597,27 @@ pub enum ToEngine {
         what: String,
         items: Vec<(u32, crate::align::Plan)>,
     },
+    // 1.10.0 quant
+    /// QUANTIZE AUDIO and the warp markers: audio clips `clips` (tracks
+    /// recorded together: the same start and length) rendered again from
+    /// their recordings with `marks` ((frame of a hit as recorded, frame
+    /// it plays at), frames of the clips), changing only clip frames
+    /// `span`, moved `how` with `xf` frames at each cut. One plan for all
+    /// of them, made on the sum of `guide` (clip ids; empty: all). Each
+    /// clip gets a new take, or (`replace`) its warped take that plays is
+    /// replaced. One undo step once all are rendered.
+    Warp {
+        what: String,
+        clips: Vec<u32>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        guide: Vec<u32>,
+        marks: Vec<(u64, u64)>,
+        span: (u64, u64),
+        how: crate::warp::How,
+        xf: u64,
+        #[serde(default)]
+        replace: bool,
+    },
     /// MAKE AN INSTRUMENT: frames `from..to` of clip `clip` (to 0: the
     /// whole clip) become a NIRUSAMPLE track with its root key found and
     /// a click-free loop (worker thread; one undo step).

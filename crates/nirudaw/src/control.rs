@@ -48,6 +48,7 @@ pub mod loopback;
 mod assist_engine;
 mod hw_engine;
 mod outs_engine; // 1.6.1 outs // 1.9.0 hw
+mod warp_engine; // 1.10.0 quant
 
 /// What the engine tells its observers (the hook for mirroring, see
 /// `observers`).
@@ -664,6 +665,8 @@ pub struct Engine {
     // 1.5.1 align
     /// New takes of VOCAL ALIGN, TIGHTEN DOUBLES, ALIGN PHASE rendering.
     align_rx: Vec<mpsc::Receiver<AlignDone>>,
+    // 1.10.0 quant
+    warp_rx: Vec<mpsc::Receiver<warp_engine::WarpDone>>,
     /// 1.6.2 snap: audio glues being rendered (the ops wait for them).
     glue_rx: Vec<mpsc::Receiver<GlueDone>>,
     // 1.5.1 vocal
@@ -910,6 +913,7 @@ impl Engine {
             assist: None,
             clipfx_rx: Vec::new(),
             align_rx: Vec::new(),
+            warp_rx: Vec::new(),
             glue_rx: Vec::new(),
             vocal_rx: Vec::new(),
             fx_groups: HashMap::new(),
@@ -5550,6 +5554,26 @@ impl Engine {
             ToEngine::PasteSection { from, section, to } => self.paste_section(&from, *section, to),
             ToEngine::ClipFx { clip, fx } => self.clip_fx(clip, fx),
             ToEngine::AlignTakes { what, items } => self.align_takes(what, items),
+            // 1.10.0 quant
+            ToEngine::Warp {
+                what,
+                clips,
+                guide,
+                marks,
+                span,
+                how,
+                xf,
+                replace,
+            } => self.warp_takes(warp_engine::WarpJob {
+                what,
+                clips,
+                guide,
+                marks,
+                span,
+                how,
+                xf,
+                replace,
+            }),
             // 1.6.2 snap
             ToEngine::Glue { ids, range } => self.glue(ids, range),
             ToEngine::Extend { clip, b0, b1 } => self.extend_clip(clip, b0, b1),
@@ -8815,6 +8839,7 @@ impl Engine {
         self.renders_tick();
         self.clipfx_tick();
         self.align_tick();
+        self.warp_tick(); // 1.10.0 quant
         self.glue_tick();
         self.vocal_tick();
         self.inst_tick();
