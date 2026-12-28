@@ -256,6 +256,8 @@ impl EditView {
             self.draw_gen_range(c, ctx, &clip);
             self.draw_lanes(c, ctx, &clip);
         }
+        // 1.11.0 tools
+        self.draw_zoom_group(c, ctx);
     }
 
     fn hw_text(&self, hw: Hw, ctx: &Ctx, clip: &Clip) -> (String, bool) {

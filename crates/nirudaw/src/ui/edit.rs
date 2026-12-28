@@ -2028,6 +2028,10 @@ impl View for EditView {
             }
             return true;
         }
+        // 1.11.0 tools: the zoom group at the ruler's right end.
+        if self.zoom_group_mouse(m, ctx, out) {
+            return true;
+        }
         if self.geo.audio {
             return self.audio_mouse(m, ctx, out);
         }
@@ -2109,6 +2113,10 @@ impl View for EditView {
     }
 
     fn hint(&self, ctx: &Ctx) -> String {
+        // 1.11.0 tools: a zoom button says what it does and its key.
+        if let Some(t) = self.zoom_group_tip(ctx) {
+            return t;
+        }
         // 1.10.0 quant
         if self.au.warp.on && self.clip(ctx).is_some_and(|c| !c.is_midi()) {
             return "WARP: drag a marker to move its hit (Shift: off the grid)  ·  Alt+click or double-click adds one  ·  Delete removes the one under the mouse  ·  double-click a marker puts it back  ·  Shift+W leaves"
@@ -3719,4 +3727,114 @@ pub fn lane_y(cc: u8, area: R, v: f32) -> f32 {
         v
     };
     top + (1.0 - t.clamp(0.0, 1.0)) * h
+}
+
+// 1.11.0 tools
+impl EditView {
+    /// The zoom group's buttons (None: the ruler is too narrow).
+    fn zoom_group(&self) -> Option<Vec<R>> {
+        super::zoomgroup::layout(self.geo.ruler, &super::zoomgroup::EDIT)
+    }
+
+    /// A press on a zoom button: its action's key, as if typed; a move
+    /// over the group draws the button under the pointer lit.
+    fn zoom_group_mouse(&mut self, m: &Mouse, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
+        let Some(b) = self.zoom_group() else {
+            return false;
+        };
+        let at = super::zoomgroup::hit(&b, m.x, m.y);
+        match m.ev {
+            MouseEv::Down { button: 1, .. } if at.is_some() => {
+                let k = at.and_then(|i| super::zoomgroup::press(&super::zoomgroup::EDIT[i]));
+                if let Some(k) = k {
+                    <Self as View>::key(self, &k, ctx, out);
+                }
+                out.push(Action::Redraw);
+                true
+            }
+            MouseEv::Move => {
+                let was = self
+                    .hover
+                    .and_then(|(x, y)| super::zoomgroup::hit(&b, x, y));
+                if was != at {
+                    out.push(Action::Redraw);
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn draw_zoom_group(&self, c: &mut Canvas, ctx: &Ctx) {
+        if let Some(b) = self.zoom_group() {
+            let hover = self
+                .hover
+                .and_then(|(x, y)| super::zoomgroup::hit(&b, x, y));
+            super::zoomgroup::draw(
+                c,
+                self.geo.ruler,
+                &b,
+                &super::zoomgroup::EDIT,
+                ctx.pal,
+                hover,
+            );
+        }
+    }
+
+    fn zoom_group_tip(&self, ctx: &Ctx) -> Option<String> {
+        let b = self.zoom_group()?;
+        let (x, y) = self.hover?;
+        let i = super::zoomgroup::hit(&b, x, y)?;
+        Some(super::zoomgroup::tip(
+            &ctx.ui.keys,
+            &super::zoomgroup::EDIT[i],
+        ))
+    }
+}
+
+// 1.11.0 tools
+#[cfg(test)]
+mod zoom_group_tests {
+    use super::*;
+    use crate::ui::edit_tests::{demo, tmpdir, AUDIO, MELODY};
+
+    fn press(x: f32, y: f32) -> Mouse {
+        Mouse {
+            ev: MouseEv::Down {
+                button: 1,
+                double: false,
+            },
+            x,
+            y,
+            mods: Default::default(),
+        }
+    }
+
+    /// The buttons press the Edit view's zoom keys (MIDI and audio).
+    #[test]
+    fn the_zoom_buttons_zoom_the_clip() {
+        let dir = tmpdir("tools-edit-zoom");
+        let mut fx = demo(&dir);
+        for id in [MELODY, AUDIO] {
+            let mut v = crate::ui::edmix_tests::edit_on(&mut fx, id, 1366.0, 768.0);
+            let ctx = fx.ctx();
+            let b = v.zoom_group().expect("room for it");
+            assert!(b.iter().all(|r| v.geo.ruler.contains(r.cx(), r.cy())));
+            let ppb = v.ppb;
+            let mut o = Vec::new();
+            assert!(v.mouse(&press(b[1].cx(), b[1].cy()), v.geo.r, &ctx, &mut o));
+            let target = v.glide.map(|(_, t)| t.1).unwrap_or(v.ppb);
+            assert!(target > ppb * 1.2, "{id}: {target} {ppb}");
+            v.glide = None;
+            v.ppb = ppb;
+            let mut o = Vec::new();
+            v.mouse(&press(b[0].cx(), b[0].cy()), v.geo.r, &ctx, &mut o);
+            let target = v.glide.map(|(_, t)| t.1).unwrap_or(v.ppb);
+            assert!(target < ppb * 0.9, "{id}: {target} {ppb}");
+            // Hovering a button says what it does in the status line.
+            v.hover = Some((b[2].cx(), b[2].cy()));
+            assert_eq!(v.hint(&ctx), "FIT: the whole clip (Z)");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

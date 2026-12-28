@@ -7,6 +7,9 @@ pub mod bench;
 pub mod checklist;
 pub mod clickset; // 1.6.4 click
 pub mod clipmenu;
+// 1.11.0 tools
+pub mod cmdpal;
+pub mod cmds;
 // 1.5.1 align
 pub mod aligntools;
 // 1.6.0 ui
@@ -68,6 +71,7 @@ pub mod view;
 pub mod widgets;
 pub mod win;
 pub mod xfbox;
+pub mod zoomgroup; // 1.11.0 tools
 
 /// Run the UI: connect to the engine (starting it when it is not
 /// running), open the main window, return the exit code.
