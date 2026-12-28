@@ -488,11 +488,14 @@ pub fn timing(args: &[String]) -> i32 {
     }
 }
 
+/// A run's clip start (project samples) and its hits with their timing.
+type Found = (f64, Vec<(u64, Option<f64>)>);
+
 /// The per section rows: what each run found, by the sections of `p`.
 fn rows_of(
     p: &Project,
     tm: &TempoMap,
-    found: &[(f64, Vec<(u64, Option<f64>)>)],
+    found: &[Found],
     spans: &[(f64, f64)],
 ) -> Vec<(String, qz::Stats)> {
     let (lo, hi) = spans

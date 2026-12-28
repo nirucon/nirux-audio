@@ -294,8 +294,10 @@ fn a_drifting_percussion_take_ahead_of_the_grid_gets_its_map() {
     let secs = truth.last().unwrap() + 4.0;
     let m = mics(&hits, secs);
     let names = ["CONGAS", "TOM L", "TOM R", "OH"];
-    let mut time = Time::default();
-    time.tempo = vec![tp(0.0, 100.0)];
+    let time = Time {
+        tempo: vec![tp(0.0, 100.0)],
+        ..Default::default()
+    };
     let p = project_with(&dir, &names, &m, time);
     let guide = ids(&p, &["TOM L", "TOM R", "CONGAS"]);
     let s = Settings::default();
@@ -355,8 +357,10 @@ fn edges_and_smoothing() {
     });
     let hits = hand_percussion(&truth, 4, 0.004, 0.0);
     let m = mics(&hits, truth.last().unwrap() + 3.0);
-    let mut time = Time::default();
-    time.tempo = vec![tp(0.0, 100.0)];
+    let time = Time {
+        tempo: vec![tp(0.0, 100.0)],
+        ..Default::default()
+    };
     let p = project_with(&dir, &["CONGAS", "TOM L", "TOM R", "OH"], &m, time);
     let guide = ids(&p, &["CONGAS"]);
     let ot = TempoMap::new(&p.time, RATE);
@@ -395,25 +399,27 @@ fn edges_and_smoothing() {
 fn a_band_backtrack_with_a_meter_change() {
     let dir = tmp("band");
     // 4/4 for 16 bars, 3/4 for 8, 4/4 again.
-    let mut time = Time::default();
-    time.tempo = vec![tp(0.0, 120.5)];
-    time.meter = vec![
-        MeterPoint {
-            beat: 0.0,
-            num: 4,
-            den: 4,
-        },
-        MeterPoint {
-            beat: 64.0,
-            num: 3,
-            den: 4,
-        },
-        MeterPoint {
-            beat: 88.0,
-            num: 4,
-            den: 4,
-        },
-    ];
+    let time = Time {
+        tempo: vec![tp(0.0, 120.5)],
+        meter: vec![
+            MeterPoint {
+                beat: 0.0,
+                num: 4,
+                den: 4,
+            },
+            MeterPoint {
+                beat: 64.0,
+                num: 3,
+                den: 4,
+            },
+            MeterPoint {
+                beat: 88.0,
+                num: 4,
+                den: 4,
+            },
+        ],
+        ..Default::default()
+    };
     let ot = TempoMap::new(&time, RATE);
     let beats: Vec<f64> = (0..=(88 + 96)).map(|b| b as f64).collect();
     let n = beats.len() - 1;

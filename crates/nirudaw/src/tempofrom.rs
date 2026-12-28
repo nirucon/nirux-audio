@@ -66,7 +66,7 @@ pub enum Edges {
 }
 
 /// EDGES' names (`Edges::of`).
-pub const EDGES: [&str; 2] = ["THE BAR BEFORE AND AFTER", "THE FIRST AND LAST BAR"];
+pub const EDGES: [&str; 2] = ["OUTSIDE", "INSIDE"];
 
 impl Edges {
     pub fn of(i: usize) -> Edges {
@@ -266,9 +266,9 @@ pub fn follow(on: &[Onset], tm: &TempoMap, b0: f64, b1: f64, smooth_bars: f64) -
     // The loop: offset `o` and its change per count `v`.
     let mut v = 0.0f64;
     let mut meas: Vec<Option<f64>> = Vec::with_capacity(n);
-    for k in 0..n {
+    for (k, c) in cs.iter().enumerate().take(n) {
         let p = per(k);
-        let pred = cs[k].1 + o + v;
+        let pred = c.1 + o + v;
         let m = best_near(on, pred, 0.18 * p, 0.08 * p);
         match m {
             Some(t) => {

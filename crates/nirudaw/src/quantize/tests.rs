@@ -18,9 +18,9 @@ const E8: f64 = 0.25;
 
 /// 16 bars of eighths at 120 BPM from 1 s: bars 1-8 on time (human:
 /// +-6 ms), bars 9-16 a steady 35 ms ahead, every 9th hit 38 ms late,
-/// and a grace note 50 ms before every 8th eighth (`flams` true).
+/// and a grace note `grace` seconds before every 8th eighth (0: none).
 /// Returns the hits and, per main hit, its offset from the grid (ms).
-fn played(flams: bool) -> (Vec<Played>, Vec<(f64, f64)>) {
+fn played(grace: f64) -> (Vec<Played>, Vec<(f64, f64)>) {
     let mut r = Rng(11);
     let mut out = Vec::new();
     let mut truth = Vec::new();
@@ -40,10 +40,10 @@ fn played(flams: bool) -> (Vec<Played>, Vec<(f64, f64)>) {
             amp: if k % 2 == 0 { 0.8 } else { 0.55 },
         });
         truth.push((line, off * 1000.0));
-        if flams && k % 8 == 6 {
+        if grace > 0.0 && k % 8 == 6 {
             out.push(Played {
                 mic: 0,
-                t: line + off - 0.050,
+                t: line + off - grace,
                 amp: 0.25,
             });
         }
@@ -153,7 +153,7 @@ fn the_default_settings_are_1_10s_moves() {
 /// 1.10 renders.
 #[test]
 fn the_default_render_is_1_10s_byte_for_byte() {
-    let (h, _) = played(false);
+    let (h, _) = played(0.0);
     let m = mics(&h, 34.0);
     let g = sum(&m);
     let hits = warp::detect(&g, RATE, Source::Drums, 0.5);
@@ -176,7 +176,7 @@ fn the_default_render_is_1_10s_byte_for_byte() {
 /// STRENGTH.
 #[test]
 fn the_dead_zone_leaves_those_hits_sample_identical() {
-    let (h, _) = played(false);
+    let (h, _) = played(0.0);
     let m = mics(&h, 34.0);
     let g = sum(&m);
     let hits = warp::detect(&g, RATE, Source::Drums, 0.5);
@@ -243,7 +243,7 @@ fn the_dead_zone_leaves_those_hits_sample_identical() {
 /// in; GRID would pull it onto the grid.
 #[test]
 fn local_groove_keeps_a_sections_offset() {
-    let (h, truth) = played(false);
+    let (h, truth) = played(0.0);
     let m = mics(&h, 34.0);
     let g = sum(&m);
     let hits = warp::detect(&g, RATE, Source::Drums, 0.5);
@@ -283,12 +283,6 @@ fn local_groove_keeps_a_sections_offset() {
     assert!(mean(g2).abs() < 3.0, "GRID puts it on the grid");
     // The first half (on time) stays on time either way.
     assert!(mean(&local[..60]).abs() < 4.0);
-    // The worst hits (38 ms late) are fixed by local groove too.
-    let worst = local
-        .iter()
-        .map(|x| (x - mean(&local[70..]) * 0.0).abs())
-        .count();
-    assert!(worst > 0);
 }
 
 /// FLAM GUARD: a grace note 50 ms before its main stroke moves with it,
@@ -296,7 +290,7 @@ fn local_groove_keeps_a_sections_offset() {
 /// the guard off the two are pulled to the same line.
 #[test]
 fn flams_keep_their_spacing() {
-    let (h, _) = played(true);
+    let (h, _) = played(0.050);
     let m = mics(&h, 34.0);
     let g = sum(&m);
     let hits = warp::detect(&g, RATE, Source::Drums, 0.5);
@@ -396,7 +390,9 @@ fn diagnose(x: &[f32], y: &[f32], p: &warp::Plan) {
 #[test]
 fn fix_the_worst_is_clean_and_keeps_the_phase() {
     use crate::warp::tests as wt;
-    let (h, truth) = played(true);
+    // A flam 42 ms before (inside FLAM GUARD's 45 ms; a grace note
+    // further ahead is a hit of its own, see HAND PERCUSSION's 60 ms).
+    let (h, truth) = played(0.042);
     let m = mics(&h, 34.0);
     let g = sum(&m);
     let hits = warp::detect(&g, RATE, Source::Drums, 0.5);
@@ -465,6 +461,15 @@ fn fix_the_worst_is_clean_and_keeps_the_phase() {
             (*x - local).abs() > 25.0
         })
         .count();
+    for (i, x) in fixed.iter().enumerate() {
+        let local = if i >= 64 { -35.0 } else { 0.0 };
+        if (*x - local).abs() > 25.0 {
+            report(
+                "fix the worst",
+                format!("hit {i}: played {:+.1} ms, after {x:+.1} ms", truth[i].1),
+            );
+        }
+    }
     report(
         "fix the worst",
         format!(

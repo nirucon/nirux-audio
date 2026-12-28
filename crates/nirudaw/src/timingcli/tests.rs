@@ -14,8 +14,10 @@ fn session(name: &str) -> (PathBuf, Project) {
     let truth = count_times(4.8 - 0.030, 96, 1.0, |_| 100.0);
     let hits = hand_percussion(&truth, 4, 0.006, 0.040);
     let m = mics(&hits, truth.last().unwrap() + 3.0);
-    let mut time = crate::model::Time::default();
-    time.tempo = vec![tp(0.0, 100.0)];
+    let time = crate::model::Time {
+        tempo: vec![tp(0.0, 100.0)],
+        ..Default::default()
+    };
     let mut p = project_with(&dir, &["CONGAS", "TOM L", "TOM R", "OH"], &m, time);
     p.songs = vec![
         crate::model::Song {
