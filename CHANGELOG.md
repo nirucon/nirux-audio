@@ -1,5 +1,35 @@
 # Changelog
 
+## Unreleased
+
+- NIRUDAW 1.11.0: Export RANGE in one place: PROJECT, SELECTION (the
+  time selection or the selected clips), LOOP, SONGS and PARTS (pick one
+  or several, one file each: "03 Song.wav", "02 Verse.wav"). Stems
+  follow the range (a folder per song or part).
+- NIRUDAW 1.11.0: Export TAIL: AUTO (until the mix is under -90 dBFS, at
+  most 30 s), OFF, or FIXED 2, 5, 10 or 20 s. A range in the middle of a
+  song rings out without what comes after it: later clips are left out,
+  MIDI clips stop at the end, audio clips fade out over 10 ms after it
+  (no click), and the range itself is unchanged.
+- NIRUDAW 1.11.0: QUICK MASTER in Export: WAV 16 and FLAC 16 with TPDF or
+  noise shaped dither, RATE 44.1 or 48 kHz (NIRUMASTERLAB's resampler),
+  LEVEL SONGS (every file reaches the target, or AS MIXED the songs'
+  average, through a final true-peak limiter at the CEILING of -1, -0.3
+  or -2 dBTP, within 0.2 LU), and one-click bundles into a folder:
+  BANDCAMP (WAV 24 or FLAC 24 and MP3 320), STREAMING (WAV 16/44.1,
+  -14 LUFS, -1 dBTP), CD (WAV 16/44.1 with gaps) and DEMO (MP3 320).
+- NIRUDAW 1.11.0: RELEASE CHECK in Export: CHECK measures before
+  export, and every export measures its files: integrated loudness,
+  true peak, loudness range and PLR per file, with plain warnings
+  (clipping, over -1 dBTP, louder than streaming plays, heavy limiting,
+  little room for peaks, songs more than 3 LU apart). NEED MORE?
+  NIRUMASTERLAB opens the exported files there.
+- NIRUDAW 1.11.0: `nirudaw export` takes `--range`, `--songs`,
+  `--parts`, `--tail`, `--wav16`, `--flac16`, `--shaped`, `--rate`,
+  `--level-songs`, `--ceiling`, `--bundle` and `--check`, and prints the
+  release check; `--artist NAME` and `--gap SECS` before the project
+  folder no longer take the folder's place.
+
 ## 0.60.0 (2026-12-28)
 
 - NIRUMASTERLAB: song starts (track markers). One mix file holding two
