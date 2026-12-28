@@ -65,6 +65,13 @@ pub enum MouseEv {
         dx: f32,
         dy: f32,
     },
+    /// 1.11.0 nav: smooth scrolling (a touchpad, ui/smooth.rs): fractions
+    /// of a wheel click, the same signs as `Wheel`. A view that does not
+    /// take it (returns false) gets whole `Wheel` clicks instead.
+    Smooth {
+        dx: f32,
+        dy: f32,
+    },
     /// The pointer left the view.
     Leave,
 }

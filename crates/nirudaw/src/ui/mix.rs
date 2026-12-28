@@ -401,9 +401,9 @@ enum MixDrag {
         to: usize,
         y0: f32,
     },
+    /// 1.11.0 nav: the scroll bar's thumb, held `grab` px from its start.
     Bar {
-        x0: f32,
-        s0: f32,
+        grab: f32,
     },
     /// A plugin's macro knob (parameter `i` of slot `slot`).
     Macro {
@@ -493,6 +493,8 @@ pub struct MixView {
     // 1.6.3 edmix
     /// The mouse over the free bay (its buttons light).
     bay_hover: Option<(f32, f32)>,
+    /// 1.11.0 nav: the mouse over the scroll bar (it lights).
+    bar_hot: bool,
     /// The mouse over the header's info text (cut short: the whole text
     /// as a tooltip).
     info_tip: bool,
@@ -678,6 +680,7 @@ impl MixView {
             meters: RefCell::new(HashMap::new()),
             last_r: std::cell::Cell::new(R::default()),
             bay_hover: None,
+            bar_hot: false,
             info_tip: false,
             info_cut: std::cell::Cell::new(false),
             rename: None,
@@ -950,6 +953,11 @@ impl MixView {
                     self.menu = Some(mm);
                     return true;
                 }
+                // 1.11.0 nav: a menu steps by whole wheel clicks.
+                MouseEv::Smooth { .. } => {
+                    self.menu = Some(mm);
+                    return false;
+                }
                 _ => {
                     self.menu = Some(mm);
                     return true;
@@ -974,6 +982,11 @@ impl MixView {
                 MouseEv::Wheel { dy, .. } => {
                     let o = tm.wheel(m.x, m.y, dy, m.mods.alt);
                     self.track_menu_out(tm, o, ctx, out);
+                }
+                // 1.11.0 nav: a menu steps by whole wheel clicks.
+                MouseEv::Smooth { .. } => {
+                    self.track_menu = Some(tm);
+                    return false;
                 }
                 _ => self.track_menu = Some(tm),
             }
@@ -1144,6 +1157,32 @@ impl MixView {
     fn overflow(r: R, n: usize, compact: bool) -> bool {
         let (a, content) = Self::area(r, n, compact);
         content > a.w
+    }
+
+    /// 1.11.0 nav: the scroll bar of the look shown, for the whole view
+    /// rectangle `r` (tests).
+    #[cfg(test)]
+    pub(super) fn nav_bar(&self, r: R, ctx: &Ctx) -> super::scrollbar::Bar {
+        let (_, body) = self.split(r);
+        if self.mode == MixMode::Console {
+            self.console.scroll_bar(body, ctx)
+        } else {
+            self.scroll_bar(body, ctx.project.mix_shown().len())
+        }
+    }
+
+    /// 1.11.0 nav: the channels' scroll bar under the strips (shown only
+    /// when they do not fit).
+    fn scroll_bar(&self, r: R, n: usize) -> super::scrollbar::Bar {
+        let (a, content) = Self::area(r, n, self.compact());
+        let t = super::scrollbar::THICK;
+        super::scrollbar::Bar::new(
+            R::new(a.x + 4.0, a.bottom() - t - 2.5, a.w - 8.0, t),
+            false,
+            content as f64,
+            a.w as f64,
+            self.scroll as f64,
+        )
     }
 
     fn strips(&self, r: R, ctx: &Ctx) -> Vec<(usize, StripG)> {
@@ -2090,15 +2129,9 @@ impl MixView {
                 "No tracks yet: N adds one, Ctrl+B a bus.",
             );
         }
-        // The scroll bar.
-        if Self::overflow(r, n, self.compact()) {
-            let br = R::new(a.x + 4.0, a.bottom() - 10.0, a.w - 8.0, 6.0);
-            c.rrect(br, 3.0, Rgb::BLACK, 0.4);
-            let k = a.w / content;
-            let tw = (br.w * k).max(30.0);
-            let tx = br.x + (br.w - tw) * (self.scroll / (content - a.w).max(1.0));
-            c.rrect(R::new(tx, br.y, tw, br.h), 3.0, pal.label, 0.8);
-        }
+        // The scroll bar (1.11.0 nav: ui/scrollbar.rs).
+        let hot = self.bar_hot || matches!(self.drag, Some(MixDrag::Bar { .. }));
+        self.scroll_bar(r, n).draw(c, pal, hot);
         // The master.
         let mr = R::new(r.right() - MASTER_W, r.y, MASTER_W, r.h);
         c.rect(mr, pal.chassis_lo, 1.0);
@@ -2309,6 +2342,17 @@ impl MixView {
                 }
                 true
             }
+            // 1.11.0 nav: smooth scrolling moves the channels; over a
+            // fader or knob it comes as whole clicks (false).
+            MouseEv::Smooth { dx, dy } => {
+                if dy != 0.0 && !m.mods.shift && self.wheel_control(m, dy, r, ctx).is_some() {
+                    return false;
+                }
+                let d = if dx != 0.0 { dx } else { -dy };
+                self.scroll += d * 60.0;
+                out.push(Action::Redraw);
+                true
+            }
             MouseEv::Wheel { dx, dy } => {
                 // Over a fader or knob: change it; elsewhere scroll.
                 if dy != 0.0 && !m.mods.shift {
@@ -2340,6 +2384,13 @@ impl MixView {
                     self.hover_slot = hs;
                     out.push(Action::Redraw);
                 }
+                // 1.11.0 nav: the scroll bar lights under the mouse.
+                let bar = self.scroll_bar(r, ctx.project.mix_shown().len());
+                let on_bar = bar.needed() && bar.at.grow(3.0).contains(m.x, m.y);
+                if on_bar != self.bar_hot {
+                    self.bar_hot = on_bar;
+                    out.push(Action::Redraw);
+                }
                 // 1.6.3 edmix: the free bay's buttons light under the mouse.
                 let n = ctx.project.mix_shown().len();
                 let bh = self
@@ -2358,7 +2409,10 @@ impl MixView {
                 false
             }
             MouseEv::Leave => {
-                if self.hover_slot.take().is_some() | self.bay_hover.take().is_some() {
+                if self.hover_slot.take().is_some()
+                    | self.bay_hover.take().is_some()
+                    | std::mem::take(&mut self.bar_hot)
+                {
                     out.push(Action::Redraw);
                 }
                 false
@@ -2467,6 +2521,11 @@ impl MixView {
         vec![
             ("Drag, wheel", "Faders and knobs"),
             ("Shift+drag", "Fine"),
+            // 1.11.0 nav
+            (
+                "Wheel, touchpad, bar at the bottom",
+                "Scroll the channels (drag the bar, click beside it to page)",
+            ),
             ("Double-click a control", "Back to its default"),
             ("Click a plugin", "Open its editor"),
             ("Click a plugin's light", "Bypass it"),
@@ -2770,14 +2829,17 @@ impl MixView {
     ) -> bool {
         let (x, y) = (m.x, m.y);
         let n = ctx.project.mix_shown().len();
-        // Scroll bar.
-        let (a, content) = Self::area(r, n, self.compact());
-        if Self::overflow(r, n, self.compact()) && y > a.bottom() - 12.0 && x < a.right() {
-            let _ = content;
-            self.drag = Some(MixDrag::Bar {
-                x0: x,
-                s0: self.scroll,
-            });
+        // Scroll bar (1.11.0 nav: the thumb drags, the trough pages).
+        let bar = self.scroll_bar(r, n);
+        if bar.needed() && bar.at.grow(3.0).contains(x, y) {
+            let bx = x.clamp(bar.at.x, bar.at.right() - 0.01);
+            if let Some((hit, pos)) = bar.press(bx, bar.at.cy()) {
+                self.scroll = pos as f32;
+                if let super::scrollbar::Hit::Thumb { grab } = hit {
+                    self.drag = Some(MixDrag::Bar { grab });
+                }
+            }
+            out.push(Action::Redraw);
             return true;
         }
         let mg = self.master(r);
@@ -3275,11 +3337,9 @@ impl MixView {
                     field: MasterField::Heat(h),
                 }));
             }
-            MixDrag::Bar { x0, s0 } => {
+            MixDrag::Bar { grab } => {
                 let n = ctx.project.mix_shown().len();
-                let (a, content) = Self::area(r, n, self.compact());
-                self.scroll =
-                    (s0 + (m.x - x0) * content / a.w.max(1.0)).clamp(0.0, (content - a.w).max(0.0));
+                self.scroll = self.scroll_bar(r, n).drag_to(m.x, grab) as f32;
                 out.push(Action::Redraw);
             }
         }

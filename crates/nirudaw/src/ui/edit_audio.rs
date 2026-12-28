@@ -351,6 +351,8 @@ impl EditView {
             }
         }
         match m.ev {
+            // 1.11.0 nav: smooth scrolling (edit_nav.rs).
+            MouseEv::Smooth { dx, dy } => self.smooth(m, dx, dy, ctx, out),
             MouseEv::Down { button, double } => {
                 if let Some(&(hw, _)) = g.items.iter().find(|(_, r)| r.contains(x, y)) {
                     self.audio_header_hit(hw, m, ctx, out);
@@ -488,6 +490,7 @@ impl EditView {
                     }
                     Some(Drag::Pan { x0, b0, .. }) => {
                         self.scroll_b = b0 - ((x - x0) / self.ppb) as f64;
+                        self.hand_scrolled(ctx);
                     }
                     Some(Drag::Ruler) => {
                         let b = self.snapped(ctx, self.beat_at(x)).max(0.0);
@@ -574,8 +577,12 @@ impl EditView {
                     self.step_vzoom(d > 0.0, out);
                 } else if m.mods.ctrl {
                     self.zoom_x(if d > 0.0 { 1.2 } else { 1.0 / 1.2 }, x);
+                    self.hand_scrolled(ctx);
                 } else {
-                    self.scroll_b -= (d * 60.0 / self.ppb) as f64;
+                    // 1.11.0 nav: right (dx > 0, Shift+wheel down) and
+                    // the wheel down are later, as in Record.
+                    self.scroll_b += (if dx != 0.0 { dx } else { -dy } * 60.0 / self.ppb) as f64;
+                    self.hand_scrolled(ctx);
                 }
                 out.push(Action::Redraw);
                 true
@@ -929,7 +936,7 @@ impl EditView {
             Hw::VZoom if matches!(m.ev, MouseEv::Wheel { .. }) => self.step_vzoom(up, out),
             Hw::VZoom => self.cycle_wave(up, out),
             Hw::Warp => self.warp_toggle(out), // 1.10.0 quant
-            Hw::Follow => self.follow = !self.follow,
+            Hw::Follow => self.toggle_follow(),
             Hw::TakePrev | Hw::TakeNext => {
                 let mut c = match self.clip(ctx).cloned() {
                     Some(c) => c,
@@ -1103,7 +1110,7 @@ impl EditView {
                 true
             }
             Some('f') => {
-                self.follow = !self.follow;
+                self.toggle_follow();
                 true
             }
             // 1.10.0 quant: Shift+W shows the warp markers (W is the

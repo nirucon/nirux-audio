@@ -2492,6 +2492,8 @@ impl Dialog {
     pub fn mouse(&mut self, m: &Mouse, area: R, ctx: &Ctx) -> Option<Vec<Action>> {
         let l = self.layout(area);
         match m.ev {
+            // 1.11.0 nav: whole wheel clicks come instead (ui/smooth.rs).
+            MouseEv::Smooth { .. } => return None,
             MouseEv::Down { button, double } => {
                 if !l.b.contains(m.x, m.y) {
                     // A click outside closes it without a change.

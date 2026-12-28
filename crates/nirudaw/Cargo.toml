@@ -26,7 +26,7 @@ claxon = "0.4.3"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 libc = "0.2"
-x11rb = { version = "0.13", features = ["shm", "randr"] }
+x11rb = { version = "0.13", features = ["shm", "randr", "xinput"] }
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
 niru4tdarkness = { path = "../../plugins/niru4tdarkness" }
 nirubeat = { path = "../../plugins/nirubeat" }

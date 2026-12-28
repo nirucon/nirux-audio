@@ -849,9 +849,9 @@ enum Drag {
         y0: f32,
         p0: f32,
     },
+    /// 1.11.0 nav: the scroll bar's thumb, held `grab` px from its start.
     Bar {
-        x0: f32,
-        s0: f32,
+        grab: f32,
     },
     /// 1.6.5 ui: an insert pressed (`k`): a click opens it, a drag moves
     /// it to insert place `to` (0 to the number of inserts).
@@ -905,6 +905,8 @@ pub struct Console {
     /// HEAT's A/B: the stages heard clean.
     pub compare: bool,
     hover: Option<(u32, Ctl)>,
+    /// 1.11.0 nav: the mouse over the scroll bar (it lights).
+    bar_hot: bool,
     /// Channels that reached full scale (the clip LED, until clicked).
     clips: RefCell<std::collections::HashSet<u32>>,
     /// The colour LEDs as last drawn (track -> glow step), for the look.
@@ -1006,6 +1008,7 @@ impl Console {
             last_tick: std::cell::Cell::new(None),
             compare: false,
             hover: None,
+            bar_hot: false,
             clips: RefCell::new(Default::default()),
             leds: RefCell::new(HashMap::new()),
             clipboard: None,
@@ -1172,6 +1175,20 @@ impl Console {
         self.widths(ctx, a).iter().sum::<f32>()
     }
 
+    /// 1.11.0 nav: the desk's scroll bar under the channels (shown only
+    /// when they do not fit).
+    pub(super) fn scroll_bar(&self, r: R, ctx: &Ctx) -> super::scrollbar::Bar {
+        let a = self.area(r, ctx.ui.wood.is_some());
+        let t = super::scrollbar::THICK;
+        super::scrollbar::Bar::new(
+            R::new(a.x + 4.0, a.bottom() - t - 2.5, a.w - 8.0, t),
+            false,
+            self.content(ctx, a) as f64,
+            a.w as f64,
+            self.scroll as f64,
+        )
+    }
+
     fn strips(&self, r: R, ctx: &Ctx) -> Vec<(usize, StripL)> {
         let a = self.area(r, ctx.ui.wood.is_some());
         let ws = self.widths(ctx, a);
@@ -1208,6 +1225,7 @@ impl Console {
     /// Forget the control under the mouse (its tooltip goes; a menu opens).
     pub fn unhover(&mut self) {
         self.hover = None;
+        self.bar_hot = false;
     }
 
     /// 1.6.5 tracks: track `id`'s scribble strip (where its name is
@@ -1397,14 +1415,9 @@ impl Console {
                 "No tracks yet: N adds one, Ctrl+B a bus.",
             );
         }
-        if content > a.w {
-            let br = R::new(a.x + 4.0, a.bottom() - 10.0, a.w - 8.0, 6.0);
-            c.rrect(br, 3.0, Rgb::BLACK, 0.5);
-            let k = a.w / content;
-            let tw = (br.w * k).max(30.0);
-            let tx = br.x + (br.w - tw) * (self.scroll / (content - a.w).max(1.0));
-            c.rrect(R::new(tx, br.y, tw, br.h), 3.0, pal.label, 0.8);
-        }
+        // 1.11.0 nav: the scroll bar (ui/scrollbar.rs).
+        let hot = self.bar_hot || matches!(self.drag, Some(Drag::Bar { .. }));
+        self.scroll_bar(r, ctx).draw(c, pal, hot);
         let m = self.master(r, ctx);
         self.draw_master(c, &m, ctx);
         if let Some(wood) = ctx.ui.wood {
@@ -3047,6 +3060,29 @@ impl Console {
 
     pub fn mouse(&mut self, m: &Mouse, r: R, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
         match m.ev {
+            // 1.11.0 nav: smooth scrolling moves the desk; over the
+            // master or a control that turns on the wheel it comes as
+            // whole clicks (false).
+            MouseEv::Smooth { dx, dy } => {
+                if self.master(r, ctx).all.contains(m.x, m.y) {
+                    return false;
+                }
+                let on_control = dy != 0.0
+                    && !m.mods.shift
+                    && self.hit(r, ctx, m.x, m.y).is_some_and(|(_, ctl, _)| {
+                        matches!(
+                            ctl,
+                            Ctl::Strip(_) | Ctl::Fader | Ctl::Send(_) | Ctl::Trim | Ctl::Macro(_)
+                        )
+                    });
+                if on_control {
+                    return false;
+                }
+                let d = if dx != 0.0 { dx } else { -dy };
+                self.scroll += d * 60.0;
+                out.push(Action::Redraw);
+                true
+            }
             MouseEv::Down { button, double } => self.down(m, button, double, r, ctx, out),
             MouseEv::Drag => self.dragged(m, r, ctx, out),
             MouseEv::Up { .. } => {
@@ -3239,10 +3275,17 @@ impl Console {
                     self.hover = h;
                     out.push(Action::Redraw);
                 }
+                // 1.11.0 nav: the scroll bar lights under the mouse.
+                let bar = self.scroll_bar(r, ctx);
+                let on_bar = bar.needed() && bar.at.grow(3.0).contains(m.x, m.y);
+                if on_bar != self.bar_hot {
+                    self.bar_hot = on_bar;
+                    out.push(Action::Redraw);
+                }
                 false
             }
             MouseEv::Leave => {
-                if self.hover.take().is_some() {
+                if self.hover.take().is_some() | std::mem::take(&mut self.bar_hot) {
                     out.push(Action::Redraw);
                 }
                 false
@@ -3261,12 +3304,17 @@ impl Console {
         out: &mut Vec<Action>,
     ) -> bool {
         let (x, y) = (m.x, m.y);
-        let a = self.area(r, ctx.ui.wood.is_some());
-        if self.content(ctx, a) > a.w && y > a.bottom() - 12.0 && a.contains(x, y) {
-            self.drag = Some(Drag::Bar {
-                x0: x,
-                s0: self.scroll,
-            });
+        // 1.11.0 nav: the thumb drags, the trough pages.
+        let bar = self.scroll_bar(r, ctx);
+        if bar.needed() && bar.at.grow(3.0).contains(x, y) {
+            let bx = x.clamp(bar.at.x, bar.at.right() - 0.01);
+            if let Some((hit, pos)) = bar.press(bx, bar.at.cy()) {
+                self.scroll = pos as f32;
+                if let super::scrollbar::Hit::Thumb { grab } = hit {
+                    self.drag = Some(Drag::Bar { grab });
+                }
+            }
+            out.push(Action::Redraw);
             return true;
         }
         let ms = self.master(r, ctx);
@@ -3991,11 +4039,8 @@ impl Console {
                     field: TrackField::Gain((v * 10.0).round() / 10.0),
                 }));
             }
-            Drag::Bar { x0, s0 } => {
-                let a = self.area(r, ctx.ui.wood.is_some());
-                let content = self.content(ctx, a);
-                self.scroll =
-                    (s0 + (m.x - x0) * content / a.w.max(1.0)).clamp(0.0, (content - a.w).max(0.0));
+            Drag::Bar { grab } => {
+                self.scroll = self.scroll_bar(r, ctx).drag_to(m.x, grab) as f32;
                 out.push(Action::Redraw);
             }
         }

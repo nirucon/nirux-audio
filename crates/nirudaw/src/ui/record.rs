@@ -267,8 +267,20 @@ enum Drag {
         h: f32,
         y0: f32,
     },
-    /// The song overview: the view follows the mouse.
-    Mini,
+    /// 1.11.0 nav: the SONG row as navigator: the window shown moved
+    /// (`anchor`: the beat under the mouse from the window's start) or
+    /// one of its edges dragged (`anchor`: the other edge's beat), over
+    /// the song's length as it was at the press (`len`).
+    Mini {
+        mode: stack::MiniMode,
+        len: f64,
+        anchor: f64,
+    },
+    /// 1.11.0 nav: the tracks' scroll bar's thumb, held `grab` px from
+    /// its top.
+    VBar {
+        grab: f32,
+    },
     /// A gain envelope point of an audio clip dragged (1.4.1): the clip's
     /// rectangle at the press, the point, the clip as it was and as it is.
     Env {
@@ -317,7 +329,14 @@ enum Drag {
         /// goes into that folder (at its end).
         into: Option<u32>,
     },
-    Scroll,
+    /// 1.11.0 nav: a middle-button drag pans the timeline (the music
+    /// follows the mouse both ways): where it began and the scroll then.
+    Scroll {
+        x0: f32,
+        y0: f32,
+        sx: f64,
+        sy: f32,
+    },
     /// A tile of the FORM row dragged: where it goes in (a tile index,
     /// None: nowhere yet), the mouse x, Alt (copy).
     Form {
@@ -555,6 +574,16 @@ pub struct RecordView {
     meters: RefCell<HashMap<u32, MeterHold>>,
     /// The playhead left the picture: the next draw pages.
     follow: Cell<bool>,
+    /// 1.11.0 nav: the view was scrolled or zoomed by hand while
+    /// playing: following waits until play starts again (or the follow
+    /// key, Ctrl+Shift+F, brings it back).
+    follow_paused: Cell<bool>,
+    /// Playing at the last look (a new start ends the pause).
+    was_playing: Cell<bool>,
+    /// 1.11.0 nav: the mouse over the tracks' scroll bar, and the SONG
+    /// row's window part under the mouse (both light).
+    vbar_hot: bool,
+    mini_hot: Option<stack::MiniMode>,
     /// A selection inside an audio clip (Ctrl+drag).
     sel: Option<super::clipmenu::Sel>,
     /// The other clips the selection reaches (1.4.1): with `sel` the
@@ -1169,6 +1198,10 @@ impl RecordView {
             rename: None,
             meters: RefCell::new(HashMap::new()),
             follow: Cell::new(false),
+            follow_paused: Cell::new(false),
+            was_playing: Cell::new(false),
+            vbar_hot: false,
+            mini_hot: None,
             sel: None,
             sel_more: Vec::new(),
             edge_hot: None,
@@ -1879,6 +1912,133 @@ impl RecordView {
             }
         }
         None
+    }
+
+    /// 1.11.0 nav: smooth scrolling (a touchpad): the tracks and the
+    /// timeline move by the delta (40 px and 8 % of the view per wheel
+    /// click, as the wheel), Ctrl zooms smoothly at the mouse. Where the
+    /// wheel steps something (menus, the tempo row, a header's chips and
+    /// marks, Alt, Ctrl+Alt for the heights) it comes as whole wheel
+    /// clicks instead (false).
+    fn smooth(
+        &mut self,
+        m: &Mouse,
+        dx: f32,
+        dy: f32,
+        g: &Geo,
+        ctx: &Ctx,
+        out: &mut Vec<Action>,
+    ) -> bool {
+        if self.menu.is_some()
+            || self.track_menu.is_some()
+            || self.clip_menu.is_some()
+            || m.mods.alt
+            || g.tempo.contains(m.x, m.y)
+            || self.wheel_steps_header(m, g, ctx)
+        {
+            return false;
+        }
+        if m.mods.ctrl {
+            if dy == 0.0 {
+                return true;
+            }
+            let at = if g.tl().contains(m.x, m.y) || g.ruler.contains(m.x, m.y) {
+                m.x
+            } else {
+                g.ruler.x
+            };
+            self.zoom(g, 1.25f32.powf(dy), at);
+            self.hand_scrolled(ctx, out);
+        } else {
+            if dx != 0.0 {
+                let span = (g.ruler.w / self.ppb) as f64;
+                self.scroll_x = (self.scroll_x + dx as f64 * span * 0.08).max(0.0);
+                self.glide = None;
+                self.hand_scrolled(ctx, out);
+            }
+            if dy != 0.0 {
+                let max_y = (g.total - g.body.h + 40.0).max(0.0);
+                self.scroll_y = (self.scroll_y - dy * 40.0).clamp(0.0, max_y);
+            }
+        }
+        out.push(Action::Redraw);
+        true
+    }
+
+    /// Whether the wheel at the mouse steps something in a track header
+    /// (the TIME OFFSET mark, the preset or VARY chip) rather than
+    /// scrolling.
+    fn wheel_steps_header(&self, m: &Mouse, g: &Geo, ctx: &Ctx) -> bool {
+        if m.x >= g.body.x + g.hw {
+            return false;
+        }
+        let Some((row, ti)) = g
+            .rows
+            .iter()
+            .find(|r| m.y >= r.y && m.y < r.y + r.h)
+            .and_then(|r| match r.kind {
+                RowKind::Track(ti) => Some((*r, ti)),
+                _ => None,
+            })
+        else {
+            return false;
+        };
+        let t = &ctx.project.tracks[ti];
+        let on_mark = self
+            .offset_marks
+            .get(&t.id)
+            .is_some_and(|r| r.grow(2.0).contains(m.x, m.y));
+        let chips = self.chip_rects(g, &row, t);
+        let on_preset = t.instrument.is_some()
+            && chips
+                .as_ref()
+                .and_then(|c| c.preset)
+                .is_some_and(|r| r.contains(m.x, m.y));
+        let on_vary = chips
+            .as_ref()
+            .and_then(|c| c.vary)
+            .is_some_and(|r| r.contains(m.x, m.y));
+        on_mark || on_preset || on_vary
+    }
+
+    /// 1.11.0 nav: a new start of play ends a follow pause.
+    fn note_play_start(&self, ctx: &Ctx) {
+        let playing = ctx.status.playing;
+        if playing && !self.was_playing.get() {
+            self.follow_paused.set(false);
+        }
+        self.was_playing.set(playing);
+    }
+
+    /// 1.11.0 nav: the timeline was scrolled or zoomed by hand: while
+    /// playing with following on, following pauses (said once) so the
+    /// view stays where it was put.
+    fn hand_scrolled(&self, ctx: &Ctx, out: &mut Vec<Action>) {
+        if ctx.status.playing && ctx.ui.follow && !self.follow_paused.replace(true) {
+            out.push(Action::Say(
+                "Following paused while you look around: play again or Ctrl+Shift+F brings it back"
+                    .into(),
+            ));
+        }
+    }
+
+    /// 1.11.0 nav: the tracks' scroll bar at the right of the tracks
+    /// (needed only when the tracks do not fit; the scroll goes 40 px
+    /// past the last one, as the wheel does).
+    fn vbar(&self, g: &Geo) -> super::scrollbar::Bar {
+        let t = super::scrollbar::THICK;
+        let total = if g.total > g.body.h {
+            g.total + 40.0
+        } else {
+            0.0
+        };
+        super::scrollbar::Bar::new(
+            R::new(g.body.right() - t - 1.0, g.body.y + 2.0, t, g.body.h - 4.0),
+            true,
+            total as f64,
+            g.body.h as f64,
+            self.scroll_y as f64,
+        )
     }
 
     fn ensure_visible(&mut self, g: &Geo, beat: f64) {
@@ -3719,7 +3879,9 @@ impl RecordView {
                                 )
                             })
                             .filter(|p| p.0 >= vx0 - 0.5 && p.0 <= vx1 + 0.5)
-                            .map(|(x, y)| (x.clamp(vx0 + 1.0, vx1 - 1.0), y))
+                            // 1.11.0 nav: a sliver of a clip at the
+                            // view's edge (under 2 px) must not panic.
+                            .map(|(x, y)| (x.clamp(vx0 + 1.0, (vx1 - 1.0).max(vx0 + 1.0)), y))
                             .collect();
                         c.polyline(&pts, fg, 0.3 * fg_a, 1.2);
                     }
@@ -4736,8 +4898,10 @@ impl RecordView {
         self.glide_step(g.ruler.w);
         // Follow the playhead by pages while playing (unless switched
         // off: 1.5.1 clock).
-        if (self.follow.replace(false) && ctx.ui.follow)
-            || (ctx.status.playing && ctx.ui.follow && {
+        self.note_play_start(ctx);
+        let following = ctx.ui.follow && !self.follow_paused.get();
+        if (self.follow.replace(false) && following)
+            || (ctx.status.playing && following && {
                 let x = self.x_of(&g, ctx.status.beat);
                 x < g.ruler.x || x > g.ruler.right()
             })
@@ -5062,6 +5226,9 @@ impl RecordView {
             c.rect(hr, pal.chassis_lo, 1.0);
             c.rect(R::new(hr.right() - 1.0, hr.y, 1.0, hr.h), Rgb::BLACK, 0.5);
         }
+        // 1.11.0 nav: the tracks' scroll bar.
+        let hot = self.vbar_hot || matches!(self.drag, Some(Drag::VBar { .. }));
+        self.vbar(&g).draw(c, pal, hot);
         // The rows above (ui/lanes.rs).
         self.draw_stack(c, &g, ctx);
         self.draw_tool(c, &g, ctx);
@@ -5293,7 +5460,12 @@ impl RecordView {
     fn body_overlay_look(&self, r: R, ctx: &Ctx) -> u64 {
         let g = self.geo(r, ctx);
         let x = self.x_of(&g, ctx.status.beat);
-        if ctx.status.playing && ctx.ui.follow && (x > g.ruler.right() || x < g.ruler.x) {
+        self.note_play_start(ctx);
+        if ctx.status.playing
+            && ctx.ui.follow
+            && !self.follow_paused.get()
+            && (x > g.ruler.right() || x < g.ruler.x)
+        {
             self.follow.set(true);
         }
         let mut h = x.round() as i64 as u64;
@@ -5337,6 +5509,8 @@ impl RecordView {
             super::snap::set_guide(None);
         }
         match m.ev {
+            // 1.11.0 nav: smooth scrolling (a touchpad).
+            MouseEv::Smooth { dx, dy } => self.smooth(m, dx, dy, &g, ctx, out),
             MouseEv::Wheel { dx, dy } => {
                 // 1.6.3: a clip menu taller than the window scrolls.
                 if let Some((_, cm)) = self
@@ -5441,9 +5615,11 @@ impl RecordView {
                         g.ruler.x
                     };
                     self.zoom(&g, if dy > 0.0 { 1.25 } else { 0.8 }, at);
+                    self.hand_scrolled(ctx, out);
                 } else if dx != 0.0 {
                     let span = (g.ruler.w / self.ppb) as f64;
                     self.scroll_x = (self.scroll_x + dx as f64 * span * 0.08).max(0.0);
+                    self.hand_scrolled(ctx, out);
                 } else {
                     let max_y = (g.total - g.body.h + 40.0).max(0.0);
                     self.scroll_y = (self.scroll_y - dy * 40.0).clamp(0.0, max_y);
@@ -5488,6 +5664,20 @@ impl RecordView {
                     }
                 }
                 self.hover = Some((m.x, m.y));
+                // 1.11.0 nav: the tracks' scroll bar and the SONG row's
+                // window light under the mouse.
+                let vb = self.vbar(&g);
+                let vh = vb.needed() && vb.at.grow(2.0).contains(m.x, m.y);
+                let mh = if g.mini.contains(m.x, m.y) {
+                    self.mini_part(&g, ctx, m.x)
+                } else {
+                    None
+                };
+                if vh != self.vbar_hot || mh != self.mini_hot {
+                    self.vbar_hot = vh;
+                    self.mini_hot = mh;
+                    out.push(Action::Redraw);
+                }
                 let edge = if self.drag.is_none() {
                     self.clip_at(&g, m.x, m.y, ctx).and_then(|(_, clip, cr)| {
                         let left = m.x - cr.x < 6.0;
@@ -5528,7 +5718,8 @@ impl RecordView {
             }
             MouseEv::Leave => {
                 self.hover = None;
-                if self.tip.take().is_some() {
+                let lit = std::mem::take(&mut self.vbar_hot) | self.mini_hot.take().is_some();
+                if self.tip.take().is_some() | lit {
                     out.push(Action::Redraw);
                 }
                 false
@@ -5586,6 +5777,21 @@ impl RecordView {
                 self.zoom_tracks(&g, f, g.body.y, ctx, out);
                 return true;
             }
+        }
+        // 1.11.0 nav: while following is paused (the view was scrolled by
+        // hand while playing), the follow key brings it back and shows the
+        // playhead; otherwise it goes on to the frame (on or off).
+        if k.ctrl
+            && k.shift
+            && !k.alt
+            && k.ch().map(|c| c.to_ascii_lowercase()) == Some('f')
+            && ctx.ui.follow
+            && self.follow_paused.replace(false)
+        {
+            self.follow.set(true);
+            out.push(Action::Say("Following the playhead again".into()));
+            out.push(Action::Redraw);
+            return true;
         }
         // 1.6.2 sizes: the size keys and the views (F5 to F8).
         if let Some(act) = self.size_key(k) {
@@ -6079,6 +6285,24 @@ impl RecordView {
             ("Up / Down", "Select a track"),
             ("Double-click a name", "Rename"),
             ("Ctrl+wheel", "Zoom"),
+            // 1.11.0 nav
+            (
+                "Shift+wheel, touchpad sideways",
+                "Scroll along the song (a touchpad scrolls smoothly)",
+            ),
+            (
+                "SONG row",
+                "Drag the window to scroll, its edges to zoom; click outside it to jump",
+            ),
+            (
+                "Bar at the right",
+                "Drag it, or click above or below to page the tracks",
+            ),
+            ("Middle-drag", "Pan the music with the mouse"),
+            (
+                "Ctrl+Shift+F",
+                "Following paused by a hand scroll: follow again (else on or off)",
+            ),
         ]
     }
 }
@@ -7397,6 +7621,20 @@ impl RecordView {
             }
             return true;
         }
+        // 1.11.0 nav: the tracks' scroll bar (the thumb drags, the trough
+        // pages).
+        let vb = self.vbar(g);
+        if vb.needed() && vb.at.grow(2.0).contains(x, y) {
+            let by = y.clamp(vb.at.y, vb.at.bottom() - 0.01);
+            if let Some((hit, pos)) = vb.press(vb.at.cx(), by) {
+                self.scroll_y = pos as f32;
+                if let super::scrollbar::Hit::Thumb { grab } = hit {
+                    self.drag = Some(Drag::VBar { grab });
+                }
+            }
+            out.push(Action::Redraw);
+            return true;
+        }
         // A part stays selected while the clicks are on parts.
         if !g.parts.contains(x, y) && !g.form.contains(x, y) && self.parts_ui.sel.take().is_some() {
             out.push(Action::Redraw);
@@ -7720,7 +7958,12 @@ impl RecordView {
             Some(RowKind::Track(_)) => {}
         }
         if button == 2 {
-            self.drag = Some(Drag::Scroll);
+            self.drag = Some(Drag::Scroll {
+                x0: x,
+                y0: y,
+                sx: self.scroll_x,
+                sy: self.scroll_y,
+            });
             return true;
         }
         // The end of an overlap crossfade: drag it for the length
@@ -8929,8 +9172,21 @@ impl RecordView {
                     into,
                 });
             }
-            Drag::Scroll => {}
-            Drag::Mini => self.mini_scroll(g, ctx, m.x),
+            Drag::Scroll { x0, y0, sx, sy } => {
+                self.scroll_x = (sx - ((m.x - x0) / self.ppb) as f64).max(0.0);
+                let max_y = (g.total - g.body.h + 40.0).max(0.0);
+                self.scroll_y = (sy - (m.y - y0)).clamp(0.0, max_y);
+                if (m.x - x0).abs() > 2.0 {
+                    self.hand_scrolled(ctx, out);
+                }
+            }
+            Drag::Mini { mode, len, anchor } => {
+                self.mini_drag(g, mode, len, anchor, m.x);
+                self.hand_scrolled(ctx, out);
+            }
+            Drag::VBar { grab } => {
+                self.scroll_y = self.vbar(g).drag_to(m.y, grab) as f32;
+            }
             Drag::Env { cr, i, base, .. } => {
                 if let ClipData::Audio { frames, .. } = &base.data {
                     let f = super::cliptools::rec_env_frame(cr, *frames, m.x);
@@ -9414,8 +9670,8 @@ impl RecordView {
                     out.push(Action::Op(op));
                 }
             }
-            Drag::Point { .. } | Drag::TrackHeight { .. } | Drag::Locate | Drag::Scroll => {}
-            Drag::Mini => {}
+            Drag::Point { .. } | Drag::TrackHeight { .. } | Drag::Locate | Drag::Scroll { .. } => {}
+            Drag::Mini { .. } | Drag::VBar { .. } => {}
             Drag::Env { base, cur, .. } => {
                 if cur != base {
                     out.push(Action::Op(Op::SetClip { clip: *cur }));
@@ -12842,3 +13098,8 @@ mod record_tools_tests;
 #[cfg(test)]
 #[path = "timing_shots.rs"]
 mod timing_shots;
+
+// 1.11.0 nav
+#[cfg(test)]
+#[path = "record_nav_tests.rs"]
+mod nav_tests;

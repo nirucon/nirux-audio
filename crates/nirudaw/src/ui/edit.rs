@@ -529,7 +529,15 @@ pub struct EditView {
     pub(super) row_h: f32,
     pub(super) scroll_rows: f32,
     /// A zoom gliding to (scroll_b, ppb, row_h, scroll_rows).
-    glide: Option<(super::glide::Glide, (f64, f32, f32, f32))>,
+    pub(super) glide: Option<(super::glide::Glide, (f64, f32, f32, f32))>,
+    // 1.11.0 nav (edit_nav.rs)
+    /// A scroll bar's thumb dragged, the bar under the mouse (true: the
+    /// vertical one), following paused by a hand scroll while playing
+    /// and whether it was playing at the last look.
+    pub(super) nav_drag: Option<super::edit_nav::NavDrag>,
+    pub(super) nav_hot: Option<bool>,
+    pub(super) follow_paused: bool,
+    pub(super) was_playing: bool,
     /// The clip the zoom was fitted to.
     fitted: Option<u32>,
     pub(super) follow: bool,
@@ -663,6 +671,10 @@ impl EditView {
             row_h: 12.0,
             scroll_rows: 127.0 - 84.0,
             glide: None,
+            nav_drag: None,
+            nav_hot: None,
+            follow_paused: false,
+            was_playing: false,
             fitted: None,
             follow: true,
             draw_mode: false,
@@ -863,7 +875,7 @@ impl EditView {
         self.clamp_rows();
     }
 
-    fn clamp_rows(&mut self) {
+    pub(super) fn clamp_rows(&mut self) {
         let vis = self.geo.roll.h / self.row_h.max(1.0);
         self.scroll_rows = self.scroll_rows.clamp(0.0, (self.n_rows() - vis).max(0.0));
         self.scroll_b = self.scroll_b.max(-1.0);
@@ -1720,7 +1732,7 @@ impl EditView {
             Hw::Draw => self.draw_mode = !self.draw_mode,
             Hw::Hear => self.toggle_hear(out),
             Hw::Step => self.toggle_step(ctx, out),
-            Hw::Follow => self.follow = !self.follow,
+            Hw::Follow => self.toggle_follow(),
             Hw::QToggle => self.qstrip = !self.qstrip,
             Hw::AddLane => self.add_lane(None),
             Hw::QStrength => {
@@ -1924,6 +1936,10 @@ impl View for EditView {
             }
         }
         self.draw_all(c, ctx);
+        // 1.11.0 nav: the scroll bars (under the menus).
+        if self.clip(ctx).is_some() {
+            self.nav_draw(c, ctx);
+        }
         if let Some(m) = &self.note_menu {
             m.draw(c, ctx.pal);
         }
@@ -1944,7 +1960,8 @@ impl View for EditView {
             return Vec::new();
         }
         let beat = ctx.status.beat;
-        if self.follow && ctx.status.playing && self.drag.is_none() {
+        // 1.11.0 nav: a hand scroll while playing pauses following.
+        if self.following(ctx) && self.drag.is_none() && self.nav_drag.is_none() {
             let roll = self.geo.roll;
             let x = self.x_of(beat);
             if x > roll.right() - 8.0 || x < roll.x {
@@ -2030,6 +2047,10 @@ impl View for EditView {
         }
         // 1.11.0 tools: the zoom group at the ruler's right end.
         if self.zoom_group_mouse(m, ctx, out) {
+            return true;
+        }
+        // 1.11.0 nav: the scroll bars first.
+        if self.nav_mouse(m, ctx, out) {
             return true;
         }
         if self.geo.audio {
@@ -2190,6 +2211,11 @@ impl View for EditView {
                     "Nudge the clip (Shift 10 ms, Alt+Shift 1 ms)",
                 ),
                 ("Alt+wheel", "The wave taller or lower (WAVE)"),
+                // 1.11.0 nav
+                (
+                    "Shift+wheel, touchpad, the bar",
+                    "Scroll (drag the bar, click beside it to page); F follows again",
+                ),
             ];
         }
         if self.geo.hits {
@@ -2298,6 +2324,11 @@ impl View for EditView {
             ("Insert", "Step input on or off (0 rest)"),
             ("A", "Hear notes on or off"),
             ("+ / - / Shift+Z", "Zoom, to the selection"),
+            // 1.11.0 nav
+            (
+                "Shift+wheel, touchpad, the bars",
+                "Scroll (drag a bar, click beside it to page); F follows again",
+            ),
         ]
     }
 
@@ -2318,6 +2349,8 @@ impl EditView {
     fn midi_mouse(&mut self, m: &Mouse, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
         let (x, y) = (m.x, m.y);
         match m.ev {
+            // 1.11.0 nav: smooth scrolling (edit_nav.rs).
+            MouseEv::Smooth { dx, dy } => self.smooth(m, dx, dy, ctx, out),
             MouseEv::Down { button, double } => self.midi_down(button, double, m, ctx, out),
             MouseEv::Drag => {
                 self.midi_drag(x, y, m, ctx, out);
@@ -2392,11 +2425,15 @@ impl EditView {
             self.zoom_y(if d > 0.0 { 1.15 } else { 1.0 / 1.15 }, m.y);
         } else if m.mods.ctrl {
             self.zoom_x(if d > 0.0 { 1.2 } else { 1.0 / 1.2 }, m.x);
+            self.hand_scrolled(_ctx);
         } else if dx != 0.0
             || m.mods.shift
             || !self.geo.keys.union(&self.geo.roll).contains(m.x, m.y)
         {
-            self.scroll_b -= (d * 60.0 / self.ppb) as f64;
+            // 1.11.0 nav: right (dx > 0, Shift+wheel down) is later, as
+            // in Record; the plain wheel outside the roll: down is later.
+            self.scroll_b += (if dx != 0.0 { dx } else { -dy } * 60.0 / self.ppb) as f64;
+            self.hand_scrolled(_ctx);
         } else {
             self.scroll_rows -= d * 3.0;
         }
@@ -2863,6 +2900,7 @@ impl EditView {
             Drag::Pan { x0, y0, b0, r0 } => {
                 self.scroll_b = *b0 - ((x - *x0) / self.ppb) as f64;
                 self.scroll_rows = *r0 - (y - *y0) / self.row_h;
+                self.hand_scrolled(ctx);
                 self.clamp_rows();
             }
             Drag::GenRange { b0 } => {
@@ -3529,7 +3567,7 @@ impl EditView {
             }
             // Shift+F stays the FX panel (a key of every view).
             Some('f') if !k.shift => {
-                self.follow = !self.follow;
+                self.toggle_follow();
                 true
             }
             Some('z') => {

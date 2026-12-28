@@ -12,6 +12,7 @@ use tiny_skia::Pixmap;
 use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::randr::ConnectionExt as _;
 use x11rb::protocol::shm::ConnectionExt as _;
+use x11rb::protocol::xinput::ConnectionExt as _;
 use x11rb::protocol::xproto::{
     AtomEnum, ConfigureWindowAux, ConnectionExt as _, CreateGCAux, CreateWindowAux, EventMask,
     ImageFormat, KeyButMask, PropMode, WindowClass,
@@ -211,7 +212,21 @@ pub struct Display {
     sent: bool,
     randr: Option<u8>,
     icon: Vec<u32>,
+    // 1.11.0 nav: smooth scrolling (XInput 2.1, ui/smooth.rs).
+    /// XInput 2.1 is there (and not switched off with NIRUDAW_NO_XI2).
+    xi2: bool,
+    scroller: super::smooth::Scroller,
+    /// When smooth deltas came last: the server's wheel clicks for the
+    /// same motion are dropped for a moment after.
+    smooth_at: Option<Instant>,
+    /// Where the last XInput motion was (window, x, y): a motion of the
+    /// scroll valuators alone is no pointer move.
+    xi_pos: Option<(u32, f32, f32)>,
 }
+
+/// 1.11.0 nav: the server's own wheel clicks this soon after a smooth
+/// delta are the same scrolling (emulated), so they are dropped.
+const SMOOTH_HOLD_MS: u128 = 150;
 
 fn atom(conn: &RustConnection, name: &str) -> u32 {
     conn.intern_atom(false, name.as_bytes())
@@ -289,6 +304,18 @@ impl Display {
             &x11rb::protocol::xproto::ChangeWindowAttributesAux::new()
                 .event_mask(EventMask::STRUCTURE_NOTIFY | EventMask::PROPERTY_CHANGE),
         );
+        // 1.11.0 nav: XInput 2.1 for smooth scrolling (touchpads).
+        let xi2 = std::env::var_os("NIRUDAW_NO_XI2").is_none()
+            && conn
+                .extension_information(x11rb::protocol::xinput::X11_EXTENSION_NAME)
+                .ok()
+                .flatten()
+                .is_some()
+            && conn
+                .xinput_xi_query_version(2, 1)
+                .ok()
+                .and_then(|c| c.reply().ok())
+                .is_some_and(|v| (v.major_version, v.minor_version) >= (2, 1));
         let _ = conn.flush();
         Ok(Display {
             conn,
@@ -303,7 +330,100 @@ impl Display {
             sent: false,
             randr,
             icon: super::widgets::icon_argb(48),
+            xi2,
+            scroller: super::smooth::Scroller::new(),
+            smooth_at: None,
+            xi_pos: None,
         })
+    }
+
+    /// 1.11.0 nav: device `dev`'s scroll axes, asked once.
+    fn learn_device(&mut self, dev: u16) {
+        use x11rb::protocol::xinput::{DeviceClassData, ScrollType};
+        if self.scroller.knows(dev) {
+            return;
+        }
+        let mut axes = Vec::new();
+        if let Some(r) = self
+            .conn
+            .xinput_xi_query_device(dev)
+            .ok()
+            .and_then(|c| c.reply().ok())
+        {
+            for info in r.infos.iter().filter(|i| i.deviceid == dev) {
+                for class in &info.classes {
+                    if let DeviceClassData::Scroll(sc) = &class.data {
+                        axes.push(super::smooth::Axis {
+                            number: sc.number,
+                            vertical: sc.scroll_type == ScrollType::VERTICAL,
+                            increment: super::smooth::fp3232(
+                                sc.increment.integral,
+                                sc.increment.frac,
+                            ),
+                        });
+                    }
+                }
+            }
+        }
+        self.scroller.set_axes(dev, axes);
+    }
+
+    /// 1.11.0 nav: an XInput motion: the pointer's move (as the core
+    /// motion it replaces) and the smooth scroll it carries.
+    fn xi_motion(&mut self, e: x11rb::protocol::xinput::MotionEvent, out: &mut Vec<WinEv>) {
+        let Some(w) = self.win(e.event) else { return };
+        let s = w.scale;
+        let fp = |v: i32| v as f32 / 65536.0;
+        let (x, y) = (fp(e.event_x) / s, fp(e.event_y) / s);
+        let m = e.mods.effective;
+        let mods = Mods {
+            shift: m & 1 != 0,
+            ctrl: m & 4 != 0,
+            alt: m & 8 != 0,
+        };
+        let numbers = super::smooth::mask_numbers(&e.valuator_mask);
+        let values: Vec<(u16, f64)> = numbers
+            .iter()
+            .zip(e.axisvalues.iter())
+            .map(|(n, v)| (*n, super::smooth::fp3232(v.integral, v.frac)))
+            .collect();
+        self.learn_device(e.sourceid);
+        let scrolled = self.scroller.has_scroll_valuator(e.sourceid, &numbers);
+        if scrolled {
+            self.smooth_at = Some(Instant::now());
+        }
+        if let Some((dx, dy)) = self.scroller.motion(e.sourceid, &values) {
+            // Shift turns the wheel's up and down into left and right, as
+            // with whole clicks.
+            let (dx, dy) = if mods.shift && dx == 0.0 {
+                (-dy, 0.0)
+            } else {
+                (dx, dy)
+            };
+            out.push(WinEv::Mouse(
+                e.event,
+                Mouse {
+                    ev: MouseEv::Smooth { dx, dy },
+                    x,
+                    y,
+                    mods,
+                },
+            ));
+        }
+        let moved = self.xi_pos != Some((e.event, x, y));
+        self.xi_pos = Some((e.event, x, y));
+        if moved || !scrolled {
+            let held = e.button_mask.first().is_some_and(|b| b & 0b1110 != 0);
+            out.push(WinEv::Mouse(
+                e.event,
+                Mouse {
+                    ev: if held { MouseEv::Drag } else { MouseEv::Move },
+                    x,
+                    y,
+                    mods,
+                },
+            ));
+        }
     }
 
     pub fn fd(&self) -> i32 {
@@ -383,6 +503,7 @@ impl Display {
             | EventMask::BUTTON_RELEASE
             | EventMask::POINTER_MOTION
             | EventMask::KEY_PRESS
+            | EventMask::ENTER_WINDOW
             | EventMask::LEAVE_WINDOW
             | EventMask::FOCUS_CHANGE
             | EventMask::STRUCTURE_NOTIFY;
@@ -403,6 +524,18 @@ impl Display {
         .map_err(|e| e.to_string())?
         .check()
         .map_err(|e| format!("create window: {e}"))?;
+        // 1.11.0 nav: the pointer's XInput motions (they carry a
+        // touchpad's smooth scrolling and stand in for core motions).
+        if self.xi2 {
+            use x11rb::protocol::xinput::{EventMask as XiMask, XIEventMask};
+            let _ = c.xinput_xi_select_events(
+                id,
+                &[XiMask {
+                    deviceid: 1,
+                    mask: vec![XIEventMask::MOTION],
+                }],
+            );
+        }
         let gc = c.generate_id().map_err(|e| e.to_string())?;
         c.create_gc(gc, id, &CreateGCAux::new())
             .map_err(|e| e.to_string())?;
@@ -780,6 +913,15 @@ impl Display {
                 ));
             }
             Event::ButtonPress(e) => {
+                // 1.11.0 nav: the server's wheel clicks for a smooth
+                // scroll already sent are dropped.
+                if matches!(e.detail, 4..=7)
+                    && self
+                        .smooth_at
+                        .is_some_and(|t| t.elapsed().as_millis() < SMOOTH_HOLD_MS)
+                {
+                    return;
+                }
                 let Some(w) = self.win_mut(e.event) else {
                     return;
                 };
@@ -827,7 +969,16 @@ impl Display {
                     },
                 ));
             }
+            // 1.11.0 nav: in or out of a window, smooth scrolling starts
+            // again from the next values.
+            Event::EnterNotify(_) => {
+                self.scroller.reset();
+                self.xi_pos = None;
+            }
+            Event::XinputMotion(e) => self.xi_motion(e, out),
             Event::LeaveNotify(e) => {
+                self.scroller.reset();
+                self.xi_pos = None;
                 if e.mode != x11rb::protocol::xproto::NotifyMode::NORMAL {
                     return;
                 }

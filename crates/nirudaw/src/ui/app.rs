@@ -471,6 +471,9 @@ pub struct App {
     /// control under the mouse there.
     click_pop: super::clickset::ClickPop,
     click_hover: Option<super::clickset::ClickHit>,
+    /// 1.11.0 nav: smooth scrolling turned into whole wheel clicks where
+    /// a view does not take it (ui/smooth.rs).
+    smooth_clicks: super::smooth::Clicks,
     /// A clip tool's dialog (PROCESS in the clip menu).
     tools: Option<super::cliptools::Dialog>,
     // 1.11.0 tools
@@ -602,6 +605,7 @@ impl App {
             pop_hover: None,
             click_pop: Default::default(),
             click_hover: None,
+            smooth_clicks: Default::default(),
             tools: None,
             top_edit: None,
             split: false,
@@ -2838,6 +2842,25 @@ impl App {
     }
 
     fn mouse(&mut self, win: u32, m: Mouse) {
+        // 1.11.0 nav: smooth scrolling (a touchpad): a view that scrolls
+        // smoothly takes it as it is; everything else (panels, the top
+        // bar, knobs, menus) gets whole wheel clicks.
+        if let MouseEv::Smooth { dx, dy } = m.ev {
+            if self.smooth_to_view(win, &m) {
+                self.smooth_clicks.clear();
+                return;
+            }
+            for (dx, dy) in self.smooth_clicks.feed(dx, dy) {
+                self.mouse(
+                    win,
+                    Mouse {
+                        ev: MouseEv::Wheel { dx, dy },
+                        ..m
+                    },
+                );
+            }
+            return;
+        }
         let Some(slot) = self.slots.iter().position(|s| s.id == win) else {
             return;
         };
@@ -2966,6 +2989,8 @@ impl App {
                 }
                 self.send_mouse(win, t, &m, size);
             }
+            // 1.11.0 nav: taken at the top (whole clicks come instead).
+            MouseEv::Smooth { .. } => {}
             MouseEv::Leave => {
                 if self.hover.take().is_some() {
                     self.slots[slot].full = true;
@@ -2980,6 +3005,33 @@ impl App {
                 }
             }
         }
+    }
+
+    /// 1.11.0 nav: smooth scrolling over a view (no tool window, help
+    /// card or panel over it): true when the view took it.
+    fn smooth_to_view(&mut self, win: u32, m: &Mouse) -> bool {
+        let Some(slot) = self.slots.iter().position(|s| s.id == win) else {
+            return false;
+        };
+        let Some(size) = self.d.win(win).map(|w| w.size()) else {
+            return false;
+        };
+        if self.help || (self.slots[slot].kind == Kind::Main && self.tools.is_some()) {
+            return false;
+        }
+        let Target::View(v, r) = self.target_at(slot, size, m.x, m.y) else {
+            return false;
+        };
+        let mut out = Vec::new();
+        let taken = {
+            let ctx = ctx!(self);
+            self.views.get(v).mouse(m, r, &ctx, &mut out)
+        };
+        if taken || !out.is_empty() {
+            self.slots[slot].full = true;
+        }
+        self.act(out);
+        taken
     }
 
     fn target_at(&self, slot: usize, size: (f32, f32), x: f32, y: f32) -> Target {
