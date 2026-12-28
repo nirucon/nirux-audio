@@ -777,6 +777,22 @@ pub const ACTIONS: &[ActionDef] = &[
         &["Shift+Q"],
         None,
     ),
+    // 1.11.0 quant2
+    a(
+        "timing_check",
+        ED,
+        "Timing check (audio: how far each hit is off, a report per song)",
+        &["Alt+Q"],
+        None,
+    ),
+    // 1.11.0 tempo-from
+    a(
+        "tempo_from_track",
+        ED,
+        "Tempo map from track (audio: the map follows the playing)",
+        &["Alt+Shift+Q"],
+        None,
+    ),
     a("humanize", ED, "Humanize", &["H"], None),
     a("legato", ED, "Legato", &["G"], None),
     a(

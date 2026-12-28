@@ -111,6 +111,28 @@
   in view: the p95 frame went from 97 ms to 12 ms at 1920x1080 and from
   48 ms to 8 ms at 1366x768. Clips wide enough to see draw exactly as
   before.
+- NIRUDAW 1.11.0: QUANTIZE AUDIO has REFERENCE (GRID, LOCAL GROOVE: the
+  grid plus the section's own feel over GROOVE OVER bars, TRACK: another
+  track's hits), ONLY OFF BY (hits closer than that stay sample for
+  sample), FLAM GUARD (a hit right after another moves with it) and
+  PRESET (FIX THE WORST, TIGHTEN, HAND PERCUSSION, HUMAN, ON THE GRID,
+  SAVE PRESET... for your own; CUSTOM when changed). The defaults move
+  the hits exactly as 1.10 did.
+- NIRUDAW 1.11.0: TIMING CHECK. Every hit in QUANTIZE AUDIO's preview is
+  coloured by how far it is off (10, 20, 30 ms), with p50, p90 and the
+  share over 20 and 30 ms; REPORT (`R`) gives it per song; `Alt+Q` in
+  Edit and PROCESS > TIME AND PITCH > TIMING CHECK... open it. WARP's
+  markers in Edit are coloured the same way.
+- NIRUDAW 1.11.0: TEMPO MAP FROM TRACK (`Alt+Shift+Q` in Edit). The tempo
+  map from percussion already recorded, one or several tracks summed,
+  over a clip, a song or every clip, smoothed over a number of bars, the
+  bar count and meter kept with each bar on its downbeat, smooth joins to
+  the map outside; PREVIEW and A/B play the guide with the new and the
+  old click; audio keeps its seconds, MIDI follows the bars and the
+  status line says how far it moved.
+- NIRUDAW 1.11.0: `nirudaw timing`, `nirudaw quantize [--apply]` and
+  `nirudaw tempo-from [--apply]` do the same from a shell on a closed
+  project (a version is kept before anything is changed).
 
 ## 0.60.0 (2026-12-28)
 

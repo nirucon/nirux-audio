@@ -809,6 +809,16 @@ impl EditView {
             (_, Some('q')) if !k.ctrl && !k.alt && !k.shift => {
                 ClipAct::ToolRange(s, super::cliptools::Tool::Quantize)
             }
+            // 1.11.0 quant2: Alt+Q TIMING CHECK; tempo-from: Alt+Shift+Q
+            // TEMPO MAP FROM TRACK, both on the selection.
+            (_, Some('q')) if !k.ctrl && k.alt => ClipAct::ToolRange(
+                s,
+                if k.shift {
+                    super::cliptools::Tool::TempoTrack
+                } else {
+                    super::cliptools::Tool::Timing
+                },
+            ),
             _ => return false,
         };
         if super::clipmenu::act(&a, clip.id, ctx, out) == Local::ClearSel {
@@ -1039,6 +1049,18 @@ impl EditView {
                     tracks: 0,
                 }));
             }
+            return true;
+        }
+        // 1.11.0 quant2: Alt+Q TIMING CHECK; tempo-from: Alt+Shift+Q
+        // TEMPO MAP FROM TRACK.
+        if k.alt && !k.ctrl && k.ch().map(|c| c.to_ascii_lowercase()) == Some('q') {
+            let tool = if k.shift {
+                super::cliptools::Tool::TempoTrack
+            } else {
+                super::cliptools::Tool::Timing
+            };
+            super::cliptools::open(clip.id, tool, None);
+            out.push(Action::Redraw);
             return true;
         }
         if k.ctrl || k.alt {

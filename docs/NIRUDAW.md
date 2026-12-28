@@ -854,7 +854,8 @@ the key that does the same, where there is one:
 - REVERSE and CLIP FX: the clip effects (a new take, see Clip effects).
 - PROCESS (audio): the audio tools in groups, each its own submenu:
   TIME AND PITCH (STRIP SILENCE, SLICE AT TRANSIENTS, QUANTIZE AUDIO,
-  STRETCH TO TEMPO, TEMPO FROM PLAYING, PITCH), ALIGN (VOCAL ALIGN,
+  TIMING CHECK, STRETCH TO TEMPO, TEMPO FROM PLAYING, TEMPO MAP FROM
+  TRACK, PITCH), ALIGN (VOCAL ALIGN,
   TIGHTEN DOUBLES, ALIGN PHASE), VOCAL (LOWER BREATHS, EVEN OUT VOCALS,
   TAME ESSES, TAME PLOSIVES, CLEAN VOCAL, SYNC LYRICS, TUNING CHECK, BEST
   TAKE PER PHRASE), CLEAN UP (REMOVE CLICKS, DENOISE, REMOVE HUM, CLEAN
@@ -916,8 +917,8 @@ a gain change is one undo step and the recording stays as it was.
   TO SELECTION, GAIN DB -6 to +6, NORMALIZE (its peak to -1 dBFS), FADE IN
   or OUT over the range, REVERSE (a new take of that piece) and LOOP
   SELECTION (the transport loop over it). `Escape` drops the selection.
-  PROCESS SELECTION also has QUANTIZE AUDIO and TEMPO FROM PLAYING for
-  the hits or beats inside the range, DRUMS TO MIDI for the hits inside it, and STRETCH TO TEMPO and PITCH for the range
+  PROCESS SELECTION also has QUANTIZE AUDIO, TIMING CHECK, TEMPO FROM
+  PLAYING and TEMPO MAP FROM TRACK for the hits or beats inside the range, DRUMS TO MIDI for the hits inside it, and STRETCH TO TEMPO and PITCH for the range
   only (the rest of the clip stays as it was; a stretched range moves
   what comes after it in the clip), VOCAL ALIGN, TIGHTEN DOUBLES and
   ALIGN PHASE for the range only, and BEST TAKE PER PHRASE on a clip
@@ -944,13 +945,18 @@ a gain change is one undo step and the recording stays as it was.
   cut points.
 - **Warp markers.** WARP in the Edit header (or `Shift+W`) shows the
   hits of an audio clip as markers on the wave: those QUANTIZE AUDIO
-  made when the clip plays a quantized take, else the hits NIRUDAW finds
+  made when the clip plays a quantized take (every hit it found, also
+  the ones ONLY OFF BY left where they were played, so they hold the
+  sound around the ones that moved), else the hits NIRUDAW finds
   in the recording (as the track's name suggests: drums, bass or
   guitar). Drag a marker to move that hit (on the grid when SNAP is on;
   `Shift`: free); the sound between it and the markers either side
   follows (drums as slices, bass and guitar stretched in the sustain, as
   QUANTIZE AUDIO does), and a moved hit shows a faint line where it was
-  played. `Alt+click` or a double-click on the wave adds a marker (it
+  played. From 1.11.0 each marker's handle is coloured by how far its
+  hit plays from the nearest grid line, as in TIMING CHECK (green under
+  10 ms, yellow under 20, amber under 30, red from 30), so the worst
+  hits stand out. `Alt+click` or a double-click on the wave adds a marker (it
   moves nothing until you drag it), `Delete` over a marker removes it
   (its hit goes back with its neighbours), and a double-click on a
   marker puts its hit back where it was played. Each drag is one render
@@ -2118,6 +2124,48 @@ step.
   Edit, and quantizing it again starts from the recording, never from a
   render of a render. In Edit on an audio clip `Q` opens it (for the
   selection when there is one), as `Q` quantizes notes.
+  From 1.11.0 the settings sit in two columns, and more of them decide
+  which hits move and how far:
+  - REFERENCE: what a hit is moved toward. GRID is the grid line, as
+    before. LOCAL GROOVE is the grid line plus how far the playing sits
+    from the grid around it (the median over GROOVE OVER bars, 8 by
+    default): a section played a steady 30 ms ahead stays 30 ms ahead,
+    and only the hits that stray from that feel move. TRACK follows
+    another track (FOLLOW names it: the congas follow the kick, say):
+    a hit moves toward the nearest hit of that track, and a hit with no
+    hit of the other track near it stays.
+  - ONLY OFF BY (0 to 60 ms, 0 by default): hits closer than that to
+    where they should be stay exactly as played (sample for sample, on
+    every track); the others move by STRENGTH. The hits that stay still
+    hold the sound around the ones that move, so nothing plays twice and
+    no gap opens.
+  - FLAM GUARD (0 to 120 ms, 45 by default): a hit that follows the one
+    before within that time (a flam, a grace note, a double stroke)
+    moves with it by the same amount, so the two keep their spacing. The
+    louder of them decides how far both move.
+  - PRESET: FIX THE WORST (LOCAL GROOVE, only hits off by more than
+    20 ms, 75 %, WINDOW 50 %), TIGHTEN (LOCAL GROOVE, more than 10 ms,
+    60 %), HAND PERCUSSION (LOCAL GROOVE, more than 25 ms, 70 %, WINDOW
+    40 %, FLAM GUARD 60 ms), HUMAN (GRID, 30 %, every hit) and ON THE
+    GRID (GRID, 100 %, WINDOW 100 %). Choosing one sets its values; PRESET
+    shows the preset the settings match, or CUSTOM once one is changed.
+    SAVE PRESET... (or `S`) asks for a name (`Enter` keeps it, `Escape`
+    does not) and keeps the settings as your own preset in
+    `~/.config/nirudaw/quantize-presets.json`; it is in PRESET from then
+    on, here and for `nirudaw quantize --preset`.
+  With the defaults (GRID, ONLY OFF BY 0) the moves are the very ones
+  1.10 made; only two hits 40 to 45 ms apart on a drum take now move
+  together (FLAM GUARD 0 turns that off too).
+  The timing check is always on: each hit's line in the preview is
+  coloured by how far it is from where REFERENCE puts it (green under
+  10 ms, yellow under 20, amber under 30, red from 30), and the top of
+  the preview sums the clip up: the hits, the median (p50) and the 90th
+  percentile (p90) of how far they are off, and how many are over 20 and
+  30 ms. REPORT (or `R`) shows the same per song instead of the wave (per
+  part when the project has no songs), for the clip or the selection.
+- TIMING CHECK: QUANTIZE AUDIO opened with its report, to see how tight
+  a take is before deciding what to do with it (`Alt+Q` in Edit, for the
+  selection when there is one). Nothing changes until APPLY.
 - STRETCH TO TEMPO: audio played at one tempo laid onto the project's
   tempo (the pitch stays). PLAYED AT is the clip's own tempo (NIRUDAW
   guesses it from the audio; a loop of 4, 8, 16 or 32 beats snaps
@@ -2126,6 +2174,37 @@ step.
   From 1.5.1 new STRETCH TO TEMPO and PITCH takes land on time; until
   1.5.0 they came out about 21 ms late. Takes made earlier keep their
   timing (render again to get the corrected one).
+- TEMPO MAP FROM TRACK (1.11.0): the project's tempo map made from
+  tracks already recorded, so a band can record to percussion played
+  without a click and the bars still line up. GUIDE is the tracks the
+  playing is heard on: the sum of the clip's track, its edit group and
+  the tracks of the clips selected with it (TOM L, TOM R and CONGAS
+  together, say), or one of them. RANGE is where the map changes: the
+  clip (or its selection), the song the clip starts in, or every clip of
+  the guide; one song at a time keeps the rest of the project exactly as
+  it was. NIRUDAW follows the playing count by count and smooths it over
+  SMOOTHING bars (4 by default; 1 follows every bar, 16 only the slow
+  drift), writes a point per bar and one per count only where the tempo
+  really moves inside a bar, and keeps the bar count and the meter: each
+  bar line lands on the bar's first hit, so a song played a steady 30 ms
+  ahead of the old grid moves the map, not the music. EDGES says where
+  the map takes up the difference to the old one: OUTSIDE in the bar
+  before and the bar after the range (the range itself follows the
+  playing to its edges), INSIDE in its first and last bar. When the old
+  map is far from the playing at the range's end (more than 60 ms), the
+  line under the preview says so: check the bar count there. The
+  preview shows the old bar lines above, the new ones below with the
+  guide's hits between them, and the new tempo along the bottom; the
+  line under it says how close the grid is to the playing before and
+  after (p50, p90, the drift). PREVIEW (or `Space`) plays the guide with
+  a click on the new map, A/B (or `A`) with the click on the old one,
+  from the range's start (up to two minutes). APPLY sets the map in one
+  undo step: audio keeps its seconds (the recordings do not move), MIDI,
+  markers, parts and songs keep their bars, and the status line says how
+  far MIDI moved in time ("4T DARKNESS notes moved by -38 to +12 ms").
+  In Edit `Alt+Shift+Q` opens it. Then QUANTIZE AUDIO with GRID on the
+  new map, ONLY OFF BY and 75 % fixes the worst hits and keeps the
+  playing alive.
 - TEMPO FROM PLAYING: record without a click, then let the music set
   the tempo. NIRUDAW follows the beat of the clip (it may speed up, slow
   down or jump) and shows each beat it found as a line over the waveform,
@@ -4218,6 +4297,8 @@ The defaults:
 | `Shift+F10` | Record: the menu of the selected clip (or track) | | `Alt++`, `Alt+-` | Record: every track taller, shorter |
 | `Alt+Shift+S` | unsolo every track | | `Alt+Shift+U`, `Alt+Shift+A` | unmute, disarm every track |
 | `Alt+T` | Record: the selected track's takes as comp lanes | | `Alt+Shift+T` | Record: the next named comp of the selected clip |
+| `Q` | Edit, audio: QUANTIZE AUDIO | | `Alt+Q` | Edit, audio: TIMING CHECK |
+| `Alt+Shift+Q` | Edit, audio: TEMPO MAP FROM TRACK | | `R`, `S` | QUANTIZE AUDIO: the report, SAVE PRESET... |
 
 The version you run shows quietly at the right end of the status line, in
 Settings and on the `?` card.
@@ -4233,6 +4314,36 @@ lists them), `nirudaw render DIR OUT.wav`,
 `nirudaw archive DIR [OUT]`, `nirudaw devices`, `nirudaw --bench [DIR] [--json]` (see [This machine](#this-machine-the-performance-profile)), `nirudaw loopback-test --out N --in N`
 (the cable test, see [Loopback test](#loopback-test-check-the-interface-with-a-cable)), and `nirudaw ctl ...`, which talks
 to a running engine (`ctl play`, `ctl stop`, `ctl save`, `ctl status`).
+
+Timing (1.11.0), on a closed project. `--tracks 'A,B'` names the tracks
+(the first one's clips, with the clips of the others recorded with
+them, move as one, as QUANTIZE AUDIO moves the clips selected together),
+`--range BEAT:BEAT` (repeat it) or `--songs NAME,2` limits the work, and
+without either it covers every clip:
+
+- `nirudaw timing DIR --tracks 'TOM L,TOM R,CONGAS' [--guide TRACK]
+  [--reference grid|local|track:NAME]` prints the timing check per song
+  (per part without songs) as a table: `| song | hits | p50 | p90 |
+  >20 ms | >30 ms |`.
+- `nirudaw quantize DIR --tracks ... [--preset 'FIX THE WORST']
+  [--reference ...] [--strength %] [--window %] [--swing %]
+  [--only-off-by MS] [--groove-bars N] [--flam-guard MS] [--grid 1/16]
+  [--source drums|bass|guitar] [--sensitivity %] [--crossfade MS]
+  [--apply]` is QUANTIZE AUDIO as APPLY does it (a value given after
+  `--preset` changes that preset value). Without `--apply` it prints
+  what would move per song (`| song | hits | moved | median move |
+  largest move |`); with it, it keeps the project as it was as a
+  version, renders the new takes exactly as APPLY in the window does
+  (the recordings stay under TAKES) and saves.
+- `nirudaw tempo-from DIR --tracks 'TOM L,TOM R,CONGAS' [--smooth BARS]
+  [--edges outside|inside] [--sensitivity %] [--apply]` is TEMPO MAP
+  FROM TRACK, each range in turn. It prints what the map would be (bars,
+  tempo, the fit before and after) and how far each MIDI track's notes
+  would move; `--apply` keeps a version first and saves the new map.
+
+`quantize --apply` and `tempo-from --apply` refuse a project that is
+open: in a running NIRUDAW here, or (with NIRUVAULT) open on another
+computer.
 
 Settings live in `~/.config/nirudaw/` (`devices.json` for the device
 profiles, `controllers.json`, `settings.json`, `ui.json` for windows).

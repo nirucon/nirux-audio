@@ -2216,6 +2216,16 @@ impl View for EditView {
                     "Shift+wheel, touchpad, the bar",
                     "Scroll (drag the bar, click beside it to page); F follows again",
                 ),
+                ("Q", "Quantize audio (the selection or the clip)"),
+                // 1.11.0 quant2, tempo-from
+                (
+                    "Alt+Q",
+                    "Timing check: each hit coloured by how far it is off, a report per song",
+                ),
+                (
+                    "Alt+Shift+Q",
+                    "Tempo map from track (the map follows the playing)",
+                ),
             ];
         }
         if self.geo.hits {

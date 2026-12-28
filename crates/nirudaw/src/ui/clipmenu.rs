@@ -612,6 +612,9 @@ pub fn rows_across(
         Tool::Strip,
         Tool::Slice,
         Tool::Quantize,
+        // 1.11.0 quant2, tempo-from
+        Tool::Timing,
+        Tool::TempoTrack,
         Tool::Beats,
         Tool::Breaths,
         Tool::Ride,
@@ -1467,7 +1470,13 @@ pub fn act_across(a: &ClipAct, sels: &[Sel], ctx: &Ctx, out: &mut Vec<Action>) -
         }
         // 1.10.0 quant: the tracks selected together move as one, by
         // the same hits.
-        ClipAct::ToolRange(s, super::cliptools::Tool::Quantize) => {
+        // 1.11.0 quant2, tempo-from: TIMING CHECK and TEMPO MAP FROM TRACK too.
+        ClipAct::ToolRange(
+            s,
+            t @ (super::cliptools::Tool::Quantize
+            | super::cliptools::Tool::Timing
+            | super::cliptools::Tool::TempoTrack),
+        ) => {
             let me = all
                 .iter()
                 .find(|x| x.2.clip == s.clip)
@@ -1475,7 +1484,7 @@ pub fn act_across(a: &ClipAct, sels: &[Sel], ctx: &Ctx, out: &mut Vec<Action>) -
                 .unwrap_or(*s);
             super::cliptools::open_across(
                 s.clip,
-                super::cliptools::Tool::Quantize,
+                *t,
                 Some((me.f0, me.f1)),
                 all.iter()
                     .map(|x| x.2.clip)

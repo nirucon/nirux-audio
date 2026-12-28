@@ -830,4 +830,4 @@ pub fn quant_marks(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

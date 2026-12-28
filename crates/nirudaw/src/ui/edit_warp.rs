@@ -415,6 +415,15 @@ impl EditView {
         let pal = ctx.pal;
         let roll = self.geo.roll;
         let top = roll.y + 14.0;
+        // 1.11.0 quant2: the handles coloured by the timing check (how far
+        // each hit plays from the nearest line of the grid).
+        let s0 = ctx.tm.beat_to_sample(clip.start);
+        let g = self.grid(ctx).max(1e-6);
+        let off_ms = |t: i64| {
+            let b = ctx.tm.sample_to_beat(s0 + t as f64);
+            let line = (b / g).round() * g;
+            (ctx.tm.beat_to_secs(b) - ctx.tm.beat_to_secs(line)) * 1000.0
+        };
         for (i, (f, t)) in w.marks.iter().enumerate() {
             let x = self.x_of_frame(ctx, clip, *t as f64).round() + 0.5;
             if x < roll.x - 8.0 || x > roll.right() + 8.0 {
@@ -437,9 +446,14 @@ impl EditView {
                 if hot { 0.95 } else { 0.55 },
                 if hot { 1.6 } else { 1.0 },
             );
+            let hc = if hot {
+                col
+            } else {
+                super::cliptools::grade_col(Some(off_ms(*t)), pal)
+            };
             c.polygon(
                 &[(x - 4.5, top - 7.0), (x + 4.5, top - 7.0), (x, top)],
-                col,
+                hc,
                 1.0,
             );
         }

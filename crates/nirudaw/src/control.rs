@@ -51,6 +51,7 @@ mod import_engine; // 1.11.0 proj
 mod outs_engine; // 1.6.1 outs // 1.9.0 hw
 mod proj_engine; // 1.11.0 proj
 mod warp_engine; // 1.10.0 quant
+pub use warp_engine::{render_offline, WarpJob}; // 1.11.0 quant2
 
 /// What the engine tells its observers (the hook for mirroring, see
 /// `observers`).

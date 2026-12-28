@@ -31,6 +31,17 @@ const HELP: &str = "nirudaw: the lean DAW of the NIRUX audio suite
   nirudaw collect DIR        copy files plugins use from outside into DIR/media/collected
   nirudaw archive DIR [OUT]  pack the project (FLAC, only what it uses) into a new folder
   nirudaw devices
+  nirudaw timing DIR --tracks 'A,B' [--guide TRACK] [--reference grid|local|track:NAME]
+                 [--range BEAT:BEAT]... [--songs A,B]
+                             the timing check per song: hits, p50, p90, over 20 and 30 ms
+  nirudaw quantize DIR --tracks 'A,B' [--guide TRACK] [--preset NAME] [--reference ...]
+                   [--strength %] [--window %] [--only-off-by MS] [--groove-bars N]
+                   [--flam-guard MS] [--grid 1/16] [--source drums|bass|guitar]
+                   [--range BEAT:BEAT]... [--songs A,B] [--apply]
+                             QUANTIZE AUDIO as APPLY does (without --apply: what moves)
+  nirudaw tempo-from DIR --tracks 'A,B' [--range BEAT:BEAT]... [--songs A,B]
+                     [--smooth BARS] [--edges outside|inside] [--apply]
+                             the tempo map from the playing on those tracks
   nirudaw --bench [DIR] [--json]
                              how NIRUDAW runs here: processor, DSP load per
                              track, UI frame times, start (DIR: that project)
@@ -87,6 +98,10 @@ fn main() {
         Some("collect") => cmd_collect(&rest),
         Some("archive") => cmd_archive(&rest),
         Some("devices") => cmd_devices(),
+        // 1.11.0 quant2
+        Some("timing") => nirudaw::timingcli::timing(&rest),
+        Some("quantize") => nirudaw::timingcli::quantize(&rest),
+        Some("tempo-from") => nirudaw::timingcli::tempo_from(&rest),
         Some("ctl") => control::ctl(&rest),
         Some("mcp") => nirudaw::assist::mcp::run(&rest),
         Some("assist") => nirudaw::assist::cli::run(&rest), // 1.6.0 core
