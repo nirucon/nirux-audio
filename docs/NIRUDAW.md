@@ -233,7 +233,8 @@ about 640 pixels) the top bar gives up its least needed parts first, so
 nothing ever draws over anything: the count-in and pre-roll cells, then
 REC MODE shrinks to a short tag (CUR, PCH, CLP), then the meter cell,
 undo and redo (`Ctrl+Z` still works) and the CPU number (the lamp stays,
-its popover has the figures), last the low-latency button and the tempo.
+its popover has the figures), last the tempo, and TOOLS shows only its
+icon.
 The project and device line takes what is left and is cut to fit.
 Press `?` in any view for a card with every key of that view and the keys
 that work everywhere; any key or click closes it.
@@ -302,6 +303,50 @@ marker or a part gives it its own colour (or "the track's colour" back).
 **Wood**: with the plugins' cheeks setting on (walnut or ebony, in the
 NIRUX AUDIO settings), Record and Edit get thin wooden cheeks at the sides
 and the CONSOLE a wooden frame. Off, they are plain.
+
+### TOOLS and COMMANDS: every action within reach
+
+The top bar keeps only what you use all the time. Everything else is one
+click or one key away, in two places that hold the same actions:
+
+- **TOOLS** (the button beside the view tabs, or `F10`): a menu of kinds
+  that open to the side: EDIT, RECORD, TIME AND TEMPO, AUDIO, MIDI,
+  TRACKS, MIX, PROJECT, VIEW and LIVE. Every row shows its key, so the
+  menu also teaches the keys. A dot marks what is on now (LOW LATENCY,
+  CLICK, PRE-ROLL, LOOP, TIME ROW, FOLLOW, SHOW MODE, GROUP EDITING).
+  Rows that cannot run now are greyed (COMMANDS says why). The arrows,
+  `Enter` and `Escape` work in it; `F10` again or a click outside closes
+  it. Three rows hold whole menus: EDIT > SELECTED CLIP is the selected
+  clip's own menu (fades, gain, takes, render, colour ...), AUDIO >
+  PROCESS SELECTED CLIP its PROCESS tools (denoise, align, tame ess, tape
+  stop ...), TRACKS > SELECTED TRACK the selected track's menu (freeze,
+  render, record safe, groups, folders, time offset ...). A row there
+  runs exactly as if you picked it in that menu; a row with a page (TRACK
+  SIZE >, RENDER / EXPORT >) opens the track menu at the header on that
+  page.
+- **COMMANDS** (`Ctrl+K`, or `Ctrl+Shift+P`, in every view): a search
+  field over every action NIRUDAW has: the keys' actions, the TOOLS rows,
+  the PROCESS tools, the selected clip's and track's menus, the panels.
+  Type a few letters: the start of a word counts most (`glue`, `den` for
+  DENOISE, `uh` for UNDO HISTORY, `zoom sel`); every word you type must
+  be found. Each row shows where the action lives and its key; `Up` and
+  `Down` (or the mouse) choose, `Enter` runs it on the selection as it is
+  now, `Escape` closes. The ones you ran last come first. An action that
+  cannot run now is greyed and says why at the right ("Select a track
+  first", "Nothing to redo", "The clip in Edit is audio: this is for
+  notes", "Show mode locks deleting"); `Enter` on it says the same in the
+  status line and leaves COMMANDS open.
+
+An action that works in one view (zoom, quantize, the setlist) switches to
+that view first when it is not in sight. Nothing in TOOLS or COMMANDS has
+its own logic: it runs the same code as the key or the menu row.
+
+`Shift+F10` in Record opens the menu of the selected clip at the clip, or
+of the selected track at its header, so every clip and track tool is also
+reachable without a right click (a touchpad without a second button).
+`Alt+Shift+S` unsolos every track, `Alt+Shift+U` unmutes every track and
+`Alt+Shift+A` disarms every track (one undo step each; TOOLS has them
+under TRACKS, MIX and RECORD).
 
 ### Snap and the grid
 
@@ -400,7 +445,16 @@ ready to use:
   the tracks of the selected clips.
 - **Free zoom**: `Ctrl+Alt+wheel` makes every track a little taller or
   smaller (28 to 240 px); the track under the mouse stays under it.
+  `Alt++` (or `Alt+=`) and `Alt+-` do the same from the keyboard.
   Dragging a track's bottom edge still sets that one track.
+- **The zoom group** at the right end of the ruler, for a laptop without a
+  wheel: `-` and `+` zoom the timeline out and in, FIT shows the whole
+  song (`Z`), SEL the selected clips (`Shift+Z`), and the two buttons
+  after the line make every track shorter or taller (`Alt+-`, `Alt++`).
+  Each button's tooltip says its key. Edit has the same group at the
+  right end of its ruler: `-`, `+`, FIT (the whole clip, `Z`) and SEL
+  (the selected notes, `Shift+Z`); the status line names the button
+  under the mouse and its key.
 - **FIT** (`Ctrl+Alt+F`): every track shown (not hidden, not inside a
   closed folder) at the height that fills the window. With too many
   tracks for that they go COMPACT and the list scrolls.
@@ -1297,8 +1351,9 @@ ends it. The advice is rounded to whole dB and aims at -12 dBFS.
 
 ### Recording safely
 
-**Low latency** (the lightning button next to the click, or
-`Ctrl+Alt+L`): plugins that delay the sound (a look-ahead limiter or
+**Low latency** (TOOLS > RECORD > LOW LATENCY, or `Ctrl+Alt+L`; while
+it is on the status line shows LOW LATENCY, and a click on that chip
+turns it off): plugins that delay the sound (a look-ahead limiter or
 compressor, a linear-phase EQ, oversampling) make playing through an armed
 track feel late. With low latency on, those plugins are left out of the
 armed tracks while they are armed, and the other tracks no longer wait for
@@ -3925,6 +3980,9 @@ The defaults:
 | `Ctrl+Alt+Up`, `Ctrl+Alt+Down` | Record: all tracks one size bigger, smaller | | `Ctrl+Alt+Shift+Up`, `Ctrl+Alt+Shift+Down` | Record: the selected tracks one size bigger, smaller |
 | `Alt+F` | Record: FOCUS on the selected tracks, and back | | `Ctrl+Alt+wheel` | Record: zoom the tracks' heights |
 | `F5` to `F8` | Record: VIEW 1 to 4 | | `Shift+F5` to `Shift+F8` | Record: save VIEW 1 to 4 |
+| `Ctrl+K`, `Ctrl+Shift+P` | COMMANDS: find any action and run it | | `F10` | the TOOLS menu |
+| `Shift+F10` | Record: the menu of the selected clip (or track) | | `Alt++`, `Alt+-` | Record: every track taller, shorter |
+| `Alt+Shift+S` | unsolo every track | | `Alt+Shift+U`, `Alt+Shift+A` | unmute, disarm every track |
 
 The version you run shows quietly at the right end of the status line, in
 Settings and on the `?` card.

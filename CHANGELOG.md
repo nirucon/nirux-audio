@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+- NIRUDAW 1.11.0: COMMANDS (Ctrl+K or Ctrl+Shift+P, every view): a search
+  field over every action (the keys' actions, the TOOLS rows, PROCESS
+  tools, the selected clip's and track's menus, panels). Word starts weigh
+  most, each row shows where it lives and its key, Enter runs it on the
+  selection, the recently used come first, and what cannot run now is
+  greyed with the reason.
+- NIRUDAW 1.11.0: TOOLS in the top bar (F10): EDIT, RECORD, TIME AND TEMPO,
+  AUDIO, MIDI, TRACKS, MIX, PROJECT, VIEW and LIVE as submenus with every
+  row's key and ticks for what is on; SELECTED CLIP, PROCESS SELECTED CLIP
+  and SELECTED TRACK hold those whole menus. Runs the same code as the
+  keys and menus.
+- NIRUDAW 1.11.0: a slimmer top bar: the low-latency button moved into
+  TOOLS > RECORD (Ctrl+Alt+L as before; the LOW LATENCY status chip turns
+  it off with a click), its room goes to TOOLS.
+- NIRUDAW 1.11.0: a zoom group at the right end of Record's ruler for
+  laptops: zoom out, zoom in, FIT, SEL, every track shorter and taller
+  (Edit gets zoom out, zoom in, FIT and SEL at the end of its ruler).
+  New keys: Alt+plus and Alt+minus (track heights), Shift+F10 (the
+  selected clip's or track's menu), Alt+Shift+S unsolo all, Alt+Shift+U
+  unmute all, Alt+Shift+A disarm all; all learnable in Settings, KEYS.
+
 ## 0.60.0 (2026-12-28)
 
 - NIRUMASTERLAB: song starts (track markers). One mix file holding two
