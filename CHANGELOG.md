@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- NIRUBASS 0.1.0: a modelled electric bass (CLAP, VST3, built into
+  NIRUDAW). Seven voices (P-BASS FINGER, P-BASS PICK, RICKENBACKER
+  FINGER, RICKENBACKER PICK, JAZZ BASS, P-BASS FLATWOUND, FRETLESS) in E,
+  B and F# standard with 4 or 5 strings, each strung for the tuning.
+  Waveguide strings with stiffness from the gauges, a fret barrier (slack
+  F# and B strings clank and sag on hard notes), pluck and pickup
+  position, the coils, the Rickenbacker's growl, the fretless mwah;
+  hammer-ons, pull-offs, fret-stepped slides, slide out, harmonics, dead
+  notes, palm mute, release and hand noises from CC0 DI sets (credited
+  in the notes). Controls: Voice, Tuning, Strings, Wound, Tone, Pickup,
+  Pluck, Age, Mute, Noise, Humanize, Dynamics, Bend Range, Dead Below,
+  A4, Legato, Low Notes, LOW END, Low Cut, Output; a neck display shows
+  the fretted notes. Measured against the CC0 recordings (pitch, B,
+  decays, spectral envelope) in `plugins/nirubass/NOTES.md`; 2.4 % of a
+  core with five strings re-plucked.
 - NIRUBASS 0.1.0: the bassist (`play.rs`) turns MIDI into string events
   the way a bass player plays: the lowest sensible position with the least
   hand movement and open strings where natural, the same string chokes and

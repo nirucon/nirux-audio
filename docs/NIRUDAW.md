@@ -2012,6 +2012,22 @@ it:
   pluck position vary a little, and the fingers (or pick strokes)
   alternate, so two attacks are never the same.
 
+**The bass's own controls.** Open NIRUBASS on the track (its editor
+shows the neck with the notes lit). **Legato** (On by default) turns the
+hammer-ons, pull-offs and slides from overlapping notes on or off;
+**Dead Below** sets the velocity under which notes are dead notes (Off,
+or 2 to 40; 8 by default); **Low Notes** plays a note under the lowest
+string an octave up or skips it (TOO LOW in Edit). **Bend** is the pitch
+bend range (1 to 12 semitones). The sound: **Voice**, **Tuning**,
+**Strings**, **Wound** (flats or rounds on any bass), **Tone**,
+**Pickup** (neck to bridge, on the two-pickup basses), **Pluck** (bridge
+to neck), **Age**, **Mute** (palm mute on every note), **Noise** (fret,
+slide and release noises), **Humanize**, **Dynamics**, **A4**, **LOW
+END** (overtones of the lowest notes, so F#0 reads on small speakers),
+**Low Cut** and **Output**. The output is a dry DI; put NIRURIG on the
+track for an amp. Changing Voice, Tuning, Strings or Wound while notes
+ring fades them out over 12 ms.
+
 **Keyswitches.** Keys from C6 up never sound, so they never collide with
 the low F#0. Hold one while a note starts (draw it over the note) and it
 shapes that note. In Edit their rows have names.
