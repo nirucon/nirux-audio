@@ -1639,7 +1639,8 @@ mod tests {
             ]
         );
         assert!(m.at.right() <= 1280.0 && m.at.bottom() <= 720.0);
-        assert!(m.at.h < 352.0, "short: {}", m.at.h);
+        // 1.12.0 bass-follow: one row more (BASS FOLLOW...).
+        assert!(m.at.h < 380.0, "short: {}", m.at.h);
         // Every swatch inside, below the rows, none overlapping.
         let last = m.item_rect(m.items.len() - 1);
         for k in 0..16 {
