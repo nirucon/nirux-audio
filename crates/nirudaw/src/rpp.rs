@@ -234,6 +234,17 @@ fn fx_chain_body<'a>(slots: impl Iterator<Item = &'a Slot>, track: u32, o: &mut 
     let _ = writeln!(o, "{ind}SHOW 0");
     let _ = writeln!(o, "{ind}LASTSEL 0");
     let _ = writeln!(o, "{ind}DOCKED 0");
+    fx_slots(slots, track, o, ind);
+}
+
+// 1.12.0 bass sounds
+/// The plugins of an FX chain as a REAPER FX chain file (`.RfxChain`) has
+/// them: the slots without the chain's window lines.
+pub fn fx_chain_slots<'a>(slots: impl Iterator<Item = &'a Slot>, track: u32, o: &mut String) {
+    fx_slots(slots, track, o, "");
+}
+
+fn fx_slots<'a>(slots: impl Iterator<Item = &'a Slot>, track: u32, o: &mut String, ind: &str) {
     for s in slots {
         let (id, name) = clap_of(s);
         let state = if s.state.is_empty() {
