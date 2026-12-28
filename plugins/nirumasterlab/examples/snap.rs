@@ -20,8 +20,9 @@
 //! again), analysis (the live analysis on Master). 0.60, the Start page's
 //! five steps with the example EP's names: empty (a new project), files,
 //! what, tracks, sound (two complaints ticked), deliver (two renders kept
-//! as v1 and v2, the client's feedback read). Run it with a temporary
-//! HOME: pro writes the app's preferences.
+//! as v1 and v2, the client's feedback read), tracks-markers (TRACKS AND
+//! JOINS with two song starts inside files, one selected). Run it with a
+//! temporary HOME: pro writes the app's preferences.
 use nirumasterlab::lab::{self, app, player};
 use nirumasterlab::ui;
 use std::sync::atomic::Ordering;
@@ -99,7 +100,7 @@ fn flow_state(app: &std::sync::Arc<app::App>, state: &str, dir: &std::path::Path
     let step = match state {
         "files" => Step::Files,
         "what" => Step::What,
-        "tracks" => Step::Tracks,
+        "tracks" | "tracks-markers" => Step::Tracks,
         "sound" => Step::Sound,
         _ => Step::Deliver,
     };
@@ -113,7 +114,22 @@ fn flow_state(app: &std::sync::Arc<app::App>, state: &str, dir: &std::path::Path
         app.flow_go(Step::Sound);
         app.state().project.flow.seen[Step::Sound.index()] = step > Step::Sound;
     }
-    if step == Step::Tracks {
+    if state == "tracks-markers" {
+        // Two files holding two songs each: song starts at 9 s and 12 s.
+        app.edit("Song starts", |p, _| {
+            p.tracks[0].markers = vec![nirumasterlab_core::project::TrackMarker {
+                at: 9.0,
+                title: "Interlude: the Bells of Csejte".into(),
+                isrc: "SEABC2600002".into(),
+                ..Default::default()
+            }];
+            p.tracks[2].markers = vec![nirumasterlab_core::project::TrackMarker {
+                at: 12.0,
+                ..Default::default()
+            }];
+        });
+        app.select_song(1);
+    } else if step == Step::Tracks {
         app.select(1);
     }
     if step == Step::Sound {
@@ -299,7 +315,7 @@ fn snap_app(
             lab::tonal_view::show_references(true);
         }
         // 0.60: the five steps.
-        "empty" | "files" | "what" | "tracks" | "sound" | "deliver" => {
+        "empty" | "files" | "what" | "tracks" | "tracks-markers" | "sound" | "deliver" => {
             flow_state(&app, state, &dir);
             wait(&measured, 300);
         }
@@ -505,7 +521,8 @@ const AI_CARDS: &str = r#"{"say": "Fyra låtar i två filer. Jag delar filerna d
   {"title": "Title 2", "commands": [{"op": "set_track", "track": 2, "field": "title", "value": "Blood for the Countess"}]},
   {"title": "WAV and DDP", "why": "Streaming and a CD master", "commands": [{"op": "set_deliverables", "formats": ["wav", "ddp"]}]},
   {"title": "Less low end", "why": "Leave room for the bells", "commands": [{"op": "set_param", "key": "weight", "value": -15}]},
-  {"title": "Church bells", "why": "Keep them clear (NIRUDAW round trip if the mix needs it)", "commands": [{"op": "add_note", "text": "Church bells at the start must be clearly heard", "track": 3, "at": "0:00"}]}
+  {"title": "Church bells", "why": "Keep them clear (NIRUDAW round trip if the mix needs it)", "commands": [{"op": "add_note", "text": "Church bells at the start must be clearly heard", "track": 3, "at": "0:00"}]},
+  {"title": "Song start in file 1", "why": "The e-mail: the next song starts at 0:12", "time_kind": "onset", "commands": [{"op": "add_marker", "track": 1, "at": "0:12", "title": "Blood for the Countess"}]}
  ]}"#;
 
 /// A canned reply draft.

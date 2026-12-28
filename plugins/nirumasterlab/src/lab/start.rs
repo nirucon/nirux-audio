@@ -818,8 +818,12 @@ fn draw_tracks(
     // One row per song: a track marker starts a song inside a track's
     // file, so the numbers are the album's (as the files and the CD).
     let songs = nirumasterlab_core::timeline::song_spans(p, &lay);
+    // The selected song: the selected marker's (when it is still there)
+    // or the selected track's first.
     let sel_song = match marker {
-        Some((ti, k)) if ti == sel => (ti, k + 1),
+        Some((ti, k)) if ti == sel && p.tracks.get(ti).is_some_and(|t| k < t.markers.len()) => {
+            (ti, k + 1)
+        }
         _ => (sel, 0),
     };
     let sel_row = songs
