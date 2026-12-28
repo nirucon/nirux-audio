@@ -223,13 +223,9 @@ impl Panels {
                     _ => "Nothing matches.",
                 },
             );
-        } else if rows.len() > fit {
-            let kf = fit as f32 / rows.len() as f32;
-            let th = (list.h - 8.0) * kf;
-            let ty = list.y
-                + 4.0
-                + (list.h - 8.0 - th) * self.scroll as f32 / (rows.len() - fit).max(1) as f32;
-            c.rrect(R::new(list.right() - 5.0, ty, 3.0, th), 1.5, pal.label, 0.7);
+        } else {
+            // 1.11.0 nav: the list's scroll bar (panels.rs, list_bar).
+            self.list_bar(c, list, rows.len(), fit, pal);
         }
         y = list.bottom() + 8.0;
         // The chosen strip's line.

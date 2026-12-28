@@ -3871,7 +3871,9 @@ impl RecordView {
                                 )
                             })
                             .filter(|p| p.0 >= vx0 - 0.5 && p.0 <= vx1 + 0.5)
-                            .map(|(x, y)| (x.clamp(vx0 + 1.0, vx1 - 1.0), y))
+                            // 1.11.0 nav: a sliver of a clip at the
+                            // view's edge (under 2 px) must not panic.
+                            .map(|(x, y)| (x.clamp(vx0 + 1.0, (vx1 - 1.0).max(vx0 + 1.0)), y))
                             .collect();
                         c.polyline(&pts, fg, 0.3 * fg_a, 1.2);
                     }

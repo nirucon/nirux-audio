@@ -198,11 +198,13 @@ impl Panels {
                 self.hit(er, Hit::TrackEye(t.id, bit));
             }
         }
+        // 1.11.0 nav: the list's scroll bar (panels.rs, list_bar).
+        self.list_bar(c, list, rows.len(), fit, pal);
         if rows.len() > fit {
             c.text(
                 Face::Sans,
                 8.5,
-                list.right() - 8.0,
+                list.right() - 14.0,
                 list.bottom() - 14.0,
                 Align::Right,
                 pal.label,

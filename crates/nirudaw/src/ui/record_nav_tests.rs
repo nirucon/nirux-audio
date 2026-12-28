@@ -22,6 +22,8 @@ const TRACKS: usize = 40;
 /// 120 BPM, parts every 16 bars. The audio is the demo's synthetic voice.
 pub(super) fn long_session(dir: &std::path::Path) -> Fx {
     let mut fx = demo(dir);
+    fx.p.time = Time::default();
+    assert_eq!(fx.p.time.tempo[0].bpm, 120.0);
     let base: Vec<Track> = fx.p.tracks.iter().map(|t| (**t).clone()).collect();
     let end = MINUTES * 60.0 * 2.0; // beats at 120 BPM
     let mut id = 10_000u32;
@@ -488,6 +490,8 @@ fn nav_bench() {
         v.mouse(&at(MouseEv::Move, 1.0, 1.0), r, &fx.ctx(), &mut o);
         let g = v.geo(r, &fx.ctx());
         let tl = g.tl();
+        // The whole song twice: the first time the waveforms' cache fills
+        // at that zoom, the second shows the frames after.
         for (name, ppb, ev) in [
             (
                 "sideways, 16 bars shown",
@@ -496,6 +500,11 @@ fn nav_bench() {
             ),
             (
                 "sideways, whole song shown",
+                0.0,
+                MouseEv::Smooth { dx: 0.6, dy: 0.0 },
+            ),
+            (
+                "sideways, whole song shown again",
                 0.0,
                 MouseEv::Smooth { dx: 0.6, dy: 0.0 },
             ),

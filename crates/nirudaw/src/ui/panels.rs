@@ -1336,13 +1336,6 @@ impl Panels {
         }
         // 1.11.0 nav: a scroll bar when the list is longer than the view.
         self.list_bar(c, list, vs.len(), rows, pal);
-        if vs.len() > rows {
-            let kf = rows as f32 / vs.len() as f32;
-            let th = (list.h - 8.0) * kf;
-            let ty =
-                list.y + 4.0 + (list.h - 8.0 - th) * self.scroll as f32 / (vs.len() - rows) as f32;
-            c.rrect(R::new(list.right() - 3.0, ty, 2.0, th), 1.0, pal.label, 0.7);
-        }
     }
 
     /// The undo history: the steps done (oldest at the top), the point
@@ -3684,12 +3677,6 @@ impl Panels {
         }
         // 1.11.0 nav: a scroll bar when the list is longer than the view.
         self.list_bar(c, r, rows.len(), n, pal);
-        if rows.len() > n {
-            let kf = n as f32 / rows.len() as f32;
-            let th = (r.h - 8.0) * kf;
-            let ty = r.y + 4.0 + (r.h - 8.0 - th) * self.scroll as f32 / (rows.len() - n) as f32;
-            c.rrect(R::new(r.right() - 5.0, ty, 3.0, th), 1.5, pal.label, 0.7);
-        }
         if rows.is_empty() {
             c.text(
                 Face::Sans,
@@ -4612,13 +4599,6 @@ impl Panels {
         }
         // 1.11.0 nav: a scroll bar when the list is longer than the view.
         self.list_bar(c, r, items.len(), rows, pal);
-        if items.len() > rows {
-            let k = rows as f32 / items.len() as f32;
-            let th = (r.h - 8.0) * k;
-            let ty =
-                r.y + 4.0 + (r.h - 8.0 - th) * self.scroll as f32 / (items.len() - rows) as f32;
-            c.rrect(R::new(r.right() - 5.0, ty, 3.0, th), 1.5, pal.label, 0.7);
-        }
         if items.is_empty() {
             c.text(
                 Face::Sans,
@@ -6405,6 +6385,87 @@ mod tests {
             }
         }
         bad
+    }
+
+    // 1.11.0 nav
+    #[test]
+    fn a_long_list_has_a_scroll_bar_that_pages_and_drags() {
+        let (mut fx, d) = fixture("panels-listbar");
+        let base = (*fx.p.tracks[0]).clone();
+        for k in 0..60u32 {
+            let mut t = base.clone();
+            t.id = 7000 + k;
+            t.name = format!("TRACK {k}");
+            t.clips.clear();
+            fx.p.tracks.push(std::sync::Arc::new(t));
+        }
+        let st = EngineState::default();
+        let mut p = Panels::new();
+        p.show(PanelKind::Tracks, false);
+        let r = drawn(&mut p, &fx, &st);
+        let (hr, n, rows) = p
+            .hits
+            .iter()
+            .find_map(|(hr, h)| match h {
+                Hit::ListBar(n, rows) => Some((*hr, *n, *rows)),
+                _ => None,
+            })
+            .expect("a bar on the long list");
+        assert_eq!(n, fx.p.tracks.len());
+        assert!(rows < n && hr.w <= 10.0);
+        let ev = |ev, x, y| Mouse {
+            ev,
+            x,
+            y,
+            mods: Default::default(),
+        };
+        let mut out = Vec::new();
+        // The trough below the thumb pages down; the selection comes along.
+        let press = MouseEv::Down {
+            button: 1,
+            double: false,
+        };
+        p.mouse(
+            &ev(press, hr.cx(), hr.bottom() - 2.0),
+            r,
+            &st,
+            &fx.ctx(),
+            &mut out,
+        );
+        p.mouse(
+            &ev(MouseEv::Up { button: 1 }, 0.0, 0.0),
+            r,
+            &st,
+            &fx.ctx(),
+            &mut out,
+        );
+        let paged = p.scroll;
+        assert!(paged > 0 && paged + rows <= n, "{paged}");
+        assert!(p.sel >= paged && p.sel < paged + rows);
+        drawn(&mut p, &fx, &st);
+        assert_eq!(p.scroll, paged, "the draw keeps it");
+        // The thumb drags back to the top.
+        let at = hr.grow(-1.0);
+        let bar = Panels::list_scroll_bar(at, n, rows, p.scroll);
+        let t = bar.thumb();
+        p.mouse(&ev(press, t.cx(), t.y + 2.0), r, &st, &fx.ctx(), &mut out);
+        p.mouse(
+            &ev(MouseEv::Drag, t.cx(), at.y - 50.0),
+            r,
+            &st,
+            &fx.ctx(),
+            &mut out,
+        );
+        p.mouse(
+            &ev(MouseEv::Up { button: 1 }, 0.0, 0.0),
+            r,
+            &st,
+            &fx.ctx(),
+            &mut out,
+        );
+        assert_eq!(p.scroll, 0);
+        assert!(p.list_drag.is_none());
+        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]

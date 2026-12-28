@@ -22,6 +22,9 @@
   following the playhead until play starts again or Ctrl+Shift+F (Record)
   or F (Edit) brings it back, so following no longer pulls the view away
   while you look around.
+- NIRUDAW 1.11.0 nav: fixed a crash in Record when a MIDI clip with a
+  controller line showed only a sliver (under 2 px) at the view's edge,
+  found by the 75 minute, 40 track scrolling test.
 
 ## 0.60.0 (2026-12-28)
 
