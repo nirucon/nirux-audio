@@ -163,7 +163,7 @@ pub const VOICES: [VoiceSpec; 7] = [
         body: [(70.0, 0.7, 4.0), (180.0, 1.5, 0.8)],
         neck_mode: (138.0, 0.35),
         position: 0.15,
-        gain: 0.6,
+        gain: 0.62,
     },
     // RICKENBACKER FINGER: growly treble.
     VoiceSpec {
@@ -206,12 +206,12 @@ pub const VOICES: [VoiceSpec; 7] = [
         contact: 0.25,
         clank: 0.55,
         attack: Attack::Pick,
-        attack_level: 0.25,
-        width_ms: (0.35, 0.9),
+        attack_level: 0.18,
+        width_ms: (0.55, 1.2),
         body: [(70.0, 0.7, 4.0), (230.0, 1.4, 1.5)],
         neck_mode: (150.0, 0.25),
         position: 0.09,
-        gain: 0.28,
+        gain: 0.42,
     },
     // JAZZ BASS: bridge pickup growl.
     VoiceSpec {

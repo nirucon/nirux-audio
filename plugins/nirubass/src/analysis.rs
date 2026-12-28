@@ -135,11 +135,14 @@ pub fn partials(
     out
 }
 
-/// Levels in dB of 10 ms RMS frames.
+/// Levels in dB every 10 ms: RMS over the 50 ms from there (two periods
+/// of the lowest notes, so a peaky waveform does not seem to beat).
 pub fn frames_db(x: &[f32], sr: f32) -> Vec<f32> {
-    let hop = (sr * 0.01) as usize;
-    x.chunks(hop.max(1))
-        .map(|c| {
+    let hop = ((sr * 0.01) as usize).max(1);
+    let win = (sr * 0.05) as usize;
+    (0..x.len().div_ceil(hop))
+        .map(|k| {
+            let c = &x[k * hop..(k * hop + win).min(x.len())];
             let e = c.iter().map(|v| v * v).sum::<f32>() / c.len() as f32;
             10.0 * e.max(1e-20).log10()
         })

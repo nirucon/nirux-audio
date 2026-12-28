@@ -1005,7 +1005,7 @@ fn nirudaw_reads_the_same_settings_as_the_plugin_plays() {
         (POSITION, 80.0),
         (BEND, 5.0),
         (LEGATO, 0.0),
-        (DEAD_BELOW, 20.0),
+        (DEAD_BELOW, 8.0),
         (LOW_NOTES, 1.0),
     ]);
     let (cfg, rules) = setup(&PARAMS, &v);
@@ -1043,7 +1043,7 @@ fn the_low_notes_and_dead_below_controls_reach_the_bassist() {
     // Velocity 15 of 127 is a dead note under Dead Below 20, a note under 0.
     let soft = [on(0, 40, 15.0 / 127.0), off(secs(0.8), 40)];
     let dead = render_midi(
-        &values(&[(HUMANIZE, 0.0), (DEAD_BELOW, 20.0)]),
+        &values(&[(HUMANIZE, 0.0), (DEAD_BELOW, 8.0)]),
         &soft,
         secs(0.8),
         256,
@@ -1062,3 +1062,4 @@ fn the_low_notes_and_dead_below_controls_reach_the_bassist() {
         late(&note)
     );
 }
+

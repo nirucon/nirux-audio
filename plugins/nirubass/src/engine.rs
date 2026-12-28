@@ -13,7 +13,7 @@ use niruaudio::plugin::{sort_events, Note};
 /// Voices per string: the note, and room for a re-plucked one to fade.
 pub const SLOTS: usize = 3;
 /// The level of the DI at the output (calibrated in the tests).
-const CAL: f32 = 18.0;
+const CAL: f32 = 10.0;
 
 /// The settings from the parameters.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -76,7 +76,7 @@ impl Settings {
             bend: BEND_ST[(g(BEND).round() as usize).min(BEND_ST.len() - 1)],
             a4: g(A4).clamp(400.0, 480.0),
             legato: g(LEGATO) >= 0.5,
-            dead_below: g(DEAD_BELOW).round().clamp(0.0, 127.0) as u8,
+            dead_below: DEAD_VELOCITY[(g(DEAD_BELOW).round().max(0.0) as usize).min(11)],
             low_notes: if g(LOW_NOTES) >= 0.5 {
                 LowNotes::Skip
             } else {

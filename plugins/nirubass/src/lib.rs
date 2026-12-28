@@ -83,33 +83,33 @@ pub fn editor_spec() -> EditorSpec {
         };
     // The neck.
     w.push(Widget::Display {
-        rect: R::new(16.0, 58.0, 908.0, 128.0),
+        rect: R::new(16.0, 58.0, 908.0, 116.0),
         id: display::MAIN,
     });
     // The bass and its strings.
     w.push(Widget::Switch {
         param: VOICE,
-        rect: R::new(16.0, 196.0, 908.0, 26.0),
+        rect: R::new(16.0, 192.0, 908.0, 26.0),
         label: "Voice",
     });
     w.push(Widget::Switch {
         param: TUNING,
-        rect: R::new(16.0, 230.0, 270.0, 26.0),
+        rect: R::new(16.0, 238.0, 270.0, 26.0),
         label: "Tuning",
     });
     w.push(Widget::Switch {
         param: STRINGS,
-        rect: R::new(296.0, 230.0, 180.0, 26.0),
+        rect: R::new(296.0, 238.0, 180.0, 26.0),
         label: "Strings",
     });
     w.push(Widget::Switch {
         param: WOUND,
-        rect: R::new(486.0, 230.0, 438.0, 26.0),
+        rect: R::new(486.0, 238.0, 438.0, 26.0),
         label: "Wound",
     });
     // Knobs: two rows of groups.
     let p = 76.0;
-    let (y1, h) = (268.0, 104.0);
+    let (y1, h) = (276.0, 100.0);
     let k1 = y1 + 54.0;
     group(&mut w, 16.0, y1, 4.0 * p + 16.0, h, "TONE");
     knobs(
@@ -163,12 +163,12 @@ pub fn editor_spec() -> EditorSpec {
     group(&mut w, x, y2, nw, h, "NOTES");
     w.push(Widget::Switch {
         param: LEGATO,
-        rect: R::new(x + 8.0, y2 + 26.0, nw - 16.0, 26.0),
+        rect: R::new(x + 8.0, y2 + 24.0, nw - 16.0, 24.0),
         label: "Legato",
     });
     w.push(Widget::Switch {
         param: LOW_NOTES,
-        rect: R::new(x + 8.0, y2 + 62.0, nw - 16.0, 26.0),
+        rect: R::new(x + 8.0, y2 + 68.0, nw - 16.0, 24.0),
         label: "Low Notes",
     });
     let x = x + nw + 12.0;

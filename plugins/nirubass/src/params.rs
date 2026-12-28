@@ -34,6 +34,11 @@ pub const COUNT: usize = 20;
 
 pub const LEGATOS: [&str; 2] = ["Off", "On"];
 pub const LOW_NOTE_RULES: [&str; 2] = ["Octave Up", "Skip"];
+pub const DEAD_NAMES: [&str; 12] = [
+    "Off", "2", "4", "6", "8", "10", "12", "16", "20", "24", "32", "40",
+];
+/// The Dead Below choices as MIDI velocities (0: off).
+pub const DEAD_VELOCITY: [u8; 12] = [0, 2, 4, 6, 8, 10, 12, 16, 20, 24, 32, 40];
 
 const fn pct(key: &'static str, name: &'static str, short: &'static str, def: f32) -> ParamInfo {
     ParamInfo::float(key, name, short, 0.0, 100.0, def, Unit::Percent)
@@ -66,17 +71,8 @@ pub static PARAMS: [ParamInfo; COUNT] = [
     ParamInfo::float("a4", "A4", "A4", 430.0, 450.0, 440.0, Unit::Hz).help("Concert pitch"),
     ParamInfo::choice("legato", "Legato", "Legato", &LEGATOS, 1)
         .help("Overlapping notes: hammer-on, pull-off, slide"),
-    ParamInfo::float(
-        "dead_below",
-        "Dead Below",
-        "Dead",
-        0.0,
-        40.0,
-        8.0,
-        Unit::None,
-    )
-    .off_at_min()
-    .help("Velocities under this play dead notes"),
+    ParamInfo::choice("dead_below", "Dead Below", "Dead", &DEAD_NAMES, 4)
+        .help("Velocities under this play dead notes"),
     ParamInfo::choice("low_notes", "Low Notes", "Low Notes", &LOW_NOTE_RULES, 0)
         .help("A note under the lowest string"),
 ];
