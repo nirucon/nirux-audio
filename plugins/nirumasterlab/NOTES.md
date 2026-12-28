@@ -1108,6 +1108,103 @@ The plugin has Master, Advanced, Bands, Output, Analysis and Checks. The
 app shows Bands and Output as sub-pages of Advanced (a row at the top of
 each; `detail::tab_page` keeps the Advanced tab lit).
 
+## 0.60: five steps, versions and the client package
+
+### The five steps (Start)
+
+The Start page is now the whole job in five steps, each a plain
+question with big controls. The step buttons along the top show where
+you are, a tick on each step that is done and, in amber, what is left
+("left: the title, where it goes"). BACK and NEXT sit at the bottom; a
+step's button goes straight to it once there are mixes. It all works
+without the AI assistant, and every other page stays one click away
+(FULL APP, or the tabs).
+
+1. FILES: drop the mixes (or their folder) anywhere on the window, or
+   ADD FILES / ADD FOLDER. Each shows as a song with its file, length
+   and a lamp for what came in (a peak near 0 dBFS, a clip, a short
+   file). The x on a row removes it.
+2. WHAT IS IT: AUTO, SINGLE, EP or ALBUM (AUTO counts the songs and
+   lengths as the stores do: up to 3 songs under 30 minutes and none of
+   10 minutes or more is a single, up to 6 under 30 minutes an EP, else
+   an album; the choice is kept as `kind` in `[album]`), the artist,
+   title, year and genre, and WHERE DOES IT GO with six tick boxes:
+   Bandcamp, Streaming, CD, 12-inch vinyl, 7-inch vinyl and Cassette.
+   Each tick is one of the deliverable bundles (Bandcamp and streaming,
+   Spotify / Apple, CD (DDP), 12-inch LP, 7-inch single, C60 cassette);
+   several ticks add up (12-inch and 7-inch are one vinyl master, so
+   ticking one unticks the other). Rates, ceilings and the rest stay on
+   the Deliver page.
+3. TRACKS AND JOINS: the songs in a table with their titles (click a
+   row, then type), the file and the part of it they come from, where
+   each starts on the release, its length, and the join before it: GAP
+   (2 s), NO GAP or CROSSFADE (3 s); UP and DN move a song. The selected
+   song has number fields for the gap, crossfade and fade out, and
+   + MARKER: A SONG STARTS HERE for one file that holds several songs.
+4. SOUND: the style and target the mixes suggest play as soon as the
+   step opens (the style marked *); the styles by group, HOW LOUD
+   (Dynamic, Balanced, Loud with their LUFS), between songs and the
+   style's other takes. WHAT BOTHERS YOU? has ten tick boxes in plain
+   words: too boomy, muddy, thin, harsh, dull, sharp S sounds, too
+   quiet, squashed, too wide, too narrow. Each moves the macros a little
+   from the sound before the first tick (boomy: Weight -20 and Clarity
+   +10; muddy: Clarity +25; thin: Weight +25; harsh: Clarity +15 and Air
+   -15; dull: Air +25; sharp S: De-ess +30; quiet: +2 LU; squashed: -2
+   LU and Glue -15; wide: Width -15 and mono below 120 Hz; narrow: Width
+   +15), heard at once and logged in the listening log, so A: WITHOUT
+   THE FIXES and B: WITH THE FIXES are compared at the same loudness.
+   Opposites untick each other; every tick is one undo step. MASTER
+   PAGE, DETAIL and TONAL BALANCE open the knobs.
+5. DELIVER: what will be made in plain lines and where, the release
+   checks (OK, CHECK, FIX with a FIX button where one helps), RENDER
+   (the folder opens when it is done; NIRUMASTERLAB_NO_OPEN=1 keeps it
+   shut), the versions and the client.
+
+Which step is shown is not saved; which steps were looked at is (`seen`
+in `[flow]`), with the destinations ticked and the complaints. A project
+opens on the first step that is not done.
+
+The keyboard on Start: Tab or Down to the next control, Shift+Tab or Up
+to the one before (a ring shows it), Enter presses it or types in a
+field (with no control chosen Enter is NEXT), Alt+Right and Alt+Left or
+Page Down and Page Up change steps, Escape lets go of the control.
+
+### Versions
+
+Every render keeps the settings as a version (v1, v2...), with the time,
+the album loudness, the folder it went to and a note (WHAT CHANGED IN
+V2, typed on DELIVER; KEEP AS A VERSION NOW keeps one without
+rendering). The same settings twice make no new version. A version is
+the whole project as TOML, kept in the project file as `[[version]]`
+(without the other versions, the feedback, the snapshots and the
+references). GO BACK puts every setting back as it was (one undo step;
+the versions, notes and feedback stay). HEAR plays a version's sound
+(master and track chains) on the songs now, level matched; COMPARE A/B
+swaps between the two picked (the newest two by default). Versions,
+notes and the steps do not make a render stale.
+
+### The client package
+
+PACKAGE MP3 320 or PACKAGE MP3 V0 (after a render with digital masters)
+makes `<Artist>-<Title>-v<N>-client/` beside the masters and a `.zip` of
+it: an MP3 per song (`01_The_Hill_of_Cachtice.mp3`, plain ASCII names,
+ID3 tags), Summary.txt and Summary.pdf (the songs with their starts,
+lengths, loudness, true peak and PLR, what each streaming platform does
+with the loudness, what to listen for, the version notes) and
+Feedback.txt, a sheet with a heading per song. The zip is stored (MP3
+does not shrink), with CRCs checked by `unzip -t`.
+
+### The client's feedback
+
+READ THE CLIENT'S FEEDBACK... reads the filled-in sheet (or any text):
+a line with a time (`1:42 too loud`) or a range (`0:24-0:31 bells too
+quiet`, also with "to" or a dash) becomes a note at that time in the
+song whose heading it is under (`[2]`, `Track 2`, `Song 2` or its
+title); a line without a time is about the whole song; `#` lines are
+skipped. The notes show on DELIVER (PLAY from the time, DONE) and as
+amber flags on the Timeline, are kept in the project as `[[feedback]]`
+and come in one undo step. A time past a song's end is kept and says so.
+
 ## Known limits
 
 * The suggestion's style priors are hand voiced from the presets' intent,
@@ -1154,3 +1251,8 @@ each; `detail::tab_page` keeps the Advanced tab lit).
   installed on the build host; the CI installs it.
 * The file browser's auto preview does not play in the app.
 * A FLAC has no LPC subframes (a few percent larger than `flac -8`).
+* + MARKER on TRACKS AND JOINS points to the Timeline until the track
+  markers land; the client package and the feedback count one song per
+  track until then.
+* The summary PDF has Latin-1 text: other letters are written as their
+  plain ASCII form (Č as C).
