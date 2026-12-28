@@ -121,6 +121,10 @@ pub enum Item {
     /// same panel with the name to keep this channel under.
     Strips,
     SaveStrip,
+    // 1.12.0 bass-follow
+    /// BASS FOLLOW...: a bass line from the kick or the guitar, written
+    /// on this track (an instrument track; the dialog opens).
+    BassFollow,
 }
 
 // 1.7.0 timing
@@ -291,6 +295,7 @@ impl Item {
             Item::MakeKit => "MAKE KIT FROM TRACKS",
             Item::Strips => "STRIP...",
             Item::SaveStrip => "SAVE STRIP AS...",
+            Item::BassFollow => "BASS FOLLOW...", // 1.12.0 bass-follow
         }
     }
 
@@ -301,6 +306,7 @@ impl Item {
             Item::GroupEditOff | Item::GroupEditOn => "Ctrl+Alt+G",
             Item::Soundcheck => "Ctrl+Alt+S",
             Item::Modulate => "Ctrl+Alt+W",
+            Item::BassFollow => "Ctrl+Alt+B",
             Item::NewFolder => "Ctrl+Shift+G",
             Item::Hide(3) => "Ctrl+H",
             Item::Sizes => "Ctrl+Alt+Shift+Up",
@@ -463,6 +469,10 @@ impl TrackMenu {
         if matches!(t.kind, TrackKind::Audio | TrackKind::Instrument) {
             items.push(Item::TimeOffset);
             labels.push((Item::TimeOffset, offset_label(offset)));
+        }
+        // 1.12.0 bass-follow: on an instrument track that is no drum kit.
+        if t.kind == TrackKind::Instrument && t.frozen.is_none() && !t.hits() {
+            items.push(Item::BassFollow);
         }
         items.push(Item::Modulate);
         // 1.8.0 strips
@@ -1349,6 +1359,8 @@ pub fn act(
             })
         }),
         // 1.5.1 di
+        // 1.12.0 bass-follow
+        Pick::Item(Item::BassFollow) => super::cliptools::bassfollow::request(Some(id), None),
         Pick::Item(Item::Modulate) => {
             OPEN.with(|c| *c.borrow_mut() = Some(super::app::PanelKind::Mods { track: Some(id) }))
         }
@@ -1618,6 +1630,7 @@ mod tests {
                 Item::RecSafe(false),
                 Item::RenderMenu,
                 Item::TimeOffset,
+                Item::BassFollow,
                 Item::Modulate,
                 Item::Strips,
                 Item::SaveStrip,
@@ -1626,7 +1639,8 @@ mod tests {
             ]
         );
         assert!(m.at.right() <= 1280.0 && m.at.bottom() <= 720.0);
-        assert!(m.at.h < 352.0, "short: {}", m.at.h);
+        // 1.12.0 bass-follow: one row more (BASS FOLLOW...).
+        assert!(m.at.h < 380.0, "short: {}", m.at.h);
         // Every swatch inside, below the rows, none overlapping.
         let last = m.item_rect(m.items.len() - 1);
         for k in 0..16 {

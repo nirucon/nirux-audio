@@ -318,7 +318,7 @@ pub fn lock_in_status(json: &str, dir: &Path, now: i64) -> Option<String> {
 
 /// Keep the project on disk as a version (as RESTORE keeps the project
 /// as it is before), then save `p`.
-fn save_with_version(dir: &Path, p: &Project) -> Result<(), String> {
+pub(crate) fn save_with_version(dir: &Path, p: &Project) -> Result<(), String> {
     if let Ok(text) = std::fs::read(dir.join("project.json")) {
         crate::project::write_version(dir, &text, crate::project::now_secs())
             .map_err(|e| format!("could not keep the project first: {e}"))?;

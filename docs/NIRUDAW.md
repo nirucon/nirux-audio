@@ -1839,6 +1839,76 @@ The clip's own notes stay. **Alt+Shift+G** tries another seed: the last
 suggestion is replaced, not stacked, so you can press it until something
 fits and then edit from there. Each one is a single undo step.
 
+### Bass follow: a bass line from the kick or the guitar
+
+**BASS FOLLOW...** (1.12.0) writes a bass line as an ordinary MIDI clip on
+a NIRUBASS track (or any instrument track), from what the band plays. It
+runs only when you ask for it, and the clip is yours to edit from then
+on. Open it from the track's menu (**BASS FOLLOW...**), from TOOLS > MIDI,
+from COMMANDS (Ctrl+K, type "bass") or with **Ctrl+Alt+B** for the
+selected track. Without an instrument track selected it takes the track
+playing NIRUBASS (or one named bass).
+
+The rows:
+
+- **RHYTHM**: what the line plays on. KICK OF a drum track: the kick
+  notes (35 and 36) of a NIRUDRUMS track, or the kick of recorded drums
+  (a kick close mic through DRUMS TO MIDI's hit finder; a drum mix or
+  overheads heard below 150 Hz, so the snare and the hats are not taken
+  for kicks). HITS OF a guitar track: QUANTIZE AUDIO's guitar onsets,
+  each marked as a palm-muted chug when its sound dies fast. NOTES OF a
+  MIDI track. NONE: the style's own grid.
+- **PITCH**: where the roots come from. ROOTS OF a guitar track: the low
+  note of each chord or riff stretch, read from the recording (also
+  distorted, palm-muted power chords in E, B and F# tunings; only the
+  root, never a melody). CHORDS OF a MIDI track: the root of the notes
+  sounding together. THE KEY: the song's key (the SONG row) with a root
+  picked per part on the PART rows (AUTO takes the chords of the LYRICS
+  & CHORDS lane in the part, or the key's tonic).
+- **RANGE**: THE SELECTION (the time selection or the selected clips),
+  THE LOOP, a SONG, EVERY SONG, a PART, EVERY PART or THE WHOLE PROJECT.
+- **STYLE**: FOLLOW KICK (a note on every kick), DOUBLE GUITAR (the
+  guitar's rhythm and roots, chugs palm-muted), DOOM HOLD (one long note
+  per chord with a natural release, sliding into a near change), EIGHTHS
+  DRIVE (eighths on the root), ROOT AND FIFTH, POST-ROCK MELODIC (chord
+  tones and passing tones in the key, walking into the next root) and
+  WALKING (quarters with an approach note into each change).
+- **TUNING**: E, B or F#, 4 or 5 strings, as NIRUBASS (read from the
+  track's NIRUBASS when it says). No note goes below the lowest open
+  string or above the top string's 24th fret.
+- **OCTAVE**: AUTO (low for the heavy styles, one up for POST-ROCK and
+  WALKING), LOW, MID, HIGH, or LOW + OCTAVE POPS on the off-beats.
+- **DENSITY**: the style's few to many: FOLLOW KICK leaves the quieter
+  kicks out below 50 % and fills long gaps with eighths above; DOUBLE
+  GUITAR keeps only hits on the eighths below 50 %; DOOM HOLD restrikes
+  on each bar (from 33 %) or half bar (from 66 %); EIGHTHS DRIVE plays
+  quarters, eighths or sixteenths; POST-ROCK and WALKING move more.
+- **FILLS AT PART ENDS**: the last beat (two above 50 % density) before
+  each part (every 8 bars without parts) runs up or down the key into the
+  next root, which slides in.
+- **HUMANIZE**: up to 12 ms of timing and 12 of velocity, the same every
+  time for a SEED. **STRICTNESS**: how strictly the line follows the
+  source: at 100 % every hit where it was played and every root change;
+  lower pulls the hits toward the sixteenths and lets short or unsure
+  root changes go. **SENSITIVITY**: how soft a hit still counts.
+- **KEYSWITCHES**: on for a NIRUBASS track: palm-muted chugs get PALM
+  MUTE (C6) and slides into a change get SLIDE (F#6), written as
+  NIRUBASS's note menu writes them (the keyswitch over its note, the
+  note before held a 32nd into the slide). Turn it off for another
+  instrument, where they would sound as notes.
+
+The preview shows the rhythm's hits on top (chugs short, in the warning
+colour), the roots under them (faint where the guitar was hard to read)
+and the line over the bass's range with the lowest string drawn and the
+keyswitches underlined. The line under it says how many notes, the key
+and where it came from, how sure the roots are and the lowest note.
+**PREVIEW** (Space) renders the sources and the line through the
+track's own instrument (a plain sketch voice when it has none) and plays
+the first 30 seconds; **A/B** (A) flips to the sources alone. **APPLY**
+(Enter) adds the line as a clip named BASS FOLLOW in one undo step; clips
+of the track under it are muted, not deleted. **CANCEL** (Esc) leaves
+everything as it was.
+
 ### Drum mode
 
 A drum track's clip opens as a grid of hits instead of a piano roll:
@@ -4462,6 +4532,7 @@ The defaults:
 | `Alt+T` | Record: the selected track's takes as comp lanes | | `Alt+Shift+T` | Record: the next named comp of the selected clip |
 | `Q` | Edit, audio: QUANTIZE AUDIO | | `Alt+Q` | Edit, audio: TIMING CHECK |
 | `Alt+Shift+Q` | Edit, audio: TEMPO MAP FROM TRACK | | `R`, `S` | QUANTIZE AUDIO: the report, SAVE PRESET... |
+| `Ctrl+Alt+B` | BASS FOLLOW for the selected track | | `Space`, `A` | BASS FOLLOW: PREVIEW, A/B |
 
 The version you run shows quietly at the right end of the status line, in
 Settings and on the `?` card.
@@ -4506,9 +4577,24 @@ without either it covers every clip:
   tempo, the fit before and after) and how far each MIDI track's notes
   would move; `--apply` keeps a version first and saves the new map.
 
-`quantize --apply` and `tempo-from --apply` refuse a project that is
-open: in a running NIRUDAW here, or (with NIRUVAULT) open on another
-computer.
+Bass follow (1.12.0): `nirudaw bass-follow DIR --rhythm DRUMS|none
+--pitch GUITAR|key --style doom-hold [--to BASS] [--range BEAT:BEAT]...
+[--songs A,B] [--parts A,B] [--density %] [--octave
+auto|low|mid|high|pops] [--fills on|off] [--humanize %] [--strict %]
+[--sensitivity %] [--tuning E4|E5|B4|B5|F#4|F#5] [--keyswitches on|off]
+[--chord PART=ROOT]... [--key 'E minor'] [--seed N] [--list] [--apply]`
+is BASS FOLLOW as APPLY does it. `--rhythm` takes a track (its kind
+decides: a drum track's kick, a guitar's hits, a MIDI track's notes) or
+`kick:NAME`, `hits:NAME`, `notes:NAME`; the styles are `follow-kick`,
+`double-guitar`, `doom-hold`, `eighths-drive`, `root-fifth`,
+`post-rock` and `walking`. Without `--apply` it prints what it heard (the
+hits, the roots and how sure, the key) and the line (`--list`: every
+note and keyswitch); `--apply` keeps a version first, adds the clip and
+saves.
+
+`quantize --apply`, `tempo-from --apply` and `bass-follow --apply`
+refuse a project that is open: in a running NIRUDAW here, or (with
+NIRUVAULT) open on another computer.
 
 Settings live in `~/.config/nirudaw/` (`devices.json` for the device
 profiles, `controllers.json`, `settings.json`, `ui.json` for windows).

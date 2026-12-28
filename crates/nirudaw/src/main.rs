@@ -45,6 +45,14 @@ const HELP: &str = "nirudaw: the lean DAW of the NIRUX audio suite
   nirudaw bass-sounds [--reaper DIR]
                              the NIRUBASS sounds, their chains and the captures
                              they play here; --reaper: as REAPER FX chains in DIR
+  nirudaw bass-follow DIR --rhythm TRACK|none --pitch TRACK|key --style NAME
+                      [--to TRACK] [--range BEAT:BEAT]... [--songs A,B] [--parts A,B]
+                      [--density %] [--octave auto|low|mid|high|pops] [--fills on|off]
+                      [--humanize %] [--strict %] [--tuning E4|E5|B4|B5|F#4|F#5]
+                      [--keyswitches on|off] [--chord PART=ROOT]... [--key K]
+                      [--seed N] [--list] [--apply]
+                             BASS FOLLOW: a bass line from the kick or the guitar
+                             (without --apply: what it hears and would write)
   nirudaw --bench [DIR] [--json]
                              how NIRUDAW runs here: processor, DSP load per
                              track, UI frame times, start (DIR: that project)
@@ -106,6 +114,7 @@ fn main() {
         Some("quantize") => nirudaw::timingcli::quantize(&rest),
         Some("tempo-from") => nirudaw::timingcli::tempo_from(&rest),
         Some("bass-sounds") => nirudaw::bass_sounds::cli(&rest), // 1.12.0 bass sounds
+        Some("bass-follow") => nirudaw::bassfollow::cli::run(&rest), // 1.12.0 bass-follow
         Some("ctl") => control::ctl(&rest),
         Some("mcp") => nirudaw::assist::mcp::run(&rest),
         Some("assist") => nirudaw::assist::cli::run(&rest), // 1.6.0 core

@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- NIRUDAW 1.12.0: BASS FOLLOW (the track menu, TOOLS > MIDI, COMMANDS,
+  Ctrl+Alt+B): a bass line written as a MIDI clip on a NIRUBASS track,
+  from the kick of a drum track (NIRUDRUMS MIDI or recorded drums, a
+  close mic or a whole kit) or the hits and palm-muted chugs of a guitar,
+  with the roots read from the guitar (distorted power chords in E, B and
+  F# tunings), a MIDI track's chords or the song's key with a chord per
+  part. Seven styles (FOLLOW KICK, DOUBLE GUITAR, DOOM HOLD, EIGHTHS
+  DRIVE, ROOT AND FIFTH, POST-ROCK MELODIC, WALKING) with density,
+  octave, fills at part ends, humanize and strictness; never below the
+  chosen tuning's lowest string; NIRUBASS keyswitches for palm mutes and
+  slides, written as NIRUBASS 0.1.0 reads them (one table). A preview of
+  the hits, roots and line, PREVIEW with the sources through the track's
+  instrument, A/B, APPLY as one undo step. `nirudaw bass-follow` does the
+  same from a shell.
+
 ## 0.61.0 (2026-12-28)
 
 - NIRUBASS 0.1.0: a modelled electric bass (CLAP, VST3, built into

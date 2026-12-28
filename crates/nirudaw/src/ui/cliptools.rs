@@ -33,6 +33,8 @@ mod quant2;
 pub(in crate::ui) use quant2::grade_col;
 // 1.11.0 tempo-from
 mod tempotrack;
+// 1.12.0 bass-follow
+pub mod bassfollow;
 
 /// A tool with a dialog (or, for MAKE AN INSTRUMENT, none).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,6 +105,10 @@ pub enum Tool {
     // 1.11.0 tempo-from
     /// TEMPO MAP FROM TRACK: the project's tempo map from the playing.
     TempoTrack,
+    // 1.12.0 bass-follow
+    /// BASS FOLLOW: a bass line from the kick or the guitar (a track's
+    /// tool, not a clip's: `bassfollow::request`).
+    BassFollow,
 }
 
 // 1.5.1 align
@@ -156,6 +162,7 @@ impl Tool {
             // 1.11.0 quant2
             Tool::Timing => "TIMING CHECK",
             Tool::TempoTrack => "TEMPO MAP FROM TRACK",
+            Tool::BassFollow => "BASS FOLLOW", // 1.12.0 bass-follow
         }
     }
 }
@@ -400,7 +407,7 @@ impl Tool {
             | Tool::Tuning
             | Tool::BestTake => VOCAL,
             Tool::RemoveClicks | Tool::Toms | Tool::Denoise | Tool::Hum => CLEAN_UP,
-            Tool::Instrument | Tool::Drums => MIDI_AND_INSTRUMENTS,
+            Tool::Instrument | Tool::Drums | Tool::BassFollow => MIDI_AND_INSTRUMENTS,
             Tool::RevVerb
             | Tool::TapeStop
             | Tool::TapeStart
@@ -780,6 +787,8 @@ pub struct Dialog {
     q2: quant2::State,
     // 1.11.0 tempo-from
     tt: Option<tempotrack::State>,
+    // 1.12.0 bass-follow
+    bf: Option<bassfollow::State>,
 }
 
 /// The settings each tool has.
@@ -881,6 +890,7 @@ fn params_of(t: Tool, ctx: &Ctx) -> Vec<Param> {
         // 1.11.0 quant2: the 1.10 rows and the new ones (`quant2`).
         Tool::Quantize | Tool::Timing => quant2::params(ctx),
         Tool::TempoTrack => tempotrack::params(),
+        Tool::BassFollow => bassfollow::params(), // 1.12.0 bass-follow
         // 1.5.1 align
         Tool::Align => vec![
             Param::named("GUIDE", Vec::new()),
@@ -966,6 +976,10 @@ impl Dialog {
         // 1.11.0 tempo-from: its own dialog (it reads tracks, not a clip).
         if r.tool == Tool::TempoTrack {
             return tempotrack::open(&r, ctx, out);
+        }
+        // 1.12.0 bass-follow: a track's tool (it reads tracks, writes one).
+        if r.tool == Tool::BassFollow {
+            return bassfollow::open(ctx, out);
         }
         // 1.11.0 quant2: TIMING CHECK is QUANTIZE AUDIO with its report.
         let report = r.tool == Tool::Timing;
@@ -1220,6 +1234,7 @@ impl Dialog {
             noise: ctx.project.noise.as_deref().cloned(),
             q2: Default::default(),
             tt: None,
+            bf: None,
         };
         // 1.11.0 quant2
         if tool == Tool::Quantize {
@@ -1286,6 +1301,7 @@ impl Dialog {
             noise: None,
             q2: Default::default(),
             tt: None,
+            bf: None,
         }
     }
 
@@ -1298,13 +1314,18 @@ impl Dialog {
             || self.tex_running()
             || self.q2_busy()
             || self.tt_busy()
+            || self.bf_busy()
     }
 
     /// Take the worker's result: true when the look changed.
     pub fn poll(&mut self, ctx: &Ctx) -> bool {
         let Some(rx) = &self.rx else {
             // 1.5.1 vocal; 1.10.0 texture; 1.11.0 quant2, tempo-from
-            return self.vocal_poll() | self.tex_poll(ctx) | self.q2_poll(ctx) | self.tt_poll(ctx);
+            return self.vocal_poll()
+                | self.tex_poll(ctx)
+                | self.q2_poll(ctx)
+                | self.tt_poll(ctx)
+                | self.bf_poll(ctx);
         };
         match rx.try_recv() {
             Ok(Ok(d)) => {
@@ -1436,6 +1457,11 @@ impl Dialog {
         // 1.11.0 tempo-from
         if self.tool == Tool::TempoTrack {
             self.tt_update(ctx);
+            return;
+        }
+        // 1.12.0 bass-follow
+        if self.tool == Tool::BassFollow {
+            self.bf_update(ctx);
             return;
         }
         // 1.5.1 tune: a new SOURCE brings its tolerance and length.
@@ -1605,7 +1631,7 @@ impl Dialog {
                 Preview::Phrases(ph)
             }
             // 1.10.0 quant (1.11.0: in `quant2::q2_preview`); 1.11.0 tempo-from.
-            Tool::Quantize | Tool::Timing | Tool::TempoTrack => Preview::None,
+            Tool::Quantize | Tool::Timing | Tool::TempoTrack | Tool::BassFollow => Preview::None,
             Tool::Beats => {
                 let near = v(0);
                 if (near - self.tracked_near).abs() > 0.05 {
@@ -1778,6 +1804,8 @@ impl Dialog {
             let _ = std::fs::remove_file(self.listen_path(q));
             // 1.11.0 tempo-from
             let _ = std::fs::remove_file(self.tt_listen_path(q));
+            // 1.12.0 bass-follow
+            let _ = std::fs::remove_file(self.bf_listen_path(q));
         }
         let _ = std::fs::remove_file(Self::vocal_listen_path());
         out
@@ -1817,6 +1845,11 @@ impl Dialog {
         // 1.11.0 tempo-from: the click on the old or the new map.
         if self.tool == Tool::TempoTrack {
             self.tt_play(ctx);
+            return;
+        }
+        // 1.12.0 bass-follow: the sources with the line, or alone.
+        if self.tool == Tool::BassFollow {
+            self.bf_play(ctx);
             return;
         }
         let (Some(d), Some(quant)) = (&self.data, self.listen) else {
@@ -1936,6 +1969,10 @@ impl Dialog {
         // 1.11.0 tempo-from
         if self.tool == Tool::TempoTrack {
             return self.tt_summary(ctx);
+        }
+        // 1.12.0 bass-follow
+        if self.tool == Tool::BassFollow {
+            return self.bf_summary(ctx);
         }
         let rate = ctx.project.sample_rate.max(1) as f64;
         let secs = |f: u64| f as f64 / rate;
@@ -2273,7 +2310,10 @@ impl Dialog {
 
     // 1.11.0 quant2, tempo-from
     fn two_columns(&self) -> bool {
-        matches!(self.tool, Tool::Quantize | Tool::TempoTrack)
+        matches!(
+            self.tool,
+            Tool::Quantize | Tool::TempoTrack | Tool::BassFollow
+        )
     }
 
     fn takes(&self) -> usize {
@@ -2326,6 +2366,15 @@ impl Dialog {
         }
         // 1.11.0 tempo-from: its PREVIEW and A/B.
         if self.tool == Tool::TempoTrack && self.tt_found() {
+            if l.listen.contains(x, y) {
+                return Some(Hit::Listen);
+            }
+            if l.ab.contains(x, y) {
+                return Some(Hit::Ab);
+            }
+        }
+        // 1.12.0 bass-follow: its PREVIEW and A/B.
+        if self.tool == Tool::BassFollow && self.bf_ready() {
             if l.listen.contains(x, y) {
                 return Some(Hit::Listen);
             }
@@ -2524,8 +2573,10 @@ impl Dialog {
                     self.q2_save_start();
                 }
             }
-            _ if matches!(self.tool, Tool::Quantize | Tool::TempoTrack)
-                && !k.ctrl
+            _ if matches!(
+                self.tool,
+                Tool::Quantize | Tool::TempoTrack | Tool::BassFollow
+            ) && !k.ctrl
                 && !k.alt
                 && matches!(k.text.as_deref(), Some(" " | "a" | "A")) =>
             {
@@ -2722,6 +2773,10 @@ impl Dialog {
         // 1.11.0 tempo-from
         if self.tool == Tool::TempoTrack {
             return self.tt_apply(ctx);
+        }
+        // 1.12.0 bass-follow
+        if self.tool == Tool::BassFollow {
+            return self.bf_apply(ctx);
         }
         let mut out = Vec::new();
         let Some((t, c)) = ctx.project.find_clip(self.clip) else {
@@ -3065,9 +3120,11 @@ impl Dialog {
                 &p.text(),
             );
         }
-        let ready = (self.data.is_some() && self.tool != Tool::TempoTrack)
+        let ready = (self.data.is_some()
+            && !matches!(self.tool, Tool::TempoTrack | Tool::BassFollow))
             || matches!(self.tool, Tool::Tempo | Tool::Pitch)
-            || self.tt_found();
+            || self.tt_found()
+            || self.bf_ready();
         // 1.10.0 texture
         if self.tool.is_texture() && !self.midi {
             w::button(
@@ -3158,6 +3215,10 @@ impl Dialog {
         if self.tool == Tool::TempoTrack {
             self.tt_draw_buttons(c, &l, ctx);
         }
+        // 1.12.0 bass-follow
+        if self.tool == Tool::BassFollow {
+            self.bf_draw_buttons(c, &l, ctx);
+        }
     }
 
     fn draw_preview(&self, c: &mut Canvas, pr: R, ctx: &Ctx) {
@@ -3185,6 +3246,11 @@ impl Dialog {
         // 1.11.0 tempo-from
         if self.tool == Tool::TempoTrack {
             self.tt_draw(c, pr, ctx);
+            return;
+        }
+        // 1.12.0 bass-follow
+        if self.tool == Tool::BassFollow {
+            self.bf_draw(c, pr, ctx);
             return;
         }
         // 1.5.1 align
