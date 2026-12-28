@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.61.0 (2026-12-28)
 
 - NIRUDAW 1.11.0: COMMANDS (Ctrl+K or Ctrl+Shift+P, every view): a search
   field over every action (the keys' actions, the TOOLS rows, PROCESS
