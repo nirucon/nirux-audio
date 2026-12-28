@@ -1,0 +1,17 @@
+[package]
+name = "nirubass"
+description = "NIRUBASS: a physically modelled electric bass (P-Bass, Rickenbacker, Jazz, flatwound and fretless) in E, B and F# standard with four or five strings, a clean DI for NIRURIG"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+niruaudio = { workspace = true }
+
+[dev-dependencies]
+niruaudio = { workspace = true, features = ["snap"] }
