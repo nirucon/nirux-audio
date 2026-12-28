@@ -196,6 +196,28 @@ New projects start from a template:
   melody in CORE, and two lanes that swell the drone in and fade the
   texture up and away.
 
+### Project templates of your own
+
+**SAVE AS TEMPLATE** (PROJECT panel, `Ctrl+O`, under SAVE AS): type a
+name and the project's setup is kept as a template: the tracks, folders,
+busses, sends and routing, inputs and outputs, instruments and plugins
+with their sounds, the master chain, tempo and meter, colours and track
+heights. Tick **WITH PARTS** to keep the parts, songs and markers too.
+Never the music: no audio, no MIDI notes, no takes, no automation, no
+media files. A template of the same name is replaced.
+
+Under NEW PROJECT, **YOUR TEMPLATES** lists them with what they hold ("6
+tracks, 2 busses, 1 folder, master chain, 84 BPM"). Click one for a new
+project from it (named from the NEW PROJECT field, or the template and the
+date). RENAME names it again; DELETE asks once more (SURE?). Projects made
+from a template keep everything when it is deleted.
+
+They are kept in `~/.config/nirudaw/project-templates/<name>.json`, beside
+the [track templates](#track-templates). From a terminal:
+`nirudaw templates` lists them and `nirudaw new NAME --template NAME`
+makes a project from one. A plugin that plays a sample file keeps the
+path it had; a sample in the old project's media folder is not copied.
+
 ### NIRUVAULT: the same project on every computer
 
 Where NIRUX's `niruvault` is installed, NIRUDAW keeps the project folders
@@ -260,7 +282,7 @@ that work everywhere; any key or click closes it.
   right. The repeats play the clip's notes and are drawn dimmed; edit the
   first copy and every repeat follows. Drag it back to the end of the
   first copy for no repeats. `Ctrl+D` still makes real copies. `Shift+Z`
-  zooms to the selected clips, `Z` to the whole song (any length: the timeline zooms out to hours). Drop audio files from the file manager onto a track to import them; the whole file comes in, up to three hours at 96 kHz.
+  zooms to the selected clips, `Z` to the whole song (any length: the timeline zooms out to hours). Drop audio files from the file manager onto a track to import them; the whole file comes in, up to three hours at 96 kHz. See [Dropping several files](#dropping-several-audio-files-new-tracks).
   Automation lanes open under each track: volume, pan, sends and any plugin
   parameter.
 - **Edit (F2)**: the piano roll of the MIDI clip, or the audio clip editor.
@@ -302,6 +324,36 @@ marker or a part gives it its own colour (or "the track's colour" back).
 **Wood**: with the plugins' cheeks setting on (walnut or ebony, in the
 NIRUX AUDIO settings), Record and Edit get thin wooden cheeks at the sides
 and the CONSOLE a wooden frame. Off, they are plain.
+
+### Dropping several audio files: new tracks
+
+One file dropped on a track goes there at the beat under the mouse, as
+always; dropped below the tracks it gets a new track. **Several files**
+(stems from another DAW, a drum multitrack) open a small menu: **N FILES
+ON NEW TRACKS** (`Enter`) or **ONE AFTER ANOTHER ON ONE TRACK**.
+
+- New tracks: one audio track per file, all from the same beat. Dropped on
+  a track, the first file goes there when that spot is free, else on a
+  new track; the rest go on new tracks right below it, in name order
+  ("2" before "10"). Dropped below the tracks, they go at the end, at the
+  grid line under the mouse (else the play position). Dropped on a track
+  in a folder, or on a folder, the new tracks go into that folder.
+- The tracks are named from the files without what they all share:
+  "TFO---Album-2027-Side-B-slagverk-261209---0004---Audio---OH L.wav"
+  and the files beside it give the tracks "Kick", "Snare", "OH L" and
+  "OH R". A file counter and the words every file has are left out.
+- A stereo file gets a stereo input (1-2), a mono file input 1.
+- One after another: the files follow each other on the track dropped on
+  (else a new one), each starting where the one before ends.
+- The whole drop is one undo step, and the status line says what happened
+  ("4 files on 4 new tracks"). The files are read on their own thread with
+  a progress bar, so the DAW keeps playing while ten long files come in;
+  a file that cannot be read is named and the others still come in.
+- On the Mix view one file is the [reference](#reference-ab) as before;
+  several make new tracks below the others.
+
+NIRUDAW has no file chooser of its own: drop the files from the file
+manager.
 
 ### Snap and the grid
 
@@ -1370,6 +1422,27 @@ Select the track and press `Alt+T`: its clips open their takes as lanes
   start in each section from its take). Trimming, splitting and moving the
   clip keep the comp in place. The REAPER export (`.RPP`) carries the take
   that is shown, not the comp.
+
+**Named comps.** A clip can keep several comps, COMP 1, COMP 2 ..., and
+one of them plays: a verse comp and a wilder one, to choose later.
+
+- The clip menu's **COMPS** (under TAKES) lists them with a tick on the one
+  that plays; click another to hear it. NEW COMP FROM TAKE N starts a comp
+  from the take that plays, whole (swipe the lanes to build it), DUPLICATE
+  COMP copies the one that plays to try a change, RENAME COMP... names it
+  ("CHORUS BEST"; empty gives the number back), DELETE COMP takes it away
+  (never the last one).
+- On the comp lanes the header has a **comp chip** with the name of the
+  comp that plays; click it for the same list. The badge reads `C2` while
+  COMP 2 plays.
+- `Alt+Shift+T` plays the next comp of the selected clip (or of the clip
+  at the play position on the selected track).
+- Every step is one undo step. An edit group switches together (all the
+  drum mics play COMP 2). Trims, splits and DELETE UNUSED TAKES keep every
+  comp (the takes another comp uses stay). Glue, render, export and the
+  REAPER export use the comp that plays. Every comp keeps its own
+  boundary crossfades, so switching never clicks. Older projects open
+  with their comp as COMP 1.
 
 ### Take tools: stars, colours, tracks, cleanup
 
@@ -2672,7 +2745,7 @@ button, for example) can be learned for MONO or DIM.
 ### Reference A/B
 
 Drop a finished song (WAV, FLAC, MP3, Ogg) on the Mix view to compare
-your mix with it. The REF button in the Mix header shows its name and
+your mix with it (one file; several files become new tracks). The REF button in the Mix header shows its name and
 the gain used to match it. **Ctrl+Alt+R** (or a click on REF) switches
 between your mix and the reference, with a short crossfade, at the same
 place in the song; HEARING REF is lit while you hear it. Right-click REF
@@ -3345,6 +3418,19 @@ track, blocks too short, Bluetooth, or the system or device being late
 while the DSP had room). A click pins it with RESET XRUNS (count from
 zero again) and AUDIO SETTINGS; Escape or a click elsewhere closes it.
 
+**RAISE BUFFER.** When the device or the system was late (not the DSP),
+or the blocks were short with the DSP in time, the pinned popover offers
+**RAISE BUFFER TO 512 FOR THIS DEVICE** (the next size up: 128, 256, 512,
+1024). The device opens again with it and the xruns count from zero.
+NIRUDAW keeps the buffer you choose for each device (here or in
+Settings, BUFFER) by its name, and uses it whenever that device is picked
+again: a USB dock that needs 512 gets 512, an interface that runs at 128
+keeps 128, even when the dock's ALSA card number changes. Only NIRUDAW's
+own request changes, never the system's PipeWire settings. PipeWire runs
+the smallest size any program asks for, and its JACK reads NIRUDAW's
+request when NIRUDAW starts: when the device still runs smaller, the
+status line says so and the size applies at the next start.
+
 **One core or more.** A project that one core handles easily runs on one
 core on purpose: handing work to other cores costs wake-ups and waiting,
 so below about 65 % of the block one core is quicker and safer from
@@ -3925,6 +4011,7 @@ The defaults:
 | `Ctrl+Alt+Up`, `Ctrl+Alt+Down` | Record: all tracks one size bigger, smaller | | `Ctrl+Alt+Shift+Up`, `Ctrl+Alt+Shift+Down` | Record: the selected tracks one size bigger, smaller |
 | `Alt+F` | Record: FOCUS on the selected tracks, and back | | `Ctrl+Alt+wheel` | Record: zoom the tracks' heights |
 | `F5` to `F8` | Record: VIEW 1 to 4 | | `Shift+F5` to `Shift+F8` | Record: save VIEW 1 to 4 |
+| `Alt+T` | Record: the selected track's takes as comp lanes | | `Alt+Shift+T` | Record: the next named comp of the selected clip |
 
 The version you run shows quietly at the right end of the status line, in
 Settings and on the `?` card.
@@ -3932,7 +4019,9 @@ Settings and on the `?` card.
 ## For scripts
 
 `nirudaw --help` lists the commands that work without a window:
-`nirudaw new NAME --template ensamverk`, `nirudaw render DIR OUT.wav`,
+`nirudaw new NAME --template ensamverk` (or one of your
+[project templates](#project-templates-of-your-own); `nirudaw templates`
+lists them), `nirudaw render DIR OUT.wav`,
 `nirudaw export DIR --stems --flac --normalize -14` (or `--mp3`, `--mp3-v0`, `--artist NAME`; `--album [--gap SECS]` writes one file per song; `--midi` writes the project's MIDI as a `.mid`), `nirudaw rpp DIR`,
 `nirudaw info DIR`, `nirudaw disk DIR`, `nirudaw collect DIR`,
 `nirudaw archive DIR [OUT]`, `nirudaw devices`, `nirudaw --bench [DIR] [--json]` (see [This machine](#this-machine-the-performance-profile)), `nirudaw loopback-test --out N --in N`
