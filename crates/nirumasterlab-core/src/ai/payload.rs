@@ -321,3 +321,33 @@ pub fn outgoing(inp: &Input) -> Outgoing {
         summary,
     }
 }
+
+/// The checks in words for a request: "CD: CHECK: ... (what to do)",
+/// or "Digital: OK".
+pub fn check_lines(st: &[crate::readiness::Status]) -> Vec<String> {
+    let mut out = Vec::new();
+    for x in st {
+        let word = match x.level {
+            crate::checks::Level::Fail => "FIX",
+            crate::checks::Level::Warn => "CHECK",
+            crate::checks::Level::Info => "NOTE",
+            crate::checks::Level::Pass => "OK",
+        };
+        if x.issues.is_empty() {
+            out.push(format!("{}: {word}", x.kind.name()));
+        }
+        for i in &x.issues {
+            out.push(format!(
+                "{}: {word}: {}{}",
+                x.kind.name(),
+                i.text,
+                if i.hint.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", i.hint)
+                }
+            ));
+        }
+    }
+    out
+}

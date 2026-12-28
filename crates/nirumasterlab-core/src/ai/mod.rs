@@ -184,11 +184,12 @@ pub const DEFAULT_MODELS: &str = include_str!("../../../nirudaw/assist/models.de
 /// else the shipped list.
 pub fn load_models() -> (ModelList, PathBuf, &'static str) {
     let own = dir().join("models.toml");
-    if let Ok(l) = ModelList::load(&own) {
+    // (A missing file reads as an empty list: look for the file first.)
+    if let Some(l) = own.is_file().then(|| ModelList::load(&own).ok()).flatten() {
         return (l, dir(), "own list");
     }
     let daw = nirudaw_models();
-    if let Ok(l) = ModelList::load(&daw) {
+    if let Some(l) = daw.is_file().then(|| ModelList::load(&daw).ok()).flatten() {
         let base = daw.parent().map(Path::to_path_buf).unwrap_or_default();
         return (l, base, "NIRUDAW's list");
     }

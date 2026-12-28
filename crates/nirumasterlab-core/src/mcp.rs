@@ -263,31 +263,7 @@ impl Server {
             lengths: lay.tracks.iter().map(|s| s.end - s.start).collect(),
             reports,
         });
-        let mut out = Vec::new();
-        for x in st {
-            let word = match x.level {
-                crate::checks::Level::Fail => "FIX",
-                crate::checks::Level::Warn => "CHECK",
-                crate::checks::Level::Info => "NOTE",
-                crate::checks::Level::Pass => "OK",
-            };
-            if x.issues.is_empty() {
-                out.push(format!("{}: {word}", x.kind.name()));
-            }
-            for i in &x.issues {
-                out.push(format!(
-                    "{}: {word}: {}{}",
-                    x.kind.name(),
-                    i.text,
-                    if i.hint.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" ({})", i.hint)
-                    }
-                ));
-            }
-        }
-        Ok(out)
+        Ok(crate::ai::payload::check_lines(&st))
     }
 }
 
