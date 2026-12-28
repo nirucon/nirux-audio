@@ -704,6 +704,14 @@ pub const ACTIONS: &[ActionDef] = &[
         &["Alt+T"],
         None,
     ),
+    // 1.11.0 proj
+    a(
+        "cycle_comp",
+        REC,
+        "The next comp of the selected clip plays (named comps)",
+        &["Alt+Shift+T"],
+        None,
+    ),
     a(
         "rate_take_0",
         REC,

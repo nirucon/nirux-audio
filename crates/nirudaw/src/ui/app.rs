@@ -1806,19 +1806,70 @@ impl App {
                 return;
             }
         }
-        // On Mix: the first file is the reference song for A/B.
+        if paths.is_empty() {
+            return;
+        }
+        let now = self.conn.st.status.beat;
+        // On Mix: one file is the reference song for A/B; 1.11.0 proj:
+        // several make new tracks.
         if shows_mix {
-            if let Some(path) = paths.into_iter().next() {
-                self.conn.send(&ToEngine::Reference { path: Some(path) });
+            if paths.len() == 1 {
+                if let Some(path) = paths.into_iter().next() {
+                    self.conn.send(&ToEngine::Reference { path: Some(path) });
+                }
+            } else {
+                self.conn.send(&ToEngine::ImportFiles {
+                    paths,
+                    track: None,
+                    beat: now,
+                    mode: crate::dropimport::ImportMode::Tracks,
+                });
             }
             return;
         }
-        let target = if shows_record {
+        let (target, below) = if shows_record {
             let ctx = ctx!(self);
-            self.views.record.drop_at(x, y, &ctx)
+            (
+                self.views.record.drop_at(x, y, &ctx),
+                self.views.record.drop_beat(x, y, &ctx),
+            )
         } else {
-            None
+            (None, None)
         };
+        // 1.11.0 proj: several files: new tracks (Record asks: new
+        // tracks or one after another).
+        if paths.len() > 1 {
+            let (track, beat) = match target {
+                Some((t, b)) => (Some(t), b),
+                None => (None, below.unwrap_or(now)),
+            };
+            let msg = |mode| ToEngine::ImportFiles {
+                paths: paths.clone(),
+                track,
+                beat,
+                mode,
+            };
+            if shows_record {
+                use crate::dropimport::ImportMode;
+                let n = paths.len();
+                let items = vec![
+                    (format!("{n} FILES ON NEW TRACKS"), msg(ImportMode::Tracks)),
+                    (
+                        "ONE AFTER ANOTHER ON ONE TRACK".to_string(),
+                        msg(ImportMode::Sequence),
+                    ),
+                ];
+                self.views.record.ask_drop(x, y, items);
+                self.say(
+                    &format!("{n} files: new tracks (Enter), or one after another"),
+                    false,
+                );
+                self.all_full();
+            } else {
+                self.conn.send(&msg(crate::dropimport::ImportMode::Tracks));
+            }
+            return;
+        }
         let target = target.or_else(|| {
             // Elsewhere: onto the selected audio track at the play position.
             let p = &self.conn.st.project;
@@ -1826,15 +1877,22 @@ impl App {
                 .track
                 .and_then(|t| p.track(t))
                 .filter(|t| t.kind == TrackKind::Audio)
-                .map(|t| (t.id, self.conn.st.status.beat))
+                .filter(|_| below.is_none())
+                .map(|t| (t.id, now))
         });
-        let Some((track, beat)) = target else {
-            self.say("drop audio files on an audio track (or select one)", true);
-            return;
-        };
-        for (k, path) in paths.into_iter().enumerate() {
-            let _ = k;
-            self.conn.send(&ToEngine::Import { path, track, beat });
+        match target {
+            Some((track, beat)) => {
+                for path in paths {
+                    self.conn.send(&ToEngine::Import { path, track, beat });
+                }
+            }
+            // 1.11.0 proj: one file below the tracks: a new track.
+            None => self.conn.send(&ToEngine::ImportFiles {
+                paths,
+                track: None,
+                beat: below.unwrap_or(now),
+                mode: crate::dropimport::ImportMode::Tracks,
+            }),
         }
     }
 
@@ -3312,6 +3370,12 @@ impl App {
                     Some(super::perfpop::PopHit::Settings) => {
                         self.perf.pin = false;
                         self.open_panel(PanelKind::Settings);
+                    }
+                    // 1.11.0 proj
+                    Some(super::perfpop::PopHit::Raise(buffer)) => {
+                        self.conn.send(&ToEngine::RaiseBuffer { buffer });
+                        self.perf.hide();
+                        self.say(&format!("Buffer {buffer} for this device ..."), false);
                     }
                     _ => {}
                 }

@@ -930,6 +930,36 @@ pub enum ToEngine {
     DeleteTemplate {
         name: String,
     },
+    // 1.11.0 proj
+    /// Keep this project as project template `name` (`projtemplates`):
+    /// its setup without its music; `parts`: with the parts, songs and
+    /// markers.
+    SaveProjectTemplate {
+        name: String,
+        #[serde(default)]
+        parts: bool,
+    },
+    /// A new project `name` from the user's project template `template`.
+    NewFromTemplate {
+        name: String,
+        template: String,
+    },
+    /// The device in use opens again with `buffer` frames, kept for that
+    /// device (the CPU popover's RAISE BUFFER).
+    RaiseBuffer {
+        buffer: u32,
+    },
+    /// Several audio files at once (dropped): decoded on a worker
+    /// thread, then one undo step (`dropimport::plan`): new tracks below
+    /// `track` (None: below the tracks), or one after another.
+    ImportFiles {
+        paths: Vec<PathBuf>,
+        #[serde(default)]
+        track: Option<u32>,
+        beat: f64,
+        #[serde(default)]
+        mode: crate::dropimport::ImportMode,
+    },
     SaveAs {
         name: String,
     },
@@ -1336,6 +1366,11 @@ pub struct Status {
     /// The likely cause of the last xrun, in words ("" when none).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub xrun_cause: String,
+    // 1.11.0 proj
+    /// The last xrun came from the device or the system, not the DSP:
+    /// the buffer to raise to (0: no advice).
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub raise_buffer: u32,
     /// Low-latency recording is on, and what it bypasses now ((track id,
     /// slot id)).
     #[serde(default, skip_serializing_if = "is_false")]
@@ -1375,6 +1410,10 @@ pub struct Status {
     /// The modulator that waits to LEARN a target.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mod_learn: Option<u32>,
+}
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
 }
 
 fn is_false(v: &bool) -> bool {

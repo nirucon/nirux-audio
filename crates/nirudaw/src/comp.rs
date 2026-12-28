@@ -248,6 +248,13 @@ pub fn shift(c: &mut Clip, d: f64) {
     if let ClipData::Audio { ext, .. } = &mut c.data {
         crate::model::shift_env(&mut ext.env, d.round() as i64);
     }
+    // 1.11.0 proj: the comps that wait move with it.
+    crate::comps::each_other(c, |o| shift_comp(o, d));
+    shift_comp(c, d);
+}
+
+/// The comp of `c` moved by `d` units (`shift` without the envelope).
+fn shift_comp(c: &mut Clip, d: f64) {
     if c.comp.is_empty() || d == 0.0 {
         return;
     }

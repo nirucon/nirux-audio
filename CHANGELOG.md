@@ -75,6 +75,30 @@
   release check; `--artist NAME` and `--gap SECS` before the project
   folder no longer take the folder's place.
 
+- NIRUDAW 1.11.0: project templates of your own. SAVE AS TEMPLATE in the
+  PROJECT panel keeps the project's tracks, folders, busses, sends,
+  routing, inputs and outputs, instruments and plugins with their sounds,
+  the master chain, tempo and meter, colours and heights (WITH PARTS: the
+  parts, songs and markers too), never audio, notes, takes or media.
+  YOUR TEMPLATES under NEW PROJECT with RENAME and DELETE;
+  `nirudaw new NAME --template NAME` and `nirudaw templates`.
+- NIRUDAW 1.11.0: named comps. A clip keeps COMP 1, COMP 2 ...: COMPS in
+  the clip menu (NEW COMP FROM TAKE N, DUPLICATE COMP, RENAME COMP...,
+  DELETE COMP), the comp chip on the comp lanes' header, `Alt+Shift+T` for
+  the next one. One undo step each, edit groups switch together, trims
+  and splits keep every comp, glue, render and the REAPER export use the
+  one that plays; older projects open with their comp as COMP 1.
+- NIRUDAW 1.11.0: RAISE BUFFER in the CPU popover when xruns came from the
+  device or the system (the next size up, 256 to 512 for a USB dock), and
+  the buffer chosen is kept per device by its name and used whenever the
+  device is picked again. Only NIRUDAW's own request changes.
+- NIRUDAW 1.11.0: several audio files dropped at once make one new track
+  each, from the same beat (below the track dropped on, in its folder, in
+  name order), named from the files without what they share ("OH L"),
+  mono or stereo as the file; or ONE AFTER ANOTHER on one track. One undo
+  step; the files are read on a worker thread with progress. On Mix,
+  several files make new tracks (one is still the reference).
+
 ## 0.60.0 (2026-12-28)
 
 - NIRUMASTERLAB: song starts (track markers). One mix file holding two

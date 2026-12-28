@@ -13,6 +13,7 @@ pub mod texture; // 1.10.0 texture
                  // 1.5.2 toms
 pub mod cleanmic;
 pub mod comp;
+pub mod comps; // 1.11.0 proj
 pub mod control;
 pub mod controllers;
 pub mod cues; // 1.6.1 outs
@@ -20,6 +21,7 @@ pub mod cues; // 1.6.1 outs
 pub mod dehum;
 pub mod denoise;
 pub mod devices;
+pub mod dropimport; // 1.11.0 proj
 pub mod drumkit; // 1.7.0 kit
 pub mod drumsmidi; // 1.5.2 drums
 pub mod engine;
@@ -56,6 +58,7 @@ pub mod plugins;
 #[cfg(test)]
 pub(crate) mod presetcheck; // 1.8.0 strips
 pub mod project;
+pub mod projtemplates; // 1.11.0 proj
 pub mod punch;
 pub mod recmode;
 pub mod recsafety;

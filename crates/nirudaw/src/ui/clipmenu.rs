@@ -171,6 +171,9 @@ pub enum ClipAct {
     Fx(ClipFx),
     Take(usize),
     CompLanes,
+    // 1.11.0 proj
+    /// A COMPS row (`comps_ui`).
+    Comp(super::comps_ui::CompAct),
     // 1.5.2 lyrics
     /// Lyric line `number` (1..) from `take`: the comp swiped over its
     /// span `a..b` (frames of the clip).
@@ -452,6 +455,9 @@ pub enum Local {
     None,
     Rename(u32),
     CompLanes(u32),
+    // 1.11.0 proj
+    /// A field for the name of comp `i` of clip `id`.
+    RenameComp(u32, usize),
     /// The export menu for these clips of a track.
     Export(u32, Vec<u32>),
     /// Colour these clips (255: the track's colour).
@@ -771,6 +777,12 @@ fn clip_rows(clip: &Clip, ctx: &Ctx, here: Option<f64>) -> Vec<Row<ClipAct>> {
     if clip.takes() > 1 {
         let t = super::taketools::rows(clip, &key(ctx, "comp_lanes"));
         v.push(Row::sub(format!("TAKES ({})", clip.takes()), t));
+        // 1.11.0 proj
+        v.push(super::comps_ui::sub_row(
+            clip,
+            None,
+            &key(ctx, "cycle_comp"),
+        ));
         // 1.5.2 lyrics
         if let Some(r) = lyric_line_rows(clip, ctx) {
             v.push(r);
@@ -1169,6 +1181,8 @@ pub fn act(a: &ClipAct, clip: u32, ctx: &Ctx, out: &mut Vec<Action>) -> Local {
                 return Local::CompLanes(t.id);
             }
         }
+        // 1.11.0 proj
+        ClipAct::Comp(a) => return super::comps_ui::act(*a, clip, ctx, out),
         // 1.5.2 lyrics
         ClipAct::LyricLine { number, a, b, take } => {
             if let Some((_, c)) = p.find_clip(clip) {

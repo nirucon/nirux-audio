@@ -11,7 +11,9 @@ const HELP: &str = "nirudaw: the lean DAW of the NIRUX audio suite
 
   nirudaw                    the DAW (starts the engine when it is not running)
   nirudaw --engine [DIR]     the engine process (with the project in DIR)
-  nirudaw new NAME [--template empty|synth|ensamverk]
+  nirudaw new NAME [--template empty|synth|ensamverk|TEMPLATE]
+                             TEMPLATE: one of your project templates
+  nirudaw templates          your project templates (SAVE PROJECT AS TEMPLATE)
   nirudaw new NAME --audio FILE [--dir DIR]
                              a project with FILE on an audio track (in DIR)
   nirudaw open DIR [--no-ui] open the project in DIR (the running engine
@@ -75,6 +77,7 @@ fn main() {
             0
         }
         Some("new") => cmd_new(&rest),
+        Some("templates") => cmd_templates(), // 1.11.0 proj
         Some("open") => cmd_open(&rest),
         Some("render") => cmd_render(&rest),
         Some("export") => cmd_export(&rest),
@@ -167,7 +170,7 @@ fn positional(args: &[String]) -> Vec<&str> {
 fn cmd_new(args: &[String]) -> i32 {
     let Some(name) = positional(args).first().copied() else {
         return fail(
-            "new NAME [--template empty|synth|ensamverk] | new NAME --audio FILE [--dir DIR]",
+            "new NAME [--template empty|synth|ensamverk|TEMPLATE] | new NAME --audio FILE [--dir DIR]",
         );
     };
     if let Some(audio) = opt(args, "--audio") {
@@ -184,7 +187,21 @@ fn cmd_new(args: &[String]) -> i32 {
         "empty" => Template::Empty,
         "synth" => Template::SynthAndAudio,
         "ensamverk" => Template::Ensamverk,
-        other => return fail(format!("no template {other:?}")),
+        // 1.11.0 proj: one of the user's project templates.
+        other => {
+            let Some(t) = nirudaw::projtemplates::find(other) else {
+                return fail(format!(
+                    "no template {other:?} (empty, synth, ensamverk or one of `nirudaw templates`)"
+                ));
+            };
+            return match project::create_from_template(name, &t) {
+                Ok((dir, _)) => {
+                    println!("{}", dir.display());
+                    0
+                }
+                Err(e) => fail(e),
+            };
+        }
     };
     match project::create(name, t) {
         Ok((dir, _)) => {
@@ -193,6 +210,19 @@ fn cmd_new(args: &[String]) -> i32 {
         }
         Err(e) => fail(e),
     }
+}
+
+// 1.11.0 proj
+/// `templates`: the user's project templates, one per line.
+fn cmd_templates() -> i32 {
+    let list = nirudaw::projtemplates::list();
+    if list.is_empty() {
+        println!("no project templates yet (PROJECT > SAVE AS TEMPLATE)");
+    }
+    for t in list {
+        println!("{}\t{}", t.name, t.desc);
+    }
+    0
 }
 
 /// `open DIR`: the running engine opens the project, or an engine starts

@@ -47,7 +47,9 @@ pub mod loopback;
 // 1.6.0 assist-tools
 mod assist_engine;
 mod hw_engine;
+mod import_engine; // 1.11.0 proj
 mod outs_engine; // 1.6.1 outs // 1.9.0 hw
+mod proj_engine; // 1.11.0 proj
 mod warp_engine; // 1.10.0 quant
 
 /// What the engine tells its observers (the hook for mirroring, see
@@ -565,9 +567,13 @@ pub fn show_blocks(m: &ToEngine) -> Option<&'static str> {
         ToEngine::DeleteMedia { .. } => "deleting files",
         ToEngine::Collect => "collecting files",
         ToEngine::Archive => "archiving",
-        ToEngine::Open { .. } | ToEngine::New { .. } => "opening another project",
+        ToEngine::Open { .. } | ToEngine::New { .. } | ToEngine::NewFromTemplate { .. } => {
+            "opening another project"
+        }
         ToEngine::SaveAs { .. } => "save as",
-        ToEngine::Import { .. } | ToEngine::PasteSection { .. } => "importing",
+        ToEngine::Import { .. } | ToEngine::ImportFiles { .. } | ToEngine::PasteSection { .. } => {
+            "importing"
+        }
         ToEngine::AddFromTemplate { .. }
         | ToEngine::SampleTrack { .. }
         | ToEngine::MakeKit { .. }
@@ -757,6 +763,9 @@ pub struct Engine {
     port_counts: Vec<u64>,
     /// Renders running (`ToEngine::Render`).
     renders: Vec<mpsc::Receiver<Rendered>>,
+    // 1.11.0 proj
+    /// Dropped files being decoded (`ToEngine::ImportFiles`).
+    imports: Vec<import_engine::Importing>,
     quit: bool,
     /// NIRUVAULT (crate::vault): a project waiting for the vault before
     /// its load, the answer for the project just loaded, and the folder
@@ -958,6 +967,7 @@ impl Engine {
             tone: None,
             port_counts: vec![0; niruio::midi::MAX_SLOTS],
             renders: Vec::new(),
+            imports: Vec::new(),
             quit: false,
             vault_open: None,
             vault_after: None,
@@ -4728,6 +4738,8 @@ impl Engine {
         let bluetooth = self.audio.profile.as_ref().is_some_and(|p| p.bluetooth);
         if self.perf.xruns_seen(raw_xruns) {
             self.perf.xrun_cause = self.xrun_cause(load_peak, buffer, bluetooth);
+            // 1.11.0 proj
+            self.perf.xrun_kind = Some(proj_engine::xrun_kind(load_peak, buffer, bluetooth));
         }
         let xruns = raw_xruns.saturating_sub(self.perf.base);
         Status {
@@ -4801,6 +4813,13 @@ impl Engine {
             dsp_ready: self.dsp_workers as u32,
             xrun_at: self.perf.xrun_at,
             xrun_cause: self.perf.xrun_cause.clone(),
+            // 1.11.0 proj
+            raise_buffer: self
+                .perf
+                .xrun_kind
+                .filter(|_| xruns > 0)
+                .and_then(|k| proj_engine::buffer_advice(k, buffer))
+                .unwrap_or(0),
             low_latency: self.host.low_latency,
             ll_bypassed: self.host.ll_bypassed.clone(),
             rec_free_secs: self.rec_free_secs(),
@@ -5722,6 +5741,20 @@ impl Engine {
                 };
                 self.reply(client, &m);
             }
+            // 1.11.0 proj
+            ToEngine::SaveProjectTemplate { name, parts } => {
+                self.save_project_template(&name, parts)
+            }
+            ToEngine::NewFromTemplate { name, template } => {
+                self.new_from_template(&name, &template)
+            }
+            ToEngine::RaiseBuffer { buffer } => self.raise_buffer(buffer),
+            ToEngine::ImportFiles {
+                paths,
+                track,
+                beat,
+                mode,
+            } => self.import_files(paths, track, beat, mode),
             ToEngine::SaveAs { name } => {
                 self.flush_states();
                 match project::save_as(&self.dir, &self.project, &name) {
@@ -5810,8 +5843,13 @@ impl Engine {
                 self.workers.push(rx);
             }
             ToEngine::OpenDevice { choice } => {
+                let chosen = choice.buffer;
                 self.open_audio(Some(choice));
                 self.remember_profile();
+                // 1.11.0 proj: a buffer chosen is kept for the device.
+                if let Some(b) = chosen {
+                    self.keep_buffer(b);
+                }
                 let m = self.device_list_msg(self.audio.device.iter().cloned().collect());
                 self.broadcast(&m);
                 // 1.6.5 io
@@ -8904,6 +8942,7 @@ impl Engine {
         self.setlist_tick();
         self.editors_tick();
         self.renders_tick();
+        self.imports_tick(); // 1.11.0 proj
         self.clipfx_tick();
         self.align_tick();
         self.warp_tick(); // 1.10.0 quant
@@ -10021,6 +10060,13 @@ pub fn ctl(args: &[String]) -> i32 {
             .map(|template| ToEngine::New {
                 name: name.to_string(),
                 template,
+            })
+            // 1.11.0 proj: else one of the user's project templates.
+            .or_else(|| {
+                Some(ToEngine::NewFromTemplate {
+                    name: name.to_string(),
+                    template: t.to_string(),
+                })
             }),
             "project",
         ),
@@ -10676,6 +10722,8 @@ struct Perf {
     seen: u64,
     xrun_at: f64,
     xrun_cause: String,
+    // 1.11.0 proj
+    xrun_kind: Option<proj_engine::XrunKind>,
     at: Instant,
     cpu_ns: u64,
     engine_cpu: f32,
@@ -10692,6 +10740,7 @@ impl Perf {
             seen: 0,
             xrun_at: 0.0,
             xrun_cause: String::new(),
+            xrun_kind: None,
             at: Instant::now(),
             cpu_ns: process_cpu_ns(),
             engine_cpu: 0.0,
@@ -10725,6 +10774,7 @@ impl Perf {
         self.seen = raw;
         self.xrun_at = 0.0;
         self.xrun_cause.clear();
+        self.xrun_kind = None;
     }
 }
 
