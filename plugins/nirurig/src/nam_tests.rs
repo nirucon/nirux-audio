@@ -246,6 +246,61 @@ fn the_nam_amp_plays_a_pack_capture_and_thames_stands_in_for_a_missing_one() {
     assert!(rms(&mono(&ml, &mr)) > 1e-3);
 }
 
+// 0.62.0 stand-in (NIRUBASS sounds)
+#[test]
+fn stand_in_names_the_amp_that_plays_for_a_missing_capture() {
+    let _tp = TestPack::new("stand-in");
+    let x = riff(SR, 1.0);
+    // A bass preset's capture is missing: LEVIATHAN on the preset's
+    // channel and knobs, the same samples as choosing LEVIATHAN.
+    let mut rig = Rig::preset(
+        SR,
+        &init_with(
+            "amp = \"NAM Capture\"\nchannel = \"III\"\ncab = \"Bass 8x10\"",
+            "pack_nam = \"tp/hm2\"\nstand_in = \"Leviathan\"",
+        ),
+    );
+    let (ml, mr) = rig.render(&x);
+    assert_eq!(rig.shared.scope[engine::SC_NAM_FALLBACK].get(), 1.0);
+    assert_eq!(engine::stand_in_of(&rig.shared), 6);
+    let (vl, vr) = render(&init_with(
+        "amp = \"Leviathan\"\nchannel = \"III\"\ncab = \"Bass 8x10\"",
+        "",
+    ));
+    assert!(ml == vl && mr == vr, "the stand-in is not LEVIATHAN");
+    let (tl, _) = render(&init_with(
+        "amp = \"Thames\"\nchannel = \"III\"\ncab = \"Bass 8x10\"",
+        "",
+    ));
+    assert!(ml != tl, "THAMES stood in");
+    // A name that is no built-in amp (or none): THAMES, as before.
+    assert_eq!(stand_in_amp(""), (engine::NAM_STAND_IN, 0.0));
+    assert_eq!(stand_in_amp("Pack Amp"), (engine::NAM_STAND_IN, 0.0));
+    assert_eq!(stand_in_amp(" leviathan "), (6, 0.0));
+    assert_eq!(stand_in_amp("Leviathan -3.5"), (6, -3.5));
+    assert_eq!(stand_in_amp("Leviathan +2 dB"), (6, 2.0));
+    assert_eq!(stand_in_amp("Nothing -3"), (engine::NAM_STAND_IN, 0.0));
+    // Its level: 6 dB down is half the samples (Amp Level, before the cab).
+    let quiet = |db: &str| {
+        render(&init_with(
+            "amp = \"NAM Capture\"\nchannel = \"I\"\ncab = \"Off\"\nroom = 0",
+            &format!("pack_nam = \"tp/hm2\"\nstand_in = \"Leviathan{db}\""),
+        ))
+    };
+    let (a, _) = quiet("");
+    let (b, _) = quiet(" -6");
+    let d = db(rms(&b) / rms(&a));
+    assert!((d + 6.0).abs() < 0.5, "{d:.2} dB");
+    // The capture there: it plays, the stand-in does not.
+    let (gl, _) = render(&init_with(
+        "amp = \"NAM Capture\"\nchannel = \"III\"\ncab = \"Bass 8x10\"",
+        "pack_nam = \"tp/gain2\"\nstand_in = \"Leviathan\"",
+    ));
+    assert!(gl != vl, "the capture did not play");
+    // A preset carries it, and one without it clears it.
+    assert!(PRESET_STRINGS.contains(&STR_STAND_IN));
+}
+
 #[test]
 fn a_pack_ir_plays_as_the_user_ir_and_a_missing_one_falls_back_to_the_british_4x12() {
     let _tp = TestPack::new("ir");

@@ -2807,7 +2807,7 @@ fn draw_amp(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     } else if a == AMP_PACK {
         pack_amp(shared)
     } else if stand_in {
-        Some(builtin_amps()[engine::NAM_STAND_IN].clone())
+        Some(builtin_amps()[engine::stand_in_of(shared)].clone())
     } else {
         None
     };
@@ -2884,7 +2884,9 @@ fn draw_amp(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     let from_pack = !shared.string(STR_PACK_NAM).is_empty();
     let tag = match (&vo, a) {
         (Some(_), AMP_NAM) => {
-            let who = builtin_amps()[engine::NAM_STAND_IN].name.to_uppercase();
+            let who = builtin_amps()[engine::stand_in_of(shared)]
+                .name
+                .to_uppercase();
             if shared.scope[engine::SC_NAM].get() as u32 == 3 {
                 format!("CAPTURE MISSING (RUN TOOLS/T3K FETCH): {who} STANDS IN")
             } else {
@@ -3078,7 +3080,11 @@ fn amp_mouse(ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) -> bool {
         }
         if modelled && button == 1 {
             let n = builtin_amps()
-                .get(if stand_in { engine::NAM_STAND_IN } else { a })
+                .get(if stand_in {
+                    engine::stand_in_of(shared)
+                } else {
+                    a
+                })
                 .map(|v| v.channels.len())
                 .or_else(|| pack_amp(shared).map(|v| v.channels.len()))
                 .unwrap_or(1);

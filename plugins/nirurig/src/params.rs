@@ -685,6 +685,12 @@ pub const STR_REV_IR: usize = 18;
 /// Appended in 1.4: a name typed on the LIVE page (a bank, a set list, a
 /// song), taken by the editor at once (not a preset's).
 pub const STR_ENTRY: usize = 19;
+/// Appended in nirux-audio 0.62.0 (the NIRUBASS sounds): the built-in amp
+/// that stands in for the NAM Capture amp while its capture is missing or
+/// does not load, by name, with its level in dB after it ("Leviathan -3.5"
+/// for a bass preset). Empty (or a name that is not a built-in amp):
+/// THAMES, as before.
+pub const STR_STAND_IN: usize = 20;
 pub const STRINGS: &[&str] = &[
     "nam",
     "ir",
@@ -706,6 +712,7 @@ pub const STRINGS: &[&str] = &[
     "l2_ir",
     "rev_ir",
     "live_entry",
+    "stand_in",
 ];
 /// The text slots a preset carries (and clears when it has none).
 pub const PRESET_STRINGS: &[usize] = &[
@@ -726,6 +733,7 @@ pub const PRESET_STRINGS: &[usize] = &[
     STR_SLOT_IR0 + 4,
     STR_SLOT_IR0 + 5,
     STR_REV_IR,
+    STR_STAND_IN,
 ];
 
 /// The text slot of slot `s`'s NAM pedal capture.
@@ -1175,10 +1183,37 @@ const _: () = assert!(PRE_KINDS.len() == PRE_NAMES.len());
 const _: () = assert!(LOOP_KINDS.len() == LOOP_NAMES.len());
 const _: () = assert!(COUNT == 100);
 const _: () = assert!(DLY_SYNCS.len() == niruaudio::engines::echo::params::SYNC_BEATS.len());
-const _: () = assert!(STRINGS.len() == STR_ENTRY + 1);
+const _: () = assert!(STRINGS.len() == STR_STAND_IN + 1);
 const _: () = assert!(STR_SLOT_IR0 + SLOTS == STR_REV_IR);
 const _: () = assert!(REV_SPACES.len() == REV_IR + 1);
 const _: () = assert!(STR_SLOT_NAM0 + SLOTS == STR_PACK_NAM);
+
+/// The built-in amp a `stand_in` text names (by its name in `AMPS`, case
+/// ignored) and its level in dB after it, else THAMES
+/// (`engine::NAM_STAND_IN`) at 0 dB: "Leviathan -3.5" is LEVIATHAN 3.5 dB
+/// down (a stand-in that plays as loud as the capture it stands in for).
+pub fn stand_in_amp(text: &str) -> (usize, f32) {
+    let t = text.trim();
+    let bare = t
+        .strip_suffix("dB")
+        .or_else(|| t.strip_suffix("db"))
+        .map(str::trim_end)
+        .unwrap_or(t);
+    let (name, db) = match bare.rsplit_once(' ') {
+        Some((n, d)) => match d.parse::<f32>() {
+            Ok(x) if x.is_finite() => (n.trim(), x.clamp(-24.0, 24.0)),
+            _ => (t, 0.0),
+        },
+        None => (t, 0.0),
+    };
+    match AMPS[..BUILTIN_AMPS]
+        .iter()
+        .position(|a| a.eq_ignore_ascii_case(name))
+    {
+        Some(a) => (a, db),
+        None => (0, 0.0),
+    }
+}
 
 /// The post delay's free time in ms (Delay Time, x5 with Long).
 pub fn post_delay_ms(values: &[f32]) -> f32 {
