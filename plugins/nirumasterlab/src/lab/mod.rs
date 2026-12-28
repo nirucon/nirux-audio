@@ -773,9 +773,10 @@ fn usage() {
 
   nirumasterlab [PROJECT.nmlab | MIX FILES...]   open the app
   nirumasterlab --render PROJECT.nmlab           render every deliverable, no window
-  nirumasterlab --batch DIR --style NAME --target Dynamic|Balanced|Loud --bundle NAME [--out DIR]
+  nirumasterlab --batch DIR --style NAME --target Dynamic|Balanced|Loud --bundle NAME[,NAME] [--out DIR] [--album [TITLE]]
                                                  master every audio file in DIR on its
-                                                 own, no window (--batch --help: more)
+                                                 own, or with --album as one album, no
+                                                 window (--batch --help: more)
   nirumasterlab --send LIST                      make or update a project from a send
                                                  list (REAPER: NIRUX - Send to MASTERLAB)
                                                  and open it
