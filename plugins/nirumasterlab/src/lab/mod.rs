@@ -779,6 +779,8 @@ fn usage() {
   nirumasterlab --send LIST                      make or update a project from a send
                                                  list (REAPER: NIRUX - Send to MASTERLAB)
                                                  and open it
+  nirumasterlab mcp [--project FILE]             an MCP server on stdin/stdout for Claude
+                                                 Code or OpenCode: a whole job, no window
   nirumasterlab --demo DIR [TRACKS]              write a generated demo album project
   nirumasterlab --smoke-test DIR                 open the window, render a generated
                                                  album to every deliverable, quit
@@ -878,6 +880,9 @@ pub fn main() {
             return;
         }
         Some("--batch") => std::process::exit(batch::cli(&args[1..])),
+        // An MCP server for agent programs (Claude Code, OpenCode): a
+        // whole job without the window.
+        Some("mcp") => std::process::exit(nirumasterlab_core::mcp::run(&args[1..])),
         Some("--render") => {
             let Some(path) = args.get(1) else {
                 usage();

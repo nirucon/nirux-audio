@@ -87,7 +87,8 @@ const ANSWER: &str = "Answer with ONE JSON object and nothing else:
 - time_kind: only on a card whose time comes from the user's text: onset (a count-in, a hit, where something starts), quiet (a break, a gap) or exact (a time given to the millisecond).
 - Never propose deleting files. Keep the user's spelling and letters exactly (for example Č, ä, ø).";
 
-fn commands_help() -> String {
+/// The commands in words, for the model and the MCP `change` tool.
+pub fn commands_text() -> String {
     format!(
         "Commands (tracks are numbered from 1; times are \"m:ss.mmm\" into the track):
 {{\"op\":\"set_album\",\"field\":F,\"value\":\"...\"}} F one of {}
@@ -126,7 +127,7 @@ Use the track list and times in the data: \"seconds\" is each track's length, \"
     };
     let mut o = format!(
         "You are AI ASSIST in NIRUMASTERLAB, an app for mastering albums. You get the project as JSON numbers (never audio) and the user's text.\n\n{what}\n\n{ANSWER}\n\n{}",
-        commands_help()
+        commands_text()
     );
     if task == Task::Feedback {
         o.push_str("\n\nSettings for set_param:\n");

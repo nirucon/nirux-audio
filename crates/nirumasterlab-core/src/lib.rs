@@ -39,6 +39,7 @@ pub mod limiter;
 pub mod livetap;
 pub mod loudhist;
 pub mod loudness;
+pub mod mcp;
 pub mod md5;
 pub mod monitor;
 pub mod mp4tag;
