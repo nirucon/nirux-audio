@@ -621,6 +621,9 @@ pub fn apply_all() {
 
 // ------------------------------------------------------------ reply
 
+// TODO(mlab-flow): when versions and the client package exist, the reply
+// can name the version sent and the package's files.
+
 /// EDIT: the draft in the text editor; it is read back when saved.
 fn edit_reply() {
     let Some(a) = app() else { return };
@@ -1754,7 +1757,14 @@ pub fn key(ev: &KeyEvent, shared: &Shared) -> bool {
     if let Some(p) = &ev.paste {
         let mut v = view();
         if v.task != Task::Brief {
-            v.task = Task::Brief;
+            // The other tasks have a one-line field: the paste goes there.
+            drop(v);
+            set_scratch(
+                FieldId::AiAsk,
+                &p.split_whitespace().collect::<Vec<_>>().join(" "),
+            );
+            bump();
+            return true;
         }
         v.brief = p.replace("\r\n", "\n");
         v.error.clear();

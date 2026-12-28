@@ -20,6 +20,9 @@ use crate::project::{Note, Project, Track};
 use crate::timeline::Lengths;
 use niruai::json::Value;
 
+// TODO(mlab-flow): commands for the five-step flow, versions and the
+// client package (go to a step, save a version, make the package) belong
+// here, so AI ASSIST cards and the MCP server's `change` can use them.
 /// One change of a project.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {

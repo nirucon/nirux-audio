@@ -68,6 +68,16 @@ fn cards_apply_undo_and_ab_as_one_step_each() {
     assert!(p.ex.outgoing_bytes() < 96 * 1024);
     assert!(p.ex.last_user().contains("too harsh"));
 
+    // A paste: the e-mail on CLIENT BRIEF, one line in the field else.
+    let shared = a.shared.clone();
+    assert!(key(&KeyEvent::paste("Hej!\r\nTvå filer."), &shared));
+    assert_eq!(scratch(FieldId::AiAsk), "Hej! Två filer.");
+    assert!(view().brief.is_empty());
+    view().task = Task::Brief;
+    assert!(key(&KeyEvent::paste("Hej!\r\nTvå filer."), &shared));
+    assert_eq!(view().brief, "Hej!\nTvå filer.");
+    view().task = Task::Feedback;
+
     // The answer: four cards.
     answered(&a, Task::Feedback, CANNED);
     assert_eq!(view().cards.len(), 4);
