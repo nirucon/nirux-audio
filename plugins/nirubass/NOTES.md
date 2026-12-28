@@ -221,6 +221,32 @@ The audio gate (`xtask gate DIST nirubass`) also passes: the matrix of
 sample rates and block sizes, denormals, silence, state, automation,
 fuzz, the real-time check and CPU.
 
+## Sounds (in NIRUDAW)
+
+The 20 sounds (`crates/nirudaw/src/bass_sounds.rs`) pair NIRUBASS's
+settings with NIRURIG and the suite's effects; NIRUDAW has them because
+it links every plugin. Each sound's NIRURIG names its capture
+(`pack_nam`, the first installed of the same model in several packs is
+played) and `stand_in = "Leviathan DB"`, so without the packs LEVIATHAN
+plays on the sound's channel and knobs at the capture's loudness. Amp
+Level sets the capture's level; both numbers come from the
+`bass_levels` example (`cargo run --release --manifest-path
+crates/nirudaw/Cargo.toml --example bass_levels`, with the packs
+installed) and the test
+`sounds_render_level_matched_with_and_without_their_captures` keeps
+every sound within 2 dB of -20 LUFS on the riff, under -1 dBTP, the
+same bits twice, and the stand-in within 3 dB of its capture (with
+`NIRURIG_TEST_PACKS` pointing at the packs; CI checks the stand-ins
+only). NIRUSTRIP gets a fixed console unit there, so a sound renders
+the same every time.
+
+The listening pack (not in git) is made with the `bass_pack` example:
+`riffs OUT` (the riff in every voice and tuning through its best sound,
+a doom and an ambient demo), `follow-make DIR` and `follow-render` (a
+BASS FOLLOW project with NIRUDRUMS and a synthetic distorted guitar),
+`measure OUT` (LUFS and true peak of each file, anything over -1 dBTP
+turned down).
+
 ## Credits
 
 The attack, release, squeak, dead note and hand noise clips (16 short

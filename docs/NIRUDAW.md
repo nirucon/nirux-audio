@@ -1987,6 +1987,66 @@ RICKENBACKER PICK, JAZZ BASS, P-BASS FLATWOUND, FRETLESS), and press
 `Enter`. The track (named BASS unless you type a name) comes with
 NIRUBASS set that way, in one undo step.
 
+**A SOUND for it.** Beside the voices, **SOUND** lists ready bass
+channels (`Page Up`/`Page Down`, a click or the wheel): DI ONLY (the dry
+bass, as before) and 20 sounds, each a voice, tuning and settings with a
+NIRURIG bass amp, EQ and compression after it (and on some a send to a
+reverb or delay return, made when the project has none). Choosing one
+sets the voice, tuning and strings to the sound's; change them after and
+the sound's settings stay on the new voice. `Enter` adds the track with
+NIRUBASS, NIRURIG and the rest in one undo step. Every sound plays the
+same riff at about the same loudness (-20 LUFS), so changing sounds
+changes the tone, not the level. The line under the lists says what the
+sound is and its chain.
+
+The amps are captures from the NIRURIG packs (synced to NIRUX machines,
+never in the repo). A sound names the capture it was voiced for and the
+same capture in other packs, and plays the first one installed. On a
+machine without the pack the sound still loads in full: NIRURIG's
+LEVIATHAN bass amp stands in on the sound's channel and knobs at the
+capture's level, the row says **NEEDS PACK classic-amps: LEVIATHAN
+STANDS IN** in the warning colour, and the capture plays as soon as the
+pack is synced in (the project keeps the capture's name).
+
+| Sound | Tuning | Voice | Amp (NIRURIG) | After it |
+|---|---|---|---|---|
+| FUNERAL WALL | F# 5 | P-BASS FINGER | Sunn Model T (doom) with GRAVE FUZZ, 1x15 | NIRUEQ Bass Weight, NIRUCOMP Sludge Bass |
+| SLUDGE PICK | B 5 | P-BASS PICK | Orange AD200 (gain 10), 8x10 | NIRUSTRIP Sludge Bass Iron, NIRUCOMP Sludge Bass |
+| RICK GROWL | E 4 | RICKENBACKER PICK | Marshall Super Bass (crunch), 4x12 | NIRUEQ Goth Bass Clank, NIRUCOMP Bass Even |
+| BLACK DOOM DRIVE | B 5 | P-BASS FINGER | Ampeg SVT (dirty), 8x10 | NIRUEQ Bass Weight, NIRUCOMP Sludge Bass, NIRUTAPE Bass Thickener |
+| STONER FUZZ | B 4 | RICKENBACKER FINGER | MONOLITH fuzz into an Orange AD200 (gain 3), 8x10 | NIRUCOMP Sludge Bass |
+| POST-METAL GRIND | B 5 | JAZZ BASS | Ampeg SVT (pushed), 8x10 | NIRUEQ Goth Bass Clank, NIRUCOMP Bass Even |
+| ABYSS | F# 5 | P-BASS PICK | Matamp GT100 (dimed), 1x15 | NIRUEQ Bass Weight, NIRUCOMP Sludge Bass |
+| SWEDISH SAW | E 4 | P-BASS PICK | STOCKHOLM SAW into LEVIATHAN (grind), 8x10 | NIRUCOMP Bass Even |
+| DRONE BETA | F# 4 | P-BASS FINGER | Sunn Beta Bass (drive), 1x15, a big room | NIRUEQ Drone Darkener, NIRUCOMP Drone Glue, VERB -16 dB |
+| CLASSIC DOOM FLATS | E 4 | P-BASS FLATWOUND | Ampeg B-15 (cranked), 1x15 | NIRUEQ Bass Weight, NIRUCOMP Bass Even |
+| MOTOWN FLATS | E 4 | P-BASS FLATWOUND | Ampeg B-15 (clean), 1x15 | NIRUCOMP Bass Even |
+| B-15 WARM | E 4 | P-BASS FINGER | Ampeg B-15 (clean, pushed), 1x15 | NIRUEQ Bass Weight, NIRUCOMP Bass Even |
+| POST-ROCK JAZZ | E 4 | JAZZ BASS | Ampeg SVT (clean), 8x10 | NIRUCOMP Bass Even, VERB -20 dB |
+| FRETLESS DRONE | B 5 | FRETLESS | Ampeg SVT (clean), 8x10, chorus and hall | NIRUCOMP Bass Even, VERB -12 dB, DLY -20 dB |
+| AMBIENT SUB | F# 5 | P-BASS FLATWOUND | LEVIATHAN (clean), no cab | NIRUEQ Drone Darkener, NIRUCOMP Drone Glue, VERB -10 dB |
+| PROG RICK | E 4 | RICKENBACKER FINGER | Ampeg SVT (clean), 8x10 | NIRUCOMP Bass Even |
+| GOTH PICK | E 4 | P-BASS PICK | LEVIATHAN (growl), chorus, 8x10 | NIRUEQ Goth Bass Clank, NIRUCOMP Goth Bass Pick |
+| STUDIO DI | E 4 | P-BASS FINGER | LEVIATHAN (clean), no cab | NIRUSTRIP Bass DI Thickener, NIRUCOMP Bass Even |
+| DEEP CLEAN F# | F# 5 | P-BASS FINGER | Ampeg SVT (clean), 8x10 | NIRUEQ Bass Weight, NIRUCOMP Multiband Bass Control |
+| ORANGE ROUND | B 5 | P-BASS FINGER | Orange AD200 (gain 3), 8x10 | NIRUCOMP Bass Even |
+
+Each sets **LOW END** for its tuning: none in E, 15 to 25 in B, 40
+to 60 in F#, so B0 and F#0 still read on headphones and small
+speakers. SWEDISH SAW, AMBIENT SUB, GOTH PICK and STUDIO DI use
+NIRURIG's own amp and need no pack.
+
+**In REAPER** the same sounds are FX chains: the installer puts them in
+REAPER's `FXChains/NIRUBASS` folder (and in
+`~/.local/share/nirux-audio/reaper-fxchains/NIRUBASS`). Insert NIRUBASS
+as an instrument, then FX > Add FX chain (or drag the chain onto a
+track). Each chain is NIRUBASS, NIRURIG and the effects with their
+states; sends and the fader are REAPER's own (the folder's README.txt
+lists them). Without the pack LEVIATHAN stands in there too.
+`nirudaw bass-sounds` lists every sound with its chain and the capture
+it plays on this machine; `nirudaw bass-sounds --reaper DIR` writes the
+chains.
+
 **Playing.** Play from any keyboard: the MPK mini (use its octave buttons
 to get down to the low strings) or a full-size one. Recording works as on
 every instrument track. Every note goes where a player's hand would put
@@ -4414,7 +4474,9 @@ Settings and on the `?` card.
 lists them), `nirudaw render DIR OUT.wav`,
 `nirudaw export DIR --stems --flac --normalize -14` (or `--mp3`, `--mp3-v0`, `--artist NAME`; `--album [--gap SECS]` writes one file per song; `--midi` writes the project's MIDI as a `.mid`; 1.11.0: `--range project|loop|songs|parts|BEAT:BEAT`, `--songs all|1,3`, `--parts all|2`, `--tail auto|off|SECS`, `--wav16` or `--flac16` with `--shaped`, `--rate 44100|48000`, `--normalize LUFS --level-songs`, `--ceiling DBTP`, `--bundle bandcamp|streaming|cd|demo`, and `--check` for the RELEASE CHECK alone; every export prints the release check after the files), `nirudaw rpp DIR`,
 `nirudaw info DIR`, `nirudaw disk DIR`, `nirudaw collect DIR`,
-`nirudaw archive DIR [OUT]`, `nirudaw devices`, `nirudaw --bench [DIR] [--json]` (see [This machine](#this-machine-the-performance-profile)), `nirudaw loopback-test --out N --in N`
+`nirudaw archive DIR [OUT]`, `nirudaw devices`, `nirudaw bass-sounds
+[--reaper DIR]` (the NIRUBASS sounds, see
+[NIRUBASS tracks](#nirubass-tracks-playing-bass-from-midi)), `nirudaw --bench [DIR] [--json]` (see [This machine](#this-machine-the-performance-profile)), `nirudaw loopback-test --out N --in N`
 (the cable test, see [Loopback test](#loopback-test-check-the-interface-with-a-cable)), and `nirudaw ctl ...`, which talks
 to a running engine (`ctl play`, `ctl stop`, `ctl save`, `ctl status`).
 

@@ -29,6 +29,29 @@
   MUTE, DEAD NOTE, HARMONIC, HAMMER / PULL, SLIDE IN, SLIDE OUT, SLIDE,
   PLUCK, LET RING, STRING 1 to 5), CC 20 string lock, CC 21 palm mute,
   CC 64 let ring. Order-independent at equal times and deterministic.
+- NIRUBASS 0.1.0: 20 sounds, ready bass channels from extreme doom to
+  ambient: FUNERAL WALL, SLUDGE PICK, RICK GROWL, BLACK DOOM DRIVE,
+  STONER FUZZ, POST-METAL GRIND, ABYSS, SWEDISH SAW, DRONE BETA, CLASSIC
+  DOOM FLATS, MOTOWN FLATS, B-15 WARM, POST-ROCK JAZZ, FRETLESS DRONE,
+  AMBIENT SUB, PROG RICK, GOTH PICK, STUDIO DI, DEEP CLEAN F# and ORANGE
+  ROUND. Each is a voice, tuning, settings and LOW END with a NIRURIG
+  bass amp (Ampeg SVT and B-15, Sunn Model T and Beta Bass, Orange AD200,
+  Marshall Super Bass and Matamp captures from the NIRURIG packs, or
+  LEVIATHAN), NIRUEQ, NIRUCOMP, NIRUSTRIP or NIRUTAPE, and sends, levelled
+  to the same loudness (-20 LUFS on the test riff, with and without the
+  captures). A capture missing here falls back to the same capture in
+  another pack, then to LEVIATHAN at the capture's level. For REAPER the
+  installer puts them in `FXChains/NIRUBASS` (and
+  `~/.local/share/nirux-audio/reaper-fxchains/NIRUBASS`).
+- NIRUDAW 1.12.0: NEW TRACK's BASS tab has SOUND beside the voices (DI
+  ONLY or one of the 20 sounds; Page Up/Down, click or wheel): the voice,
+  tuning and strings follow the sound, and Enter adds NIRUBASS, NIRURIG,
+  the effects, sends and returns in one undo step; NEEDS PACK in the
+  warning colour when LEVIATHAN stands in. `nirudaw bass-sounds [--reaper
+  DIR]` lists the sounds and what plays here, or writes the FX chains.
+- NIRURIG: the text slot `stand_in` names the built-in amp, with its
+  level, that plays for a missing capture (`"Leviathan -2.3"`); presets
+  carry it. Empty is THAMES at 0 dB, as before.
 - NIRUDAW 1.12.0: NIRUBASS tracks. NEW TRACK has a BASS tab (tuning E,
   B or F#, 4 or 5 strings, the seven voices; Enter adds the track in one
   undo step), also as NEW BASS TRACK (NIRUBASS)... in Record's empty room.

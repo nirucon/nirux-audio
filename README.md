@@ -1198,6 +1198,17 @@ F#0 reads on small speakers), **Low Cut** and **Output**. The output is
 a dry DI: put NIRURIG (or any amp) after it, or NIRUSTRIP for a clean
 DI sound.
 
+**Sounds.** 20 ready bass channels pair a voice, tuning and settings
+with a NIRURIG bass amp, EQ and compression, levelled to the same
+loudness: from FUNERAL WALL (F#, a Sunn Model T with fuzz), SLUDGE PICK,
+RICK GROWL, BLACK DOOM DRIVE, STONER FUZZ and ABYSS to MOTOWN FLATS, B-15
+WARM, POST-ROCK JAZZ, FRETLESS DRONE and AMBIENT SUB. In NIRUDAW they are
+the SOUND list of NEW TRACK's BASS tab; for REAPER the installer puts them
+in `FXChains/NIRUBASS` (FX > Add FX chain). The amps are captures from
+the NIRURIG packs; on a machine without a pack, NIRURIG's LEVIATHAN
+stands in at the same level until the pack is synced in. `nirudaw
+bass-sounds` lists them and says what plays on this machine.
+
 [Notes](plugins/nirubass/NOTES.md)
 
 ## NIRUDAW
