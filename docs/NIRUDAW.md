@@ -363,6 +363,26 @@ An action that works in one view (zoom, quantize, the setlist) switches to
 that view first when it is not in sight. Nothing in TOOLS or COMMANDS has
 its own logic: it runs the same code as the key or the menu row.
 
+The rest of what is new in 1.11.0 is there too (and found by COMMANDS):
+
+- PROJECT > SAVE PROJECT AS TEMPLATE... opens the PROJECT panel with the
+  template's name in focus (see [Project templates of your
+  own](#project-templates-of-your-own)).
+- PROJECT > EXPORT: EXPORT... (`Ctrl+E`), EXPORT SELECTION..., EXPORT
+  SONGS... and EXPORT PARTS... open the Export panel on that RANGE;
+  QUICK MASTER: BANDCAMP, STREAMING, CD and DEMO make that bundle at
+  once on the panel's RANGE, with the panel open to show the release
+  check (MIX > QUICK MASTER has them as well). SONGS and PARTS are greyed
+  in a project without them, BANDCAMP and DEMO without the MP3 library.
+- RECORD > NEXT COMP (`Alt+Shift+T`) and COMPS: the selected clip's
+  comps to switch between, NEW COMP FROM TAKE N, DUPLICATE COMP, RENAME
+  COMP... and DELETE COMP (greyed until a clip with takes is selected).
+- RECORD > RAISE BUFFER FOR THIS DEVICE takes the CPU popover's advice
+  (greyed while there is none), and CPU, DROPOUTS AND BUFFER... pins the
+  popover; PROJECT has the AUDIO DEVICE AND I/O settings and RAISE BUFFER.
+- VIEW > FOLLOW THE PLAYHEAD shows its key (`Ctrl+Shift+F`) and whether
+  it is on; while following is paused by a hand scroll it brings it back.
+
 `Shift+F10` in Record opens the menu of the selected clip at the clip, or
 of the selected track at its header, so every clip and track tool is also
 reachable without a right click (a touchpad without a second button).
@@ -414,6 +434,12 @@ sessions of an hour and more (an album of 47 minutes is 1471 bars).
   following on or off as before). In Edit the same goes for FOLLOW (`F`
   turns it on or off and ends a pause). Scrolling up and down never
   pauses it.
+- **A whole album in view.** Zoomed so far out that a clip is narrower
+  than 8 pixels, Record draws the clips of each track as blocks in their
+  colours, pixel column by pixel column, with the wave's outline from the
+  coarse peaks (no names, fades or handles, which do not fit anyway). A
+  47 minute album fully zoomed out scrolls and plays as smoothly as a
+  single song; zoom in and every clip is drawn in full again.
 
 ### Dropping several audio files: new tracks
 
