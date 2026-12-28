@@ -200,6 +200,15 @@ impl App {
     }
 }
 
+/// The value still found at a fixed place, with its unit.
+fn now_text(kind: SpotKind, v: f32) -> String {
+    match kind {
+        SpotKind::Phase => format!("correlation {v:.2}"),
+        SpotKind::Clipping => format!("{v:.0} samples"),
+        _ => format!("{v:.1} dB"),
+    }
+}
+
 /// The Ready page's entry: (lamp level, sub line).
 pub fn entry(a: &App) -> (Level, String) {
     match a.spot_rows() {
@@ -353,7 +362,7 @@ pub fn draw(c: &mut Canvas, id: u32, right: R, pal: &Palette, a: &App) {
             );
         }
         let third = match (&r.fixed, r.now) {
-            (Some(f), Some(v)) => format!("FIXED: {} (now {v:.1})", f.label()),
+            (Some(f), Some(v)) => format!("FIXED: {} (now {})", f.label(), now_text(s.kind, v)),
             (Some(f), None) => format!("FIXED: {} (not found there any more)", f.label()),
             (None, _) => format!("Suggested: {}", s.advice()),
         };
