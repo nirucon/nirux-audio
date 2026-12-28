@@ -1810,6 +1810,16 @@ pub fn split_clip(c: &Clip, at: f64, rid: u32, tm: &TempoMap) -> (Clip, Clip) {
         crate::comp::tidy(&mut l);
         crate::comp::tidy(&mut r);
     }
+    // 1.11.0 proj: the comps that wait are cut too.
+    if c.x.comps.len() > 1 {
+        let units = match &c.data {
+            ClipData::Midi { .. } => off,
+            ClipData::Audio { .. } => (tm.beat_to_sample(at) - tm.beat_to_sample(c.start))
+                .round()
+                .max(0.0),
+        };
+        crate::comps::split_others(c, units, &mut l, &mut r);
+    }
     match (&mut l.data, &mut r.data) {
         (
             ClipData::Midi {

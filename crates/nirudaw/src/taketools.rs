@@ -49,6 +49,9 @@ pub fn used_takes(c: &Clip) -> Vec<usize> {
     } else {
         c.comp.iter().map(|x| x.1).collect()
     };
+    // 1.11.0 proj: the takes the other comps use stay too.
+    u.extend(crate::comps::other_takes(c));
+    u.retain(|k| *k < c.takes().max(1));
     u.sort_unstable();
     u.dedup();
     u
@@ -71,6 +74,7 @@ pub fn keep_takes(c: &Clip, keep: &[usize]) -> Clip {
     for x in n.comp.iter_mut() {
         x.1 = map(x.1);
     }
+    crate::comps::map_takes(&mut n, map);
     n.x.info = keep.iter().map(|k| info(c, *k)).collect();
     while n.x.info.last().is_some_and(|i| *i == TakeInfo::default()) {
         n.x.info.pop();

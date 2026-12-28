@@ -564,6 +564,36 @@ pub struct ClipX {
     /// they fall another way (0: the seed of 1.4.0).
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub reroll: u32,
+    // 1.11.0 proj
+    /// Named comps (`comps`): every comp of the clip, the one that plays
+    /// (`active`) holding only its name (its sections are `Clip::comp`).
+    /// Empty: one comp, COMP 1.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comps: Vec<NamedComp>,
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub active: usize,
+}
+
+// 1.11.0 proj
+/// A comp that waits (`ClipX::comps`): its name, sections, boundary
+/// crossfades, the take it plays without sections and its crossfade
+/// version (as `Clip::comp`, `ClipX::xf`, `Clip::take`, `ClipX::v`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct NamedComp {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comp: Vec<(f64, usize)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub xf: Vec<Xf>,
+    #[serde(default)]
+    pub take: usize,
+    #[serde(default)]
+    pub v: u8,
+}
+
+fn is_zero_usize(v: &usize) -> bool {
+    *v == 0
 }
 
 /// One comp boundary's crossfade (`ClipX::xf`): at comp offset `at`

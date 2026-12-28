@@ -67,6 +67,29 @@ pub fn create(name: &str, template: Template) -> Result<(PathBuf, Project), Stri
     Ok((dir, p))
 }
 
+// 1.11.0 proj
+/// A new project folder from the user's project template `t`
+/// (`projtemplates`); the name is made unique.
+pub fn create_from_template(
+    name: &str,
+    t: &crate::projtemplates::ProjectTemplate,
+) -> Result<(PathBuf, Project), String> {
+    let dir = unique_dir(name);
+    let p = create_in(&dir, t.project(name))?;
+    Ok((dir, p))
+}
+
+// 1.11.0 proj
+/// Project `p` saved in the new folder `dir` (with an empty media/).
+pub fn create_in(dir: &Path, p: Project) -> Result<Project, String> {
+    if dir.join("project.json").exists() {
+        return Err(format!("{} holds a project already", dir.display()));
+    }
+    std::fs::create_dir_all(dir.join("media")).map_err(|e| format!("{}: {e}", dir.display()))?;
+    save(dir, &p)?;
+    Ok(p)
+}
+
 /// A project holding one audio file on an audio track at beat 0, at the
 /// file's own rate (44.1 to 192 kHz, else 48 kHz): NIRUMASTERLAB's "OPEN
 /// MIX IN NIRUDAW" (a mix to add to). In `dir` when given (it must not

@@ -185,6 +185,30 @@ pub struct Profiles {
     /// never opened on its own keeps them too).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub io: BTreeMap<String, crate::iomap::DeviceIo>,
+    // 1.11.0 proj
+    /// The buffer the user chose for each device, by its stable name
+    /// (`buffer_key`: the backend and the device's name, which stay when
+    /// a USB card gets another ALSA number): applied whenever the device
+    /// opens again.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub buffers: BTreeMap<String, u32>,
+}
+
+// 1.11.0 proj
+/// The buffer sizes NIRUDAW offers (Settings > BUFFER).
+pub const BUFFERS: [u32; 5] = [64, 128, 256, 512, 1024];
+
+/// The next buffer size up from `b` (None at 1024 or more).
+pub fn next_buffer(b: u32) -> Option<u32> {
+    BUFFERS.iter().copied().find(|x| *x > b)
+}
+
+/// A device's stable name for the buffer it keeps: "jack:Generic USB
+/// Audio", "alsa:Scarlett 2i2 USB: USB Audio (ALSA)". Not the ALSA id
+/// ("plughw:2,0"): a dock or a USB card may get another number at the
+/// next start.
+pub fn buffer_key(backend: &str, name: &str) -> String {
+    format!("{backend}:{}", name.trim())
 }
 
 impl Profiles {
@@ -213,7 +237,34 @@ impl Profiles {
     /// The profile of `d` (saved, else a new one; the channel names follow
     /// the device as it is now).
     pub fn profile(&self, d: &MultiDevice) -> Profile {
-        match self.devices.get(&d.id) {
+        // 1.11.0 proj: a device found by its name when its id changed
+        // (an ALSA card number), and the buffer chosen for it.
+        let backend = backend_name(d.backend);
+        let saved = self.devices.get(&d.id).or_else(|| {
+            self.devices
+                .values()
+                .find(|p| p.name == d.name && p.backend == backend)
+        });
+        let mut p = self.profile_of(saved, d);
+        if let Some(b) = self.buffers.get(&buffer_key(backend, &d.name)) {
+            p.buffer = *b;
+        }
+        p
+    }
+
+    // 1.11.0 proj
+    /// The buffer the user chose for device `d` (None: never chosen).
+    pub fn chosen_buffer(&self, backend: &str, name: &str) -> Option<u32> {
+        self.buffers.get(&buffer_key(backend, name)).copied()
+    }
+
+    /// Keep `buffer` as the one device (`backend`, `name`) opens with.
+    pub fn choose_buffer(&mut self, backend: &str, name: &str, buffer: u32) {
+        self.buffers.insert(buffer_key(backend, name), buffer);
+    }
+
+    fn profile_of(&self, saved: Option<&Profile>, d: &MultiDevice) -> Profile {
+        match saved {
             Some(p) => {
                 let mut p = p.clone();
                 let fresh = Profile::new(d);
