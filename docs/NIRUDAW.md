@@ -2862,6 +2862,69 @@ controller lanes of the instrument track's MIDI clip, where the Edit view
 shows them, and a new clip is made where there is none). Everything
 written in one play is one undo step.
 
+Writing starts at your first move: taking a control (a click on a fader,
+a pan or a plugin knob, a knob touched on a controller) and letting go
+without moving it writes nothing, so a click never flattens what you drew.
+TOUCH replaces only from the first move until you let go; LATCH from the
+first move until you stop. A lane that is OFF is never written: the
+control sets the value as if there were no lane, and the lane keeps its
+points. When the play stops the status line names what was written (for
+example `Automation written: PAN on BASS`), and `Ctrl+Z` takes it back.
+
+With AUTO off, a lane that plays sets its control, so moving that fader or
+knob is not heard. NIRUDAW says so in the status line (`PAN on BASS has
+automation, the lane sets it: ...`): turn on TOUCH or LATCH and play to
+write, draw in the lane, or turn the lane OFF with its lamp.
+
+### Automation lanes: show, hide, keep
+
+The lanes of a track open under it in Record. Which tracks have their
+lanes open (and how tall the lanes are) is saved with the project, so a
+project opens again with its lanes as you left them.
+
+- **The lanes button** (the curve after M and S in the track header, in
+  every track size, COMPACT too) shows or hides the track's lanes. It
+  glows (an accent edge and the number of lanes) when the track has
+  automation and its lanes are closed, and its tooltip names the lanes:
+  `2 automation lanes: VOLUME, PAN`.
+- **A closed track previews** its main lane (VOLUME, else the first one)
+  as a thin line along the bottom of its row, so you can see that
+  something is there and what it does.
+- `Alt+A` shows or hides the selected track's lanes, `Ctrl+Shift+A` shows
+  every track that has automation (SHOW ALL AUTOMATION) and
+  `Ctrl+Alt+Shift+A` hides them all (HIDE ALL AUTOMATION). They are in
+  TOOLS (VIEW, and MIX > AUTOMATION), in COMMANDS, on the `?` card and in
+  Settings, KEYS. The track menu has SHOW AUTOMATION / HIDE AUTOMATION.
+- **From Mix**: right-click a fader, a pan or a send (every look) for SHOW
+  AUTOMATION LANE. Record opens, scrolled to the track, with the lane
+  shown (made at the control's value now when the track had none).
+- **ADD LANE FOR LAST TOUCHED** (TOOLS > MIX > AUTOMATION, COMMANDS): a
+  lane for the plugin parameter you moved last, in its window or on Mix,
+  shown in Record.
+- **+ LANE** under the open lanes adds one. A new lane starts at the
+  control's value now, so adding a lane never changes the sound.
+
+A lane's header:
+
+- **The lamp** at its left turns the lane on or OFF. An OFF lane is still
+  drawn (greyer, with OFF on it); its points are kept and nothing plays
+  them.
+- **The name** selects the lane (it is lit); a click there changes
+  nothing.
+- **The X** at the right removes the lane. A lane with points asks first:
+  the X turns into REMOVE?, a second click on it removes the lane (a
+  click anywhere else keeps it), and the status line says `PAN lane
+  removed (Ctrl+Z brings it back)`. Undo brings the lane back with every
+  point, and shows it.
+- **A right click** on the header or in the lane opens the lane's menu:
+  CLEAR SELECTION RANGE (the time range made with `Ctrl` + drag over the
+  lanes, else the loop; what is around it stays), CLEAR LANE... (asks
+  first; the value at the play position stays), COPY POINTS (the range,
+  else the whole lane) and PASTE POINTS at the play position (a shape
+  copied from VOLUME pastes onto PAN as the same shape), TURN LANE OFF or
+  ON, LANE HEIGHT (SMALL, NORMAL, LARGE, XL; saved), HIDE LANES and
+  REMOVE LANE... (asks first). A right click never adds a point.
+
 ### Sidechain: one track's sound steers another's effect
 
 NIRUCOMP, NIRUGATE and NIRUSHAPE have a key input: they can react to
@@ -4297,6 +4360,7 @@ The defaults:
 | `Shift+F10` | Record: the menu of the selected clip (or track) | | `Alt++`, `Alt+-` | Record: every track taller, shorter |
 | `Alt+Shift+S` | unsolo every track | | `Alt+Shift+U`, `Alt+Shift+A` | unmute, disarm every track |
 | `Alt+T` | Record: the selected track's takes as comp lanes | | `Alt+Shift+T` | Record: the next named comp of the selected clip |
+| `Alt+A` | Record: show or hide the selected track's automation lanes | | `Ctrl+Shift+A`, `Ctrl+Alt+Shift+A` | Record: show all automation, hide all automation |
 | `Q` | Edit, audio: QUANTIZE AUDIO | | `Alt+Q` | Edit, audio: TIMING CHECK |
 | `Alt+Shift+Q` | Edit, audio: TEMPO MAP FROM TRACK | | `R`, `S` | QUANTIZE AUDIO: the report, SAVE PRESET... |
 

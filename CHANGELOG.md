@@ -1,5 +1,45 @@
 # Changelog
 
+## Unreleased
+
+- NIRUDAW 1.12.0: automation lanes are kept, shown and hidden simply.
+  Which tracks have their lanes open (and the lane height) is saved with
+  the project, so a project opens with its lanes as they were (older
+  projects open closed). Alt+A shows or hides the selected track's lanes,
+  Ctrl+Shift+A shows every track with automation, Ctrl+Alt+Shift+A hides
+  them all; in TOOLS (VIEW, MIX > AUTOMATION), COMMANDS, the key card and
+  the track menu (SHOW AUTOMATION / HIDE AUTOMATION).
+- NIRUDAW 1.12.0: a track with automation and closed lanes glows on its
+  lanes button (an accent edge and the number of lanes; the tooltip names
+  them) and draws its main lane (VOLUME, else the first) as a thin line
+  along the bottom of its row. The lanes button is in COMPACT rows too.
+- NIRUDAW 1.12.0: nothing drawn is lost by one click. A lane's X asks
+  again (REMOVE?) when the lane has points, then says "PAN lane removed
+  (Ctrl+Z brings it back)", and undo shows the lane again. Only the lamp
+  turns a lane on or off (a click on the name selects the lane), an OFF
+  lane is drawn greyer with OFF on it, and a right click in a lane opens
+  its menu instead of adding a point.
+- NIRUDAW 1.12.0: the lane menu (right click): CLEAR SELECTION RANGE,
+  CLEAR LANE... (asks), COPY POINTS and PASTE POINTS, TURN LANE OFF or
+  ON, LANE HEIGHT, HIDE LANES and REMOVE LANE... (asks). Ctrl+drag over
+  lanes makes the time range.
+- NIRUDAW 1.12.0: writing starts at the first move. A click on a
+  control in TOUCH or LATCH (taken and let go without a move) writes
+  nothing; before, LATCH wrote the fader's plain value over the drawn
+  lane until the stop. An OFF lane is never written (the control sets
+  the value). With AUTO off, moving a control whose lane plays says so
+  in the status line; "Automation written" names the lanes.
+- NIRUDAW 1.12.0: Mix: a right click on a fader, a pan or a send (every
+  look) gives SHOW AUTOMATION LANE (Record opens scrolled to it; the lane
+  is made at the control's value when there is none). A right click on a
+  send in DEFAULT and COMPACT gives the send's menu instead of removing
+  it at once. ADD LANE FOR LAST TOUCHED (TOOLS, COMMANDS) makes a lane
+  for the plugin parameter moved last. A new lane from + LANE starts at
+  the control's value now instead of 0 dB or centre.
+- NIRUDAW 1.12.0: a point dragged right after it was added no longer
+  moves or drops a neighbouring point when the drag comes before the
+  engine's answer.
+
 ## 0.61.0 (2026-12-28)
 
 - NIRUDAW 1.11.0: COMMANDS (Ctrl+K or Ctrl+Shift+P, every view): a search
