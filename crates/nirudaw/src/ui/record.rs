@@ -29,6 +29,9 @@ use std::time::Instant;
 mod form;
 #[path = "record_stack.rs"]
 mod stack;
+// 1.11.0 merge: far out, the narrow clips as blocks.
+#[path = "record_lod.rs"]
+mod lod;
 
 /// The ruler's height (the rows above the tracks: ui/lanes.rs).
 const RULER: f32 = 26.0;
@@ -5037,6 +5040,15 @@ impl RecordView {
                 1.0
             };
             let (mut bar, _, _) = ctx.tm.bar_of(b0);
+            // 1.11.0 merge: far out, the bar lines no closer than 4 px
+            // (as the ruler's ticks): a line for every bar of an album
+            // was a grey wash and most of the frame's time.
+            let bar_px = (ctx.tm.bar_len(b0) * beat_px as f64) as f32;
+            let every = [1i64, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024]
+                .into_iter()
+                .find(|n| *n as f32 * bar_px >= 4.0)
+                .unwrap_or(1024);
+            bar -= bar.rem_euclid(every);
             let mut guard = 0;
             loop {
                 let bs = ctx.tm.bar_start(bar);
@@ -5046,7 +5058,7 @@ impl RecordView {
                 guard += 1;
                 let len = ctx.tm.bar_len(bs).max(1e-3);
                 let bx = self.x_of(&g, bs).floor();
-                if bx >= tl.x {
+                if bx >= tl.x && bar % every == 0 {
                     c.rect(R::new(bx, tl.y, 1.0, tl.h), Rgb::BLACK, 0.38);
                 }
                 let fine = step < len - 1e-9 && step * beat_px as f64 >= 6.0;
@@ -5109,8 +5121,18 @@ impl RecordView {
                     if t.x.folder {
                         self.draw_folder_lane(c, &g, row, &t, tl, ctx);
                     }
+                    // 1.11.0 merge: clips too narrow to show more draw as
+                    // blocks per pixel column (record_lod.rs).
+                    let mut blocks = lod::Lod::new(tl);
                     for clip in &t.clips {
                         let cr = self.clip_rect(&g, row, clip, ctx.tm);
+                        if cr.right() < tl.x || cr.x > tl.right() {
+                            continue;
+                        }
+                        if self.lod_narrow(cr, &t, clip) {
+                            self.lod_add(&mut blocks, cr, clip, &t, ctx);
+                            continue;
+                        }
                         // A slip in progress: the contents where they go.
                         if let Some(Drag::Slip { clip: id, d, .. }) = self.drag {
                             if id == clip.id {
@@ -5127,6 +5149,7 @@ impl RecordView {
                         };
                         super::cliptools::draw_env_on_clip(c, cr, env_clip, tl, ctx);
                     }
+                    self.lod_draw(c, &blocks, row, ctx);
                     self.draw_range(c, &g, row, &t, tl, ctx);
                     super::cliptools::draw_xfades(
                         c,

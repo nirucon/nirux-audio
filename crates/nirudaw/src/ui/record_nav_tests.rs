@@ -481,7 +481,23 @@ fn nav_bench() {
     fx.st.playing = true;
     fx.st.beat = 4.0;
     fx.ui.follow = true;
-    for (w, h) in [(1366u32, 768u32), (1920, 1080)] {
+    // 1.11.0 merge: every clip whole (as before the blocks far out), then
+    // with the blocks (record_lod.rs).
+    for (lod_on, (w, h)) in [
+        (false, (1366u32, 768u32)),
+        (false, (1920, 1080)),
+        (true, (1366, 768)),
+        (true, (1920, 1080)),
+    ] {
+        super::lod::OFF.with(|o| o.set(!lod_on));
+        println!(
+            "{}:",
+            if lod_on {
+                "blocks far out"
+            } else {
+                "every clip whole"
+            }
+        );
         let r = R::new(0.0, 41.0, w as f32, h as f32 - 65.0);
         let mut pm = tiny_skia::Pixmap::new(w, h).expect("pm");
         let mut fonts = Fonts::new();
@@ -579,6 +595,7 @@ fn nav_bench() {
             "record {w}x{h} playing overlay: p50 {p50:.2} ms, p95 {p95:.2} ms, max {max:.2} ms"
         );
     }
+    super::lod::OFF.with(|o| o.set(false));
     // Mix in every look, scrolled across the 40 channels.
     for mode in crate::ui::mix::MixMode::ALL {
         for (w, h) in [(1366u32, 768u32), (1920, 1080)] {
@@ -615,5 +632,76 @@ fn nav_bench() {
             );
         }
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 1.11.0 merge: far out the narrow clips draw as blocks (cheap), and
+/// where the clips are wide enough to see the picture is the same as
+/// drawing every clip whole.
+#[test]
+fn far_out_clips_are_blocks_and_near_clips_draw_as_before() {
+    let dir = tmpdir("nav-lod");
+    let fx = long_session(&dir);
+    let mut empty = long_session(&dir);
+    for t in empty.p.tracks.iter_mut() {
+        Arc::make_mut(t).clips.clear();
+    }
+    let r = R::new(0.0, 41.0, 1366.0, 703.0);
+    // The view zoomed as `ppb` says (None: the whole song) and drawn.
+    let shot = |fx: &Fx, ppb: Option<f32>, off: bool| {
+        super::lod::OFF.with(|o| o.set(off));
+        let mut v = opened(fx);
+        let g = v.geo(r, &fx.ctx());
+        match ppb {
+            Some(p) => v.ppb = p,
+            None => v.zoom_fit(&g, &fx.ctx()),
+        }
+        v.scroll_x = 0.0;
+        let mut pm = tiny_skia::Pixmap::new(1366, 768).expect("pm");
+        let mut fonts = Fonts::new();
+        let mut c = Canvas::new(&mut pm, 1.0, &mut fonts);
+        v.draw(&mut c, r, &fx.ctx());
+        super::lod::OFF.with(|o| o.set(false));
+        (pm, g, v.ppb)
+    };
+    // 16 bars shown: every clip is wide, the pictures are the same.
+    let near = |off| shot(&fx, Some((1366.0 - 260.0) / 64.0), off).0;
+    assert!(
+        near(true).data() == near(false).data(),
+        "the same picture where clips are wide"
+    );
+    // The whole song: the clips are a few pixels wide and draw as blocks
+    // in their colours, in their places: the lanes differ from every clip
+    // drawn whole far less than from lanes without clips.
+    let (whole, g, ppb) = shot(&fx, None, true);
+    let (blocks, _, _) = shot(&fx, None, false);
+    let (none, _, _) = shot(&empty, Some(ppb), false);
+    assert!(24.0 * ppb < super::lod::LOD_PX, "far out: {ppb} px a beat");
+    let tl = g.tl();
+    let mean = |a: &tiny_skia::Pixmap, b: &tiny_skia::Pixmap| {
+        let (mut d, mut n) = (0u64, 0u64);
+        let w = 1366usize;
+        for y in tl.y as usize..(tl.bottom() as usize).min(768) {
+            for x in tl.x as usize..(tl.right() as usize).min(w) {
+                let i = (y * w + x) * 4;
+                for k in 0..3 {
+                    d += a.data()[i + k].abs_diff(b.data()[i + k]) as u64;
+                    n += 1;
+                }
+            }
+        }
+        d as f64 / n as f64
+    };
+    if let Some(out) = std::env::var_os("NIRUDAW_SHOTS").map(std::path::PathBuf::from) {
+        let _ = std::fs::create_dir_all(&out);
+        let _ = whole.save_png(out.join("lod-whole-1366x768.png"));
+        let _ = blocks.save_png(out.join("lod-blocks-1366x768.png"));
+    }
+    let (m, m0) = (mean(&whole, &blocks), mean(&whole, &none));
+    println!("far out: mean difference {m:.2} (without clips {m0:.2})");
+    assert!(
+        m < m0 * 0.5,
+        "blocks look like the clips: {m:.1} against {m0:.1}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
