@@ -26,6 +26,9 @@ mod edit_draw;
 mod edit_env;
 #[cfg(test)]
 mod edit_tests;
+mod edit_warp; // 1.10.0 quant
+#[cfg(test)]
+mod edit_warp_tests; // 1.10.0 quant
 #[cfg(test)]
 mod edmix_tests; // 1.6.3 edmix
 #[doc(hidden)]

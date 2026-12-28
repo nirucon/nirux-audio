@@ -1632,7 +1632,7 @@ fn live_mode_follows_the_view_and_tiles_go() {
 
 /// Draw `view` like the frame does (a top bar and a status line around
 /// it) and save a PNG.
-fn shot(view: &mut dyn View, fx: &Fx, w: f32, h: f32, scale: f32, path: &Path) {
+pub(crate) fn shot(view: &mut dyn View, fx: &Fx, w: f32, h: f32, scale: f32, path: &Path) {
     let mut pm = tiny_skia::Pixmap::new((w * scale) as u32, (h * scale) as u32).unwrap();
     let mut fonts = Fonts::new();
     let mut c = Canvas::new(&mut pm, scale, &mut fonts);

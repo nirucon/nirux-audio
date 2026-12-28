@@ -43,6 +43,9 @@ pub struct AudioEdit {
     // 1.5.0 left
     /// A comp boundary's crossfade dragged in the comp strip.
     pub xf: Option<super::edit_comp::XfDrag>,
+    // 1.10.0 quant
+    /// WARP: the hits as markers on the wave.
+    pub warp: super::edit_warp::WarpEdit,
 }
 
 impl AudioEdit {
@@ -338,6 +341,15 @@ impl EditView {
         if self.comp_drag(m, ctx, out) {
             return true;
         }
+        // 1.10.0 quant: a warp marker being dragged, the one under the
+        // mouse.
+        if !matches!(m.ev, MouseEv::Down { .. }) {
+            if let Some(clip) = self.clip(ctx).cloned() {
+                if self.warp_mouse(m, ctx, &clip, out) {
+                    return true;
+                }
+            }
+        }
         match m.ev {
             MouseEv::Down { button, double } => {
                 if let Some(&(hw, _)) = g.items.iter().find(|(_, r)| r.contains(x, y)) {
@@ -358,6 +370,11 @@ impl EditView {
                         b0: self.scroll_b,
                         r0: self.scroll_rows,
                     });
+                    return true;
+                }
+                // 1.10.0 quant: WARP takes a click on a marker, Alt+click
+                // and double-click on the wave.
+                if !g.ruler.contains(x, y) && self.warp_mouse(m, ctx, &clip, out) {
                     return true;
                 }
                 let b = self.snapped(ctx, self.beat_at(x));
@@ -584,6 +601,7 @@ impl EditView {
         match hw {
             Hw::Zero => out.push(Action::Ui(UiChange::Zero(!ctx.ui.zero))),
             Hw::VZoom => self.cycle_wave(up, out),
+            Hw::Warp => self.warp_toggle(out), // 1.10.0 quant
             _ => {}
         }
     }
@@ -793,7 +811,7 @@ impl EditView {
         true
     }
 
-    fn snapped(&self, ctx: &Ctx, b: f64) -> f64 {
+    pub(super) fn snapped(&self, ctx: &Ctx, b: f64) -> f64 {
         if ctx.ui.snap {
             super::edit::snap_beat(ctx.tm, b, self.snap_grid(ctx), false)
         } else {
@@ -910,6 +928,7 @@ impl EditView {
             Hw::Zero => out.push(Action::Ui(UiChange::Zero(!ctx.ui.zero))),
             Hw::VZoom if matches!(m.ev, MouseEv::Wheel { .. }) => self.step_vzoom(up, out),
             Hw::VZoom => self.cycle_wave(up, out),
+            Hw::Warp => self.warp_toggle(out), // 1.10.0 quant
             Hw::Follow => self.follow = !self.follow,
             Hw::TakePrev | Hw::TakeNext => {
                 let mut c = match self.clip(ctx).cloned() {
@@ -974,6 +993,10 @@ impl EditView {
         let Some(clip) = self.clip(ctx).cloned() else {
             return false;
         };
+        // 1.10.0 quant: Delete over a warp marker removes it.
+        if self.warp_key(k, ctx, &clip, out) {
+            return true;
+        }
         if self.audio_sel_key(k, &clip, ctx, out) {
             return true;
         }
@@ -1035,7 +1058,7 @@ impl EditView {
         let ch = k.ch().map(|c| c.to_ascii_lowercase());
         // Shift+letters are other keys (Shift+F the FX panel, Shift+E
         // record): never the plain one. Shift+Z fits like Z.
-        if k.shift && ch.is_some_and(|c| c.is_ascii_alphabetic() && c != 'z') {
+        if k.shift && ch.is_some_and(|c| c.is_ascii_alphabetic() && c != 'z' && c != 'w') {
             return false;
         }
         match ch {
@@ -1081,6 +1104,12 @@ impl EditView {
             }
             Some('f') => {
                 self.follow = !self.follow;
+                true
+            }
+            // 1.10.0 quant: Shift+W shows the warp markers (W is the
+            // start, as in REAPER).
+            Some('w') if k.shift => {
+                self.warp_toggle(out);
                 true
             }
             Some('+') | Some('=') => {
@@ -1196,6 +1225,9 @@ impl EditView {
         }
         self.draw_env(c, ctx, clip);
         self.draw_comp_strip(c, ctx, clip, tcol);
+        // 1.10.0 quant
+        self.warp_sync(ctx, clip);
+        self.draw_warp(c, ctx, clip);
         // Handles: fades at the top corners, trims at the edges.
         for (x, on) in [(xfi, fi > 0), (xfo, fo > 0)] {
             if x >= roll.x - 5.0 && x <= roll.right() + 5.0 {

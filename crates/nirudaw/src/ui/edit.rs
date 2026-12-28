@@ -251,6 +251,9 @@ pub enum Hw {
     Zero,
     /// Audio: the wave's vertical zoom.
     VZoom,
+    // 1.10.0 quant
+    /// Audio: the warp markers.
+    Warp,
     /// NOTES or HITS (drum mode).
     Hits,
     /// HITS: only the rows with hits.
@@ -1118,6 +1121,7 @@ impl EditView {
             put(&mut v, &mut x, Hw::Zero, 64.0);
             put(&mut v, &mut x, Hw::Follow, 64.0);
             put(&mut v, &mut x, Hw::VZoom, 70.0);
+            put(&mut v, &mut x, Hw::Warp, 52.0); // 1.10.0 quant
             fit_row(&mut v, h.x + 8.0 + TITLE_MIN, h.right() - 8.0);
             return v;
         }
@@ -1738,7 +1742,7 @@ impl EditView {
                 self.humanize(ctx, out);
             }
             Hw::Gain | Hw::FadeIn | Hw::FadeOut => self.audio_header(hw, d, m, ctx, out),
-            Hw::Zero | Hw::VZoom => self.audio_toggle(hw, up, ctx, out),
+            Hw::Zero | Hw::VZoom | Hw::Warp => self.audio_toggle(hw, up, ctx, out),
             Hw::Hits => self.toggle_hits(ctx, out),
             Hw::Used => self.toggle_used_rows(ctx, out),
             Hw::Kit => {
@@ -1969,7 +1973,7 @@ impl View for EditView {
     }
 
     fn needs_draw(&self) -> bool {
-        self.want_draw || self.glide.is_some()
+        self.want_draw || self.glide.is_some() || self.au.warp.busy()
     }
 
     fn mouse(&mut self, m: &Mouse, r: R, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
@@ -2105,6 +2109,11 @@ impl View for EditView {
     }
 
     fn hint(&self, ctx: &Ctx) -> String {
+        // 1.10.0 quant
+        if self.au.warp.on && self.clip(ctx).is_some_and(|c| !c.is_midi()) {
+            return "WARP: drag a marker to move its hit (Shift: off the grid)  ·  Alt+click or double-click adds one  ·  Delete removes the one under the mouse  ·  double-click a marker puts it back  ·  Shift+W leaves"
+                .into();
+        }
         if self.clip(ctx).is_some_and(|c| !c.is_midi()) {
             return "Drag the wave to select  ·  edges trim  ·  corners fade  ·  the line is gain (Shift+click: a point)  ·  right-click for edits  ·  ? all keys"
                 .into();

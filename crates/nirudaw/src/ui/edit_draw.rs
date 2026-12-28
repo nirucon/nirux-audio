@@ -291,6 +291,7 @@ impl EditView {
             Hw::Triplet => ("TRIPLET".into(), is_triplet(self.grid(ctx))),
             Hw::Snap => ("SNAP".into(), ui.snap),
             Hw::Zero => ("ZERO X".into(), ui.zero),
+            Hw::Warp => ("WARP".into(), self.au.warp.on), // 1.10.0 quant
             // 1.6.3 edmix: AUTO (the default) is lit like a zoom.
             Hw::VZoom if !self.au.manual => ("WAVE AUTO".into(), true),
             Hw::VZoom => (
