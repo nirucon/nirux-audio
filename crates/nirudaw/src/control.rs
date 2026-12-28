@@ -667,6 +667,11 @@ pub struct Engine {
     // 1.6.1 mod
     /// The modulator waiting to LEARN a target.
     mod_learn: Option<u32>,
+    // 1.12.0 auto
+    /// The last automation hint said, and when (said once a while).
+    auto_said: Option<(String, Instant)>,
+    /// The plugin parameter a hand moved last: (track, slot, key).
+    last_touched: Option<(u32, u32, String)>,
     /// Clip effects rendering on worker threads.
     clipfx_rx: Vec<mpsc::Receiver<ClipFxDone>>,
     // 1.5.1 align
@@ -919,6 +924,8 @@ impl Engine {
             idle_since: Instant::now(),
             need_sync: false,
             mod_learn: None,
+            auto_said: None,
+            last_touched: None,
             audition_rx: None,
             assist: None,
             clipfx_rx: Vec::new(),
@@ -1674,6 +1681,9 @@ impl Engine {
             return false;
         };
         let written = self.auto_target(&op);
+        if written.is_none() {
+            self.auto_hint(&op);
+        }
         match self.history.apply(&mut self.project, &op) {
             Ok(()) => {
                 if let Some((key, value, before)) = written {
@@ -1707,7 +1717,9 @@ impl Engine {
                         | Op::SetHeights { .. }
                         | Op::SetViews { .. }
                         | Op::SetTrack {
-                            field: TrackField::Height(_),
+                            field: TrackField::Height(_)
+                                | TrackField::AutoOpen(_)
+                                | TrackField::AutoH(_),
                             ..
                         }
                 ) {
@@ -2044,6 +2056,12 @@ impl Engine {
         if !self.auto.on() || !self.playing() {
             return None;
         }
+        // 1.12.0 auto: a lane that is off keeps its points; the control
+        // sets the value as if there were no lane.
+        let (track, target) = control_target(op)?;
+        if self.lane_of(track, &target).is_some_and(|l| !l.on) {
+            return None;
+        }
         match op {
             Op::SetTrack { id, field } => {
                 let t = self.project.track(*id)?;
@@ -2074,6 +2092,130 @@ impl Engine {
             )),
             _ => None,
         }
+    }
+
+    // 1.12.0 auto
+    /// Track `track`'s lane for `target` (0: the master's).
+    fn lane_of(&self, track: u32, target: &Target) -> Option<&crate::model::Lane> {
+        let list = if track == 0 {
+            &self.project.master.automation
+        } else {
+            &self.project.track(track)?.automation
+        };
+        list.iter().find(|l| &l.target == target)
+    }
+
+    /// A control moved that automation does not write now: when its lane
+    /// plays (and so the move is not heard) or is off, say so, once a
+    /// while.
+    fn auto_hint(&mut self, op: &Op) {
+        let Some((track, target)) = control_target(op) else {
+            return;
+        };
+        self.auto_hint_for(track, &target);
+    }
+
+    fn auto_hint_for(&mut self, track: u32, target: &Target) {
+        let Some(lane) = self.lane_of(track, target).filter(|l| !l.points.is_empty()) else {
+            return;
+        };
+        let name = self.lane_name(track, target);
+        let writing = self.auto.on() && self.playing();
+        let text = if !lane.on {
+            if !writing {
+                return;
+            }
+            format!("{name} lane is OFF: the control sets it, the lane keeps its points (its lamp turns it on)")
+        } else if writing {
+            return;
+        } else {
+            format!("{name} has automation, the lane sets it: AUTO TOUCH or LATCH writes while it plays, or draw in the lane (Alt+A shows it)")
+        };
+        let now = Instant::now();
+        if self
+            .auto_said
+            .as_ref()
+            .is_some_and(|(t, at)| *t == text && now.duration_since(*at).as_secs_f32() < 6.0)
+        {
+            return;
+        }
+        self.auto_said = Some((text.clone(), now));
+        self.message(&text, false);
+    }
+
+    /// "PAN" (the track's own), "PAN on BASS" for the master and other
+    /// tracks' names in messages, a parameter by its name.
+    fn lane_name(&self, track: u32, target: &Target) -> String {
+        let what = match target {
+            Target::Volume => "VOLUME".to_string(),
+            Target::Pan => "PAN".to_string(),
+            Target::Send(i) => format!("SEND {}", i + 1),
+            Target::Param(slot, key) => self
+                .host
+                .slots
+                .get(slot)
+                .and_then(|s| s.entry.params.iter().find(|p| p.key == key.as_str()))
+                .map(|p| p.name.to_uppercase())
+                .unwrap_or_else(|| key.to_uppercase()),
+        };
+        let on = if track == 0 {
+            "MASTER".to_string()
+        } else {
+            self.project
+                .track(track)
+                .map(|t| t.name.clone())
+                .unwrap_or_default()
+        };
+        format!("{what} on {on}")
+    }
+
+    /// ADD LANE FOR LAST TOUCHED: a lane (at the parameter's value now)
+    /// for the parameter moved last, and the track's lanes shown.
+    fn lane_last_touched(&mut self) {
+        let Some((track, slot, key)) = self.last_touched.clone() else {
+            return self.message(
+                "Move a plugin parameter first (in its window), then ADD LANE FOR LAST TOUCHED",
+                false,
+            );
+        };
+        let target = Target::Param(slot, key);
+        let name = self.lane_name(track, &target);
+        let mut ops = Vec::new();
+        if self.lane_of(track, &target).is_none() {
+            let Some(v) = self.lane_value(track, &target) else {
+                return self.message("That plugin is gone", true);
+            };
+            let beat = self.beat_now().max(0.0);
+            ops.push(Op::SetLane {
+                track,
+                lane: crate::model::Lane {
+                    target,
+                    points: vec![(beat, v)],
+                    on: true,
+                },
+            });
+        }
+        let had = ops.is_empty();
+        if track != 0 {
+            self.apply(
+                Op::SetTrack {
+                    id: track,
+                    field: TrackField::AutoOpen(true),
+                },
+                None,
+            );
+        }
+        for op in ops {
+            self.apply(op, None);
+        }
+        let text = if had {
+            format!("{name} has a lane already: it is shown in Record")
+        } else if track == 0 {
+            format!("{name}: a new automation lane (on the master)")
+        } else {
+            format!("{name}: a new automation lane, shown in Record (Ctrl+Z takes it away)")
+        };
+        self.message(&text, false);
     }
 
     /// The value of a lane target now (for a touch without a move).
@@ -2127,6 +2269,10 @@ impl Engine {
         let Key::Lane(track, target) = &key else {
             return;
         };
+        // 1.12.0 auto: a lane that is off is not written.
+        if self.lane_of(*track, target).is_some_and(|l| !l.on) {
+            return;
+        }
         let Some(value) = self.lane_value(*track, target) else {
             return;
         };
@@ -2174,6 +2320,7 @@ impl Engine {
         // Read the editors' gestures (always: the queue would grow).
         let mut moves: Vec<(Key, bool, Option<bool>, f32)> = Vec::new();
         let mut learned = None;
+        let mut touched = None;
         for (id, s) in self.host.slots.iter() {
             self.edits.clear();
             s.shared.take_edits(&mut self.edits, false);
@@ -2190,6 +2337,18 @@ impl Engine {
                         learned = Some((s.track, Target::Param(*id, info.key.to_string())));
                     }
                 }
+            }
+            // 1.12.0 auto: the parameter moved last (ADD LANE FOR LAST
+            // TOUCHED), and a hint when its lane plays over the move.
+            let moved = self.edits.iter().rev().find_map(|e| match *e {
+                niruaudio::shared::Edit::Begin(i) | niruaudio::shared::Edit::Set(i, _) => Some(i),
+                niruaudio::shared::Edit::End(_) => None,
+            });
+            if let Some(info) = moved
+                .and_then(|i| s.entry.params.get(i as usize))
+                .filter(|p| p.automatable)
+            {
+                touched = Some((s.track, *id, info.key.to_string()));
             }
             if !(rolling && self.auto.on()) {
                 continue;
@@ -2214,8 +2373,19 @@ impl Engine {
         if let Some((t, target)) = learned {
             self.mod_learned(t, target);
         }
+        if let Some((track, slot, key)) = touched {
+            let target = Target::Param(slot, key.clone());
+            self.last_touched = Some((track, slot, key));
+            self.auto_hint_for(track, &target);
+        }
         let mut changed = false;
         for (key, is_move, hold, value) in moves {
+            // 1.12.0 auto: a lane that is off is not written.
+            if let Key::Lane(t, target) = &key {
+                if self.lane_of(*t, target).is_some_and(|l| !l.on) {
+                    continue;
+                }
+            }
             changed |= match hold {
                 Some(on) => self.auto.hold(key, on, beat, value, now),
                 None if is_move => self.auto.moved(key, beat, value, None, now),
@@ -2283,12 +2453,31 @@ impl Engine {
         }
         let tm = self.tempo();
         if let Some(op) = autowrite::commit(&self.project, &tm, passes) {
-            let n = match &op {
-                Op::Batch { ops } => ops.len(),
-                _ => 1,
+            // 1.12.0 auto: what was written, by name.
+            let mut names: Vec<String> = Vec::new();
+            let ops: Vec<&Op> = match &op {
+                Op::Batch { ops } => ops.iter().collect(),
+                o => vec![o],
             };
+            for o in ops {
+                if let Op::SetLane { track, lane } = o {
+                    let n = self.lane_name(*track, &lane.target);
+                    if !names.contains(&n) {
+                        names.push(n);
+                    }
+                }
+            }
+            let n = names.len();
             if self.apply_live(op) {
-                self.message(&format!("Automation written ({n} lanes)"), false);
+                let text = if n == 0 {
+                    "Automation written (Ctrl+Z undoes it)".to_string()
+                } else {
+                    format!(
+                        "Automation written: {} (Ctrl+Z undoes it)",
+                        names.join(", ")
+                    )
+                };
+                self.message(&text, false);
             }
         }
         self.update_holds();
@@ -5646,6 +5835,7 @@ impl Engine {
                 self.set_auto_mode(if on { AutoMode::Latch } else { AutoMode::Off })
             }
             ToEngine::AutoMode { mode } => self.set_auto_mode(mode),
+            ToEngine::LaneLastTouched => self.lane_last_touched(),
             ToEngine::Save => self.save(),
             ToEngine::Versions => {
                 let m = FromEngine::Versions {
@@ -10552,6 +10742,24 @@ fn decode_reference(path: &Path, rate: u32, name: String) -> Result<RefLoaded, S
         lufs,
         name,
     })
+}
+
+// 1.12.0 auto
+/// The lane an on-screen or hardware control move belongs to: (track, 0
+/// for the master; target).
+fn control_target(op: &Op) -> Option<(u32, Target)> {
+    match op {
+        Op::SetTrack { id, field } => match field {
+            TrackField::Volume(_) => Some((*id, Target::Volume)),
+            TrackField::Pan(_) => Some((*id, Target::Pan)),
+            _ => None,
+        },
+        Op::SetSend { track, index, .. } => Some((*track, Target::Send(*index))),
+        Op::SetMaster {
+            field: crate::ops::MasterField::Volume(_),
+        } => Some((0, Target::Volume)),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

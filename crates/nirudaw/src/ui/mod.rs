@@ -15,6 +15,7 @@ pub mod comps_ui;
 pub mod aligntools;
 // 1.6.0 ui
 pub mod assist_ui;
+pub mod autolanes; // 1.12.0 auto
 pub mod cliptools;
 pub mod clock;
 pub mod config;

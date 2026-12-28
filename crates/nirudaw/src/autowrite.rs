@@ -49,6 +49,12 @@ pub struct Pass {
     /// When it last moved (seconds on the caller's clock).
     moved_at: f64,
     value: f32,
+    // 1.12.0 auto
+    /// Taken by a hand but not moved yet: it writes nothing (and the old
+    /// automation keeps playing) until the first move, so a click on a
+    /// control, or a touch that lets go without a move, never writes
+    /// over a lane.
+    still: bool,
 }
 
 /// The automation writer of the control thread.
@@ -70,14 +76,14 @@ impl Writer {
     pub fn holding(&self) -> Vec<Key> {
         self.active
             .iter()
-            .filter(|p| !(self.mode == AutoMode::Touch && p.released))
+            .filter(|p| !p.still && !(self.mode == AutoMode::Touch && p.released))
             .map(|p| p.key.clone())
             .collect()
     }
 
     /// Whether anything waits to be committed or is being written.
     pub fn busy(&self) -> bool {
-        !self.active.is_empty() || !self.done.is_empty()
+        self.active.iter().any(|p| !p.still) || !self.done.is_empty()
     }
 
     fn find(&mut self, key: &Key) -> Option<usize> {
@@ -93,6 +99,7 @@ impl Writer {
             released: false,
             moved_at: now,
             value,
+            still: false,
         });
         self.active.len() - 1
     }
@@ -115,6 +122,16 @@ impl Writer {
         match self.find(&key) {
             Some(i) => {
                 let p = &mut self.active[i];
+                // 1.12.0 auto: the first move of a held control starts
+                // its pass here (not where the hand took it).
+                if p.still {
+                    p.still = false;
+                    p.released = false;
+                    p.value = value;
+                    p.moved_at = now;
+                    p.points = vec![(beat, value)];
+                    return true;
+                }
                 let was_released = p.released;
                 p.released = false;
                 p.value = value;
@@ -147,9 +164,19 @@ impl Writer {
                 again && self.mode == AutoMode::Touch
             }
             (None, true) => {
+                // 1.12.0 auto: held, but nothing is written (and the
+                // engine keeps playing the lane) until it moves.
                 let i = self.start(key, beat, value, Some(value), now);
-                self.active[i].held = true;
-                true
+                let p = &mut self.active[i];
+                p.held = true;
+                p.still = true;
+                p.points.clear();
+                false
+            }
+            (Some(i), false) if self.active[i].still => {
+                // Let go without a move: nothing was written.
+                self.active.remove(i);
+                false
             }
             (Some(i), false) => {
                 let p = &mut self.active[i];
@@ -177,11 +204,15 @@ impl Writer {
             if beat + 1e-6 < last {
                 // A loop: what was written so far is one pass; the
                 // controls still held go on from the loop start.
-                for p in self.active.iter_mut() {
+                for p in self.active.iter_mut().filter(|p| !p.still) {
                     push(&mut p.points, last, p.value);
                 }
                 let mut keep = Vec::new();
                 for p in std::mem::take(&mut self.active) {
+                    if p.still {
+                        keep.push(p);
+                        continue;
+                    }
                     let go_on = p.held || (self.mode == AutoMode::Latch) || !p.released;
                     let next = Pass {
                         key: p.key.clone(),
@@ -191,6 +222,7 @@ impl Writer {
                         released: p.released,
                         moved_at: p.moved_at,
                         value: p.value,
+                        still: false,
                     };
                     if p.points.len() > 1 || !p.released {
                         self.done.push(p);
@@ -206,7 +238,7 @@ impl Writer {
         }
         self.last_beat = Some(beat);
         let mode = self.mode;
-        for p in self.active.iter_mut() {
+        for p in self.active.iter_mut().filter(|p| !p.still) {
             if mode == AutoMode::Touch && !p.held && !p.released && now - p.moved_at >= RELEASE_S {
                 push(&mut p.points, beat, p.value);
                 p.released = true;
@@ -224,7 +256,7 @@ impl Writer {
         if mode == AutoMode::Touch {
             let (gone, keep): (Vec<Pass>, Vec<Pass>) = std::mem::take(&mut self.active)
                 .into_iter()
-                .partition(|p| p.released);
+                .partition(|p| p.released && !p.still);
             self.active = keep;
             self.done.extend(gone);
         }
@@ -237,6 +269,9 @@ impl Writer {
         let end = self.last_beat.unwrap_or(beat).max(beat);
         let mode = self.mode;
         for mut p in std::mem::take(&mut self.active) {
+            if p.still {
+                continue;
+            }
             if mode == AutoMode::Latch || p.held || !p.released {
                 push(&mut p.points, end, p.value);
             }
@@ -535,7 +570,10 @@ mod tests {
     fn a_held_mouse_does_not_let_go_while_still() {
         let mut wr = w(AutoMode::Touch);
         let k = Key::Lane(2, Target::Param(5, "cutoff".into()));
-        assert!(wr.hold(k.clone(), true, 1.0, 0.3, 0.0));
+        // 1.12.0 auto: taking it writes nothing; the first move does.
+        assert!(!wr.hold(k.clone(), true, 1.0, 0.3, 0.0));
+        assert!(wr.holding().is_empty());
+        assert!(wr.moved(k.clone(), 1.2, 0.3, None, 0.1));
         wr.tick(3.0, 5.0);
         assert_eq!(wr.holding(), vec![k.clone()]);
         assert!(wr.hold(k, false, 3.5, 0.3, 5.5));
@@ -543,6 +581,67 @@ mod tests {
         let done = wr.take_done();
         assert_eq!(done.len(), 1);
         assert_eq!(done[0].points.last().unwrap().0, 3.5);
+    }
+
+    // 1.12.0 auto
+    #[test]
+    fn a_touch_without_a_move_writes_nothing_in_touch_and_latch() {
+        for mode in [AutoMode::Touch, AutoMode::Latch] {
+            let mut wr = w(mode);
+            let k = Key::Lane(1, Target::Pan);
+            // A click on the pan knob while it plays: taken, let go.
+            assert!(!wr.hold(k.clone(), true, 4.0, 0.0, 0.0));
+            for i in 1..30 {
+                wr.tick(4.0 + i as f64 * 0.1, i as f64 * 0.1);
+                assert!(wr.holding().is_empty(), "{mode:?}: the lane keeps playing");
+            }
+            assert!(!wr.hold(k.clone(), false, 7.0, 0.0, 3.0));
+            assert!(!wr.busy());
+            wr.finish(16.0);
+            assert!(wr.take_done().is_empty(), "{mode:?}: nothing written");
+        }
+    }
+
+    #[test]
+    fn touch_and_latch_write_only_from_the_first_move() {
+        // TOUCH: held from beat 2, moved from 6 to 8, let go at 10: the
+        // pass is 6..10 (and the merge comes back to the old line after).
+        let mut wr = w(AutoMode::Touch);
+        let k = Key::Lane(1, Target::Volume);
+        wr.hold(k.clone(), true, 2.0, -6.0, 0.0);
+        wr.tick(4.0, 1.0);
+        assert!(wr.moved(k.clone(), 6.0, -3.0, None, 2.0));
+        wr.moved(k.clone(), 8.0, 0.0, None, 3.0);
+        wr.tick(9.0, 3.5);
+        wr.hold(k.clone(), false, 10.0, 0.0, 4.0);
+        wr.tick(10.1, 4.1);
+        let done = wr.take_done();
+        assert_eq!(done.len(), 1);
+        assert_eq!(done[0].points.first().unwrap().0, 6.0);
+        assert_eq!(done[0].points.last().unwrap().0, 10.0);
+        let old = vec![(0.0, -10.0), (16.0, -10.0)];
+        let m = merge(&old, &done[0].points, None, 0.01);
+        assert_eq!(value_at(&m, 5.9), Some(-10.0), "before the move: as drawn");
+        assert_eq!(
+            value_at(&m, 10.0 + RETURN_BEATS),
+            Some(-10.0),
+            "after: as drawn"
+        );
+        assert_eq!(value_at(&m, 14.0), Some(-10.0));
+        // LATCH: from the first move to the stop, nothing before it.
+        let mut wr = w(AutoMode::Latch);
+        wr.hold(k.clone(), true, 2.0, -6.0, 0.0);
+        wr.tick(5.0, 1.0);
+        wr.moved(k.clone(), 6.0, -3.0, None, 2.0);
+        wr.hold(k.clone(), false, 7.0, -3.0, 2.5);
+        for i in 0..20 {
+            wr.tick(7.0 + i as f64 * 0.25, 3.0 + i as f64 * 0.1);
+        }
+        wr.finish(12.0);
+        let done = wr.take_done();
+        assert_eq!(done.len(), 1);
+        assert_eq!(done[0].points.first().unwrap().0, 6.0);
+        assert_eq!(done[0].points.last().unwrap().0, 12.0);
     }
 
     #[test]
@@ -635,6 +734,7 @@ mod tests {
                 released: true,
                 moved_at: 0.0,
                 value: -12.0,
+                still: false,
             },
             Pass {
                 key: Key::Cc(1, 74),
@@ -644,6 +744,7 @@ mod tests {
                 released: true,
                 moved_at: 0.0,
                 value: 0.8,
+                still: false,
             },
             Pass {
                 key: Key::Cc(1, 1),
@@ -653,6 +754,7 @@ mod tests {
                 released: true,
                 moved_at: 0.0,
                 value: 0.6,
+                still: false,
             },
         ];
         let op = commit(&p, &tm, passes).unwrap();
