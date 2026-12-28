@@ -788,3 +788,33 @@ fn a_flood_of_midi_never_allocates_past_its_room() {
     b.advance(BLOCK, &mut fake);
     assert_eq!((b.inbox.capacity(), b.queue.capacity()), (ci, cq));
 }
+
+#[test]
+fn the_settings_come_from_the_parameters_by_key() {
+    use niruaudio::param::{ParamInfo, Unit};
+    let p =
+        |key: &'static str, max: f32| ParamInfo::float(key, key, key, 0.0, max, 0.0, Unit::None);
+    let params = [
+        p("tuning", 2.0),
+        p("strings", 1.0),
+        p("voice", 6.0),
+        p("humanize", 100.0),
+        p("legato", 1.0),
+        p("low_notes", 1.0),
+        p("dead_below", 40.0),
+    ];
+    let (c, r) = setup(&params, &[2.0, 1.0, 6.0, 50.0, 0.0, 1.0, 0.0]);
+    assert_eq!(c.layout, Layout::new(Tuning::FSharp, 5));
+    assert!(c.fretless);
+    assert_eq!(c.style, Style::Finger);
+    assert!((c.humanize - 0.5).abs() < 1e-6);
+    assert!(!r.legato);
+    assert_eq!(r.low_notes, LowNotes::Skip);
+    assert_eq!(r.dead_below, 0);
+    let (c, r) = setup(&params[..3], &[0.0, 0.0, 3.0]);
+    assert_eq!(c.layout, Layout::default());
+    assert_eq!(c.style, Style::Pick);
+    assert_eq!(r, Rules::default());
+    // Nothing known: the defaults.
+    assert_eq!(setup(&[], &[]), (PlayConfig::default(), Rules::default()));
+}

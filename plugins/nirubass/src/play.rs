@@ -149,6 +149,81 @@ impl Default for Rules {
     }
 }
 
+// ----- the plugin's controls -----
+
+/// The voices in the Voice parameter's order (the table in NOTES.md).
+pub const VOICES: [&str; 7] = [
+    "P-BASS FINGER",
+    "P-BASS PICK",
+    "RICKENBACKER FINGER",
+    "RICKENBACKER PICK",
+    "JAZZ BASS",
+    "P-BASS FLATWOUND",
+    "FRETLESS",
+];
+/// The voices played with a pick.
+pub const PICK_VOICES: [usize; 2] = [1, 3];
+/// The fretless voice.
+pub const FRETLESS_VOICE: usize = 6;
+
+/// The performer's settings from the plugin's parameter values, read by
+/// key (`tuning`, `strings`, `voice`, `position`, `mute`, `humanize`,
+/// `bend_range`, `legato`, `dead_below`, `low_notes`); a missing one keeps
+/// its default. Shared by the plugin and NIRUDAW (its string and fret
+/// labels), so both decide alike.
+pub fn setup(params: &[niruaudio::param::ParamInfo], values: &[f32]) -> (PlayConfig, Rules) {
+    let get = |key: &str| {
+        params
+            .iter()
+            .position(|p| p.key == key)
+            .and_then(|i| values.get(i).map(|v| (*v, params[i].max)))
+    };
+    // A 0..1 amount, from a percent parameter too.
+    let unit = |key: &str, d: f32| {
+        get(key)
+            .map(|(v, max)| if max > 1.0 { v / 100.0 } else { v })
+            .unwrap_or(d)
+    };
+    let index = |key: &str| get(key).map(|(v, _)| v.round().max(0.0) as usize);
+    let d = PlayConfig::default();
+    let r = Rules::default();
+    let tuning = crate::perform::Tuning::from_index(index("tuning").unwrap_or(0));
+    let strings = if index("strings").unwrap_or(0) >= 1 {
+        5
+    } else {
+        4
+    };
+    let voice = index("voice").unwrap_or(0);
+    let cfg = PlayConfig {
+        layout: crate::perform::Layout::new(tuning, strings),
+        style: if PICK_VOICES.contains(&voice) {
+            Style::Pick
+        } else {
+            Style::Finger
+        },
+        position: get("position")
+            .map(|(v, max)| if max > 1.0 { v / 100.0 } else { v })
+            .unwrap_or(d.position),
+        palm_mute: unit("mute", d.palm_mute),
+        humanize: unit("humanize", d.humanize),
+        bend_range: get("bend_range").map(|v| v.0).unwrap_or(d.bend_range),
+        fretless: voice == FRETLESS_VOICE,
+    };
+    let rules = Rules {
+        legato: index("legato").map(|i| i >= 1).unwrap_or(r.legato),
+        dead_below: get("dead_below")
+            .map(|v| v.0.round().clamp(0.0, 127.0) as u8)
+            .unwrap_or(r.dead_below),
+        low_notes: match index("low_notes") {
+            Some(1) => LowNotes::Skip,
+            Some(_) => LowNotes::OctaveUp,
+            None => r.low_notes,
+        },
+        ..r
+    };
+    (cfg, rules)
+}
+
 // ----- the tab -----
 
 /// How a note was played.
