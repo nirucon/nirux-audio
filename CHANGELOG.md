@@ -1,5 +1,36 @@
 # Changelog
 
+## Unreleased
+
+- NIRUMASTERLAB: song starts (track markers). One mix file holding two
+  songs becomes two album tracks while it is mastered as one piece (no
+  limiter restart, no level jump): SONG START or Shift+M on the Timeline
+  at the playhead, drag the triangle, type the song's title, artist and
+  ISRC in the sidebar, Delete removes it. BEFORE THE ATTACK puts it 10 ms
+  before the first clear hit within a second (a hi-hat count-in),
+  QUIETEST POINT on the quietest moment. Digital files are cut on the
+  sample and join gaplessly (bit exact with the unsplit master), CD
+  tracks start on the nearest CD frame, vinyl and tape sides keep a file
+  whole and list the songs in the timing sheet; the numbers count songs.
+- NIRUMASTERLAB: HEAR JOIN (J on the Timeline and the Album page) plays
+  the last 5 s of the selected song and the first 5 s of the next
+  through the master.
+- NIRUMASTERLAB: album batch. `--batch DIR --album [TITLE]` masters the
+  files as one record (one style, target and level), in name order or
+  `--order FILE`, songs from `--markers FILE` (`file, time, title` or
+  TOML), titles from `--titles FILE`, sides by length or `--sides
+  files`, `--between even|album`; `--artist`, `--year`, `--genre` for the
+  tags; several bundles at once (`--bundle bandcamp,lp12,c60`). The
+  project is saved next to the masters.
+- NIRUMASTERLAB: plain ASCII file and folder names by default ("01 The
+  Hill of Cachtice.flac") while the tags keep every character ("Č");
+  `ascii_names = false` keeps the names as typed.
+- NIRUMASTERLAB: IN NIRUDAW opens a track's mix in NIRUDAW (a project
+  next to the album's, made the first time); a mix exported there is
+  offered as the track's new mix with every setting kept.
+- NIRUDAW: `nirudaw new NAME --audio FILE [--dir DIR]` (a project with
+  the file on a track, at its rate) and `nirudaw open DIR [--no-ui]`.
+
 ## 0.59.0 (2026-12-28)
 
 - NIRUDAW 1.10.0, texture clip effects (CLIP EFFECTS: Alt+right-click a
