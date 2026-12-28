@@ -67,6 +67,72 @@ pub fn create(name: &str, template: Template) -> Result<(PathBuf, Project), Stri
     Ok((dir, p))
 }
 
+/// A project holding one audio file on an audio track at beat 0, at the
+/// file's own rate (44.1 to 192 kHz, else 48 kHz): NIRUMASTERLAB's "OPEN
+/// MIX IN NIRUDAW" (a mix to add to). In `dir` when given (it must not
+/// hold a project yet), else a new folder under `music_dir`. The file is
+/// copied into media/ as every import is.
+pub fn create_with_audio(
+    name: &str,
+    dir: Option<&Path>,
+    audio: &Path,
+) -> Result<(PathBuf, Project), String> {
+    let dir = match dir {
+        Some(d) => {
+            if d.join("project.json").exists() {
+                return Err(format!("{} holds a project already", d.display()));
+            }
+            d.to_path_buf()
+        }
+        None => unique_dir(name),
+    };
+    let (_, rate) = niruaudio::audiofile::decode(audio)?;
+    std::fs::create_dir_all(dir.join("media")).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let mut p = template(Template::Empty, name);
+    if matches!(rate, 44_100 | 48_000 | 88_200 | 96_000 | 176_400 | 192_000) {
+        p.sample_rate = rate;
+    }
+    let rel = crate::engine::media::import(&dir, audio, p.sample_rate)?;
+    let frames = crate::engine::media::Media::open(&dir.join(&rel))?.frames;
+    let stem = audio
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "MIX".into());
+    op(
+        &mut p,
+        Op::AddTrack {
+            kind: TrackKind::Audio,
+            name: "MIX".into(),
+            plugin: None,
+            index: None,
+        },
+    );
+    let track = last_track(&p, "MIX");
+    let clip = Clip {
+        color: None,
+        comp: Vec::new(),
+        x: Default::default(),
+        id: 0,
+        start: 0.0,
+        name: stem,
+        mute: false,
+        take: 0,
+        data: ClipData::Audio {
+            frames,
+            takes: vec![AudioTake { file: rel, src: 0 }],
+            fade_in: 0,
+            fade_out: 0,
+            gain_db: 0.0,
+            fade_curve: 0,
+            looped: None,
+            ext: Default::default(),
+        },
+    };
+    apply(&mut p, &Op::AddClip { track, clip })?;
+    save(&dir, &p)?;
+    Ok((dir, p))
+}
+
 /// The project in `dir` (its autosave when `autosave`). An ARCHIVE
 /// (1.5.0) gets its WAV files back first (`mediatools::restore`).
 pub fn load(dir: &Path, autosave: bool) -> Result<Project, String> {
@@ -1003,5 +1069,48 @@ mod tests {
                 assert!(peak > 1e-4, "ENSAMVERK is silent ({peak})");
             }
         }
+    }
+
+    /// NIRUMASTERLAB's round trip: a mix on a track at its own rate, and
+    /// a mix exported from it lands in the project's export folder.
+    #[test]
+    fn a_project_from_a_mix_and_its_export() {
+        let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let h = home("mix");
+        let rate = 44_100;
+        let n = rate as usize * 2;
+        let l: Vec<f32> = (0..n).map(|i| (i as f32 * 0.03).sin() * 0.3).collect();
+        let src = h.join("Side A.wav");
+        crate::engine::media::write_wav_f32(&src, rate, &[&l, &l]).unwrap();
+        let dir = h.join("Album/NIRUDAW/Side A");
+        let (d, p) = create_with_audio("Side A", Some(&dir), &src).unwrap();
+        assert_eq!(d, dir);
+        assert_eq!(p.sample_rate, rate);
+        let t = p.tracks.iter().find(|t| t.name == "MIX").unwrap();
+        assert_eq!(t.clips.len(), 1);
+        let ClipData::Audio { frames, takes, .. } = &t.clips[0].data else {
+            panic!("not audio");
+        };
+        assert_eq!(*frames as usize, n);
+        assert!(dir.join(&takes[0].file).exists());
+        let back = load(&dir, false).unwrap();
+        assert_eq!(back.tracks.len(), p.tracks.len());
+        // Not twice into the same folder; a new name elsewhere.
+        assert!(create_with_audio("Side A", Some(&dir), &src).is_err());
+        let (d2, _) = create_with_audio("Side A", None, &src).unwrap();
+        assert!(d2.starts_with(&h) && d2 != dir);
+        let spec = crate::ipc::ExportSpec {
+            what: crate::ipc::ExportWhat::Mix,
+            format: crate::ipc::ExportFormat::Wav24,
+            range: None,
+            normalize: None,
+            tail: false,
+            dir: None,
+            artist: None,
+            gap: 0.0,
+        };
+        let r = crate::export::export_report(&back, &dir, &spec, &mut |_| {}).unwrap();
+        assert!(r.files[0].starts_with(dir.join("export")), "{:?}", r.files);
+        let _ = std::fs::remove_dir_all(&h);
     }
 }

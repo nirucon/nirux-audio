@@ -12,6 +12,10 @@ const HELP: &str = "nirudaw: the lean DAW of the NIRUX audio suite
   nirudaw                    the DAW (starts the engine when it is not running)
   nirudaw --engine [DIR]     the engine process (with the project in DIR)
   nirudaw new NAME [--template empty|synth|ensamverk]
+  nirudaw new NAME --audio FILE [--dir DIR]
+                             a project with FILE on an audio track (in DIR)
+  nirudaw open DIR [--no-ui] open the project in DIR (the running engine
+                             opens it, or one starts with it) and the DAW
   nirudaw render DIR OUT.wav [--from BEAT] [--to BEAT]
   nirudaw export DIR [--midi|--stems|--album [--gap SECS]] [--flac|--wav32|--mp3|--mp3-v0] [--artist NAME] [--normalize LUFS]
   nirudaw rpp DIR            REAPER project (DIR/NAME.RPP)
@@ -66,6 +70,7 @@ fn main() {
             0
         }
         Some("new") => cmd_new(&rest),
+        Some("open") => cmd_open(&rest),
         Some("render") => cmd_render(&rest),
         Some("export") => cmd_export(&rest),
         Some("rpp") => cmd_rpp(&rest),
@@ -128,7 +133,10 @@ fn positional(args: &[String]) -> Vec<&str> {
             continue;
         }
         if a.starts_with("--") {
-            skip = matches!(a.as_str(), "--template" | "--from" | "--to" | "--normalize");
+            skip = matches!(
+                a.as_str(),
+                "--template" | "--from" | "--to" | "--normalize" | "--audio" | "--dir"
+            );
             continue;
         }
         v.push(a.as_str());
@@ -138,8 +146,20 @@ fn positional(args: &[String]) -> Vec<&str> {
 
 fn cmd_new(args: &[String]) -> i32 {
     let Some(name) = positional(args).first().copied() else {
-        return fail("new NAME [--template empty|synth|ensamverk]");
+        return fail(
+            "new NAME [--template empty|synth|ensamverk] | new NAME --audio FILE [--dir DIR]",
+        );
     };
+    if let Some(audio) = opt(args, "--audio") {
+        let dir = opt(args, "--dir").map(PathBuf::from);
+        return match project::create_with_audio(name, dir.as_deref(), Path::new(audio)) {
+            Ok((dir, _)) => {
+                println!("{}", dir.display());
+                0
+            }
+            Err(e) => fail(e),
+        };
+    }
     let t = match opt(args, "--template").unwrap_or("empty") {
         "empty" => Template::Empty,
         "synth" => Template::SynthAndAudio,
@@ -153,6 +173,34 @@ fn cmd_new(args: &[String]) -> i32 {
         }
         Err(e) => fail(e),
     }
+}
+
+/// `open DIR`: the running engine opens the project, or an engine starts
+/// with it; then the DAW's window (not with `--no-ui`).
+fn cmd_open(args: &[String]) -> i32 {
+    let Some(d) = positional(args).first().copied() else {
+        return fail("open DIR [--no-ui]");
+    };
+    let dir = match std::fs::canonicalize(d) {
+        Ok(x) => x,
+        Err(e) => return fail(format!("{d}: {e}")),
+    };
+    if let Err(e) = project::load(&dir, false) {
+        return fail(e);
+    }
+    if control::connect(false).is_ok() {
+        let code = control::ctl(&["open".into(), dir.to_string_lossy().into_owned()]);
+        if code != 0 {
+            return code;
+        }
+    } else if let Err(e) = control::connect_with(true, Some(&dir)) {
+        return fail(e);
+    }
+    if args.iter().any(|a| a == "--no-ui") {
+        println!("{}", dir.display());
+        return 0;
+    }
+    nirudaw::ui::run(&[])
 }
 
 fn load(dir: &str) -> Result<(PathBuf, nirudaw::model::Project), String> {

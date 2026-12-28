@@ -9803,6 +9803,12 @@ pub fn run_engine(args: &[String]) -> i32 {
 /// answers (`<this program> --engine`, in its own session) and wait up
 /// to five seconds for it. The UI's way in.
 pub fn connect(start: bool) -> std::io::Result<UnixStream> {
+    connect_with(start, None)
+}
+
+/// As [`connect`]; an engine started here opens the project in `dir`
+/// (`nirudaw open DIR`).
+pub fn connect_with(start: bool, dir: Option<&Path>) -> std::io::Result<UnixStream> {
     let sock = socket_path();
     if let Ok(s) = UnixStream::connect(&sock) {
         return Ok(s);
@@ -9816,6 +9822,9 @@ pub fn connect(start: bool) -> std::io::Result<UnixStream> {
     cmd.arg("--engine")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null());
+    if let Some(d) = dir {
+        cmd.arg(d);
+    }
     // SAFETY: setsid is async-signal-safe; the engine outlives this
     // process and its terminal.
     unsafe {
