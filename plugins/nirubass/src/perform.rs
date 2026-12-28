@@ -234,6 +234,8 @@ pub trait EventSink {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlayConfig {
     pub layout: Layout,
+    /// The sample rate (for times in milliseconds).
+    pub sample_rate: f32,
     /// The voice's style (Finger or Pick voices).
     pub style: Style,
     /// The pluck position knob (see the module docs for the scale).
@@ -252,6 +254,7 @@ impl Default for PlayConfig {
     fn default() -> Self {
         PlayConfig {
             layout: Layout::default(),
+            sample_rate: 48000.0,
             style: Style::Finger,
             position: 0.16,
             palm_mute: 0.0,
@@ -271,10 +274,16 @@ pub trait Performer: Send {
     /// The controls changed (called before `midi` when they do).
     fn configure(&mut self, config: &PlayConfig);
     /// One MIDI event (`Note::offset` is into the current block).
+    /// Events it sends are at offsets from `note.offset` up to the
+    /// block's end.
     fn midi(&mut self, note: &niruaudio::plugin::Note, sink: &mut dyn EventSink);
-    /// The block of `frames` samples is done: time passes (for decisions
-    /// that wait, such as a short legato window). Events it sends are at
-    /// offsets below `frames`.
+    /// Called once per block, after the block's `midi` calls and before
+    /// the block is rendered: time moves on by `frames` samples (for
+    /// decisions that wait, such as a short legato window or humanized
+    /// timing). Events it sends are in this block, at offsets below
+    /// `frames`. The engine queues every event of a block and renders
+    /// them at their offsets, so `midi` and `advance` may send them out
+    /// of order.
     fn advance(&mut self, frames: u32, sink: &mut dyn EventSink) {
         let _ = (frames, sink);
     }
