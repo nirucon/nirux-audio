@@ -87,6 +87,29 @@ pub struct Track {
     /// 0.15: the range the app loops while listening (seconds from the
     /// track's start); None: the loudest 15 seconds.
     pub listen_loop: Option<(f64, f64)>,
+    /// 0.60: track markers. Each starts a new album track inside this
+    /// track's continuous audio (one mix file holding two songs): the
+    /// track is mastered as one piece and cut into album tracks only when
+    /// the files are written. Sorted by time.
+    pub markers: Vec<TrackMarker>,
+    /// 0.60: the NIRUDAW project made from this mix ("OPEN MIX IN
+    /// NIRUDAW"; an absolute folder, empty: none). Its exports are
+    /// offered as a new mix for this track.
+    pub nirudaw: String,
+}
+
+/// A track marker (0.60): where a new album track (a song) starts inside
+/// a track's audio, and that song's own title, artist, composer and
+/// ISRC. The audio before the first marker is the track's own song (its
+/// title and ISRC).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TrackMarker {
+    /// Seconds after the track's start (its first clip's start).
+    pub at: f64,
+    pub title: String,
+    pub artist: String,
+    pub composer: String,
+    pub isrc: String,
 }
 
 /// A fade shape. `S` (a raised cosine) is what 0.12 used for every fade.
@@ -285,6 +308,8 @@ impl Default for Track {
             cover: String::new(),
             inserts: Vec::new(),
             listen_loop: None,
+            markers: Vec::new(),
+            nirudaw: String::new(),
         }
     }
 }
@@ -345,6 +370,41 @@ impl Track {
         self.air = c[4];
     }
 
+    /// How many album tracks (songs) this track holds: 1 plus its
+    /// markers.
+    pub fn songs(&self) -> usize {
+        1 + self.markers.len()
+    }
+
+    /// Song `k`'s title (0: the track's own name, else its marker's
+    /// title, or "<name> (part k+1)" when it has none).
+    pub fn song_title(&self, k: usize) -> String {
+        if k == 0 {
+            return self.name();
+        }
+        match self.markers.get(k - 1) {
+            Some(m) if !m.title.trim().is_empty() => m.title.clone(),
+            _ => format!("{} (part {})", self.name(), k + 1),
+        }
+    }
+
+    /// Keep the markers sorted, inside the track (`len` seconds; 0:
+    /// unknown) and at least 0.5 s apart.
+    pub fn tidy_markers(&mut self, len: f64) {
+        self.markers.sort_by(|a, b| a.at.total_cmp(&b.at));
+        let mut out: Vec<TrackMarker> = Vec::new();
+        for m in self.markers.drain(..) {
+            if m.at < 0.5 || (len > 0.0 && m.at > len - 0.5) {
+                continue;
+            }
+            if out.last().is_some_and(|l| m.at - l.at < 0.5) {
+                continue;
+            }
+            out.push(m);
+        }
+        self.markers = out;
+    }
+
     /// The name to show: the title, else the file name without extension.
     pub fn name(&self) -> String {
         if !self.title.trim().is_empty() {
@@ -403,6 +463,9 @@ pub struct Deliver {
     pub album_file: bool,
     pub adm_report: bool,
     pub plant_docs: bool,
+    /// 0.60: plain ASCII file and folder names ("Čachtice" written as
+    /// "Cachtice"; the tags keep every character). On by default.
+    pub ascii_names: bool,
 }
 
 /// File names as 0.12 wrote them: "01 Title".
@@ -440,6 +503,7 @@ impl Default for Deliver {
             album_file: false,
             adm_report: false,
             plant_docs: true,
+            ascii_names: true,
         }
     }
 }
@@ -702,6 +766,9 @@ impl Project {
             b(d.adm_report),
             b(d.plant_docs)
         ));
+        if !d.ascii_names {
+            o.push_str("ascii_names = false\n");
+        }
         if let Some(l) = &self.level_lock {
             o.push_str("\n# The album level taken from another project.\n[level_lock]\n");
             o.push_str(&format!(
@@ -781,6 +848,9 @@ impl Project {
             if let Some((a, b)) = t.listen_loop {
                 o.push_str(&format!("loop = {}\n", toml::nums(&[a, b])));
             }
+            if !t.nirudaw.is_empty() {
+                o.push_str(&format!("nirudaw = {}\n", quote(&t.nirudaw)));
+            }
             if t.gain != 0.0 {
                 o.push_str(&format!("gain = {}\n", num(t.gain as f64)));
             }
@@ -809,6 +879,20 @@ impl Project {
             for ins in &t.inserts {
                 o.push_str("\n[[track.insert]]\n");
                 write_insert(&mut o, ins, &rel);
+            }
+            for m in &t.markers {
+                o.push_str("\n[[track.marker]]\n");
+                o.push_str(&format!("at = {}\n", num(m.at)));
+                for (k, v) in [
+                    ("title", &m.title),
+                    ("artist", &m.artist),
+                    ("composer", &m.composer),
+                    ("isrc", &m.isrc),
+                ] {
+                    if !v.is_empty() {
+                        o.push_str(&format!("{k} = {}\n", quote(v)));
+                    }
+                }
             }
         }
         for ins in &self.inserts {
@@ -930,6 +1014,7 @@ impl Project {
                 album_file: d.bool("album_file", def.album_file),
                 adm_report: d.bool("adm_report", def.adm_report),
                 plant_docs: d.bool("plant_docs", def.plant_docs),
+                ascii_names: d.bool("ascii_names", def.ascii_names),
             };
         }
         if let Some(l) = doc.table("level_lock") {
@@ -979,6 +1064,18 @@ impl Project {
                 ("track.insert", true) => {
                     if let Some(tr) = p.tracks.last_mut() {
                         tr.inserts.push(read_insert(t));
+                    }
+                }
+                ("track.marker", true) => {
+                    if let Some(tr) = p.tracks.last_mut() {
+                        tr.markers.push(TrackMarker {
+                            at: t.num("at", 0.0),
+                            title: t.str("title"),
+                            artist: t.str("artist"),
+                            composer: t.str("composer"),
+                            isrc: t.str("isrc"),
+                        });
+                        tr.tidy_markers(0.0);
                     }
                 }
                 ("insert", true) => p.inserts.push(read_insert(t)),
@@ -1134,6 +1231,86 @@ impl Project {
 /// targets, deliverables and side lengths, dither, export settings,
 /// album inserts and metadata defaults such as the artist, label and
 /// copyright lines). Plain project files without tracks, `.nmlabt`.
+impl Project {
+    /// The album tracks (songs) in order (0.60): (track, song of it).
+    /// A track with markers holds more than one.
+    pub fn songs(&self) -> Vec<(usize, usize)> {
+        let mut v = Vec::new();
+        for (i, t) in self.tracks.iter().enumerate() {
+            for k in 0..t.songs() {
+                v.push((i, k));
+            }
+        }
+        v
+    }
+
+    /// The album track number (1 based) of song `k` of track `i`.
+    pub fn song_number(&self, i: usize, k: usize) -> usize {
+        self.tracks.iter().take(i).map(Track::songs).sum::<usize>() + k + 1
+    }
+
+    /// The project as its album tracks (0.60): every track with markers
+    /// becomes one track per song, carrying that song's title, artist,
+    /// composer and ISRC and the CD index marks that fall in it (now
+    /// after the song's start). The first song keeps the track's gap,
+    /// crossfade and CD start; the others start right where the one
+    /// before ends. Used to number, name and tag the files; the audio is
+    /// mastered from the tracks as they are.
+    pub fn by_song(&self) -> Project {
+        let mut q = self.clone();
+        q.tracks.clear();
+        for t in &self.tracks {
+            if t.markers.is_empty() {
+                q.tracks.push(t.clone());
+                continue;
+            }
+            // The songs' starts against index 1 (where the indexes count).
+            let starts: Vec<f64> = std::iter::once(t.marker)
+                .chain(t.markers.iter().map(|m| m.at))
+                .collect();
+            for k in 0..starts.len() {
+                let from = starts[k] - t.marker;
+                let to = starts.get(k + 1).map(|s| s - t.marker);
+                let indexes: Vec<f64> = t
+                    .indexes
+                    .iter()
+                    .filter(|x| **x > from && to.is_none_or(|e| **x < e))
+                    .map(|x| {
+                        let v = if k == 0 { *x } else { x - from };
+                        (v * 75.0).round() / 75.0
+                    })
+                    .filter(|v| *v > 0.0)
+                    .collect();
+                let mut s = Track {
+                    markers: Vec::new(),
+                    indexes,
+                    ..t.clone()
+                };
+                if k > 0 {
+                    let m = &t.markers[k - 1];
+                    s.title = t.song_title(k);
+                    if !m.artist.trim().is_empty() {
+                        s.artist = m.artist.clone();
+                    }
+                    s.composer = m.composer.clone();
+                    s.isrc = m.isrc.clone();
+                    s.lyricist.clear();
+                    s.iswc.clear();
+                    s.gap = 0.0;
+                    s.crossfade = 0.0;
+                    s.marker = 0.0;
+                    s.fade_in = 0.0;
+                }
+                if k + 1 < starts.len() {
+                    s.fade_out = 0.0;
+                }
+                q.tracks.push(s);
+            }
+        }
+        q
+    }
+}
+
 pub const TEMPLATE_EXT: &str = "nmlabt";
 
 pub fn templates_dir() -> Option<PathBuf> {
@@ -1312,6 +1489,8 @@ fn read_track(t: &toml::Table) -> Track {
             [a, b] if b > a && *a >= 0.0 => Some((*a, *b)),
             _ => None,
         },
+        markers: Vec::new(),
+        nirudaw: t.str("nirudaw"),
     }
 }
 
@@ -1626,5 +1805,69 @@ file = "/x/a.wav"
         assert_eq!(old.tone_of(0).match_db, [0.0; crate::blocks::MATCH_BANDS]);
         assert!(!old.to_toml().contains("[match]"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn track_markers_round_trip_and_by_song() {
+        let mut p = Project::default();
+        p.tracks.push(Track {
+            file: "/m/Side A.wav".into(),
+            title: "The Hill of Čachtice".into(),
+            isrc: "SEABC2600001".into(),
+            indexes: vec![10.0, 110.0],
+            fade_out: 3.0,
+            gap: 1.0,
+            markers: vec![
+                TrackMarker {
+                    at: 102.477,
+                    title: "Blood for the Countess".into(),
+                    isrc: "SEABC2600002".into(),
+                    ..Default::default()
+                },
+                TrackMarker {
+                    at: 30.0,
+                    ..Default::default()
+                },
+            ],
+            nirudaw: "/home/x/Music/NIRUDAW/Side A".into(),
+            ..Default::default()
+        });
+        p.tracks[0].tidy_markers(0.0);
+        p.tracks.push(Track {
+            file: "/m/Side B.wav".into(),
+            ..Default::default()
+        });
+        p.deliver.ascii_names = false;
+        let text = p.to_toml();
+        let q = Project::from_toml(&text, None).unwrap();
+        assert_eq!(q.tracks[0].markers, p.tracks[0].markers);
+        assert_eq!(q.tracks[0].markers[0].at, 30.0, "sorted");
+        assert_eq!(q.tracks[0].nirudaw, p.tracks[0].nirudaw);
+        assert!(!q.deliver.ascii_names);
+        assert!(Project::default().deliver.ascii_names);
+        assert_eq!(q.songs(), vec![(0, 0), (0, 1), (0, 2), (1, 0)]);
+        // By song: titles, ISRCs, gaps, fades and indexes per song.
+        let s = q.by_song();
+        assert_eq!(s.tracks.len(), 4);
+        let names: Vec<String> = s.tracks.iter().map(|t| t.name()).collect();
+        assert_eq!(
+            names,
+            [
+                "The Hill of Čachtice",
+                "The Hill of Čachtice (part 2)",
+                "Blood for the Countess",
+                "Side B"
+            ]
+        );
+        assert_eq!(s.tracks[0].gap, 1.0);
+        assert_eq!(s.tracks[2].gap, 0.0);
+        assert_eq!(s.tracks[0].fade_out, 0.0);
+        assert_eq!(s.tracks[2].fade_out, 3.0);
+        assert_eq!(s.tracks[0].isrc, "SEABC2600001");
+        assert_eq!(s.tracks[1].isrc, "");
+        assert_eq!(s.tracks[2].isrc, "SEABC2600002");
+        assert_eq!(s.tracks[0].indexes, vec![10.0]);
+        assert!((s.tracks[2].indexes[0] - 7.52).abs() < 0.01);
+        assert!(s.tracks.iter().all(|t| t.markers.is_empty()));
     }
 }

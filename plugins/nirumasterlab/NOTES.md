@@ -746,7 +746,7 @@ blessed again).
   code 0 when all were made without a FIX, 1 when one failed or has a FIX,
   2 for a wrong command line. `--batch --help` lists the styles and
   bundles. A watch folder that masters new files by itself is not there
-  yet.
+  yet. 0.60 adds `--album` (one album; see "Album batch" below).
 
 #### Track chain
 
@@ -1107,6 +1107,89 @@ for a clipped or already limited mix; the fix is one undo step.
 The plugin has Master, Advanced, Bands, Output, Analysis and Checks. The
 app shows Bands and Output as sub-pages of Advanced (a row at the top of
 each; `detail::tab_page` keeps the Advanced tab lit).
+
+## 0.60: songs inside a mix, albums in one go, NIRUDAW round trips
+
+### Song starts (track markers)
+
+* A track can hold more than one song: `Track::markers` (each with
+  `at`, seconds after the track's start, and the song's title, artist,
+  composer and ISRC; the audio before the first marker is the track's
+  own song). Saved as `[[track.marker]]` tables after the track. The
+  album numbers count songs (`Project::song_number`), so the CD flags
+  and clip names on the Timeline show album numbers.
+* The track is mastered as one piece (one chain run, one level: no
+  limiter or compressor restart, no level jump). `Project::by_song`
+  makes the per-song view the writers use, and `render::Songs` splits
+  each program's marks at the markers after mastering: digital files
+  cut on the marker's sample (the songs of a track join back into the
+  unsplit master bit for bit, so gapless players play it as one piece),
+  CD tracks on the nearest CD frame (index 1, no pregap), CD index marks
+  of the track moved to the song they fall in. Measured on generated
+  songs (a count-in over a ringing chord, the owner's case): the step at
+  the join is no larger than the steps around it in 32-bit float and in
+  dithered 24-bit FLAC, so no edge fades are made (a fade would break
+  the gapless join; a player that is not gapless plays a short silence,
+  as with any album). A song cut from a track is not checked against the
+  loudness target on its own (its track is).
+* Vinyl and tape sides hold whole tracks: the songs of a track never
+  land on two sides (automatic sides split by track, explicit sides are
+  per track). The timing sheet lists every song with its start.
+* Timeline: SONG START (Shift+M) puts a marker at the playhead; a
+  triangle in the marker lane and a line with "number title" on the
+  waveform show it. Click the triangle or the label to select it (the
+  sidebar then shows the song: TITLE, ARTIST, ISRC, STARTS AT, BEFORE
+  THE ATTACK, QUIETEST POINT, HEAR JOIN, DELETE), drag to move (sample
+  exact, the grid when one is on), Delete removes it. Trimming the
+  track's first clip start keeps the markers on the audio.
+* BEFORE THE ATTACK (`timeline::snap_to_attack`): attacks are where the
+  first-differenced mono signal (the highs) rises 9 dB or more over the
+  100 ms before (4 ms frames every 2 ms); the earliest one rising 20 dB
+  or more (a hit out of a quieter moment, as a count-in after a ringing
+  chord) wins, else the strongest; the marker goes 10 ms before its
+  first sample. Within a second of the marker. QUIETEST POINT
+  (`snap_to_quiet`): the middle of the quietest 10 ms within 0.25 s.
+* HEAR JOIN (J; on the Album page J hears the join after the selected
+  track): the last 5 s of the selected song and the first 5 s of the
+  next, through the master, then it stops (`timeline::join_range`; a
+  track change includes the gap).
+
+### Album batch
+
+`--batch DIR ... --album [TITLE]` makes one project of the folder's
+files (name order, or `--order FILE`) and renders it once: the style's
+preset with the moves the whole record suggests (its first 20 minutes),
+one target, Between songs from `--between even|album` or the style.
+`--markers FILE` (lines `file, time, title`, time 0 naming the first
+song, or TOML `[[marker]]` tables) and `--titles FILE` (a title a line
+in album order; the markers file's titles win) name the songs. Sides:
+automatic by length (whole files) or `--sides files`. `--artist`,
+`--year` and `--genre` set the tags (also per-file batches). `--bundle`
+takes several (`bandcamp,lp12,c60`). The project is saved next to the
+deliverables (`<album>.nmlab`) to open and adjust; Batch summary.txt
+lists every song with its file and start.
+
+### Names and tags
+
+Tags keep every character (WAV LIST/INFO and axml in UTF-8, bext folded
+to ASCII as before; FLAC and Opus Vorbis comments; ID3v2.3 in UTF-16
+where Latin-1 is not enough; MP4). File and folder names are plain ASCII
+by default (`Deliver::ascii_names`, `ascii_names = false` in the project
+keeps them as typed): letters with accents lose them ("The Hill of
+Čachtice" is written "01 The Hill of Cachtice.flac"), characters with no
+plain form are left out (`wav::ascii_only`).
+
+### NIRUDAW round trip
+
+"IN NIRUDAW" (Timeline, the clip panel) runs `nirudaw new TITLE --audio
+MIX --dir <project folder>/NIRUDAW/<title>` the first time (a NIRUDAW
+project at the mix's rate with the mix on a track called MIX; the
+folder is kept in `Track::nirudaw`), then `nirudaw open DIR` (the
+running engine opens it, or one starts with it, and the DAW's window).
+The app watches every such project's `export` folder: a mix exported
+there is offered as "New mix for track N" (USE NEW MIX in the clip
+panel, USE IT on the Album page), which replaces the mix and keeps every
+setting, marker and edit. `NIRUDAW_BIN` names another `nirudaw`.
 
 ## Known limits
 

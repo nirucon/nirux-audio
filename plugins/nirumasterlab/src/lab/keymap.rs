@@ -132,6 +132,7 @@ pub const BINDINGS: &[Binding] = &[
     b("Down", Only(AL), "select the track below", "Up / Down"),
     b("Enter", Only(AL), "play from the selected track", "Enter"),
     b("Delete", Only(AL), "remove the selected track", "Delete"),
+    b("J", Only(AL_TL), "hear the join", "J"),
     // Timeline.
     b("End", Only(TL), "playhead to the end", "Home / End"),
     b("Left", Only(TL), "nudge left", "Left / Right"),
@@ -143,11 +144,12 @@ pub const BINDINGS: &[Binding] = &[
     b(
         "Delete",
         Only(TL),
-        "join the clip to the one before",
+        "delete the song start, else join the clip back",
         "Delete",
     ),
     b("S", Only(TL), "split", "S"),
     b("M", Only(TL), "CD index mark", "M"),
+    b("Shift+M", Only(TL), "song start (track marker)", "Shift+M"),
     b("T", Only(TL), "track start", "T"),
     b("+", Only(TL), "zoom in", "+ / -"),
     b("=", Only(TL), "zoom in", "+ / -"),

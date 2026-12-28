@@ -124,6 +124,93 @@ pub fn test_mix(sr: f32, secs: f32) -> (Vec<f32>, Vec<f32>) {
     (l, r)
 }
 
+/// Deterministic songs played one into the next with no silence between
+/// them (0.60, for the track marker tests): song `k` lasts `lens[k]`
+/// seconds, has its own tempo and key, tremolo-picked distorted guitar,
+/// bass, kick, snare and hi-hats; the band stops 1.2 s before a song's
+/// end and its last chord rings out into the next song, which starts
+/// with a four-hit hi-hat count-in at its first sample. Returns the audio and where each
+/// song starts (frames). Never a recording.
+pub fn test_songs(sr: f32, lens: &[f32]) -> (Vec<f32>, Vec<f32>, Vec<usize>) {
+    use std::f32::consts::TAU;
+    let mut starts = Vec::new();
+    let mut total = 0usize;
+    for s in lens {
+        starts.push(total);
+        total += (s * sr).round() as usize;
+    }
+    let mut nz = niruaudio::dsp::Noise::new(0x5eed_0060);
+    let (mut hp, mut lp) = (0.0f32, 0.0f32);
+    let mut l = Vec::with_capacity(total);
+    let mut r = Vec::with_capacity(total);
+    let mut ring = 0.0f32;
+    let decay = (-1.5 / sr).exp();
+    let chord = |t: f32, root: f32| {
+        [1.0f32, 1.5, 2.0]
+            .iter()
+            .map(|m| ((TAU * root * 2.0 * m * t).sin() * 6.0).tanh())
+            .sum::<f32>()
+            * 0.08
+    };
+    for i in 0..total {
+        let k = starts.iter().rposition(|s| *s <= i).unwrap_or(0);
+        let t = (i - starts[k]) as f32 / sr;
+        let tg = i as f32 / sr;
+        let bpm = 150.0 + 24.0 * k as f32;
+        let beat = 60.0 / bpm;
+        let root = [41.2f32, 46.25, 55.0, 36.7][k % 4];
+        // The count-in: four hats a beat apart, then the band.
+        let count = if k > 0 { 4.0 * beat } else { 0.0 };
+        let w = nz.next();
+        hp = 0.6 * hp + 0.4 * w;
+        let hiss = w - hp;
+        let mut hat = 0.0;
+        let mut band = 1.0f32;
+        if t < count {
+            let b = (t / beat).fract() * beat;
+            hat = hiss * (-b * 60.0).exp() * 0.5;
+            band = 0.0;
+        }
+        let tb = t - count;
+        // The band stops 1.2 s before a song that another follows ends:
+        // its last chord rings out into the next song's count-in.
+        let len = lens[k];
+        if k + 1 < lens.len() && t > len - 1.2 {
+            band = 0.0;
+        }
+        let (mut kick, mut snare, mut bass) = (0.0f32, 0.0f32, 0.0f32);
+        let gtr;
+        // Cymbals wash over the band and ring out with the last chord.
+        let mut wash = hiss * 0.12 * ring;
+        if band > 0.0 {
+            let b = (tb / beat).fract() * beat;
+            let beat_no = (tb / beat) as usize;
+            kick = (TAU * (45.0 + 70.0 * (-b * 35.0).exp()) * b).sin() * (-b * 10.0).exp();
+            if beat_no % 2 == 1 {
+                snare = hiss * (-b * 16.0).exp() * 0.8;
+            }
+            let e = (tb / (beat * 0.5)).fract() * beat * 0.5;
+            hat = hiss * (-e * 80.0).exp() * 0.25;
+            // Tremolo picking: sixteenths.
+            let q = (tb / (beat * 0.25)).fract();
+            let pick = 0.55 + 0.45 * (-q * 6.0).exp();
+            gtr = chord(tg, root) * pick;
+            bass = (TAU * root * tg).sin() * 0.22;
+            ring = 1.0;
+            wash = hiss * 0.12;
+        } else {
+            // The song's last chord rings out (under the next count-in).
+            ring *= decay;
+            let k_ring = if t < count { k + 3 } else { k };
+            gtr = chord(tg, [41.2f32, 46.25, 55.0, 36.7][k_ring % 4]) * ring;
+        }
+        lp = 0.4 * lp + 0.6 * gtr;
+        l.push(0.3 * kick + 0.5 * snare + 1.1 * lp + 0.9 * hat + bass + wash);
+        r.push(0.3 * kick + 0.45 * snare + 0.9 * lp + 0.7 * hat + bass + 0.8 * wash);
+    }
+    (l, r, starts)
+}
+
 /// A preset's sound as numbers: band levels (low, low mid, mid, presence,
 /// air) and the side level in dB, the crest factor and the peak, after
 /// the chain with a fixed drive. Rounded to 0.1 dB.

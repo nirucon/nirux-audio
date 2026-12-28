@@ -309,6 +309,8 @@ pub struct State {
     pub qs_between: Option<(usize, bool)>,
     /// The track the measuring thread works on.
     pub measuring: Option<usize>,
+    /// 0.60: the selected track marker on the timeline (track, marker).
+    pub marker: Option<(usize, usize)>,
 }
 
 /// A reference for matching: its normalised long-term spectrum and
@@ -606,6 +608,7 @@ impl App {
             qs_bundle: None,
             qs_between: None,
             measuring: None,
+            marker: None,
         };
         st.sync();
         let app = Arc::new(App {
@@ -1412,6 +1415,239 @@ impl App {
         self.state().offers.retain(|(t, _)| *t != track);
     }
 
+    // ------------------------------------------------------------ songs (0.60)
+
+    /// The selected song: the selected track marker's song, else the song
+    /// of the selected track under the playhead (its first when the
+    /// playhead is elsewhere). (track, song)
+    pub fn selected_song(&self) -> Option<(usize, usize)> {
+        let ph = self.playhead();
+        let st = self.state();
+        if st.project.tracks.is_empty() {
+            return None;
+        }
+        if let Some((t, k)) = st.marker {
+            if st
+                .project
+                .tracks
+                .get(t)
+                .is_some_and(|x| k < x.markers.len())
+            {
+                return Some((t, k + 1));
+            }
+        }
+        let t = st.selected.min(st.project.tracks.len() - 1);
+        let lay = st.layout();
+        let song = timeline::song_spans(&st.project, &lay)
+            .into_iter()
+            .filter(|s| s.track == t)
+            .rfind(|s| ph >= s.start)
+            .map(|s| s.song)
+            .unwrap_or(0);
+        Some((t, song))
+    }
+
+    /// Play across the join after the selected song (or at the selected
+    /// marker): see [`App::listen_join_at`].
+    pub fn listen_join(&self) {
+        let Some((t, k)) = self.selected_song() else {
+            return self.status("Add mixes first");
+        };
+        // A selected marker: the join at it (the song before it ends there).
+        let song = if self.state().marker.is_some() {
+            k - 1
+        } else {
+            k
+        };
+        self.listen_join_at(t, song);
+    }
+
+    /// Play across the join after song `song` of track `t`: its last 5 s
+    /// and the next song's first 5 s (and the gap between), through the
+    /// master, then stop.
+    pub fn listen_join_at(&self, t: usize, song: usize) {
+        let range = {
+            let st = self.state();
+            let lay = st.layout();
+            timeline::join_range(&st.project, &lay, t, song, JOIN_SECONDS)
+        };
+        match range {
+            Some((a, b)) => {
+                let rate = self.state().out_rate as f64;
+                self.seek_time(a);
+                self.ctl.stop_at.store((b * rate) as u64, Ordering::Relaxed);
+                self.ctl.playing.store(true, Ordering::Relaxed);
+                let n = self.state().project.song_number(t, song);
+                self.status(&format!(
+                    "Listening across the join of songs {n} and {}",
+                    n + 1
+                ));
+            }
+            None => self.status("The last song has no join after it"),
+        }
+    }
+
+    /// A track marker at the playhead (Shift+M): a new song starts there.
+    pub fn add_track_marker(&self) {
+        let ph = self.playhead();
+        let mut made = None;
+        self.edit("Track marker", |p, lens| {
+            made = timeline::add_track_marker(p, lens, ph)
+        });
+        match made {
+            Some((t, k)) => {
+                let mut st = self.state();
+                st.marker = Some((t, k));
+                st.selected = t;
+                st.clip = None;
+                let n = st.project.song_number(t, k + 1);
+                drop(st);
+                self.status(&format!(
+                    "Song {n} starts here: type its title in the sidebar"
+                ));
+            }
+            None => self.status(
+                "Put the playhead inside a track, half a second or more from its ends and from other markers",
+            ),
+        }
+    }
+
+    /// Delete the selected track marker (the songs around it join).
+    pub fn delete_track_marker(&self) -> bool {
+        let Some((t, k)) = self.state().marker else {
+            return false;
+        };
+        self.edit("Delete track marker", |p, _| {
+            if let Some(x) = p.tracks.get_mut(t) {
+                if k < x.markers.len() {
+                    x.markers.remove(k);
+                }
+            }
+        });
+        self.state().marker = None;
+        true
+    }
+
+    /// Move the selected marker to the attack (the first clear hit within
+    /// a second, 10 ms before it) or the quietest point (within 0.25 s).
+    pub fn snap_marker(&self, attack: bool) {
+        let Some((t, k)) = self.state().marker else {
+            return self.status("Select a track marker first");
+        };
+        let p = self.state().project.clone();
+        let Some(at) = p.tracks.get(t).and_then(|x| x.markers.get(k)).map(|m| m.at) else {
+            return;
+        };
+        let (l, r, rate) = match timeline::compose_track(&p, t) {
+            Ok(x) => x,
+            Err(e) => return self.status(&format!("Cannot read the mix: {e}")),
+        };
+        let to = if attack {
+            timeline::snap_to_attack(&l, &r, rate, at, 1.0)
+        } else {
+            timeline::snap_to_quiet(&l, &r, rate, at, 0.25)
+        };
+        match to {
+            Some(x) => {
+                self.edit(
+                    if attack {
+                        "Marker to the attack"
+                    } else {
+                        "Marker to the quietest point"
+                    },
+                    |p, lens| {
+                        let start = timeline::layout(p, lens)
+                            .tracks
+                            .get(t)
+                            .map(|s| s.start)
+                            .unwrap_or(0.0);
+                        timeline::move_track_marker(p, lens, t, k, start + x);
+                    },
+                );
+                self.status(&format!("Marker moved {:+.0} ms", (x - at) * 1000.0));
+            }
+            None => self.status(if attack {
+                "No clear attack within a second of the marker"
+            } else {
+                "Nothing to snap to here"
+            }),
+        }
+    }
+
+    /// "OPEN MIX IN NIRUDAW": the track's NIRUDAW project (made the first
+    /// time next to the album project, with the mix on a track) opens in
+    /// NIRUDAW. A mix exported from it is offered for the track.
+    pub fn open_in_nirudaw(&self, track: usize) {
+        let (title, file, have, base) = {
+            let st = self.state();
+            let Some(t) = st.project.tracks.get(track) else {
+                return;
+            };
+            (
+                t.name(),
+                st.project.track_path(track),
+                t.nirudaw.clone(),
+                st.project
+                    .path
+                    .as_ref()
+                    .and_then(|p| p.parent().map(Path::to_path_buf))
+                    .unwrap_or_else(|| {
+                        st.project
+                            .track_path(track)
+                            .parent()
+                            .map(Path::to_path_buf)
+                            .unwrap_or_default()
+                    }),
+            )
+        };
+        let exe = nirudaw_exe();
+        let dir = if !have.is_empty() && Path::new(&have).join("project.json").exists() {
+            PathBuf::from(have)
+        } else {
+            let p = nirumasterlab_core::render::safe_name(&self.state().project, &title);
+            let mut dir = base.join("NIRUDAW").join(&p);
+            let mut k = 2;
+            while dir.exists() {
+                dir = base.join("NIRUDAW").join(format!("{p} {k}"));
+                k += 1;
+            }
+            let out = std::process::Command::new(&exe)
+                .arg("new")
+                .arg(&title)
+                .arg("--audio")
+                .arg(&file)
+                .arg("--dir")
+                .arg(&dir)
+                .stdin(std::process::Stdio::null())
+                .output();
+            match out {
+                Ok(o) if o.status.success() => {}
+                Ok(o) => {
+                    return self.status(&format!(
+                        "NIRUDAW could not make the project: {}",
+                        String::from_utf8_lossy(&o.stderr).trim()
+                    ))
+                }
+                Err(e) => return self.status(&format!("NIRUDAW is not installed here ({e})")),
+            }
+            let d = dir.to_string_lossy().to_string();
+            self.edit("Open in NIRUDAW", |p, _| {
+                if let Some(t) = p.tracks.get_mut(track) {
+                    t.nirudaw = d.clone();
+                }
+            });
+            dir
+        };
+        let _ = std::fs::create_dir_all(dir.join("export"));
+        match spawn_detached(&exe, &["open".as_ref(), dir.as_os_str()]) {
+            Ok(()) => self.status(&format!(
+                "Opened in NIRUDAW. Export the mix there (EXPORT, mix): it is offered here for track {}",
+                track + 1
+            )),
+            Err(e) => self.status(&format!("NIRUDAW did not start: {e}")),
+        }
+    }
+
     // ------------------------------------------------------------ snapshots
 
     pub fn take_snapshot(&self, name: &str) {
@@ -1687,6 +1923,50 @@ pub fn parse_number(s: &str) -> Option<f64> {
     t.parse().ok().filter(|v: &f64| v.is_finite())
 }
 
+/// The seconds heard on each side of a join (0.60).
+pub const JOIN_SECONDS: f64 = 5.0;
+
+/// The `nirudaw` program (`NIRUDAW_BIN` for tests, else next to this one,
+/// else on the PATH).
+pub fn nirudaw_exe() -> PathBuf {
+    if let Some(b) = std::env::var_os("NIRUDAW_BIN") {
+        return PathBuf::from(b);
+    }
+    if let Some(d) = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(Path::to_path_buf))
+    {
+        let x = d.join("nirudaw");
+        if x.is_file() {
+            return x;
+        }
+    }
+    PathBuf::from("nirudaw")
+}
+
+/// Start a program in its own session (it outlives this one), its
+/// output discarded.
+fn spawn_detached(exe: &Path, args: &[&std::ffi::OsStr]) -> Result<(), String> {
+    use std::os::unix::process::CommandExt;
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    // SAFETY: setsid is async-signal-safe; it only detaches the child.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
 /// The recovery copy of an open project (written every minute while it
 /// has unsaved changes, removed on save and on a clean exit).
 pub fn recovery_path() -> Option<PathBuf> {
@@ -1852,6 +2132,8 @@ pub fn worker(app: Arc<App>, rx: Receiver<Job>) {
             });
     }
     let mut watcher: Option<(String, nirumasterlab_core::watch::Watcher)> = None;
+    // 0.60: the export folders of the tracks' NIRUDAW projects.
+    let mut daw_watcher: Option<(Vec<PathBuf>, nirumasterlab_core::watch::Watcher)> = None;
     loop {
         if app.quit.load(Ordering::Relaxed) {
             break;
@@ -1971,6 +2253,52 @@ pub fn worker(app: Arc<App>, rx: Receiver<Job>) {
                     ));
                     app.changed();
                 }
+            }
+        }
+        // NIRUDAW round trips: a mix exported from a track's NIRUDAW
+        // project is offered for that track.
+        let daw: Vec<(usize, PathBuf)> = {
+            let st = app.state();
+            st.project
+                .tracks
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| !t.nirudaw.is_empty())
+                .map(|(i, t)| (i, PathBuf::from(&t.nirudaw).join("export")))
+                .collect()
+        };
+        let dirs: Vec<PathBuf> = daw.iter().map(|x| x.1.clone()).collect();
+        if daw_watcher.as_ref().map(|w| &w.0) != Some(&dirs) {
+            daw_watcher = None;
+            if !dirs.is_empty() {
+                if let Ok(mut w) = nirumasterlab_core::watch::Watcher::new() {
+                    for d in &dirs {
+                        let _ = std::fs::create_dir_all(d);
+                        let _ = w.add(d);
+                    }
+                    daw_watcher = Some((dirs, w));
+                }
+            }
+        }
+        if let Some((_, w)) = daw_watcher.as_mut() {
+            for ch in w.poll() {
+                if !is_audio(&ch.path) {
+                    continue;
+                }
+                let Some(&(t, _)) = daw.iter().find(|x| ch.path.parent() == Some(x.1.as_path()))
+                else {
+                    continue;
+                };
+                let mut st = app.state();
+                st.offers.retain(|(k, _)| *k != t);
+                st.offers.push((t, ch.path.clone()));
+                drop(st);
+                app.status(&format!(
+                    "New mix for track {} from NIRUDAW: {}",
+                    t + 1,
+                    ch.path.file_name().unwrap_or_default().to_string_lossy()
+                ));
+                app.changed();
             }
         }
         // Plugin editors open: take their settings now and then.

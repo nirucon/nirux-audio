@@ -90,6 +90,42 @@ pub fn file_name(s: &str) -> String {
     }
 }
 
+/// A name for a file or folder of this project: [`file_name`], in plain
+/// ASCII when the project asks for safe names (0.60, the default:
+/// "The Hill of Čachtice" is written "The Hill of Cachtice").
+pub fn safe_name(p: &Project, s: &str) -> String {
+    if p.deliver.ascii_names {
+        fold_name(&file_name(s))
+    } else {
+        file_name(s)
+    }
+}
+
+/// A file name in plain ASCII (spaces left by characters with no plain
+/// form are joined; "Untitled" when nothing is left).
+fn fold_name(s: &str) -> String {
+    let t = crate::wav::ascii_only(s);
+    let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
+    let t = t.trim_matches('.').trim().to_string();
+    if t.is_empty() {
+        "Untitled".into()
+    } else {
+        t
+    }
+}
+
+/// The album's folder name (the title, else "Master").
+fn album_folder(p: &Project) -> String {
+    safe_name(
+        p,
+        if p.album.title.trim().is_empty() {
+            "Master"
+        } else {
+            &p.album.title
+        },
+    )
+}
+
 /// The local date and time ("2026-12-01 14:05") and its parts.
 pub fn now_local() -> (String, String, String) {
     let t = unsafe { libc::time(std::ptr::null_mut()) };
@@ -627,7 +663,10 @@ pub fn name_from_template(template: &str, f: &NameFields) -> String {
 fn track_names(p: &Project, tracks: &[usize]) -> Vec<String> {
     let mut out: Vec<String> = Vec::with_capacity(tracks.len());
     for &i in tracks {
-        let base = name_from_template(&p.deliver.name_template, &NameFields::for_track(p, i));
+        let mut base = name_from_template(&p.deliver.name_template, &NameFields::for_track(p, i));
+        if p.deliver.ascii_names {
+            base = fold_name(&base);
+        }
         let mut name = base.clone();
         let mut k = 2;
         while out.iter().any(|o| o.to_lowercase() == name.to_lowercase()) {
@@ -735,6 +774,111 @@ impl Scope {
     }
 }
 
+/// The album tracks (songs) of a render (0.60): the program's entries
+/// split at the tracks' markers, so the files, CD tracks and timing
+/// sheets follow the songs while every track was mastered whole.
+struct Songs {
+    /// The project by song (`Project::by_song`).
+    q: Project,
+    /// As `Scope::order` and `Scope::write`, by song.
+    order: Vec<(usize, bool)>,
+    write: Vec<bool>,
+    /// Per song: the project's track it is in.
+    source: Vec<usize>,
+    /// Per song: its track holds more than one song.
+    shared: Vec<bool>,
+    /// The program is split (not for a range bounce).
+    split: bool,
+}
+
+impl Songs {
+    fn new(p: &Project, scope: &Scope) -> Songs {
+        let split = !matches!(scope.mode, Mode::Range(..))
+            && p.tracks.iter().any(|t| !t.markers.is_empty());
+        if !split {
+            let n = p.tracks.len();
+            return Songs {
+                q: p.clone(),
+                order: scope.order.clone(),
+                write: scope.write.clone(),
+                source: (0..n).collect(),
+                shared: vec![false; n],
+                split,
+            };
+        }
+        let q = p.by_song();
+        let mut first = Vec::with_capacity(p.tracks.len());
+        let mut source = Vec::new();
+        let mut shared = Vec::new();
+        for (i, t) in p.tracks.iter().enumerate() {
+            first.push(source.len());
+            for _ in 0..t.songs() {
+                source.push(i);
+                shared.push(t.songs() > 1);
+            }
+        }
+        let mut order = Vec::new();
+        for &(i, phantom) in &scope.order {
+            if phantom {
+                order.push((first[i], true));
+            } else {
+                for k in 0..p.tracks[i].songs() {
+                    order.push((first[i] + k, false));
+                }
+            }
+        }
+        let write = source.iter().map(|&i| scope.write[i]).collect();
+        Songs {
+            q,
+            order,
+            write,
+            source,
+            shared,
+            split,
+        }
+    }
+
+    /// The program's marks (per entry of `scope.order`) split at the
+    /// markers: per entry of `self.order`. A cut is sample exact on the
+    /// marker (the files join gaplessly in order), on a CD the nearest
+    /// sector (CD frame).
+    fn marks(&self, p: &Project, scope: &Scope, marks: &[Mark], rate: u32, cd: bool) -> Vec<Mark> {
+        if !self.split {
+            return marks.to_vec();
+        }
+        let step = if cd { SAMPLES_PER_SECTOR as u64 } else { 1 };
+        let mut out = Vec::with_capacity(self.order.len());
+        for (k, &(i, phantom)) in scope.order.iter().enumerate() {
+            let m = marks[k];
+            let t = &p.tracks[i];
+            if phantom || t.markers.is_empty() {
+                out.push(m);
+                continue;
+            }
+            let mut cur = m;
+            let mut prev = m.start.max(m.audio);
+            for mk in &t.markers {
+                let mut x = m.audio + (mk.at.max(0.0) * rate as f64).round() as u64;
+                if cd {
+                    x = (x + step / 2) / step * step;
+                }
+                // Each song at least a frame (a sector) long, inside the track.
+                let x = x.max(prev + step).min(m.end.max(prev));
+                out.push(Mark { end: x, ..cur });
+                cur = Mark {
+                    pregap: x,
+                    start: x,
+                    audio: x,
+                    end: m.end,
+                };
+                prev = x;
+            }
+            out.push(cur);
+        }
+        out
+    }
+}
+
 /// Render a selection (see [`Selection`]) into `<album>/Selection <date>
 /// <time>` in the deliverables folder: the same pipeline, levels and
 /// files as [`render`], for part of the album.
@@ -790,11 +934,7 @@ pub fn render_selection(p: &Project, sel: &Selection, prog: &Progress) -> Result
         }
     };
     let (plan, lengths) = make_plan(&q, false)?;
-    let album = file_name(if p.album.title.trim().is_empty() {
-        "Master"
-    } else {
-        &p.album.title
-    });
+    let album = album_folder(p);
     let (_, date, time) = now_local();
     let base = p
         .out_dir()
@@ -824,11 +964,7 @@ pub fn render(p: &Project, prog: &Progress) -> Result<Outcome, String> {
     }
     prog.set(0.0, "Reading the mixes");
     let (plan, lengths) = make_plan(p, false)?;
-    let album = file_name(if p.album.title.trim().is_empty() {
-        "Master"
-    } else {
-        &p.album.title
-    });
+    let album = album_folder(p);
     let root = p.out_dir().join(&album);
     let mut outcome = run(
         p,
@@ -1027,6 +1163,7 @@ fn render_inner(
     let (created, date, time) = now_local();
     let mut outcome = Outcome::default();
     let total = plan.outs.len() as f32;
+    let songs = Songs::new(p, scope);
     let mut range_rep = Report {
         kind: "Selection".into(),
         album: p.album.title.clone(),
@@ -1047,6 +1184,7 @@ fn render_inner(
             Mode::Range(a, b) => Some((a, b)),
             _ => None,
         };
+        let marks = songs.marks(p, scope, &marks, rate, o == Out::Cd);
         let dir = if range.is_some() {
             root.to_path_buf()
         } else {
@@ -1054,7 +1192,7 @@ fn render_inner(
         };
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let ctx = Ctx {
-            p,
+            p: &songs.q,
             path: &path,
             rate,
             frames,
@@ -1066,8 +1204,10 @@ fn render_inner(
             created: &created,
             lengths,
             cd: o == Out::Cd,
-            order: &scope.order,
-            write: &scope.write,
+            order: &songs.order,
+            write: &songs.write,
+            source: &songs.source,
+            shared: &songs.shared,
             full: scope.mode == Mode::Full,
         };
         if let Some((a, b)) = range {
@@ -1196,6 +1336,10 @@ struct Ctx<'a> {
     cd: bool,
     order: &'a [(usize, bool)],
     write: &'a [bool],
+    /// Per album track (song, 0.60): the project's track it is in, and
+    /// whether that track holds more than one song.
+    source: &'a [usize],
+    shared: &'a [bool],
     /// The whole album (not a selection).
     full: bool,
 }
@@ -1384,7 +1528,13 @@ fn write_digital(c: &Ctx, rep: &mut Report, prog: &Progress) -> Result<(), Strin
                                 }
                             }
                         }
-                        let want = if p.master[LEVEL_MODE] >= 0.5 || p.master[LEVEL_MATCH] >= 0.5 {
+                        // A song cut from a longer track was mastered
+                        // with it: the track is on the target, not
+                        // each song.
+                        let want = if p.master[LEVEL_MODE] >= 0.5
+                            || p.master[LEVEL_MATCH] >= 0.5
+                            || c.shared[i]
+                        {
                             None
                         } else {
                             Some(p.master[LOUDNESS] + t.offset)
@@ -1726,11 +1876,14 @@ fn write_album_file(
     use crate::export::{album_cue, album_cues, album_cuesheet, AlbumTrack, Tags};
     let p = c.p;
     let d = &p.deliver;
-    let stem = file_name(if p.album.title.trim().is_empty() {
-        "Album"
-    } else {
-        &p.album.title
-    });
+    let stem = safe_name(
+        p,
+        if p.album.title.trim().is_empty() {
+            "Album"
+        } else {
+            &p.album.title
+        },
+    );
     let tracks: Vec<AlbumTrack> = c
         .marks
         .iter()
@@ -2161,7 +2314,6 @@ fn write_sides(c: &Ctx, rep: &mut Report, tape: bool) -> Result<(), String> {
             (b - a) as f64 / c.rate as f64
         })
         .collect();
-    let explicit: Vec<String> = p.tracks.iter().map(|t| t.side.clone()).collect();
     let (limits, max) = if tape {
         let m = deliver::tape_side_seconds(&d.tape_kind);
         ((m, m), m)
@@ -2169,7 +2321,24 @@ fn write_sides(c: &Ctx, rep: &mut Report, tape: bool) -> Result<(), String> {
         let l = deliver::vinyl_side_limits(d.vinyl_size, d.vinyl_rpm);
         (l, l.1)
     };
-    let sides = deliver::split_sides(&secs, &explicit, 2, max);
+    // Sides hold whole tracks (0.60): the songs of a track with markers
+    // stay on one side, the track never cut.
+    let mut groups: Vec<(usize, f64, String)> = Vec::new();
+    for i in 0..n {
+        match groups.last_mut() {
+            Some(g) if c.source[i] == g.0 => g.1 += secs[i],
+            _ => groups.push((c.source[i], secs[i], p.tracks[i].side.clone())),
+        }
+    }
+    let glens: Vec<f64> = groups.iter().map(|g| g.1).collect();
+    let gexplicit: Vec<String> = groups.iter().map(|g| g.2.clone()).collect();
+    let gsides = deliver::split_sides(&glens, &gexplicit, 2, max);
+    let sides: Vec<String> = (0..n)
+        .map(|i| {
+            let g = groups.iter().position(|g| g.0 == c.source[i]).unwrap_or(0);
+            gsides.get(g).cloned().unwrap_or_else(|| "A".into())
+        })
+        .collect();
     let mut names: Vec<String> = Vec::new();
     for s in &sides {
         if !names.contains(s) {
@@ -2538,6 +2707,27 @@ mod tests {
     }
 
     #[test]
+    fn safe_ascii_names() {
+        for (a, b) in [
+            ("01 The Hill of Čachtice", "01 The Hill of Cachtice"),
+            ("1. Åsa Ödlund - Svart källa", "1. Asa Odlund - Svart kalla"),
+            (
+                "Ærø Œuvre Straße Łódź Țară",
+                "AEro OEuvre Strasse Lodz Tara",
+            ),
+            ("Ørn 日本 ok", "Orn ok"),
+            ("日本", "Untitled"),
+        ] {
+            assert_eq!(fold_name(a), b);
+        }
+        let mut p = Project::default();
+        assert_eq!(safe_name(&p, "Nacht/und: Nebel"), "Nacht und Nebel");
+        assert_eq!(safe_name(&p, "Čachtice"), "Cachtice");
+        p.deliver.ascii_names = false;
+        assert_eq!(safe_name(&p, "Čachtice"), "Čachtice");
+    }
+
+    #[test]
     fn name_templates() {
         let f = |n: u32, title: &str| NameFields {
             number: n,
@@ -2696,6 +2886,8 @@ mod tests {
         d.album_file = true;
         d.adm_report = true;
         d.name_template = "{nn}. {artist} - {title}".into();
+        // The names as typed (0.60 writes plain ASCII names by default).
+        d.ascii_names = false;
         let prog = Progress::default();
         let (c0, k0) = cpu_seconds();
         let out = render(&p, &prog).unwrap();
@@ -3004,6 +3196,228 @@ mod tests {
             &prog
         )
         .is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The EP of the owner's job, short: two continuous files holding two
+    /// songs each, split by track markers (0.60).
+    pub(crate) fn ep(dir: &Path, a: f32, b: f32) -> Project {
+        std::fs::create_dir_all(dir.join("mixes")).unwrap();
+        let mut p = Project::default();
+        p.album.title = "Čachtice".into();
+        p.album.artist = "Funeral Curse".into();
+        p.album.year = "2026".into();
+        p.album.genre = "Black Metal".into();
+        let songs = [
+            ("The Hill of Čachtice", "Blood for the Countess"),
+            ("Nacht und Nebel", "The Black Mist"),
+        ];
+        for (k, (lens, (t1, t2))) in [[a, 3.6], [b, 3.2]].iter().zip(songs).enumerate() {
+            let (l, r, _) = crate::presets::test_songs(44100.0, lens);
+            let f = dir.join(format!("mixes/Side {}.wav", ["A", "B"][k]));
+            crate::wav::write_file(
+                &f,
+                44100,
+                &[&l, &r],
+                crate::wav::SampleFormat::Int24,
+                &Default::default(),
+            )
+            .unwrap();
+            p.tracks.push(Track {
+                file: f.to_string_lossy().to_string(),
+                title: t1.into(),
+                markers: vec![crate::project::TrackMarker {
+                    at: lens[0] as f64,
+                    title: t2.into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+        }
+        p.deliver.digital_rate = 44100;
+        p.path = Some(dir.join("ep.nmlab"));
+        p
+    }
+
+    fn cue_starts(cue: &str) -> Vec<u32> {
+        cue.lines()
+            .filter_map(|l| l.trim().strip_prefix("INDEX 01 "))
+            .map(|m| {
+                let v: Vec<u32> = m.split(':').map(|x| x.parse().unwrap()).collect();
+                (v[0] * 60 + v[1]) * 75 + v[2]
+            })
+            .collect()
+    }
+
+    /// The largest sample-to-sample step in `x[a..b]` (both channels).
+    fn max_step(x: &[Vec<f32>], a: usize, b: usize) -> f32 {
+        let mut m = 0.0f32;
+        for c in x {
+            for k in a.max(1)..b.min(c.len()) {
+                m = m.max((c[k] - c[k - 1]).abs());
+            }
+        }
+        m
+    }
+
+    /// Track markers: one master per file, cut into songs sample exact
+    /// for the files (the songs join back into the unsplit master bit for
+    /// bit, with no step at the join), CD tracks on the markers' frames,
+    /// vinyl and tape sides whole with the songs in the timing sheet,
+    /// tags in full Unicode and plain ASCII file names.
+    #[test]
+    fn track_markers_cut_songs_from_one_master() {
+        let dir = std::env::temp_dir().join(format!("nmlab-songs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (a, b) = (6.477f32, 5.950f32);
+        let mut p = ep(&dir, a, b);
+        p.deliver.vinyl = true;
+        p.deliver.tape = true;
+        p.deliver.mp3 = crate::codec::have_lame() || crate::codec::ffmpeg_has_mp3();
+        p.deliver.digital_bits = 32;
+        let prog = Progress::default();
+        let out = render(&p, &prog).unwrap();
+        let root = out.folder.clone();
+        assert!(
+            root.ends_with("Deliverables/Cachtice"),
+            "{}",
+            root.display()
+        );
+        let names = [
+            "01 The Hill of Cachtice",
+            "02 Blood for the Countess",
+            "03 Nacht und Nebel",
+            "04 The Black Mist",
+        ];
+        for n in names {
+            for ext in ["wav", "flac"] {
+                assert!(
+                    root.join(format!("Digital/{n}.{ext}")).exists(),
+                    "{n}.{ext}"
+                );
+            }
+        }
+        // The same album unsplit, for the comparisons.
+        let mut whole = p.clone();
+        for t in &mut whole.tracks {
+            t.markers.clear();
+        }
+        whole.album.title = "Whole".into();
+        let w = render(&whole, &prog).unwrap();
+        let dec = |f: &Path| crate::decode::decode_file(f).unwrap().channels;
+        for (k, (first, second, at)) in [(names[0], names[1], a), (names[2], names[3], b)]
+            .into_iter()
+            .enumerate()
+        {
+            let one = dec(&root.join(format!("Digital/{first}.wav")));
+            let two = dec(&root.join(format!("Digital/{second}.wav")));
+            // Sample exact: the first song ends on the marker.
+            assert_eq!(
+                one[0].len(),
+                (at as f64 * 44100.0).round() as usize,
+                "{first}"
+            );
+            let unsplit = dec(&w.folder.join(format!(
+                "Digital/{}.wav",
+                ["01 The Hill of Cachtice", "02 Nacht und Nebel"][k]
+            )));
+            for c in 0..2 {
+                let mut joined = one[c].clone();
+                joined.extend_from_slice(&two[c]);
+                assert!(joined == unsplit[c], "{first} + {second} is not the master");
+            }
+            // No click at the join: the step there is no larger than the
+            // steps in the 50 ms around it.
+            let n = one[0].len();
+            let joined: Vec<Vec<f32>> = (0..2)
+                .map(|c| [one[c].as_slice(), two[c].as_slice()].concat())
+                .collect();
+            let around = max_step(&joined, n - 2205, n - 1).max(max_step(&joined, n + 1, n + 2205));
+            let at_join = max_step(&joined, n, n + 1);
+            assert!(at_join <= around, "join step {at_join} against {around}");
+            for f in [&one, &two] {
+                let dc = f[0].iter().sum::<f32>() / f[0].len() as f32;
+                assert!(dc.abs() < 1e-3, "DC {dc}");
+            }
+        }
+        // 24-bit (dithered) songs join without a click too.
+        let flac = |n: &str| dec(&root.join(format!("Digital/{n}.flac")));
+        let (one, two) = (flac(names[0]), flac(names[1]));
+        let n = one[0].len();
+        let joined: Vec<Vec<f32>> = (0..2)
+            .map(|c| [one[c].as_slice(), two[c].as_slice()].concat())
+            .collect();
+        let around = max_step(&joined, n - 2205, n - 1).max(max_step(&joined, n + 1, n + 2205));
+        assert!(max_step(&joined, n, n + 1) <= around);
+        // Tags in full Unicode.
+        let bytes = std::fs::read(root.join(format!("Digital/{}.flac", names[0]))).unwrap();
+        let info = crate::flac::read_info(&bytes).unwrap();
+        let tag = |k: &str| {
+            info.tags
+                .iter()
+                .find(|t| t.0 == k)
+                .map(|t| t.1.clone())
+                .unwrap_or_default()
+        };
+        assert_eq!(tag("TITLE"), "The Hill of Čachtice");
+        assert_eq!(tag("ALBUM"), "Čachtice");
+        assert_eq!(tag("ARTIST"), "Funeral Curse");
+        assert_eq!(tag("TRACKNUMBER"), "1");
+        assert_eq!(tag("TRACKTOTAL"), "4");
+        let wi = crate::wav::read_info(&root.join(format!("Digital/{}.wav", names[1]))).unwrap();
+        assert_eq!(wi.meta.title, "Blood for the Countess");
+        assert_eq!(wi.meta.track, "2/4");
+        if p.deliver.mp3
+            && std::process::Command::new("ffprobe")
+                .arg("-version")
+                .output()
+                .is_ok()
+        {
+            let t = ffprobe(&root.join(format!("Digital/{}.mp3", names[0])));
+            assert!(t.contains("The Hill of Čachtice"), "{t}");
+            assert!(t.contains("Čachtice"), "{t}");
+        }
+        // CD: four tracks, the songs on the markers' CD frames.
+        let cue = std::fs::read_to_string(root.join("CD/disc.cue")).unwrap();
+        let starts = cue_starts(&cue);
+        assert_eq!(starts.len(), 4, "{cue}");
+        assert_eq!(starts[0], 150);
+        assert_eq!(
+            starts[1] - starts[0],
+            (a as f64 * 75.0).round() as u32,
+            "{cue}"
+        );
+        assert_eq!(
+            starts[3] - starts[2],
+            (b as f64 * 75.0).round() as u32,
+            "{cue}"
+        );
+        assert!(cue.contains("TITLE \"Blood for the Countess\""), "{cue}");
+        let wcue = std::fs::read_to_string(w.folder.join("CD/disc.cue")).unwrap();
+        let wst = cue_starts(&wcue);
+        assert_eq!((wst[0], wst[1]), (starts[0], starts[2]), "{wcue}");
+        // Vinyl and tape: a side per file, whole, the songs listed.
+        for kind in ["Vinyl", "Tape"] {
+            assert!(root.join(format!("{kind}/Side A.wav")).exists());
+            assert!(root.join(format!("{kind}/Side B.wav")).exists());
+            assert!(!root.join(format!("{kind}/Side C.wav")).exists());
+            for side in ["A", "B"] {
+                let s = dec(&root.join(format!("{kind}/Side {side}.wav")));
+                let ws = dec(&w.folder.join(format!("{kind}/Side {side}.wav")));
+                assert_eq!(s[0].len(), ws[0].len(), "{kind} side {side} is not whole");
+            }
+            let sheet =
+                std::fs::read_to_string(root.join(format!("{kind}/Timing sheet.txt"))).unwrap();
+            let a_part = &sheet[sheet.find("SIDE A").unwrap()..sheet.find("SIDE B").unwrap()];
+            assert!(a_part.contains(" 1. The Hill of Čachtice"), "{sheet}");
+            assert!(a_part.contains(" 2. Blood for the Countess"), "{sheet}");
+            assert!(
+                a_part.contains(&format!("starts  0:{:02}", a.round() as u32)),
+                "{sheet}"
+            );
+            let b_part = &sheet[sheet.find("SIDE B").unwrap()..];
+            assert!(b_part.contains(" 4. The Black Mist"), "{sheet}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
