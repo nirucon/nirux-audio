@@ -41,6 +41,21 @@ pub(super) fn quick_name(parts: &[Part], base: &str, skip: Option<u32>) -> Strin
     }
 }
 
+/// 1.11.0 nav: what a press on the SONG row's window does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MiniMode {
+    /// The window moves along (the view scrolls).
+    Move,
+    /// Its left edge: the start moves, the end stays (zoom).
+    Start,
+    /// Its right edge: the end moves, the start stays (zoom).
+    End,
+}
+
+/// 1.11.0 nav: how near an edge of the SONG row's window (px) a press
+/// takes that edge.
+const MINI_EDGE: f32 = 4.0;
+
 /// The text after a tab in a menu row is its key, drawn at the right.
 pub(super) fn split_hint(name: &str) -> (&str, &str) {
     name.split_once('\t').unwrap_or((name, ""))
@@ -134,7 +149,7 @@ impl RecordView {
 
     /// The song's length the overview spans: the music, parts, markers
     /// and loop, and the view, with a few bars after.
-    fn song_len(&self, g: &Geo, ctx: &Ctx) -> f64 {
+    pub(super) fn song_len(&self, g: &Geo, ctx: &Ctx) -> f64 {
         let p = ctx.project;
         let mut e = p.end_beat(ctx.tm).max(p.looping.end);
         if let Some(m) = p.markers.last() {
@@ -227,15 +242,98 @@ impl RecordView {
                 if lp.on { 0.9 } else { 0.3 },
             );
         }
-        // The part of the song the timeline shows.
+        // The part of the song the timeline shows (1.11.0 nav: a window
+        // to drag, with grips on its edges to zoom).
+        let (x0, x1) = self.mini_window(g, len);
+        let fr = R::new(x0.floor(), r.y + 1.0, (x1 - x0).max(4.0).round(), r.h - 2.0);
+        let dragging = match self.drag {
+            Some(Drag::Mini { mode, .. }) => Some(mode),
+            _ => None,
+        };
+        let hot = dragging.or(self.mini_hot);
+        c.rect(
+            fr,
+            pal.text,
+            if hot == Some(MiniMode::Move) {
+                0.14
+            } else {
+                0.07
+            },
+        );
+        c.rrect_stroke(fr, 2.0, pal.text, 0.7, 1.0);
+        if fr.w >= 10.0 {
+            for (mode, gx) in [
+                (MiniMode::Start, fr.x + 1.0),
+                (MiniMode::End, fr.right() - 3.0),
+            ] {
+                let lit = hot == Some(mode);
+                c.rect(
+                    R::new(gx, fr.y + 3.0, 2.0, (fr.h - 6.0).max(1.0)),
+                    if lit { pal.accent } else { pal.text },
+                    if lit { 1.0 } else { 0.55 },
+                );
+            }
+        }
+    }
+
+    /// 1.11.0 nav: the window's edges in the SONG row (x) for a song of
+    /// `len` beats.
+    pub(super) fn mini_window(&self, g: &Geo, len: f64) -> (f32, f32) {
         let span = (g.ruler.w / self.ppb) as f64;
-        let (x0, x1) = (
+        (
             self.mini_x(g, len, self.scroll_x),
             self.mini_x(g, len, self.scroll_x + span),
-        );
-        let fr = R::new(x0.floor(), r.y + 1.0, (x1 - x0).max(4.0).round(), r.h - 2.0);
-        c.rect(fr, pal.text, 0.07);
-        c.rrect_stroke(fr, 2.0, pal.text, 0.7, 1.0);
+        )
+    }
+
+    /// 1.11.0 nav: the beat under x in the SONG row (a song of `len`).
+    fn mini_beat(&self, g: &Geo, len: f64, x: f32) -> f64 {
+        let r = g.mini;
+        (((x - r.x - 2.0) / (r.w - 4.0).max(1.0)) as f64).clamp(0.0, 1.0) * len
+    }
+
+    /// 1.11.0 nav: what a press at x on the SONG row takes: an edge of
+    /// the window (within 4 px; a narrow window keeps its middle for
+    /// moving), the window, or nothing (outside it: a jump).
+    pub(super) fn mini_part(&self, g: &Geo, ctx: &Ctx, x: f32) -> Option<MiniMode> {
+        let (x0, x1) = self.mini_window(g, self.song_len(g, ctx));
+        let inner = if x1 - x0 >= 3.0 * MINI_EDGE {
+            MINI_EDGE
+        } else {
+            0.0
+        };
+        if x >= x0 - MINI_EDGE && x <= x0 + inner {
+            Some(MiniMode::Start)
+        } else if x >= x1 - inner && x <= x1 + MINI_EDGE {
+            Some(MiniMode::End)
+        } else if x > x0 && x < x1 {
+            Some(MiniMode::Move)
+        } else {
+            None
+        }
+    }
+
+    /// 1.11.0 nav: a drag on the SONG row: the window moves with the
+    /// mouse, or an edge moves and the zoom follows (the other edge
+    /// stays; the zoom keeps within Record's limits).
+    pub(super) fn mini_drag(&mut self, g: &Geo, mode: MiniMode, len: f64, anchor: f64, x: f32) {
+        let b = self.mini_beat(g, len, x);
+        let w = g.ruler.w.max(1.0);
+        self.glide = None;
+        match mode {
+            MiniMode::Move => self.scroll_x = (b - anchor).max(0.0),
+            MiniMode::Start => {
+                let end = anchor;
+                let ppb = (w / (end - b).max(1e-6) as f32).clamp(MIN_PPB, 480.0);
+                self.ppb = ppb;
+                self.scroll_x = (end - (w / ppb) as f64).max(0.0);
+            }
+            MiniMode::End => {
+                let start = anchor;
+                self.ppb = (w / (b - start).max(1e-6) as f32).clamp(MIN_PPB, 480.0);
+                self.scroll_x = start;
+            }
+        }
     }
 
     /// The playhead in the overview (overlay).
@@ -261,6 +359,10 @@ impl RecordView {
         self.scroll_x = (b - span * 0.5).max(0.0);
     }
 
+    /// A press on the SONG row (1.11.0 nav): on the window it grabs it
+    /// (a drag scrolls), on an edge it grabs that edge (a drag zooms),
+    /// elsewhere the view jumps there (centred) and a drag goes on
+    /// moving it; a double-click shows the whole song.
     pub(super) fn mini_down(
         &mut self,
         double: bool,
@@ -271,10 +373,23 @@ impl RecordView {
     ) {
         if double {
             self.zoom_fit(g, ctx);
-        } else {
-            self.mini_scroll(g, ctx, x);
-            self.drag = Some(Drag::Mini);
+            self.hand_scrolled(ctx, out);
+            out.push(Action::Redraw);
+            return;
         }
+        let len = self.song_len(g, ctx);
+        let span = (g.ruler.w / self.ppb) as f64;
+        let (mode, anchor) = match self.mini_part(g, ctx, x) {
+            Some(MiniMode::Move) => (MiniMode::Move, self.mini_beat(g, len, x) - self.scroll_x),
+            Some(MiniMode::Start) => (MiniMode::Start, self.scroll_x + span),
+            Some(MiniMode::End) => (MiniMode::End, self.scroll_x),
+            None => {
+                self.mini_scroll(g, ctx, x);
+                self.hand_scrolled(ctx, out);
+                (MiniMode::Move, self.mini_beat(g, len, x) - self.scroll_x)
+            }
+        };
+        self.drag = Some(Drag::Mini { mode, len, anchor });
         out.push(Action::Redraw);
     }
 
@@ -1146,7 +1261,7 @@ impl RecordView {
         if g.mini.contains(x, y) {
             let end = ctx.project.end_beat(ctx.tm);
             return say(&format!(
-                "The song: {}. Click or drag to go there, double-click shows it all, right-click: the FORM row",
+                "The song: {}. Drag the window to scroll, its edges to zoom; click outside it to jump there; double-click shows it all; right-click: the FORM row",
                 crate::ui::clock::length(ctx.tm, 0.0, end)
             ));
         }

@@ -271,6 +271,8 @@ impl Samples {
             (k < s.rows().len()).then_some(k)
         };
         match m.ev {
+            // 1.11.0 nav: whole wheel clicks come instead (ui/smooth.rs).
+            MouseEv::Smooth { .. } => false,
             MouseEv::Down { button, .. } => {
                 for (i, tr) in Self::tabs(r).iter().enumerate() {
                     if tr.contains(m.x, m.y) {

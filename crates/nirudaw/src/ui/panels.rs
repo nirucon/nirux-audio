@@ -103,6 +103,8 @@ enum Hit {
     /// Settings > I/O: hide a channel from the menus, or show it.
     IoHide(bool, u16, bool),
     Close,
+    /// 1.11.0 nav: a list's scroll bar: the rows in the list and in view.
+    ListBar(usize, usize),
     /// The greyed MP3 option (no libmp3lame).
     NoMp3,
     Tab(u8),
@@ -376,6 +378,9 @@ pub struct Panels {
     first_step: u8,
     /// The FX panel: a slot row dragged (from, to).
     chain_drag: Option<(usize, usize)>,
+    /// 1.11.0 nav: a list's scroll bar thumb held: the bar's trough, the
+    /// rows in the list and in view, and the grab point.
+    list_drag: Option<(R, usize, usize, f32)>,
     /// 1.6.4 click: Settings, TIME, Click: the slider held.
     click_drag: super::clickset::Drag,
     // 1.6.1 route
@@ -642,6 +647,7 @@ impl Panels {
             midi_seen: Vec::new(),
             first_step: 0,
             chain_drag: None,
+            list_drag: None,
             click_drag: Default::default(),
             key_pick: None,
             sends: Vec::new(),
@@ -1328,6 +1334,8 @@ impl Panels {
             let br = R::new(rr.right() - 92.0, rr.y + 5.0, 88.0, 22.0);
             self.btn(c, br, pal, "RESTORE", k == self.sel, Hit::Restore(k));
         }
+        // 1.11.0 nav: a scroll bar when the list is longer than the view.
+        self.list_bar(c, list, vs.len(), rows, pal);
         if vs.len() > rows {
             let kf = rows as f32 / vs.len() as f32;
             let th = (list.h - 8.0) * kf;
@@ -1422,6 +1430,8 @@ impl Panels {
             );
             self.hit(rr, Hit::Steps(k as i32 - cur as i32));
         }
+        // 1.11.0 nav: a scroll bar when the list is longer than the view.
+        self.list_bar(c, list, n, rows, pal);
     }
 
     /// The setlist: songs in order (NOW, READY, LOADING), their buttons,
@@ -1563,6 +1573,8 @@ impl Panels {
                 self.btn(c, br, pal, label, false, h);
             }
         }
+        // 1.11.0 nav: a scroll bar when the list is longer than the view.
+        self.list_bar(c, list, n, rows, pal);
         y = list.bottom() + 8.0;
         let ab = R::new(b.x, y, 150.0, 24.0);
         self.btn(c, ab, pal, "ADD THIS PROJECT", false, Hit::SongAddThis);
@@ -1679,6 +1691,8 @@ impl Panels {
             let xr = R::new(rr.right() - 34.0, rr.y + 3.0, 30.0, rr.h - 6.0);
             self.btn(c, xr, pal, "X", false, Hit::MomentRemove(k));
         }
+        // 1.11.0 nav: a scroll bar when the list is longer than the view.
+        self.list_bar(c, list, ms.len(), rows, pal);
     }
 
     fn section(c: &mut Canvas, x: f32, y: f32, pal: &Palette, text: &str) {
@@ -1856,6 +1870,8 @@ impl Panels {
                 self.btn(c, ar, pal, "AUTOSAVE NEWER", true, Hit::Open(k, true));
             }
         }
+        // 1.11.0 nav: a scroll bar when the list is longer than the view.
+        self.list_bar(c, list, st.projects.len(), rows, pal);
     }
 
     fn draw_devices(&mut self, c: &mut Canvas, b: R, st: &EngineState, pal: &Palette) {
@@ -3666,6 +3682,8 @@ impl Panels {
             );
             self.hit(R::new(rr.x + 24.0, rr.y, rr.w - 24.0, rr.h), Hit::Pick(k));
         }
+        // 1.11.0 nav: a scroll bar when the list is longer than the view.
+        self.list_bar(c, r, rows.len(), n, pal);
         if rows.len() > n {
             let kf = n as f32 / rows.len() as f32;
             let th = (r.h - 8.0) * kf;
@@ -4502,6 +4520,51 @@ impl Panels {
         self.list(c, R::new(b.x, y, b.w, b.bottom() - y), pal, &items);
     }
 
+    /// 1.11.0 nav: a list's scroll bar at its right (only when it has
+    /// more rows than fit).
+    fn list_scroll_bar(at: R, n: usize, rows: usize, scroll: usize) -> super::scrollbar::Bar {
+        super::scrollbar::Bar::new(at, true, n as f64, rows as f64, scroll as f64)
+    }
+
+    /// Draw a list's scroll bar over `list` (`n` rows, `rows` in view)
+    /// and make it pressable.
+    fn list_bar(&mut self, c: &mut Canvas, list: R, n: usize, rows: usize, pal: &Palette) {
+        if n <= rows {
+            return;
+        }
+        let t = super::scrollbar::THICK;
+        let at = R::new(
+            list.right() - t - 2.0,
+            list.y + 4.0,
+            t,
+            (list.h - 8.0).max(t),
+        );
+        let bar = Self::list_scroll_bar(at, n, rows, self.scroll);
+        bar.draw(c, pal, self.list_drag.is_some());
+        self.hits.push((at.grow(1.0), Hit::ListBar(n, rows)));
+    }
+
+    /// A press on a list's scroll bar (`hr`: its pressable rectangle).
+    fn list_press(&mut self, hr: R, n: usize, rows: usize, y: f32) {
+        let at = hr.grow(-1.0);
+        let bar = Self::list_scroll_bar(at, n, rows, self.scroll);
+        let y = y.clamp(at.y, at.bottom() - 0.01);
+        if let Some((hit, pos)) = bar.press(at.cx(), y) {
+            self.list_scroll_to(pos, rows);
+            if let super::scrollbar::Hit::Thumb { grab } = hit {
+                self.list_drag = Some((at, n, rows, grab));
+            }
+        }
+    }
+
+    /// The list scrolled to row `pos`; the selection stays in view (the
+    /// lists keep the selected row shown).
+    fn list_scroll_to(&mut self, pos: f64, rows: usize) {
+        self.scroll = pos.round().max(0.0) as usize;
+        let last = self.scroll + rows.max(1) - 1;
+        self.sel = self.sel.clamp(self.scroll, last);
+    }
+
     /// A list with a name and a description per row, `sel` lit.
     fn list(&mut self, c: &mut Canvas, r: R, pal: &Palette, items: &[(String, String)]) {
         w::well(c, r, pal);
@@ -4547,6 +4610,8 @@ impl Panels {
             );
             self.hit(rr, Hit::Pick(k));
         }
+        // 1.11.0 nav: a scroll bar when the list is longer than the view.
+        self.list_bar(c, r, items.len(), rows, pal);
         if items.len() > rows {
             let k = rows as f32 / items.len() as f32;
             let th = (r.h - 8.0) * k;
@@ -4600,6 +4665,12 @@ impl Panels {
                     click_outs(outs, out);
                     return true;
                 }
+                // 1.11.0 nav: a list's scroll bar (the thumb drags, the
+                // trough pages).
+                if let Some((hr, Hit::ListBar(n, rows))) = found {
+                    self.list_press(hr, n, rows, m.y);
+                    return true;
+                }
                 let hit = found.map(|(_, h)| h);
                 match hit {
                     Some(Hit::Field(f)) => {
@@ -4641,6 +4712,14 @@ impl Panels {
                 click_outs(o.into_iter().collect(), out);
                 true
             }
+            MouseEv::Drag if self.list_drag.is_some() => {
+                if let Some((at, n, rows, grab)) = self.list_drag {
+                    let bar = Self::list_scroll_bar(at, n, rows, self.scroll);
+                    self.list_scroll_to(bar.drag_to(m.y, grab), rows);
+                }
+                true
+            }
+            MouseEv::Up { .. } if self.list_drag.take().is_some() => true,
             MouseEv::Drag => {
                 if let Some((from, _)) = self.chain_drag {
                     let to = self.hits.iter().find_map(|(hr, h)| match h {
@@ -5564,6 +5643,8 @@ impl Panels {
             Hit::What(x) => self.what = x,
             Hit::Format(f) => self.format = f,
             Hit::NoMp3 => out.push(PanelOut::Say(crate::mp3::MISSING_HINT.into(), true)),
+            // 1.11.0 nav: taken in `mouse` (never activated).
+            Hit::ListBar(..) => {}
             Hit::Norm(n) => self.norm = n,
             Hit::Tail => self.tail = !self.tail,
             Hit::Gap => {

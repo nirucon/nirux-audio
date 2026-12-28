@@ -24,6 +24,7 @@ mod edit_audio;
 mod edit_comp;
 mod edit_draw;
 mod edit_env;
+mod edit_nav; // 1.11.0 nav
 #[cfg(test)]
 mod edit_tests;
 mod edit_warp; // 1.10.0 quant
@@ -43,6 +44,8 @@ pub mod live;
 pub mod lyrics_lane;
 pub mod menu;
 pub mod mix;
+#[cfg(test)]
+mod nav_tests; // 1.11.0 nav
 pub mod newtrack; // 1.6.6 tracks
 pub mod outs_ui; // 1.6.1 outs
 pub mod panels;
@@ -54,9 +57,11 @@ pub mod presets;
 pub mod reclive;
 pub mod record;
 pub mod samples;
+pub mod scrollbar; // 1.11.0 nav
 pub mod seg;
 pub mod shapes;
 pub mod sizes; // 1.6.2 sizes
+pub mod smooth; // 1.11.0 nav
 pub mod snap; // 1.6.2 snap
 pub mod songs_lane;
 pub mod stripsui; // 1.8.0 strips
