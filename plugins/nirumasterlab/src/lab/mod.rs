@@ -33,6 +33,8 @@ pub mod player;
 pub mod playhead;
 pub mod prefs;
 pub mod refs;
+#[cfg(test)]
+mod songs_tests;
 pub mod sound;
 pub mod sound_undo;
 pub mod start;
