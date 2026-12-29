@@ -52,6 +52,7 @@ tracks and mixes.
 | [NIRUPULSE](#nirupulse) | Big ambient percussion: every hit a small soundscape (up to twelve players, near or far across a valley, a swell that lands on the beat), eight pads of synthesized skins, metal, wood, bone, earth, weather and noir or your own samples, in a DAW or as a standalone app | App, CLAP, VST3 (instrument) |
 | [NIRUSVARTSYNTH](#nirusvartsynth) | Dark instrument where the room is the instrument: eight impossible resonating objects struck, bowed, scraped or breathed, a bed and a melody part, a shadow of noise with the notes carved out of it, a ghost that plays your phrases back half forgotten, in a DAW or as a standalone app | App, CLAP, VST3 (instrument) |
 | [NIRUBASS](#nirubass) | Modelled electric bass: P-Bass (fingers, pick, flatwounds), Rickenbacker (fingers, pick), Jazz Bass and fretless in E, B and F# standard with four or five strings, played from MIDI by a bassist that chooses strings and frets; a clean DI for NIRURIG | CLAP, VST3 (instrument) |
+| [NIRUTRIGGER](#nirutrigger) | Drum and percussion trigger: finds the hits in a track and layers or replaces them with samples, a kit piece or synthesized SUB, NOISE, TOM TONE, CLICK and BOOM layers, sample exact; eight slots, LEARN or AUTO to split congas or a kit mic into sounds, sidechain key against bleed | CLAP, VST3, LV2 |
 | [NIRUDAW](#nirudaw) | The lean DAW of the suite: record, edit, mix and play live with every plugin above hosted inside it; piano roll, mixer, automation, stems, REAPER export, and a Live view for the stage | App |
 
 Every plugin has presets grouped by use, A/B compare, your own presets, and
@@ -1210,6 +1211,45 @@ stands in at the same level until the pack is synced in. `nirudaw
 bass-sounds` lists them and says what plays on this machine.
 
 [Notes](plugins/nirubass/NOTES.md)
+
+## NIRUTRIGGER
+
+![NIRUTRIGGER](docs/screenshots/nirutrigger.png)
+
+A drum trigger for fattening or replacing hits: it finds every hit in a
+kick, snare, tom or percussion track and plays a sample or a synthesized
+layer on it, at the hit's own moment and strength. Up to eight slots,
+each a **sample** (a file, a folder of round robins and velocity layers,
+an SFZ piece or a NIRUDRUMS kit piece) or a **SYNTH** layer: **SUB** (a
+deep sine thump), **NOISE** (snare body), **TOM TONE** (follows each
+hit's pitch), **CLICK** and **BOOM**. A slot **LAYERS** under the
+original, **REPLACES** it (a short crossfade before each hit) or
+**FILLS** in only the soft hits.
+
+**SIMPLE** is enough to beef up a kick or a snare in a minute: choose a
+preset, turn **SENSITIVITY** until every hit has a marker in the view,
+set **MIX**. The view shows the last four seconds with a marker per hit
+in its slot's colour and the **THRESHOLD** line to drag; the pads light
+on each trigger and play when clicked. **ADVANCED** adds the bleed
+filters, the retrigger and flam guards, a **sidechain key** (the snare
+mic, so snare bleed in a tom mic does not trigger), the look-ahead and
+every slot setting: pan, pitch, decay, tone, invert, **PHASE ALIGN** (the
+lows sum with the original), a room, the velocity curve and range,
+round robin and the slot's own output.
+
+**Split** sends different sounds on one track to different slots: arm
+**LEARN** and click two or three hits of each sound (open, slap and mute
+of a conga), or let **AUTO 2/3/4** sort them. Unclear hits go nowhere.
+
+The look-ahead (0 to 30 ms, 5 by default) is reported to the host, so the
+triggers land where the hits were. In NIRUDAW, the TRIGGER dialog does
+the same offline, sample exact, to a new track, a track per slot, in
+place or as MIDI for NIRUDRUMS. Presets: DOOM KICK SUB, SNARE BODY, TOM
+TONE BOOST, HAND PERC ROOM, CINEMATIC BOOM LAYER, KICK REPLACE and CONGA
+SPLIT 3. Samples are your own: BROWSE starts in `~/Music/Drum-machines`,
+`~/Music/Samples` and the NIRUDRUMS kits; nothing ships with it.
+
+[Notes](plugins/nirutrigger/NOTES.md)
 
 ## NIRUDAW
 

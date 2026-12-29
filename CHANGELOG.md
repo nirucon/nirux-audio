@@ -36,6 +36,22 @@
   shows; QUANTIZE AUDIO still quantizes again from the recordings, and
   APPLY in a TIMING CHECK of quantized takes says so instead of
   quantizing the quantized take.
+- NIRUTRIGGER 0.1.0 (new plugin, CLAP, VST3 and LV2): a drum and
+  percussion trigger. Finds the hits in a track (an adaptive threshold
+  with SENSITIVITY, an attack band for soft strokes on a ringing drum,
+  retrigger and flam guards, bleed filters on the detector, a sidechain
+  key against bleed) and plays up to eight slots on them, sample exact
+  with a reported look-ahead (0, 3, 5, 10 or 30 ms): samples (a file, a
+  folder with round robins and velocity layers, an SFZ piece, a NIRUDRUMS
+  kit piece) or SYNTH layers (SUB, NOISE, TOM TONE following each hit's
+  pitch, CLICK, BOOM), each in LAYER, REPLACE (a crossfade duck) or FILL
+  mode with level, pan, pitch, decay, tone, invert, PHASE ALIGN, room,
+  velocity curve and range, round robin and its own output. SPLIT sorts
+  the sounds on one track into slots by LEARN (two or three clicked
+  examples) or AUTO 2/3/4. SIMPLE and ADVANCED pages, a hit view with
+  the draggable threshold and coloured hit markers, pads that light and
+  audition. Eight presets. The same engine offline as `nirutrigger::api`
+  for NIRUDAW (hits, render per slot, MIDI, state).
 
 ## 0.62.0 (2026-12-29)
 
