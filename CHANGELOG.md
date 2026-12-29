@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- NIRUDAW: two saves within the same second no longer overwrite each other's version in versions/; the second gets a -2 suffix.
+
 ## 0.63.0 (2026-12-29)
 
 - NIRUDAW 1.12.1: quitting asks first when work would be lost. Super+Q

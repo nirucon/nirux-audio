@@ -200,13 +200,28 @@ pub fn stamp() -> String {
     }
 }
 
+/// A file name in `vdir` for a new version: `PREFIX-STAMP.json`, or
+/// `PREFIX-STAMP-2.json` (and up) when a version was already written in the
+/// same second, so two saves in one second never overwrite each other.
+fn free_version_path(vdir: &Path, prefix: &str) -> std::path::PathBuf {
+    let s = stamp();
+    let first = vdir.join(format!("{prefix}-{s}.json"));
+    if !first.exists() {
+        return first;
+    }
+    (2..)
+        .map(|n| vdir.join(format!("{prefix}-{s}-{n}.json")))
+        .find(|p| !p.exists())
+        .unwrap_or(first)
+}
+
 /// Write project.json (atomically) and a copy in versions/ (the last 50
 /// are kept). A saved project has no autosave left over.
 pub fn save(dir: &Path, p: &Project) -> Result<(), String> {
     let text = serde_json::to_vec_pretty(p).map_err(|e| e.to_string())?;
     write_atomic(&dir.join("project.json"), &text)?;
     let vdir = dir.join("versions");
-    write_atomic(&vdir.join(format!("project-{}.json", stamp())), &text)?;
+    write_atomic(&free_version_path(&vdir, "project"), &text)?;
     prune_versions(&vdir, KEEP_VERSIONS);
     prune_policy(&vdir, now_secs(), VERSIONS_MAX_BYTES);
     let _ = std::fs::remove_file(dir.join("autosave.json"));
@@ -930,6 +945,21 @@ mod tests {
         bad.format = "nirudaw-project 9".into();
         std::fs::write(dir.join("project.json"), serde_json::to_vec(&bad).unwrap()).unwrap();
         assert!(load(&dir, false).is_err());
+        let _ = std::fs::remove_dir_all(h);
+    }
+
+    #[test]
+    fn two_saves_in_one_second_keep_two_versions() {
+        let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let h = home("vsec");
+        let mut p = Project::new("x");
+        save(&h, &p).unwrap();
+        p.name = "y".into();
+        save(&h, &p).unwrap();
+        p.name = "z".into();
+        save(&h, &p).unwrap();
+        // The saves land within a second or two; none overwrites another.
+        assert_eq!(versions(&h).len(), 3);
         let _ = std::fs::remove_dir_all(h);
     }
 
