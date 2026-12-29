@@ -2398,7 +2398,11 @@ step.
   part when the project has no songs), for the clip or the selection.
 - TIMING CHECK: QUANTIZE AUDIO opened with its report, to see how tight
   a take is before deciding what to do with it (`Alt+Q` in Edit, for the
-  selection when there is one). Nothing changes until APPLY.
+  selection when there is one). Nothing changes until APPLY. From 1.12.1
+  it measures what plays: after QUANTIZE AUDIO, the quantized takes, not
+  the recordings under them (the summary says "in the quantized takes as
+  they play", and APPLY there points to QUANTIZE AUDIO..., which
+  quantizes again from the recordings).
 - STRETCH TO TEMPO: audio played at one tempo laid onto the project's
   tempo (the pitch stays). PLAYED AT is the clip's own tempo (NIRUDAW
   guesses it from the audio; a loop of 4, 8, 16 or 32 beats snaps
@@ -4624,7 +4628,8 @@ without either it covers every clip:
 - `nirudaw timing DIR --tracks 'TOM L,TOM R,CONGAS' [--guide TRACK]
   [--reference grid|local|track:NAME]` prints the timing check per song
   (per part without songs) as a table: `| song | hits | p50 | p90 |
-  >20 ms | >30 ms |`.
+  >20 ms | >30 ms |`. It measures the takes that play (1.12.1): run it
+  after `nirudaw quantize --apply` to see the improvement.
 - `nirudaw quantize DIR --tracks ... [--preset 'FIX THE WORST']
   [--reference ...] [--strength %] [--window %] [--swing %]
   [--only-off-by MS] [--groove-bars N] [--flam-guard MS] [--grid 1/16]

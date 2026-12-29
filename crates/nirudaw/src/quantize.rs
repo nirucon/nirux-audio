@@ -600,6 +600,25 @@ pub fn partners(
     out
 }
 
+/// 1.12.1: `clips` (from `partners`) read from the takes they play
+/// instead of their recordings: what TIMING CHECK and `nirudaw timing`
+/// measure (after QUANTIZE AUDIO, the warped takes).
+pub fn as_played(
+    p: &Project,
+    clips: Vec<(u32, (String, u64), String)>,
+) -> Vec<(u32, (String, u64), String)> {
+    clips
+        .into_iter()
+        .map(|(id, b, name)| {
+            let f = p
+                .find_clip(id)
+                .and_then(|(_, c)| crate::warp::played_of(c))
+                .unwrap_or(b);
+            (id, f, name)
+        })
+        .collect()
+}
+
 fn clip_frames(c: &Clip) -> u64 {
     match &c.data {
         ClipData::Audio { frames, .. } => *frames,

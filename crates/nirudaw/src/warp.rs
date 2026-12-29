@@ -798,6 +798,14 @@ pub fn base_of(c: &crate::model::Clip) -> Option<(String, u64)> {
     })
 }
 
+/// 1.12.1: the take clip `c` plays (a warped take's `*-warp.wav`, else the
+/// recording): its file and its frame at clip frame 0. TIMING CHECK and
+/// `nirudaw timing` measure this, QUANTIZE AUDIO reads `base_of`.
+pub fn played_of(c: &crate::model::Clip) -> Option<(String, u64)> {
+    let t = c.audio()?;
+    Some((t.file.clone(), t.src))
+}
+
 /// The markers of clip `c`'s warp in frames of the clip (where the hit
 /// is as recorded, where it plays), with the warp.
 pub fn clip_marks(c: &crate::model::Clip) -> Option<(Vec<(i64, i64)>, &Warp)> {

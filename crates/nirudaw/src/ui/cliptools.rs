@@ -1069,8 +1069,19 @@ impl Dialog {
         let across = ACROSS.with(|a| std::mem::take(&mut *a.borrow_mut()));
         let mut qclips = Vec::new();
         let mut qnames = Vec::new();
+        // 1.12.1: TIMING CHECK reads the takes that play (a quantized
+        // clip's warped take), QUANTIZE AUDIO the recordings.
+        let read = |x: &Clip| {
+            if report {
+                crate::warp::played_of(x)
+            } else {
+                crate::warp::base_of(x)
+            }
+        };
+        let mut played = false;
         if r.tool == Tool::Quantize {
-            files = crate::warp::base_of(c).into_iter().collect();
+            played |= report && crate::warp::warp_of(c).is_some();
+            files = read(c).into_iter().collect();
             qclips.push(c.id);
             qnames.push(t.name.clone());
             let mut cands: Vec<u32> = Vec::new();
@@ -1090,7 +1101,8 @@ impl Dialog {
                 if qclips.contains(&id) || !together || !x.comp.is_empty() {
                     continue;
                 }
-                if let Some(b) = crate::warp::base_of(x) {
+                if let Some(b) = read(x) {
+                    played |= report && crate::warp::warp_of(x).is_some();
                     files.push(b);
                     qclips.push(id);
                     qnames.push(xt.name.clone());
@@ -1239,6 +1251,7 @@ impl Dialog {
         // 1.11.0 quant2
         if tool == Tool::Quantize {
             d.q2_open(ctx, report);
+            d.q2.played = played;
         }
         Some(d)
     }
@@ -2118,6 +2131,13 @@ impl Dialog {
                 };
                 if attacks.is_empty() {
                     format!("No hits found{on} (more SENSITIVITY finds more)")
+                } else if self.q2.played {
+                    // 1.12.1: TIMING CHECK of quantized takes.
+                    format!(
+                        "{} {}{on} in the quantized takes as they play",
+                        attacks.len(),
+                        if attacks.len() == 1 { "hit" } else { "hits" },
+                    )
                 } else {
                     format!(
                         "{} {}{on}: {} move (up to {:.1} ms), {how}{}",
@@ -2990,6 +3010,12 @@ impl Dialog {
             // 1.11.0 quant2: the job `quantize::apply_found` made (as
             // `nirudaw quantize --apply` makes it).
             Preview::Quant { moves, .. } => {
+                // 1.12.1: a TIMING CHECK of quantized takes measured what
+                // plays; quantizing again starts from the recordings.
+                if self.q2.played {
+                    self.sends.push(Action::Say(quant2::PLAYED_APPLY.into()));
+                    return None;
+                }
                 if let Err(why) = self.q2_ready() {
                     self.sends.push(Action::Say(why));
                     return None;
@@ -5563,6 +5589,75 @@ mod tests {
         assert_eq!(t.tool, Tool::Quantize);
         assert!(t.q2.report);
         assert_eq!(t.q2_stats().hits, 8);
+        assert!(!t.q2.played, "a take as recorded");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 1.12.1: after QUANTIZE AUDIO, TIMING CHECK measures the warped take
+    /// that plays, not the recording under it; APPLY there says to use
+    /// QUANTIZE AUDIO..., which still reads the recording.
+    #[test]
+    fn timing_check_measures_the_take_that_plays() {
+        let dir = tmpdir("quant2-played");
+        let mut fx = demo(&dir);
+        fx.ui.grid = 0.5;
+        fx.ui.strength = 1.0;
+        let offs = [700i64, -500, 350, -1400, 450, -300, 1700, -650];
+        let mut x = vec![0.0f32; 200_000];
+        let mut on = vec![0.0f32; 200_000];
+        for (k, o) in offs.iter().enumerate() {
+            burst(&mut x, ((k as i64 + 1) * 20_000 + o) as usize, 0.6, 220.0);
+            burst(&mut on, (k + 1) * 20_000, 0.6, 220.0);
+        }
+        with_sound(&mut fx, &x);
+        // The quantized take: every hit on its eighth, the recording
+        // under TAKES (as the engine's render leaves it).
+        let warp = "media/voice-001-warp.wav";
+        crate::engine::media::write_wav_f32(&fx.dir.join(warp), 48_000, &[&on, &on]).unwrap();
+        let mut c = fx.clip(AUDIO);
+        if let ClipData::Audio { takes, ext, .. } = &mut c.data {
+            let rec = takes[0].clone();
+            takes.insert(
+                0,
+                crate::model::AudioTake {
+                    file: warp.into(),
+                    src: 0,
+                },
+            );
+            ext.warps = vec![crate::warp::Warp {
+                file: warp.into(),
+                base: rec.file.clone(),
+                off: 0,
+                how: Default::default(),
+                span: (0, x.len() as u64),
+                marks: Vec::new(),
+                xf: 192,
+            }];
+        }
+        c.take = 0;
+        crate::ops::apply(&mut fx.p, &Op::SetClip { clip: c }).unwrap();
+        let ctx = fx.ctx();
+        let mut t = ready(&fx, Tool::Timing);
+        assert!(t.q2.played);
+        let st = t.q2_stats();
+        assert_eq!(st.hits, 8);
+        assert!(st.p90 < 2.0, "the take that plays is on the grid: {st:?}");
+        let enter = KeyEvent {
+            key: Some(Key::Enter),
+            ..Default::default()
+        };
+        assert!(t.key(&enter, &ctx).is_none(), "nothing applied");
+        assert!(
+            t.sends
+                .iter()
+                .any(|a| matches!(a, Action::Say(m) if m == quant2::PLAYED_APPLY)),
+            "{:?}",
+            t.sends
+        );
+        // QUANTIZE AUDIO reads the recording under it, as before.
+        let q = ready(&fx, Tool::Quantize);
+        assert!(!q.q2.played);
+        assert!(q.q2_stats().over30 > 0.1, "{:?}", q.q2_stats());
         let _ = std::fs::remove_dir_all(dir);
     }
 

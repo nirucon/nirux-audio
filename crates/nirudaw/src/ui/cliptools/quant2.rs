@@ -57,7 +57,14 @@ pub(super) struct State {
     pub report: bool,
     /// What APPLY sends (`quantize::apply_found`'s job).
     pub job: Option<qz::Job>,
+    /// 1.12.1: a TIMING CHECK read quantized takes as they play (APPLY
+    /// then says to use QUANTIZE AUDIO..., which reads the recordings).
+    pub played: bool,
 }
+
+/// 1.12.1: APPLY in a TIMING CHECK of quantized takes.
+pub(super) const PLAYED_APPLY: &str =
+    "Timing check: this measured the quantized takes as they play; QUANTIZE AUDIO... quantizes again from the recordings";
 
 /// The audio tracks FOLLOW offers.
 fn follow_tracks(ctx: &Ctx) -> Vec<(u32, String)> {

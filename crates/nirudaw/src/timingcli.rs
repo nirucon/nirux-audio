@@ -2,7 +2,8 @@
 //!
 //! - `nirudaw timing PROJECT --tracks "TOM L,TOM R,CONGAS" [--guide TRACK]
 //!   [--reference grid|local|track:NAME] [--range BEAT:BEAT]... [--songs
-//!   A,B]`: the TIMING CHECK report per song (or part).
+//!   A,B]`: the TIMING CHECK report per song (or part). 1.12.1: of what
+//!   plays, so after QUANTIZE AUDIO the warped takes (`*-warp.wav`).
 //! - `nirudaw quantize PROJECT --tracks ... [--guide ...] [--preset NAME]
 //!   [settings] [--range BEAT:BEAT]... [--source drums|bass|guitar]
 //!   [--apply]`: QUANTIZE AUDIO as the dialog's APPLY (`quantize::run`,
@@ -337,7 +338,9 @@ struct Group {
     frames: u64,
 }
 
-fn groups(p: &Project, tracks: &[u32]) -> Vec<Group> {
+/// The groups of `tracks`, read from what plays (`played`: `timing`) or
+/// from the recordings (QUANTIZE AUDIO quantizes again from them).
+fn groups(p: &Project, tracks: &[u32], played: bool) -> Vec<Group> {
     let Some(lead) = p.track(tracks[0]) else {
         return Vec::new();
     };
@@ -354,6 +357,12 @@ fn groups(p: &Project, tracks: &[u32]) -> Vec<Group> {
             .map(|x| x.id)
             .collect();
         let clips = qz::partners(p, c.id, &across, true);
+        // 1.12.1: what plays (a quantized clip's warped take).
+        let clips = if played {
+            qz::as_played(p, clips)
+        } else {
+            clips
+        };
         if !clips.is_empty() {
             out.push(Group {
                 clips,
@@ -521,7 +530,7 @@ fn timing_run(args: &[String]) -> Result<String, String> {
     let tracks = track_list(&p, a.get("--tracks").ok_or("--tracks \"A,B,C\"")?)?;
     let s = settings(&p, &a, &tracks)?;
     let tm = TempoMap::new(&p.time, p.sample_rate);
-    let gs = groups(&p, &tracks);
+    let gs = groups(&p, &tracks, true);
     let spans = match ranges(&p, &a)? {
         Some(r) => r,
         None => {
@@ -626,7 +635,7 @@ fn quantize_run(args: &[String], check_open: bool) -> Result<String, String> {
     let spans = ranges(&p, &a)?;
     let mut jobs = Vec::new();
     let mut found = Vec::new();
-    for g in groups(&p, &tracks) {
+    for g in groups(&p, &tracks, false) {
         let frs: Vec<(u64, u64)> = match &spans {
             None => vec![(0, g.frames)],
             Some(v) => v.iter().filter_map(|r| frames_in(&tm, &g, *r)).collect(),

@@ -133,6 +133,50 @@ fn quantize_dry_run_and_apply() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// 1.12.1: after QUANTIZE AUDIO, `timing` measures the warped takes
+/// that play (it read the recordings under them before), so the
+/// improvement shows; QUANTIZE AUDIO still reads the recordings.
+#[test]
+fn timing_after_quantize_measures_the_takes_that_play() {
+    let (dir, _) = session("timing-played");
+    let d = dir.to_str().unwrap();
+    let tracks = ["--tracks", "CONGAS,TOM L,TOM R,OH"];
+    let mut t = vec![d];
+    t.extend(tracks);
+    let p90 = |out: &str| -> f64 {
+        let row = out.lines().find(|l| l.starts_with("| SECOND |")).unwrap();
+        row.split('|')
+            .nth(4)
+            .unwrap()
+            .trim()
+            .trim_end_matches(" ms")
+            .parse()
+            .unwrap()
+    };
+    let before = timing_run(&args(&t)).unwrap();
+    eprintln!("{before}");
+    let mut q = t.clone();
+    q.extend(["--preset", "on the grid", "--apply"]);
+    quantize_run(&args(&q), false).unwrap();
+    let p = crate::project::load(&dir, false).unwrap();
+    assert!(crate::warp::warp_of(&p.tracks[0].clips[0]).is_some());
+    let after = timing_run(&args(&t)).unwrap();
+    eprintln!("{after}");
+    assert!(p90(&before) > 25.0, "{before}");
+    assert!(
+        p90(&after) < p90(&before) / 3.0,
+        "the quantized takes are measured:\n{before}\n{after}"
+    );
+    // A dry run quantizes from the recordings again: as much to move as
+    // the first time.
+    let mut dry = t.clone();
+    dry.extend(["--preset", "on the grid"]);
+    let again = quantize_run(&args(&dry), false).unwrap();
+    assert!(again.contains("would move"), "{again}");
+    assert!(!again.contains("0 hits would move"), "{again}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn tempo_from_previews_and_applies() {
     let (dir, p0) = session("tempo");

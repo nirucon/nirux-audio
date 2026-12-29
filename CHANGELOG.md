@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- NIRUDAW 1.12.1: TIMING CHECK and `nirudaw timing` measure the takes
+  that play. After QUANTIZE AUDIO they read the quantized takes
+  (`*-warp.wav`), not the recordings under them, so the improvement
+  shows; QUANTIZE AUDIO still quantizes again from the recordings, and
+  APPLY in a TIMING CHECK of quantized takes says so instead of
+  quantizing the quantized take.
+
 ## 0.62.0 (2026-12-29)
 
 - NIRUDAW 1.12.0: BASS FOLLOW (the track menu, TOOLS > MIDI, COMMANDS,
