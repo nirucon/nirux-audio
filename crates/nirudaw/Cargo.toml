@@ -63,6 +63,7 @@ nirustrip = { path = "../../plugins/nirustrip" }
 nirusvartsynth = { path = "../../plugins/nirusvartsynth" }
 nirusynth = { path = "../../plugins/nirusynth" }
 nirutape = { path = "../../plugins/nirutape" }
+nirutrigger = { path = "../../plugins/nirutrigger" }
 nirutune = { path = "../../plugins/nirutune" }
 nirutuner = { path = "../../plugins/nirutuner" }
 niruutil = { path = "../../plugins/niruutil" }

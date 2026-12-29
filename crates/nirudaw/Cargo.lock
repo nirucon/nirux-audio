@@ -325,6 +325,7 @@ dependencies = [
  "nirusvartsynth",
  "nirusynth",
  "nirutape",
+ "nirutrigger",
  "nirutune",
  "nirutuner",
  "niruutil",
@@ -583,6 +584,13 @@ dependencies = [
 
 [[package]]
 name = "nirutape"
+version = "0.62.0"
+dependencies = [
+ "niruaudio",
+]
+
+[[package]]
+name = "nirutrigger"
 version = "0.62.0"
 dependencies = [
  "niruaudio",

@@ -2711,10 +2711,11 @@ fn takes_to_tracks_play_exactly_the_takes() {
 #[test]
 fn low_latency_bypasses_delaying_plugins_only_while_armed() {
     let d = tmp("lowlat");
-    // A plugin that reports latency as it comes.
+    // A plugin that reports latency as it comes (not NIRUTRIGGER: it adds
+    // a sound of its own on the impulse, so it is not a plain delay).
     let e = crate::plugins::all()
         .iter()
-        .filter(|e| !e.instrument() && !e.note_output)
+        .filter(|e| !e.instrument() && !e.note_output && e.slug != "nirutrigger")
         .find(|e| e.instantiate("", 48000.0, super::program::BLOCK).latency() > 64)
         .expect("a plugin with latency");
     let mut p = Project::new("lowlat");

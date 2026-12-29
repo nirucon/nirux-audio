@@ -637,6 +637,7 @@ registry!(
     nirueq::NiruEq,
     nirucomp::NiruComp,
     nirugate::NiruGate,
+    nirutrigger::NiruTrigger,
     nirustrip::NiruStrip,
     nirumix::NiruMix,
     niruvoc::NiruVoc,
@@ -676,6 +677,7 @@ pub const LOADS_IN_BACKGROUND: &[&str] = &[
     "nirurig",
     "nirusample",
     "niruspace",
+    "nirutrigger",
     "nirutune",
 ];
 
@@ -801,11 +803,11 @@ mod tests {
     #[test]
     fn every_plugin_is_there_once() {
         let all = all();
-        assert_eq!(all.len(), 40);
+        assert_eq!(all.len(), 41);
         let mut slugs: Vec<&str> = all.iter().map(|e| e.slug).collect();
         slugs.sort();
         slugs.dedup();
-        assert_eq!(slugs.len(), 40);
+        assert_eq!(slugs.len(), 41);
         assert!(instruments().count() >= 13);
         assert!(find("niruomen").unwrap().note_output);
         // NIRUBASS is built in, an instrument, with its keyswitch names.
