@@ -1,0 +1,12 @@
+# A shaped noise burst under the snare: more body and wires, kick and hat bleed kept out.
+name = "Snare Body"
+category = "Snare"
+
+[params]
+det_hp = 150
+det_lp = 8000
+retrigger = 40
+s1_source = "NOISE"
+s1_level = -6
+s1_decay = 300
+s1_tone = 10

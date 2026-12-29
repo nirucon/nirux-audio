@@ -526,6 +526,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nirutrigger"
+version = "0.62.0"
+dependencies = [
+ "niruaudio",
+]
+
+[[package]]
 name = "nirutune"
 version = "0.62.0"
 dependencies = [

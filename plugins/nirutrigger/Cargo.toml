@@ -1,0 +1,18 @@
+[package]
+name = "nirutrigger"
+description = "NIRUTRIGGER: drum and percussion trigger. Finds every hit on a track and layers, fills or replaces it with samples or synthetic layers, with sample exact alignment and learned separation of several sounds on one channel"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# WAV, AIFF and FLAC samples (`audiofile`, pure Rust).
+niruaudio = { workspace = true, features = ["decoders", "engines"] }
+
+[dev-dependencies]
+niruaudio = { workspace = true, features = ["snap", "decoders", "engines"] }

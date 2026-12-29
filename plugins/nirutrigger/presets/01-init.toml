@@ -1,0 +1,6 @@
+# A SUB layer under every hit: the starting point.
+name = "Init"
+category = "Init"
+
+[params]
+s1_source = "SUB"

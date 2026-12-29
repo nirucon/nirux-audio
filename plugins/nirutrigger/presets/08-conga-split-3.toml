@@ -1,0 +1,19 @@
+# Three conga sounds on one mic: turn LEARN on and click three open, slap and mute hits for slots 1, 2 and 3.
+name = "Conga Split 3"
+category = "Percussion"
+
+[params]
+sensitivity = 60
+retrigger = 40
+lookahead = "30 split"
+split = 1
+confidence = 15
+s1_source = "TOM TONE"
+s1_level = -10
+s1_decay = 700
+s2_source = "CLICK"
+s2_level = -10
+s2_decay = 120
+s3_source = "TOM TONE"
+s3_level = -12
+s3_decay = 120

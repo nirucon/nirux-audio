@@ -1,0 +1,16 @@
+# Hand percussion lifted into a room: a soft tone and a stick click, both sent to the room.
+name = "Hand Perc Room"
+category = "Percussion"
+
+[params]
+sensitivity = 65
+retrigger = 35
+room_size = 55
+s1_source = "TOM TONE"
+s1_level = -12
+s1_decay = 500
+s1_room = 60
+s2_source = "CLICK"
+s2_level = -20
+s2_room = 40
+s2_tone = -20

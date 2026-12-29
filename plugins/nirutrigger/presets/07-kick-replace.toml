@@ -1,0 +1,12 @@
+# Replace the kick with a sample of your own: choose one on the pad (BROWSE).
+name = "Kick Replace"
+category = "Kick"
+
+[params]
+det_lp = 250
+retrigger = 60
+s1_source = "Sample"
+s1_mode = "Replace"
+
+[strings]
+slot1_sample = ""

@@ -1,0 +1,16 @@
+# A slow, deep sine thump under a doom kick, with a little beater click on top.
+name = "Doom Kick Sub"
+category = "Kick"
+
+[params]
+sensitivity = 45
+det_lp = 300
+retrigger = 60
+mix = 50
+s1_source = "SUB"
+s1_pitch = -2
+s1_decay = 900
+s1_level = -3
+s2_source = "CLICK"
+s2_level = -16
+s2_tone = 30

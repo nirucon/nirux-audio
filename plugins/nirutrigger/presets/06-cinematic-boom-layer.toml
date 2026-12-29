@@ -1,0 +1,12 @@
+# A long, low, cinematic hit in a large room under the big accents only.
+name = "Cinematic Boom Layer"
+category = "Cinematic"
+
+[params]
+threshold = -18
+retrigger = 200
+room_size = 80
+s1_source = "BOOM"
+s1_level = -4
+s1_room = 35
+s1_dynamics = 24

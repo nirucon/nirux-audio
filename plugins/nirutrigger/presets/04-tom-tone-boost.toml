@@ -1,0 +1,13 @@
+# A pitched sine and triangle that follow each tom's own pitch (30 ms look-ahead to hear it live).
+name = "Tom Tone Boost"
+category = "Toms"
+
+[params]
+det_hp = 60
+det_lp = 3000
+retrigger = 50
+lookahead = "30 split"
+s1_source = "TOM TONE"
+s1_level = -6
+s1_decay = 900
+s1_follow = 1
