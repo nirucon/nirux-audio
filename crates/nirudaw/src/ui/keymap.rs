@@ -285,6 +285,14 @@ pub const ACTIONS: &[ActionDef] = &[
         &["Ctrl+Alt+B"],
         None,
     ),
+    // 1.13.0 trigger
+    a(
+        "trigger",
+        G,
+        "TRIGGER: samples or synth layers on the drum hits (the picked audio tracks)",
+        &["Ctrl+Alt+Shift+T"],
+        None,
+    ),
     a("save", G, "Save", &["Ctrl+S"], None),
     // 1.12.1 quit
     a(

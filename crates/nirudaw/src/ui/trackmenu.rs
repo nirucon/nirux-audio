@@ -131,6 +131,10 @@ pub enum Item {
     /// becomes the whole channel (`bass_sounds::apply_ops`).
     BassSounds,
     BassSound(u8),
+    // 1.13.0 trigger
+    /// TRIGGER...: samples or synth layers on this drum track's hits (and
+    /// the picked tracks recorded with it; the dialog opens).
+    Trigger,
     // 1.12.0 auto
     /// SHOW AUTOMATION (false: the lanes are closed now) or HIDE
     /// AUTOMATION: the track's lanes in Record.
@@ -310,6 +314,7 @@ impl Item {
             // The sound's name is in the menu's own labels.
             Item::BassSound(0) => "DI ONLY",
             Item::BassSound(_) => "BASS SOUND",
+            Item::Trigger => "TRIGGER...", // 1.13.0 trigger
             Item::Automation(false) => "SHOW AUTOMATION",
             Item::Automation(true) => "HIDE AUTOMATION",
         }
@@ -323,6 +328,7 @@ impl Item {
             Item::Soundcheck => "Ctrl+Alt+S",
             Item::Modulate => "Ctrl+Alt+W",
             Item::BassFollow => "Ctrl+Alt+B",
+            Item::Trigger => "Ctrl+Alt+Shift+T",
             Item::NewFolder => "Ctrl+Shift+G",
             Item::Hide(3) => "Ctrl+H",
             Item::Sizes => "Ctrl+Alt+Shift+Up",
@@ -509,6 +515,13 @@ impl TrackMenu {
                     mark(&b.name, on == Some(b.name.as_str())),
                 ));
             }
+        }
+        // 1.13.0 trigger: on an audio track with audio.
+        if t.kind == TrackKind::Audio
+            && t.frozen.is_none()
+            && t.clips.iter().any(|c| c.audio().is_some())
+        {
+            items.push(Item::Trigger);
         }
         items.push(Item::Modulate);
         // 1.8.0 strips
@@ -1231,6 +1244,17 @@ pub fn act(
     out: &mut Vec<Action>,
 ) -> bool {
     let id = track.id;
+    // 1.13.0 trigger: the picked tracks go in together (one dialog).
+    if let Pick::Item(Item::Trigger) = p {
+        let tracks = if picked.contains(&id) {
+            picked.to_vec()
+        } else {
+            vec![id]
+        };
+        super::cliptools::trigger::request(tracks, None);
+        out.push(Action::Redraw);
+        return false;
+    }
     // 1.6.5 tracks: picked tracks do it together, as one undo step.
     if picked.len() > 1 && picked.contains(&id) && many_act(proj, picked, p, out) {
         out.push(Action::Redraw);
@@ -1435,6 +1459,7 @@ pub fn act(
             }
         }
         Pick::Item(Item::BassSounds) => {}
+        Pick::Item(Item::Trigger) => super::cliptools::trigger::request(vec![id], None),
         Pick::Item(Item::Modulate) => {
             OPEN.with(|c| *c.borrow_mut() = Some(super::app::PanelKind::Mods { track: Some(id) }))
         }

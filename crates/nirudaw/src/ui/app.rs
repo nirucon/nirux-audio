@@ -2210,6 +2210,11 @@ impl App {
             // 1.5.1 clock: GO TO, the TIME row, following the playhead.
             (_, Some('g')) if k.ctrl && !k.alt && !k.shift => self.open_goto(),
             (_, Some('t')) if k.ctrl && k.alt && !k.shift => self.set_time_row(!self.ui.time_row),
+            // 1.13.0 trigger
+            (_, Some('t')) if k.ctrl && k.alt && k.shift => {
+                super::cliptools::trigger::request(Vec::new(), None);
+                self.act(vec![Action::Redraw]);
+            }
             // 1.6.2 snap: SNAP GRID, SNAP BAR, FREE.
             (_, Some('n')) if k.alt && !k.ctrl && !k.shift => {
                 let m = self.ui.snap_mode().step(false);
@@ -3850,6 +3855,14 @@ impl App {
                     .record
                     .time_selection(&self.conn.st.project, &self.conn.st.tm);
                 super::cliptools::bassfollow::set_selection(sel);
+            }
+            // 1.13.0 trigger: the Record view's time selection.
+            if r.tool == super::cliptools::Tool::Trigger {
+                let sel = self
+                    .views
+                    .record
+                    .time_selection(&self.conn.st.project, &self.conn.st.tm);
+                super::cliptools::trigger::set_selection(sel);
             }
             let d = {
                 let ctx = ctx!(self);
@@ -5754,6 +5767,7 @@ pub fn show_locked_key(k: &KeyEvent) -> Option<&'static str> {
         (_, Some('y')) if k.ctrl => Some("redo"),
         (_, Some('x')) if k.ctrl => Some("cut"),
         (_, Some('o')) if k.ctrl => Some("opening another project"),
+        (_, Some('t')) if k.ctrl && k.alt && k.shift => Some("trigger"), // 1.13.0 trigger
         (_, Some('t')) if k.ctrl => Some("a new track"),
         (_, Some('b')) if k.ctrl && k.alt => Some("bass follow"), // 1.12.0 bass-follow
         (_, Some('b')) if k.ctrl => Some("a new bus"),

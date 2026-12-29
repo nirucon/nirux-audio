@@ -35,6 +35,8 @@ pub(in crate::ui) use quant2::grade_col;
 mod tempotrack;
 // 1.12.0 bass-follow
 pub mod bassfollow;
+// 1.13.0 trigger
+pub mod trigger;
 
 /// A tool with a dialog (or, for MAKE AN INSTRUMENT, none).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,6 +111,10 @@ pub enum Tool {
     /// BASS FOLLOW: a bass line from the kick or the guitar (a track's
     /// tool, not a clip's: `bassfollow::request`).
     BassFollow,
+    // 1.13.0 trigger
+    /// TRIGGER: samples or synth layers on the hits of drum tracks (a
+    /// track's tool, not a clip's: `trigger::request`).
+    Trigger,
 }
 
 // 1.5.1 align
@@ -163,6 +169,7 @@ impl Tool {
             Tool::Timing => "TIMING CHECK",
             Tool::TempoTrack => "TEMPO MAP FROM TRACK",
             Tool::BassFollow => "BASS FOLLOW", // 1.12.0 bass-follow
+            Tool::Trigger => "TRIGGER",        // 1.13.0 trigger
         }
     }
 }
@@ -407,7 +414,9 @@ impl Tool {
             | Tool::Tuning
             | Tool::BestTake => VOCAL,
             Tool::RemoveClicks | Tool::Toms | Tool::Denoise | Tool::Hum => CLEAN_UP,
-            Tool::Instrument | Tool::Drums | Tool::BassFollow => MIDI_AND_INSTRUMENTS,
+            Tool::Instrument | Tool::Drums | Tool::BassFollow | Tool::Trigger => {
+                MIDI_AND_INSTRUMENTS
+            }
             Tool::RevVerb
             | Tool::TapeStop
             | Tool::TapeStart
@@ -789,6 +798,8 @@ pub struct Dialog {
     tt: Option<tempotrack::State>,
     // 1.12.0 bass-follow
     bf: Option<bassfollow::State>,
+    // 1.13.0 trigger
+    tg: Option<trigger::State>,
 }
 
 /// The settings each tool has.
@@ -891,6 +902,7 @@ fn params_of(t: Tool, ctx: &Ctx) -> Vec<Param> {
         Tool::Quantize | Tool::Timing => quant2::params(ctx),
         Tool::TempoTrack => tempotrack::params(),
         Tool::BassFollow => bassfollow::params(), // 1.12.0 bass-follow
+        Tool::Trigger => trigger::params(),       // 1.13.0 trigger
         // 1.5.1 align
         Tool::Align => vec![
             Param::named("GUIDE", Vec::new()),
@@ -980,6 +992,10 @@ impl Dialog {
         // 1.12.0 bass-follow: a track's tool (it reads tracks, writes one).
         if r.tool == Tool::BassFollow {
             return bassfollow::open(ctx, out);
+        }
+        // 1.13.0 trigger: a tool of the picked tracks.
+        if r.tool == Tool::Trigger {
+            return trigger::open(ctx, out);
         }
         // 1.11.0 quant2: TIMING CHECK is QUANTIZE AUDIO with its report.
         let report = r.tool == Tool::Timing;
@@ -1247,6 +1263,7 @@ impl Dialog {
             q2: Default::default(),
             tt: None,
             bf: None,
+            tg: None,
         };
         // 1.11.0 quant2
         if tool == Tool::Quantize {
@@ -1315,6 +1332,7 @@ impl Dialog {
             q2: Default::default(),
             tt: None,
             bf: None,
+            tg: None,
         }
     }
 
@@ -1328,6 +1346,7 @@ impl Dialog {
             || self.q2_busy()
             || self.tt_busy()
             || self.bf_busy()
+            || self.tg_busy()
     }
 
     /// Take the worker's result: true when the look changed.
@@ -1338,7 +1357,8 @@ impl Dialog {
                 | self.tex_poll(ctx)
                 | self.q2_poll(ctx)
                 | self.tt_poll(ctx)
-                | self.bf_poll(ctx);
+                | self.bf_poll(ctx)
+                | self.tg_poll(ctx);
         };
         match rx.try_recv() {
             Ok(Ok(d)) => {
@@ -1475,6 +1495,11 @@ impl Dialog {
         // 1.12.0 bass-follow
         if self.tool == Tool::BassFollow {
             self.bf_update(ctx);
+            return;
+        }
+        // 1.13.0 trigger
+        if self.tool == Tool::Trigger {
+            self.tg_update(ctx);
             return;
         }
         // 1.5.1 tune: a new SOURCE brings its tolerance and length.
@@ -1644,7 +1669,9 @@ impl Dialog {
                 Preview::Phrases(ph)
             }
             // 1.10.0 quant (1.11.0: in `quant2::q2_preview`); 1.11.0 tempo-from.
-            Tool::Quantize | Tool::Timing | Tool::TempoTrack | Tool::BassFollow => Preview::None,
+            Tool::Quantize | Tool::Timing | Tool::TempoTrack | Tool::BassFollow | Tool::Trigger => {
+                Preview::None
+            }
             Tool::Beats => {
                 let near = v(0);
                 if (near - self.tracked_near).abs() > 0.05 {
@@ -1819,6 +1846,8 @@ impl Dialog {
             let _ = std::fs::remove_file(self.tt_listen_path(q));
             // 1.12.0 bass-follow
             let _ = std::fs::remove_file(self.bf_listen_path(q));
+            // 1.13.0 trigger
+            let _ = std::fs::remove_file(self.tg_listen_path(q));
         }
         let _ = std::fs::remove_file(Self::vocal_listen_path());
         out
@@ -1863,6 +1892,11 @@ impl Dialog {
         // 1.12.0 bass-follow: the sources with the line, or alone.
         if self.tool == Tool::BassFollow {
             self.bf_play(ctx);
+            return;
+        }
+        // 1.13.0 trigger: the result, or the original.
+        if self.tool == Tool::Trigger {
+            self.tg_play(ctx);
             return;
         }
         let (Some(d), Some(quant)) = (&self.data, self.listen) else {
@@ -1986,6 +2020,10 @@ impl Dialog {
         // 1.12.0 bass-follow
         if self.tool == Tool::BassFollow {
             return self.bf_summary(ctx);
+        }
+        // 1.13.0 trigger
+        if self.tool == Tool::Trigger {
+            return self.tg_summary(ctx);
         }
         let rate = ctx.project.sample_rate.max(1) as f64;
         let secs = |f: u64| f as f64 / rate;
@@ -2274,6 +2312,9 @@ impl Dialog {
                 110.0
             } else if self.tool.is_texture() {
                 150.0
+            } else if self.tool == Tool::Trigger {
+                // 1.13.0 trigger: the waveform and the pads.
+                230.0
             } else {
                 190.0
             };
@@ -2332,7 +2373,7 @@ impl Dialog {
     fn two_columns(&self) -> bool {
         matches!(
             self.tool,
-            Tool::Quantize | Tool::TempoTrack | Tool::BassFollow
+            Tool::Quantize | Tool::TempoTrack | Tool::BassFollow | Tool::Trigger
         )
     }
 
@@ -2400,6 +2441,21 @@ impl Dialog {
             }
             if l.ab.contains(x, y) {
                 return Some(Hit::Ab);
+            }
+        }
+        // 1.13.0 trigger: PREVIEW, A/B, LEARN and AUTO SPLIT.
+        if self.tool == Tool::Trigger {
+            if self.tg_ready() && l.listen.contains(x, y) {
+                return Some(Hit::Listen);
+            }
+            if self.tg_ready() && l.ab.contains(x, y) {
+                return Some(Hit::Ab);
+            }
+            if l.report.contains(x, y) {
+                return Some(Hit::Report);
+            }
+            if l.save.contains(x, y) {
+                return Some(Hit::Save);
             }
         }
         // 1.10.0 texture: PLAY the preview.
@@ -2593,9 +2649,28 @@ impl Dialog {
                     self.q2_save_start();
                 }
             }
+            // 1.13.0 trigger: L LEARN, N AUTO SPLIT, 1 to 8 a slot.
+            _ if self.tool == Tool::Trigger
+                && !k.ctrl
+                && !k.alt
+                && matches!(
+                    k.text.as_deref(),
+                    Some("l" | "L" | "n" | "N" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8")
+                ) =>
+            {
+                match k.text.as_deref() {
+                    Some("l" | "L") => self.tg_learn(ctx),
+                    Some("n" | "N") => self.tg_auto(ctx),
+                    Some(d) => {
+                        let i = d.parse::<usize>().unwrap_or(1) - 1;
+                        self.tg_pad(i);
+                    }
+                    None => {}
+                }
+            }
             _ if matches!(
                 self.tool,
-                Tool::Quantize | Tool::TempoTrack | Tool::BassFollow
+                Tool::Quantize | Tool::TempoTrack | Tool::BassFollow | Tool::Trigger
             ) && !k.ctrl
                 && !k.alt
                 && matches!(k.text.as_deref(), Some(" " | "a" | "A")) =>
@@ -2644,6 +2719,13 @@ impl Dialog {
     /// closes.
     pub fn mouse(&mut self, m: &Mouse, area: R, ctx: &Ctx) -> Option<Vec<Action>> {
         let l = self.layout(area);
+        // 1.13.0 trigger: its waveform, pads, LEARN and AUTO SPLIT.
+        if self.tool == Tool::Trigger
+            && (l.b.contains(m.x, m.y) || !matches!(m.ev, MouseEv::Down { .. }))
+            && self.tg_mouse(m, &l, ctx).is_some()
+        {
+            return None;
+        }
         match m.ev {
             // 1.11.0 nav: whole wheel clicks come instead (ui/smooth.rs).
             MouseEv::Smooth { .. } => return None,
@@ -2797,6 +2879,10 @@ impl Dialog {
         // 1.12.0 bass-follow
         if self.tool == Tool::BassFollow {
             return self.bf_apply(ctx);
+        }
+        // 1.13.0 trigger
+        if self.tool == Tool::Trigger {
+            return self.tg_apply(ctx);
         }
         let mut out = Vec::new();
         let Some((t, c)) = ctx.project.find_clip(self.clip) else {
@@ -3147,10 +3233,14 @@ impl Dialog {
             );
         }
         let ready = (self.data.is_some()
-            && !matches!(self.tool, Tool::TempoTrack | Tool::BassFollow))
+            && !matches!(
+                self.tool,
+                Tool::TempoTrack | Tool::BassFollow | Tool::Trigger
+            ))
             || matches!(self.tool, Tool::Tempo | Tool::Pitch)
             || self.tt_found()
-            || self.bf_ready();
+            || self.bf_ready()
+            || self.tg_ready();
         // 1.10.0 texture
         if self.tool.is_texture() && !self.midi {
             w::button(
@@ -3245,6 +3335,10 @@ impl Dialog {
         if self.tool == Tool::BassFollow {
             self.bf_draw_buttons(c, &l, ctx);
         }
+        // 1.13.0 trigger
+        if self.tool == Tool::Trigger {
+            self.tg_draw_buttons(c, &l, ctx);
+        }
     }
 
     fn draw_preview(&self, c: &mut Canvas, pr: R, ctx: &Ctx) {
@@ -3277,6 +3371,11 @@ impl Dialog {
         // 1.12.0 bass-follow
         if self.tool == Tool::BassFollow {
             self.bf_draw(c, pr, ctx);
+            return;
+        }
+        // 1.13.0 trigger
+        if self.tool == Tool::Trigger {
+            self.tg_draw(c, pr, ctx);
             return;
         }
         // 1.5.1 align

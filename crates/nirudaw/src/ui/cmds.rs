@@ -223,6 +223,8 @@ fn layout() -> Vec<(&'static str, Vec<T>)> {
             vec![
                 Process,
                 K("clip_fx", "CLIP EFFECTS..."),
+                // 1.13.0 trigger
+                K("trigger", "TRIGGER..."),
                 Sep,
                 K("samples", "SAMPLES..."),
                 K("ref_ab", "REFERENCE A/B"),
@@ -637,6 +639,13 @@ fn key_why_not(id: &str, h: &Here) -> Option<String> {
             if crate::bassfollow::source::target_of(ctx.project, ctx.ui.track).is_none() =>
         {
             return say("Make an instrument track (NIRUBASS) for the bass first")
+        }
+        // 1.13.0 trigger
+        "trigger"
+            if crate::trigger::tracks_of(ctx.project, &ctx.ui.picked(), &ctx.ui.clips)
+                .is_empty() =>
+        {
+            return say("Select an audio track with drums or percussion first")
         }
         "preset_prev" | "preset_next" | "new_midi_clip"
             if track.is_none_or(|t| t.kind != TrackKind::Instrument) =>
