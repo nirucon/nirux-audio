@@ -464,6 +464,8 @@ impl Settings {
     /// by `classifier` when the hits are split.
     pub fn setup(&self, classifier: Option<&api::Classifier>, sr: f32) -> api::Setup {
         let mut st = api::Setup::new();
+        // The name the plugin shows for what TRIGGER set up.
+        st.name = "TRIGGER".into();
         st.detect = self.detect.api(self.key.is_some());
         let mut slots = self.slots(sr);
         slots.truncate(api::SLOTS);

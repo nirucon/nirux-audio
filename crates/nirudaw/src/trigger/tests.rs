@@ -535,6 +535,7 @@ fn the_plugin_gets_the_dialogs_settings_and_classes() {
     let rate = f.read.rate as f32;
     let got = api::Setup::from_state(&slot.state, rate).expect("NIRUTRIGGER's state");
     assert!(got.split, "split");
+    assert_eq!(got.name, "TRIGGER", "the name the plugin shows");
     assert!((got.mix.mix - 0.8).abs() < 0.01);
     assert!((got.detect.threshold_db + 33.0).abs() < 0.01);
     assert_eq!(got.slots[0].source.to_text(), "synth:tomtone");
