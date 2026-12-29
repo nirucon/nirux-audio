@@ -125,6 +125,12 @@ pub enum Item {
     /// BASS FOLLOW...: a bass line from the kick or the guitar, written
     /// on this track (an instrument track; the dialog opens).
     BassFollow,
+    // 1.12.1 bass
+    /// BASS SOUND...: a NIRUBASS track's sounds open in the menu (BACK
+    /// returns); a sound (k from 1, `bass_sounds::all()`) or DI ONLY (0)
+    /// becomes the whole channel (`bass_sounds::apply_ops`).
+    BassSounds,
+    BassSound(u8),
     // 1.12.0 auto
     /// SHOW AUTOMATION (false: the lanes are closed now) or HIDE
     /// AUTOMATION: the track's lanes in Record.
@@ -300,6 +306,10 @@ impl Item {
             Item::Strips => "STRIP...",
             Item::SaveStrip => "SAVE STRIP AS...",
             Item::BassFollow => "BASS FOLLOW...", // 1.12.0 bass-follow
+            Item::BassSounds => "BASS SOUND...",  // 1.12.1 bass
+            // The sound's name is in the menu's own labels.
+            Item::BassSound(0) => "DI ONLY",
+            Item::BassSound(_) => "BASS SOUND",
             Item::Automation(false) => "SHOW AUTOMATION",
             Item::Automation(true) => "HIDE AUTOMATION",
         }
@@ -480,6 +490,25 @@ impl TrackMenu {
         // 1.12.0 bass-follow: on an instrument track that is no drum kit.
         if t.kind == TrackKind::Instrument && t.frozen.is_none() && !t.hits() {
             items.push(Item::BassFollow);
+        }
+        // 1.12.1 bass: a NIRUBASS track's sounds, the one on it marked.
+        if crate::bass::is_bass(t) && t.frozen.is_none() {
+            items.push(Item::BassSounds);
+            let on = t.x.bass_sound.as_ref().map(|m| m.name.as_str());
+            let mark = |n: &str, here: bool| {
+                if here {
+                    format!("{n}  ·  ON")
+                } else {
+                    n.to_string()
+                }
+            };
+            labels.push((Item::BassSound(0), mark("DI ONLY", on.is_none())));
+            for (k, b) in crate::bass_sounds::all().iter().enumerate() {
+                labels.push((
+                    Item::BassSound(k as u8 + 1),
+                    mark(&b.name, on == Some(b.name.as_str())),
+                ));
+            }
         }
         items.push(Item::Modulate);
         // 1.8.0 strips
@@ -940,6 +969,17 @@ impl TrackMenu {
                     self.fit();
                     Out::Keep
                 }
+                // 1.12.1 bass
+                Item::BassSounds => {
+                    self.main = std::mem::take(&mut self.items);
+                    self.items = (0..=crate::bass_sounds::all().len())
+                        .map(|k| Item::BassSound(k as u8))
+                        .collect();
+                    self.items.push(Item::Back);
+                    self.hover = Some(Pos::Item(0));
+                    self.fit();
+                    Out::Keep
+                }
                 Item::Sizes => {
                     self.main = std::mem::take(&mut self.items);
                     self.items = (0..crate::views::SIZES.len())
@@ -1378,6 +1418,23 @@ pub fn act(
         // 1.5.1 di
         // 1.12.0 bass-follow
         Pick::Item(Item::BassFollow) => super::cliptools::bassfollow::request(Some(id), None),
+        // 1.12.1 bass: the whole channel, one undo step; the clips stay.
+        Pick::Item(Item::BassSound(k)) => {
+            let sound = (k as usize)
+                .checked_sub(1)
+                .and_then(|i| crate::bass_sounds::all().get(i).cloned());
+            if k > 0 && sound.is_none() {
+                return false;
+            }
+            match crate::bass_sounds::apply_ops(proj, id, sound.as_ref()) {
+                Ok((op, _, say)) => {
+                    out.push(Action::Op(op));
+                    out.push(Action::Say(say));
+                }
+                Err(e) => out.push(Action::Say(format!("Bass sound: {e}"))),
+            }
+        }
+        Pick::Item(Item::BassSounds) => {}
         Pick::Item(Item::Modulate) => {
             OPEN.with(|c| *c.borrow_mut() = Some(super::app::PanelKind::Mods { track: Some(id) }))
         }
@@ -2283,5 +2340,69 @@ mod tests {
         assert!(!TrackMenu::open(&bus, 10.0, 10.0, bounds)
             .items
             .contains(&Item::TimeOffset));
+    }
+
+    // 1.12.1 bass
+    /// A NIRUBASS track's menu has BASS SOUND...: DI ONLY and the 20
+    /// sounds on its own page (the one on the track marked); a sound
+    /// becomes the whole channel in one undo step and the clips stay.
+    #[test]
+    fn a_bass_track_picks_its_whole_channel_sound_in_the_menu() {
+        let mut p = crate::model::Project::new("t");
+        crate::ops::apply(
+            &mut p,
+            &Op::AddTrack {
+                kind: TrackKind::Instrument,
+                name: "BASS".into(),
+                plugin: Some(crate::bass::SLUG.into()),
+                index: None,
+            },
+        )
+        .unwrap();
+        let id = p.tracks[0].id;
+        let mut c = (*track(true).clips[0]).clone();
+        c.id = 0;
+        crate::ops::apply(&mut p, &Op::AddClip { track: id, clip: c }).unwrap();
+        let t = p.track(id).unwrap().clone();
+        let bounds = R::new(0.0, 0.0, 1280.0, 720.0);
+        let mut m = TrackMenu::open(&t, 10.0, 10.0, bounds);
+        let i = m
+            .items
+            .iter()
+            .position(|x| *x == Item::BassSounds)
+            .expect("BASS SOUND...");
+        assert_eq!(m.label_of(Item::BassSounds), "BASS SOUND...");
+        assert_eq!(m.choose(Pos::Item(i)), Out::Keep);
+        assert_eq!(m.items.len(), 22, "DI ONLY, 20 sounds, BACK");
+        assert_eq!(m.label_of(Item::BassSound(0)), "DI ONLY  ·  ON");
+        assert_eq!(m.label_of(Item::BassSound(1)), "FUNERAL WALL");
+        assert!(m.at.bottom() <= bounds.bottom() && m.at.y >= bounds.y);
+        assert_eq!(
+            m.choose(Pos::Item(1)),
+            Out::Pick(Pick::Item(Item::BassSound(1)))
+        );
+        let mut out = Vec::new();
+        assert!(!act(&t, &p, &[], Pick::Item(Item::BassSound(1)), &mut out));
+        let ops: Vec<&Op> = out
+            .iter()
+            .filter_map(|a| match a {
+                Action::Op(o) => Some(o),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ops.len(), 1, "one undo step");
+        crate::ops::apply(&mut p, ops[0]).unwrap();
+        let t = p.track(id).unwrap().clone();
+        assert_eq!(t.clips.len(), 1, "the MIDI clip stays");
+        assert_eq!(t.x.bass_sound.as_ref().unwrap().name, "FUNERAL WALL");
+        assert!(out
+            .iter()
+            .any(|a| matches!(a, Action::Say(s) if s.contains("FUNERAL WALL"))));
+        let m = TrackMenu::open(&t, 10.0, 10.0, bounds);
+        assert_eq!(m.label_of(Item::BassSound(1)), "FUNERAL WALL  ·  ON");
+        // No BASS SOUND... on other instruments.
+        assert!(!TrackMenu::open(&track(true), 10.0, 10.0, bounds)
+            .items
+            .contains(&Item::BassSounds));
     }
 }

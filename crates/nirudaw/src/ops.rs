@@ -69,6 +69,9 @@ pub enum TrackField {
     /// Record's automation lane height (`TrackX::auto_h`; not an undo
     /// step).
     AutoH(u16),
+    // 1.12.1 bass
+    /// The bass sound on the track and what it placed (`TrackX::bass_sound`).
+    BassSound(Option<crate::model::BassMark>),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -549,6 +552,8 @@ impl Op {
                 TrackField::Hide(0) => "Show track".into(),
                 TrackField::Hide(_) => "Hide track".into(),
                 TrackField::TimeOffset(v) => format!("Time offset {v:+.1} ms"),
+                TrackField::BassSound(Some(m)) => format!("Bass sound {}", m.name),
+                TrackField::BassSound(None) => "Bass sound off".into(),
                 _ => "Track setting".into(),
             },
             Op::AddSlot { plugin, .. } => format!("Add {}", plugin.to_uppercase()),
@@ -1150,6 +1155,7 @@ fn apply_op(p: &mut Project, op: &Op) -> Result<(), String> {
                 TrackField::LaneH(cc, v) => t.x.set_lane_h(cc, v),
                 TrackField::AutoOpen(v) => t.x.auto_open = v,
                 TrackField::AutoH(v) => t.x.auto_h = v.min(400),
+                TrackField::BassSound(m) => t.x.bass_sound = m,
             }
             if matches!(field, TrackField::Output(_)) && has_cycle(p) {
                 return Err("that would make a loop of busses".into());

@@ -6,7 +6,9 @@
 //!
 //! NEW TRACK's BASS tab offers them (SOUND); `nirudaw bass-sounds` lists
 //! them and writes them as REAPER FX chains (`.RfxChain`, the bundle's
-//! `reaper-fxchains/NIRUBASS/`).
+//! `reaper-fxchains/NIRUBASS/`). From 1.12.1 a NIRUBASS track's preset
+//! browser (SOUNDS (WHOLE CHANNEL)) and its menu (BASS SOUND...) put one
+//! on a track that has a bass already (`apply_ops`, `replaced`).
 //!
 //! The captures are never in the repository: they come with the private
 //! NIRURIG packs (synced to the owner's machines). A sound names the
@@ -693,27 +695,294 @@ impl BassSound {
 
 /// The ops that put sound `s` on NIRUBASS track `track` of `p` (its
 /// NIRUBASS already set): NIRURIG first, then the effects, sends (a return
-/// made when the project has none) and the fader. With the returns made.
+/// made when the project has none) and the fader, and the mark of what it
+/// placed (`TrackX::bass_sound`). With the returns made.
 pub fn chain_ops(p: &Project, track: u32, s: &BassSound) -> Result<(Vec<Op>, Vec<u32>), String> {
     let t = p.track(track).ok_or("no such track")?;
     if t.kind != TrackKind::Instrument {
         return Err("a bass sound goes on an instrument track".into());
     }
     let mut q = p.clone();
-    let rig = Op::AddSlot {
-        track,
-        plugin: "nirurig".into(),
-        instrument: false,
-        index: None,
-        state: s.rig_here(),
+    let mut ops = Vec::new();
+    let at = q.track(track).map(|t| t.fx.len()).unwrap_or(0);
+    let placed = place(&mut q, &mut ops, track, s, at, &[])?;
+    Ok((ops, placed.made))
+}
+
+// 1.12.1 bass: a sound on a track that has one, or effects of its own.
+
+/// What `place` put on a track.
+struct Placed {
+    /// The returns made.
+    made: Vec<u32>,
+    /// The effects of the sound that are not installed.
+    missing: usize,
+}
+
+/// Sound `s`'s chain on `track` of `q` (applied as it goes, each op in
+/// `ops`): NIRURIG and the effects at insert `at`, its sends (the
+/// returns named `old_sends` the last sound sent to go, unless this one
+/// sends there too), the fader, and the mark.
+fn place(
+    q: &mut Project,
+    ops: &mut Vec<Op>,
+    track: u32,
+    s: &BassSound,
+    at: usize,
+    old_sends: &[u32],
+) -> Result<Placed, String> {
+    use crate::ops::TrackField;
+    let mut push = |q: &mut Project, o: Op| -> Result<(), String> {
+        apply(q, &o)?;
+        ops.push(o);
+        Ok(())
     };
-    apply(&mut q, &rig)?;
-    let a = strips::apply_ops(&q, track, &s.post(), strips::Mode::Add)?;
-    let mut ops = vec![rig];
-    if let Op::Batch { ops: more } = a.op {
-        ops.extend(more);
+    let mut slots = Vec::new();
+    let mut missing = 0;
+    let mut chain: Vec<(&str, String, bool)> = vec![("nirurig", s.rig_here(), false)];
+    chain.extend(
+        s.fx.iter()
+            .map(|f| (f.plugin.as_str(), f.state.clone(), f.bypass)),
+    );
+    let mut i = at;
+    for (plugin, state, bypass) in chain {
+        if crate::plugins::find(plugin).is_none() {
+            missing += 1;
+            continue;
+        }
+        push(
+            q,
+            Op::AddSlot {
+                track,
+                plugin: plugin.into(),
+                instrument: false,
+                index: Some(i),
+                state,
+            },
+        )?;
+        let id = q
+            .track(track)
+            .and_then(|t| t.fx.get(i))
+            .map(|x| x.id)
+            .ok_or("the effect did not land")?;
+        if bypass {
+            push(q, Op::BypassSlot { id, on: true })?;
+        }
+        slots.push(id);
+        i += 1;
     }
-    Ok((ops, a.made))
+    // The last sound's sends that this one does not make go (from the
+    // last, so the indexes hold).
+    let new_to: Vec<u32> = s
+        .sends
+        .iter()
+        .filter_map(|x| strips::return_for(q, track, x))
+        .collect();
+    let gone: Vec<usize> = q
+        .track(track)
+        .map(|t| {
+            t.sends
+                .iter()
+                .enumerate()
+                .filter(|(_, x)| old_sends.contains(&x.to) && !new_to.contains(&x.to))
+                .map(|(k, _)| k)
+                .collect()
+        })
+        .unwrap_or_default();
+    for index in gone.into_iter().rev() {
+        push(q, Op::RemoveSend { track, index })?;
+    }
+    let post = StripPreset {
+        fx: Vec::new(),
+        pan: None,
+        ..s.post()
+    };
+    let a = strips::apply_ops(q, track, &post, strips::Mode::Add)?;
+    if let Op::Batch { ops: more } = a.op {
+        for o in more {
+            push(q, o)?;
+        }
+    }
+    let sends = s
+        .sends
+        .iter()
+        .filter_map(|x| strips::return_for(q, track, x))
+        .collect();
+    push(
+        q,
+        Op::SetTrack {
+            id: track,
+            field: TrackField::BassSound(Some(crate::model::BassMark {
+                name: s.name.clone(),
+                slots,
+                sends,
+            })),
+        },
+    )?;
+    Ok(Placed {
+        made: a.made,
+        missing,
+    })
+}
+
+/// What a sound chosen on track `t` replaces, and where its chain goes
+/// (an index into the inserts once those are gone):
+///
+/// - the slots the last sound placed (`TrackX::bass_sound`, marked when
+///   placed) go wherever they were moved to, and the new chain takes the
+///   place of the first of them;
+/// - on a track without the mark (a BASS track made before 1.12.1), a
+///   NIRURIG first in the inserts is the sound's amp, with the effects
+///   right after it when they are a bass sound's (its plugins in its
+///   order): those go;
+/// - else nothing goes and the chain goes first, right after NIRUBASS
+///   and before the user's own effects.
+///
+/// Every other effect stays, in its order.
+pub fn replaced(t: &crate::model::Track) -> (Vec<u32>, usize) {
+    let ids: Vec<u32> = match &t.x.bass_sound {
+        Some(m) => {
+            t.fx.iter()
+                .filter(|x| m.slots.contains(&x.id))
+                .map(|x| x.id)
+                .collect()
+        }
+        None => match t.fx.first() {
+            Some(f) if f.plugin == "nirurig" => {
+                let after: Vec<&str> = t.fx[1..].iter().map(|x| x.plugin.as_str()).collect();
+                let n = all()
+                    .iter()
+                    .map(|s| s.fx.iter().map(|x| x.plugin.as_str()).collect::<Vec<_>>())
+                    .filter(|p| !p.is_empty() && after.starts_with(p))
+                    .map(|p| p.len())
+                    .max()
+                    .unwrap_or(0);
+                t.fx[..=n].iter().map(|x| x.id).collect()
+            }
+            _ => Vec::new(),
+        },
+    };
+    let at = t.fx.iter().position(|x| ids.contains(&x.id)).unwrap_or(0);
+    (ids, at)
+}
+
+/// The ops that make NIRUBASS track `track` play sound `s` as a whole
+/// channel (None: DI ONLY, NIRUBASS alone): NIRUBASS's voice, tuning,
+/// strings and settings, the chain in place of the last sound's
+/// (`replaced`), its sends and fader. The clips stay. One Batch, the
+/// returns made and what the status line says.
+pub fn apply_ops(
+    p: &Project,
+    track: u32,
+    s: Option<&BassSound>,
+) -> Result<(Op, Vec<u32>, String), String> {
+    use crate::ops::TrackField;
+    let t = p.track(track).ok_or("no such track")?;
+    if !crate::bass::is_bass(t) {
+        return Err("a bass sound goes on a NIRUBASS track".into());
+    }
+    let tname = crate::ui::widgets::track_name(t);
+    let inst = t.instrument.as_ref().map(|x| x.id).unwrap_or(0);
+    let (gone, at) = replaced(t);
+    let old_sends =
+        t.x.bass_sound
+            .as_ref()
+            .map(|m| m.sends.clone())
+            .unwrap_or_default();
+    let kept = t.fx.len() - gone.len();
+    let before = t.x.bass_sound.as_ref().map(|m| m.name.clone());
+    let mut q = p.clone();
+    let mut ops = Vec::new();
+    for id in &gone {
+        let o = Op::RemoveSlot { id: *id };
+        apply(&mut q, &o)?;
+        ops.push(o);
+    }
+    let mut words = vec![];
+    let (made, missing) = match s {
+        Some(s) => {
+            let o = Op::SetSlotState {
+                id: inst,
+                state: s.bass.clone(),
+            };
+            apply(&mut q, &o)?;
+            ops.push(o);
+            let pl = place(&mut q, &mut ops, track, s, at, &old_sends)?;
+            words.push(format!(
+                "{}: bass sound {}: NIRUBASS {} {}{}, {}",
+                tname,
+                said(s),
+                nirubass::play::VOICES[s.voice.min(nirubass::play::VOICES.len() - 1)],
+                s.tuning.name(),
+                if s.strings >= 5 { " 5" } else { "" },
+                s.chain()
+            ));
+            (pl.made, pl.missing)
+        }
+        None => {
+            // The last sound's sends go with its chain.
+            let idx: Vec<usize> = q
+                .track(track)
+                .map(|t| {
+                    t.sends
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, x)| old_sends.contains(&x.to))
+                        .map(|(k, _)| k)
+                        .collect()
+                })
+                .unwrap_or_default();
+            for index in idx.into_iter().rev() {
+                let o = Op::RemoveSend { track, index };
+                apply(&mut q, &o)?;
+                ops.push(o);
+            }
+            let o = Op::SetTrack {
+                id: track,
+                field: TrackField::BassSound(None),
+            };
+            apply(&mut q, &o)?;
+            ops.push(o);
+            words.push(format!("{tname}: DI ONLY, NIRUBASS alone"));
+            (Vec::new(), 0)
+        }
+    };
+    if !gone.is_empty() {
+        words.push(format!(
+            "{} {} replaced",
+            match &before {
+                Some(b) => format!("{b}'s"),
+                None => "the amp chain's".into(),
+            },
+            if gone.len() == 1 {
+                "1 effect".to_string()
+            } else {
+                format!("{} effects", gone.len())
+            }
+        ));
+    }
+    if kept > 0 {
+        words.push(format!(
+            "your {} kept",
+            if kept == 1 {
+                "effect".to_string()
+            } else {
+                format!("{kept} effects")
+            }
+        ));
+    }
+    if !made.is_empty() {
+        let names: Vec<String> = made
+            .iter()
+            .filter_map(|id| q.track(*id).map(|b| b.name.clone()))
+            .collect();
+        words.push(format!("new return {}", names.join(" and ")));
+    }
+    if missing > 0 {
+        words.push(format!("{missing} not installed"));
+    }
+    let say = format!("{} (Ctrl+Z takes it back)", words.join("; "));
+    Ok((Op::Batch { ops }, made, say))
 }
 
 /// What the status line says of a sound put on a track: its name, and

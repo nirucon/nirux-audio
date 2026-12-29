@@ -416,3 +416,214 @@ fn the_riff_stays_on_the_neck_of_every_tuning() {
         }
     }
 }
+
+// 1.12.1 bass
+/// A NIRUBASS track in a fresh project (with its history).
+fn bass_track() -> (Project, History, u32) {
+    let mut p = Project::new("t");
+    let mut h = History::default();
+    h.apply(
+        &mut p,
+        &Op::AddTrack {
+            kind: TrackKind::Instrument,
+            name: "BASS".into(),
+            plugin: Some(crate::bass::SLUG.into()),
+            index: None,
+        },
+    )
+    .unwrap();
+    let id = p.tracks[0].id;
+    (p, h, id)
+}
+
+fn add_fx(p: &mut Project, h: &mut History, track: u32, plugin: &str, index: Option<usize>) -> u32 {
+    h.apply(
+        p,
+        &Op::AddSlot {
+            track,
+            plugin: plugin.into(),
+            instrument: false,
+            index,
+            state: String::new(),
+        },
+    )
+    .unwrap();
+    let t = p.track(track).unwrap();
+    t.fx[index.unwrap_or(t.fx.len() - 1)].id
+}
+
+fn plugins_of(p: &Project, track: u32) -> Vec<String> {
+    p.track(track)
+        .unwrap()
+        .fx
+        .iter()
+        .map(|x| x.plugin.clone())
+        .collect()
+}
+
+/// Choosing a sound on a track that has one replaces what the last sound
+/// placed (marked when placed), in its place, and keeps the user's own
+/// effects and sends; DI ONLY takes the chain and its sends away. Each is
+/// one undo step.
+#[test]
+fn a_sound_replaces_only_what_the_last_sound_placed() {
+    let _p = packs(None);
+    let (mut p, mut h, id) = bass_track();
+    let drone = find("FRETLESS DRONE").unwrap();
+    let (ops, made) = chain_ops(&p, id, &drone).unwrap();
+    h.apply(&mut p, &Op::Batch { ops }).unwrap();
+    let t = p.track(id).unwrap().clone();
+    let m =
+        t.x.bass_sound
+            .clone()
+            .expect("NEW TRACK marks what it placed");
+    assert_eq!(m.name, "FRETLESS DRONE");
+    assert_eq!(m.slots, t.fx.iter().map(|x| x.id).collect::<Vec<_>>());
+    assert_eq!(m.sends, made, "its two returns");
+    // The user's own: a gate before the chain, a delay after it, a send
+    // to a bus of their own.
+    let gate = add_fx(&mut p, &mut h, id, "nirugate", Some(0));
+    let delay = add_fx(&mut p, &mut h, id, "nirudelay", None);
+    h.apply(
+        &mut p,
+        &Op::AddTrack {
+            kind: TrackKind::Bus,
+            name: "MINE".into(),
+            plugin: None,
+            index: None,
+        },
+    )
+    .unwrap();
+    let mine = p.tracks.iter().find(|t| t.name == "MINE").unwrap().id;
+    h.apply(
+        &mut p,
+        &Op::AddSend {
+            track: id,
+            to: mine,
+            level_db: -6.0,
+            pre: false,
+        },
+    )
+    .unwrap();
+    let wall = find("FUNERAL WALL").unwrap();
+    let (op, made, say) = apply_ops(&p, id, Some(&wall)).unwrap();
+    eprintln!("{say}");
+    assert!(made.is_empty());
+    assert!(
+        say.contains("FUNERAL WALL") && say.contains("FRETLESS DRONE's"),
+        "{say}"
+    );
+    assert!(say.contains("your 2 effects kept"), "{say}");
+    let before = p.clone();
+    h.apply(&mut p, &op).unwrap();
+    let t = p.track(id).unwrap().clone();
+    assert_eq!(
+        plugins_of(&p, id),
+        vec!["nirugate", "nirurig", "nirueq", "nirucomp", "nirudelay"],
+        "the chain in the old one's place, the user's around it"
+    );
+    assert_eq!(t.fx[0].id, gate);
+    assert_eq!(t.fx[4].id, delay);
+    assert_eq!(t.fx[1].state, wall.rig_here());
+    assert_eq!(t.instrument.as_ref().unwrap().state, wall.bass);
+    let m = t.x.bass_sound.clone().unwrap();
+    assert_eq!(m.name, "FUNERAL WALL");
+    assert_eq!(m.slots, t.fx[1..4].iter().map(|x| x.id).collect::<Vec<_>>());
+    assert!(m.sends.is_empty());
+    // FRETLESS DRONE's sends went; the user's stays.
+    assert_eq!(t.sends.len(), 1);
+    assert_eq!(t.sends[0].to, mine);
+    assert_eq!(p.tracks.len(), 4, "the returns stay for other tracks");
+    // One undo step.
+    h.undo(&mut p).unwrap();
+    assert_eq!(p, before);
+    h.redo(&mut p).unwrap();
+    // Again with a sound that sends: its return is found, not made again.
+    let space = all().iter().find(|s| s.sends.len() == 2).cloned().unwrap();
+    let (op, made, _) = apply_ops(&p, id, Some(&space)).unwrap();
+    assert!(made.is_empty(), "the reverb and delay returns are there");
+    h.apply(&mut p, &op).unwrap();
+    let t = p.track(id).unwrap().clone();
+    assert_eq!(t.sends.len(), 3);
+    assert_eq!(plugins_of(&p, id)[0], "nirugate");
+    assert_eq!(plugins_of(&p, id).last().unwrap(), "nirudelay");
+    // DI ONLY: NIRUBASS alone with the user's effects and send.
+    let (op, _, say) = apply_ops(&p, id, None).unwrap();
+    assert!(say.contains("DI ONLY"), "{say}");
+    h.apply(&mut p, &op).unwrap();
+    let t = p.track(id).unwrap().clone();
+    assert_eq!(plugins_of(&p, id), vec!["nirugate", "nirudelay"]);
+    assert_eq!(t.sends.len(), 1);
+    assert!(t.x.bass_sound.is_none());
+    assert_eq!(
+        t.instrument.as_ref().unwrap().state,
+        space.bass,
+        "DI ONLY keeps NIRUBASS as it is"
+    );
+    // Not on another instrument.
+    h.apply(
+        &mut p,
+        &Op::AddTrack {
+            kind: TrackKind::Instrument,
+            name: "SYNTH".into(),
+            plugin: Some("nirusynth".into()),
+            index: None,
+        },
+    )
+    .unwrap();
+    let synth = p.tracks.iter().find(|t| t.name == "SYNTH").unwrap().id;
+    assert!(apply_ops(&p, synth, Some(&wall)).is_err());
+}
+
+/// A track without the mark (made before 1.12.1): a NIRURIG first in the
+/// inserts is the sound's amp (with a bass sound's effects right after
+/// it); with no NIRURIG first the chain goes first, before the user's.
+#[test]
+fn an_unmarked_track_keeps_its_own_effects() {
+    let _p = packs(None);
+    let (mut p, mut h, id) = bass_track();
+    let rig = add_fx(&mut p, &mut h, id, "nirurig", None);
+    let comp = add_fx(&mut p, &mut h, id, "nirucomp", None);
+    let delay = add_fx(&mut p, &mut h, id, "nirudelay", None);
+    let t = p.track(id).unwrap();
+    assert!(t.x.bass_sound.is_none());
+    let (gone, at) = replaced(t);
+    assert_eq!(gone, vec![rig, comp], "an old BASS track's chain");
+    assert_eq!(at, 0);
+    let wall = find("FUNERAL WALL").unwrap();
+    let (op, _, _) = apply_ops(&p, id, Some(&wall)).unwrap();
+    h.apply(&mut p, &op).unwrap();
+    assert_eq!(
+        plugins_of(&p, id),
+        vec!["nirurig", "nirueq", "nirucomp", "nirudelay"]
+    );
+    assert_eq!(p.track(id).unwrap().fx[3].id, delay);
+    // The user's effects only: the chain goes first.
+    let (mut p, mut h, id) = bass_track();
+    let eq = add_fx(&mut p, &mut h, id, "nirueq", None);
+    let (gone, at) = replaced(p.track(id).unwrap());
+    assert!(gone.is_empty());
+    assert_eq!(at, 0);
+    let (op, _, say) = apply_ops(&p, id, Some(&wall)).unwrap();
+    assert!(say.contains("your effect kept"), "{say}");
+    h.apply(&mut p, &op).unwrap();
+    assert_eq!(
+        plugins_of(&p, id),
+        vec!["nirurig", "nirueq", "nirucomp", "nirueq"]
+    );
+    assert_eq!(p.track(id).unwrap().fx[3].id, eq, "the user's EQ after it");
+    // A marked slot moved by the user: the new chain takes its place.
+    let t = p.track(id).unwrap().clone();
+    let marked = t.x.bass_sound.clone().unwrap().slots;
+    h.apply(
+        &mut p,
+        &Op::MoveSlot {
+            id: marked[2],
+            index: 3,
+        },
+    )
+    .unwrap();
+    let (gone, at) = replaced(p.track(id).unwrap());
+    assert_eq!(gone.len(), 3);
+    assert_eq!(at, 0);
+}

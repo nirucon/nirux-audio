@@ -2069,6 +2069,10 @@ same riff at about the same loudness (-20 LUFS), so changing sounds
 changes the tone, not the level. The line under the lists says what the
 sound is and its chain.
 
+In NEW TRACK the five kinds (INSTRUMENT, AUDIO, BUS, TEMPLATE, BASS) are
+one row of equal tabs, with a line under them that says what BASS is:
+"BASS: NIRUBASS with ready bass sounds".
+
 The amps are captures from the NIRURIG packs (synced to NIRUX machines,
 never in the repo). A sound names the capture it was voiced for and the
 same capture in other packs, and plays the first one installed. On a
@@ -2105,6 +2109,33 @@ Each sets **LOW END** for its tuning: none in E, 15 to 25 in B, 40
 to 60 in F#, so B0 and F#0 still read on headphones and small
 speakers. SWEDISH SAW, AMBIENT SUB, GOTH PICK and STUDIO DI use
 NIRURIG's own amp and need no pack.
+
+**A sound on a track that has one (1.12.1).** A NIRUBASS track's preset
+list (its preset name in the header, or the instrument's PRESETS) starts
+with **SOUNDS (WHOLE CHANNEL)**: the 20 sounds, found by name, amp or
+style when you type. A click puts the whole sound on the track to hear it
+(as a click on a preset does), `Enter` or a double click takes it and
+closes. The track menu has the same as **BASS SOUND...**: DI ONLY and the
+20 sounds on their own page, the one on the track marked ON. Either way
+it is one undo step and the clips stay: NIRUBASS gets the sound's voice,
+tuning, strings and settings, NIRURIG and the effects after it are put in
+the inserts, the reverb or delay sends are made (with a return when the
+project has none), the fader goes to the sound's level, and the status
+line says what changed. DI ONLY takes the sound's chain and sends away
+and leaves NIRUBASS as it is.
+
+Your own effects and sends are never wiped. The rule:
+
+- what a bass sound places (NIRURIG, its effects, its sends) is marked on
+  the track when it is placed (NEW TRACK marks it too);
+- choosing another sound takes away only what is marked, wherever you
+  moved it, and puts the new chain where the first of it was; the sends
+  the last sound made go unless the new one sends there too;
+- on a BASS track made before 1.12.1 (nothing marked), a NIRURIG first in
+  the inserts is taken as the sound's amp, with the effects right after
+  it when they are one of the sounds' (the same plugins in its order);
+- otherwise the chain goes first, right after NIRUBASS and before your
+  own effects.
 
 **In REAPER** the same sounds are FX chains: the installer puts them in
 REAPER's `FXChains/NIRUBASS` folder (and in

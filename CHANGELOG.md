@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- NIRUDAW 1.12.1: the 20 bass sounds everywhere. A NIRUBASS track's
+  preset list starts with SOUNDS (WHOLE CHANNEL), and its track menu has
+  BASS SOUND... (DI ONLY and the 20 sounds): a sound becomes the whole
+  channel in one undo step (NIRUBASS's voice, tuning, strings and
+  settings, NIRURIG and the effects, the sends with their returns, the
+  fader), the clips stay and the status line says what changed. What a
+  sound places is marked on the track, so choosing another replaces only
+  that, in its place, and never the user's own effects or sends (tracks
+  from 1.12.0: a NIRURIG first, with a sound's effects after it, is taken
+  as the sound's). A click in the preset list hears it.
+- NIRUDAW 1.12.1: NEW TRACK's kinds are one row of equal, taller tabs in
+  a well, with the line "BASS: NIRUBASS with ready bass sounds" under
+  them, so BASS is not overlooked.
 - NIRUDAW 1.12.1: TIMING CHECK and `nirudaw timing` measure the takes
   that play. After QUANTIZE AUDIO they read the quantized takes
   (`*-warp.wav`), not the recordings under them, so the improvement

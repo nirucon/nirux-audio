@@ -1093,6 +1093,24 @@ pub struct TrackX {
     /// default).
     #[serde(default, skip_serializing_if = "is_zero_u16")]
     pub auto_h: u16,
+    // 1.12.1 bass
+    /// The bass sound a NIRUBASS track plays and what it placed
+    /// (`bass_sounds::apply_ops`): choosing another takes these away and
+    /// never the user's own effects or sends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bass_sound: Option<BassMark>,
+}
+
+// 1.12.1 bass
+/// A bass sound on a track: its name, the insert slots it placed (NIRURIG
+/// and the effects after it) and the returns it sends to.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BassMark {
+    pub name: String,
+    #[serde(default)]
+    pub slots: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sends: Vec<u32>,
 }
 
 impl TrackX {

@@ -484,6 +484,29 @@ pub fn midi_device_label(port: &str) -> (&'static str, &'static str) {
     }
 }
 
+// 1.12.1 bass
+/// The section of the whole-channel bass sounds in a NIRUBASS track's
+/// preset list.
+pub const BASS_SOUNDS: &str = "SOUNDS (WHOLE CHANNEL)";
+
+/// The bass sounds as preset rows (`bass_sounds::all()`, filtered by
+/// `query` over the name, category, amp and description).
+pub fn bass_sound_rows(query: &str) -> Vec<(String, String, bool)> {
+    let words = niruaudio::browser::query_words(query);
+    crate::bass_sounds::all()
+        .iter()
+        .filter(|s| {
+            words.is_empty()
+                || niruaudio::browser::matches(
+                    &words,
+                    &format!("{} {} {} {}", s.name, s.category, s.amp, s.description)
+                        .to_lowercase(),
+                )
+        })
+        .map(|s| (s.name.clone(), BASS_SOUNDS.to_string(), false))
+        .collect()
+}
+
 /// A five-pointed star (filled: a favorite; else its outline).
 #[allow(clippy::too_many_arguments)]
 fn star_mark(c: &mut Canvas, cx: f32, cy: f32, r: f32, col: Rgb, a: f32, filled: bool) {
@@ -537,6 +560,14 @@ thread_local! {
 // 1.12.0 bass
 /// NEW TRACK's kinds: INSTRUMENT, AUDIO, BUS, TEMPLATE, BASS.
 const NEW_KINDS: usize = 5;
+
+// 1.12.1 bass
+/// The tabs' names, in `kind` order.
+const NEW_KIND_NAMES: [&str; NEW_KINDS] = ["INSTRUMENT", "AUDIO", "BUS", "TEMPLATE", "BASS"];
+
+/// The line under the tabs.
+pub const NEW_KIND_HINT: &str =
+    "BASS: NIRUBASS with ready bass sounds (FUNERAL WALL, SLUDGE PICK ...)  ·  Tab: the next kind";
 
 /// What each NIRUBASS voice is for (the list beside its name).
 const BASS_VOICES_DOES: [&str; 7] = [
@@ -3261,7 +3292,20 @@ impl Panels {
             return Vec::new();
         };
         let items = super::presets::list(e);
-        super::presets::rows(&items, &self.fav, &self.recent, self.filter.text())
+        let mut rows = Vec::new();
+        // 1.12.1 bass: a NIRUBASS track's whole-channel sounds first.
+        if plugin == crate::bass::SLUG
+            && matches!(self.open, Some(PanelKind::Presets { slot, .. }) if slot != 0)
+        {
+            rows.extend(bass_sound_rows(self.filter.text()));
+        }
+        rows.extend(super::presets::rows(
+            &items,
+            &self.fav,
+            &self.recent,
+            self.filter.text(),
+        ));
+        rows
     }
 
     fn draw_presets(&mut self, c: &mut Canvas, b: R, slot: u32, plugin: &str, ctx: &Ctx) {
@@ -3328,6 +3372,10 @@ impl Panels {
             self.scroll = self.sel;
         }
         let cur_name = current.as_ref().map(|c| c.0.clone()).unwrap_or_default();
+        let bass_on = ctx
+            .project
+            .slot_track(slot)
+            .and_then(|t| t.x.bass_sound.as_ref().map(|m| m.name.clone()));
         for (k, (pn, section, fav)) in rows.iter().enumerate().skip(self.scroll).take(n) {
             let rr = R::new(
                 r.x + 4.0,
@@ -3340,17 +3388,26 @@ impl Panels {
                 c.rrect(rr, 3.0, pal.accent, 0.2);
             }
             let star = R::new(rr.x + 2.0, rr.y, 20.0, rr.h);
-            star_mark(
-                c,
-                star.cx(),
-                rr.cy(),
-                5.5,
-                if *fav { pal.accent } else { pal.label },
-                if *fav { 1.0 } else { 0.55 },
-                *fav,
-            );
-            self.hit(star, Hit::Star(k));
-            let on = *pn == cur_name;
+            // 1.12.1 bass: a whole-channel sound has no star; the one on
+            // the track is lit.
+            let sound = section == BASS_SOUNDS;
+            if !sound {
+                star_mark(
+                    c,
+                    star.cx(),
+                    rr.cy(),
+                    5.5,
+                    if *fav { pal.accent } else { pal.label },
+                    if *fav { 1.0 } else { 0.55 },
+                    *fav,
+                );
+                self.hit(star, Hit::Star(k));
+            }
+            let on = if sound {
+                bass_on.as_deref() == Some(pn.as_str())
+            } else {
+                *pn == cur_name
+            };
             if on {
                 w::lamp(c, rr.x + 28.0, rr.cy(), 3.0, pal, true);
             }
@@ -4032,21 +4089,36 @@ impl Panels {
 
     fn draw_new_track(&mut self, c: &mut Canvas, b: R, st: &EngineState, pal: &Palette) {
         let mut y = b.y;
-        let bw = (b.w - 6.0 * (NEW_KINDS as f32 - 1.0)) / NEW_KINDS as f32;
-        for (k, l) in ["INSTRUMENT", "AUDIO", "BUS", "TEMPLATE", "BASS"]
-            .iter()
-            .enumerate()
-        {
+        // 1.12.1 bass: the kinds as one row of equal tabs in a well, with
+        // a line that says what BASS is (it was easy to overlook).
+        let bw = (b.w - 8.0 - 6.0 * (NEW_KINDS as f32 - 1.0)) / NEW_KINDS as f32;
+        w::well(c, R::new(b.x, y, b.w, 40.0), pal);
+        for (k, l) in NEW_KIND_NAMES.iter().enumerate() {
             self.btn(
                 c,
-                R::new(b.x + k as f32 * (bw + 6.0), y, bw, 28.0),
+                R::new(b.x + 4.0 + k as f32 * (bw + 6.0), y + 4.0, bw, 32.0),
                 pal,
                 l,
                 self.kind == k as u8,
                 Hit::Kind(k as u8),
             );
         }
-        y += 38.0;
+        y += 44.0;
+        w::text_in(
+            c,
+            R::new(b.x + 2.0, y, b.w - 4.0, 14.0),
+            Face::Sans,
+            9.5,
+            Align::Left,
+            if self.kind == 4 {
+                pal.accent
+            } else {
+                pal.label
+            },
+            1.0,
+            NEW_KIND_HINT,
+        );
+        y += 22.0;
         Self::section(c, b.x, y, pal, "Name (optional)");
         y += 16.0;
         self.field(c, R::new(b.x, y, b.w, 24.0), pal, Field::TrackName);
@@ -5833,11 +5905,34 @@ impl Panels {
         let Some(PanelKind::Presets { slot, plugin }) = self.open.clone() else {
             return;
         };
-        let Some((name, _, _)) = self.preset_rows(&plugin).get(k).cloned() else {
+        let Some((name, section, _)) = self.preset_rows(&plugin).get(k).cloned() else {
             return;
         };
         if slot == 0 {
             self.add_track(Some(&plugin), Some(&name), ctx, out);
+            return;
+        }
+        // 1.12.1 bass: a whole-channel sound (a click hears it, as a
+        // preset; one undo step each).
+        if section == BASS_SOUNDS {
+            let track = ctx.project.slot_track(slot).map(|t| t.id);
+            let r = track.ok_or_else(|| "no track".to_string()).and_then(|t| {
+                crate::bass_sounds::apply_ops(
+                    ctx.project,
+                    t,
+                    crate::bass_sounds::find(&name).as_ref(),
+                )
+            });
+            match r {
+                Ok((op, _, say)) => {
+                    out.push(PanelOut::Op(op));
+                    out.push(PanelOut::Say(say, false));
+                }
+                Err(e) => out.push(PanelOut::Say(format!("Bass sound: {e}"), true)),
+            }
+            if close {
+                self.close();
+            }
             return;
         }
         out.push(PanelOut::Send(ToEngine::Preset {
@@ -6918,6 +7013,165 @@ mod tests {
         assert!(out
             .iter()
             .any(|o| matches!(o, PanelOut::Say(s, _) if s.contains("FRETLESS DRONE"))));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    // 1.12.1 bass
+    /// A NIRUBASS track's preset list starts with SOUNDS (WHOLE CHANNEL):
+    /// a click puts the whole sound on the track (one undo step, the
+    /// status line says what changed), the presets follow; a new track's
+    /// list has no sounds.
+    #[test]
+    fn a_bass_tracks_preset_list_has_the_whole_channel_sounds_first() {
+        let (mut fx, d) = fixture("panels-bass-presets");
+        // Past the fixture's own slot ids.
+        fx.p.next_id = 1000;
+        crate::ops::apply(
+            &mut fx.p,
+            &Op::AddTrack {
+                kind: TrackKind::Instrument,
+                name: "BASS".into(),
+                plugin: Some(crate::bass::SLUG.into()),
+                index: None,
+            },
+        )
+        .unwrap();
+        let t =
+            fx.p.tracks
+                .iter()
+                .find(|t| t.name == "BASS")
+                .unwrap()
+                .clone();
+        let slot = t.instrument.as_ref().unwrap().id;
+        let st = EngineState::default();
+        let mut p = Panels::new();
+        p.show(
+            PanelKind::Presets {
+                slot,
+                plugin: crate::bass::SLUG.into(),
+            },
+            false,
+        );
+        std::thread::sleep(std::time::Duration::from_millis(SLIDE_MS as u64 + 20));
+        let rows = p.preset_rows(crate::bass::SLUG);
+        let n = crate::bass_sounds::all().len();
+        assert_eq!(n, 20);
+        assert!(rows[..n].iter().all(|r| r.1 == BASS_SOUNDS));
+        assert_eq!(rows[0].0, "FUNERAL WALL");
+        assert!(
+            rows[n..].iter().all(|r| r.1 != BASS_SOUNDS),
+            "then the presets"
+        );
+        assert!(rows.len() > n);
+        // The search finds a sound by its amp.
+        p.filter.set_text("sunn");
+        let found = p.preset_rows(crate::bass::SLUG);
+        assert!(found
+            .iter()
+            .any(|r| r.0 == "FUNERAL WALL" && r.1 == BASS_SOUNDS));
+        p.filter.set_text("");
+        let r = drawn(&mut p, &fx, &st);
+        assert!(swallowed(&p).is_empty(), "{:?}", swallowed(&p));
+        let hr = p
+            .hits
+            .iter()
+            .find(|(_, x)| *x == Hit::Pick(0))
+            .map(|(r, _)| *r)
+            .expect("FUNERAL WALL's row");
+        assert!(!p.hits.iter().any(|(_, x)| *x == Hit::Star(0)), "no star");
+        if let Some(dir) = std::env::var_os("NIRUDAW_SHOTS") {
+            let dir = std::path::PathBuf::from(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut pm = tiny_skia::Pixmap::new(1366, 768).unwrap();
+            let mut fonts = Fonts::new();
+            let mut c = Canvas::new(&mut pm, 1.0, &mut fonts);
+            c.rect(R::new(0.0, 0.0, 1366.0, 768.0), fx.pal.chassis, 1.0);
+            p.draw(&mut c, r, &st, &fx.ctx());
+            pm.save_png(dir.join("bass-preset-browser-sounds.png"))
+                .unwrap();
+        }
+        let mut out = Vec::new();
+        p.mouse(
+            &Mouse {
+                ev: MouseEv::Down {
+                    button: 1,
+                    double: false,
+                },
+                x: hr.cx(),
+                y: hr.cy(),
+                mods: Default::default(),
+            },
+            r,
+            &st,
+            &fx.ctx(),
+            &mut out,
+        );
+        let ops: Vec<&Op> = out
+            .iter()
+            .filter_map(|o| match o {
+                PanelOut::Op(op) => Some(op),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ops.len(), 1, "one undo step: {out:?}");
+        assert!(p.is_open(), "a click hears it, the list stays");
+        crate::ops::apply(&mut fx.p, ops[0]).unwrap();
+        let t = fx.p.track(t.id).unwrap().clone();
+        assert_eq!(t.fx[0].plugin, "nirurig");
+        assert_eq!(t.x.bass_sound.as_ref().unwrap().name, "FUNERAL WALL");
+        assert!(out
+            .iter()
+            .any(|o| matches!(o, PanelOut::Say(s, _) if s.contains("bass sound FUNERAL WALL"))));
+        // A new track's list (slot 0) has no sounds.
+        p.show(
+            PanelKind::Presets {
+                slot: 0,
+                plugin: crate::bass::SLUG.into(),
+            },
+            false,
+        );
+        assert!(p
+            .preset_rows(crate::bass::SLUG)
+            .iter()
+            .all(|r| r.1 != BASS_SOUNDS));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// NEW TRACK's kinds are one row of equal tabs with the BASS line
+    /// under them.
+    #[test]
+    fn new_track_shows_what_bass_is() {
+        let (fx, d) = fixture("panels-bass-tabs");
+        let st = EngineState::default();
+        let mut p = Panels::new();
+        p.show(PanelKind::NewTrack, false);
+        std::thread::sleep(std::time::Duration::from_millis(SLIDE_MS as u64 + 20));
+        drawn(&mut p, &fx, &st);
+        let tabs: Vec<R> = (0..NEW_KINDS as u8)
+            .map(|k| {
+                p.hits
+                    .iter()
+                    .find(|(_, x)| *x == Hit::Kind(k))
+                    .map(|(r, _)| *r)
+                    .expect("a tab")
+            })
+            .collect();
+        assert!(tabs
+            .iter()
+            .all(|r| (r.w - tabs[0].w).abs() < 0.5 && r.y == tabs[0].y));
+        assert!(tabs[0].h >= 32.0);
+        assert!(NEW_KIND_HINT.starts_with("BASS: NIRUBASS with ready bass sounds"));
+        if let Some(dir) = std::env::var_os("NIRUDAW_SHOTS") {
+            let dir = std::path::PathBuf::from(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut pm = tiny_skia::Pixmap::new(1366, 768).unwrap();
+            let mut fonts = Fonts::new();
+            let mut c = Canvas::new(&mut pm, 1.0, &mut fonts);
+            c.rect(R::new(0.0, 0.0, 1366.0, 768.0), fx.pal.chassis, 1.0);
+            let r = p.rect_at(R::new(0.0, 50.0, 1366.0, 690.0), 1.0);
+            p.draw(&mut c, r, &st, &fx.ctx());
+            pm.save_png(dir.join("bass-new-track-tabs.png")).unwrap();
+        }
         let _ = std::fs::remove_dir_all(d);
     }
 }
