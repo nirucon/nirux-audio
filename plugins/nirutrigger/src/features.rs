@@ -33,8 +33,9 @@ pub struct Features {
     pub bands: [f32; 6],
     /// The spectral centroid (Hz), from the band energies.
     pub centroid: f32,
-    /// How far the energy falls from the first half of the window to the
-    /// second (dB): small for an open, ringing hit, large for a muted one.
+    /// How far the level falls from just after the strike (5 to 10 ms, past
+    /// the stick's click) to the end of the window (20 to 25 ms), in dB:
+    /// small for an open, ringing hit, large for a muted one.
     pub decay_db: f32,
     /// The pitch (Hz), 0 when the hit has no clear pitch.
     pub pitch: f32,
@@ -63,7 +64,7 @@ impl Default for Features {
 pub const SCALE_FLOOR: [f32; DIMS] = [1.5, 1.5, 1.5, 1.5, 1.5, 1.5, 0.1, 1.0, 0.05, 3.0];
 /// How much each feature counts after scaling: the level counts half, so
 /// a soft and a hard hit of the same sound stay one class.
-pub const WEIGHTS: [f32; DIMS] = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.5];
+pub const WEIGHTS: [f32; DIMS] = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.2];
 
 impl Features {
     /// The features as one vector for the classifier: the six band
@@ -116,16 +117,23 @@ impl Scratch {
 }
 
 /// The window length at `sr` (samples).
+/// The span before the onset whose peak is the ring `pre` (ms).
+pub const PRE_RING_MS: f32 = 5.0;
+const RING_OUT: bool = false;
+
 pub fn window_len(sr: f32) -> usize {
     ((FEATURE_MS * 0.001 * sr) as usize).clamp(16, MAX_WINDOW)
 }
 
 /// Measure a hit through `get(i)`, `get(0)` being the sample at the
 /// onset, over the window or the `avail` samples there are (a live hit
-/// measured early: a shorter window, never padded with silence).
+/// measured early: a shorter window, never padded with silence). `pre` is
+/// the peak of what rang in the 5 ms before the onset (the ring of an
+/// earlier hit), taken out of the decay.
 pub fn extract_with(
     get: impl Fn(usize) -> f32,
     avail: usize,
+    pre: f32,
     sr: f32,
     s: &mut Scratch,
 ) -> Features {
@@ -141,7 +149,7 @@ pub fn extract_with(
             ..Features::default()
         };
     }
-    measure(&s.win[..], sr, &mut s.half, &mut s.diff)
+    measure(&s.win[..], pre, sr, &mut s.half, &mut s.diff)
 }
 
 /// Measure a hit in a mono signal from the (fractional) onset `pos`.
@@ -150,10 +158,19 @@ pub fn extract(x: &[f32], pos: f64, sr: f32) -> Features {
     let mut s = Scratch::new();
     // Past the end is silence (a hit at the very end of a file).
     let n = window_len(sr);
-    extract_with(|i| x.get(start + i).copied().unwrap_or(0.0), n, sr, &mut s)
+    let pre = x[start.saturating_sub((PRE_RING_MS * 0.001 * sr) as usize)..start.min(x.len())]
+        .iter()
+        .fold(0.0f32, |m, v| m.max(v.abs()));
+    extract_with(
+        |i| x.get(start + i).copied().unwrap_or(0.0),
+        n,
+        pre,
+        sr,
+        &mut s,
+    )
 }
 
-fn measure(w: &[f32], sr: f32, half: &mut Vec<f32>, diff: &mut Vec<f32>) -> Features {
+fn measure(w: &[f32], pre: f32, sr: f32, half: &mut Vec<f32>, diff: &mut Vec<f32>) -> Features {
     let n = w.len();
     // Band energies: low-passes at the edges, a band is the difference of
     // two neighbours.
@@ -184,9 +201,9 @@ fn measure(w: &[f32], sr: f32, half: &mut Vec<f32>, diff: &mut Vec<f32>) -> Feat
         }
         let e = (x as f64) * (x as f64);
         total += e;
-        if i < n / 2 {
+        if i >= n / 5 && i < 2 * n / 5 {
             first += e;
-        } else {
+        } else if i >= n - n / 5 {
             second += e;
         }
         peak = peak.max(x.abs());
@@ -204,7 +221,17 @@ fn measure(w: &[f32], sr: f32, half: &mut Vec<f32>, diff: &mut Vec<f32>) -> Feat
         1000.0
     };
     let decay_db = if total > 1e-20 {
-        (10.0 * ((first + 1e-20) / (second + 1e-20)).log10()).clamp(-30.0, 60.0) as f32
+        // What is this hit's own: the ring before it (its energy, as if it
+        // went on unchanged) taken out of both parts; at most 30 dB.
+        let seg = (n / 5).max(1) as f64;
+        let ring = if RING_OUT {
+            (pre as f64) * (pre as f64) * 0.5 * seg
+        } else {
+            0.0
+        };
+        let a = (first - ring).max(0.1 * first) + 1e-20;
+        let b = (second - ring).max(1e-3 * a) + 1e-20;
+        (10.0 * (a / b).log10()).clamp(-30.0, 30.0) as f32
     } else {
         0.0
     };

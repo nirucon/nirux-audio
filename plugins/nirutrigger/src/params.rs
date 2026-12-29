@@ -146,12 +146,12 @@ const fn global_rows() -> [ParamInfo; G_COUNT] {
             "key_margin",
             "Key Margin",
             "Margin",
-            -24.0,
-            24.0,
             0.0,
+            30.0,
+            12.0,
             Unit::Db,
         )
-        .help("How much louder the key must be to veto"),
+        .help("How much harder the key's attack must be to veto"),
         ParamInfo::choice("lookahead", "Look-ahead", "Look", &LOOKAHEADS, 2)
             .help("Exact timing; adds the same latency"),
         pct("mix", "Mix", "Mix", 50.0).help("Original against samples; 50 % both full"),

@@ -22,6 +22,9 @@ use crate::detect::Hit;
 use crate::features::{Features, DIMS, SCALE_FLOOR, WEIGHTS};
 
 /// The most classes (one per slot).
+/// The most one axis adds to a distance (in its scale).
+pub const AXIS_CAP: f32 = 4.0;
+
 pub const CLASSES: usize = 8;
 /// A hit farther than this from every class (in scaled units) is none.
 pub const OUTLIER: f32 = 8.0;
@@ -130,28 +133,34 @@ impl Classifier {
         self.classes.get(class as usize).is_some_and(|c| c.n > 0)
     }
 
-    /// The scale of each axis: the pooled spread inside the classes, never
-    /// under `SCALE_FLOOR` (twice it with one example a class).
+    /// The scale of each axis: the typical spread inside a class (the
+    /// median over the classes of each one's spread, so one class that
+    /// varies a lot on an axis does not hide the others' differences
+    /// there), never under `SCALE_FLOOR`; twice the floor before any class
+    /// has two examples.
     pub fn scales(&self) -> [f32; DIMS] {
-        let mut ss = [0.0f64; DIMS];
-        let mut total = 0u32;
-        let mut k = 0u32;
-        for c in self.classes.iter().filter(|c| c.n > 0) {
-            total += c.n;
-            k += 1;
-            for d in 0..DIMS {
-                let n = c.n as f64;
-                let s = c.sum[d] as f64;
-                ss[d] += (c.sumsq[d] as f64 - s * s / n).max(0.0);
-            }
-        }
-        let dof = total.saturating_sub(k);
         let mut out = [0.0; DIMS];
         for d in 0..DIMS {
-            out[d] = if dof >= 2 {
-                ((ss[d] / dof as f64).sqrt() as f32).max(SCALE_FLOOR[d])
-            } else {
+            let mut sds = [0.0f32; CLASSES];
+            let mut k = 0;
+            for c in self.classes.iter().filter(|c| c.n >= 2) {
+                let n = c.n as f64;
+                let s = c.sum[d] as f64;
+                let var = (c.sumsq[d] as f64 - s * s / n).max(0.0) / (n - 1.0);
+                sds[k] = var.sqrt() as f32;
+                k += 1;
+            }
+            out[d] = if k == 0 {
                 2.0 * SCALE_FLOOR[d]
+            } else {
+                let v = &mut sds[..k];
+                v.sort_by(|a, b| a.total_cmp(b));
+                let med = if k % 2 == 1 {
+                    v[k / 2]
+                } else {
+                    0.5 * (v[k / 2 - 1] + v[k / 2])
+                };
+                med.max(SCALE_FLOOR[d])
             };
         }
         out
@@ -182,7 +191,9 @@ impl Classifier {
             let m = c.mean();
             let mut d = 0.0f32;
             for i in 0..DIMS {
-                let e = (v[i] - m[i]) / sc[i] * WEIGHTS[i];
+                // Capped: one feature that misreads (a pitch an octave
+                // off on a noisy slap) moves a hit, it does not throw it out.
+                let e = ((v[i] - m[i]) / sc[i]).clamp(-AXIS_CAP, AXIS_CAP) * WEIGHTS[i];
                 d += e * e;
             }
             let d = d.sqrt();

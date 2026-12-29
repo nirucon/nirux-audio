@@ -12,7 +12,6 @@
 //! A voice is a small state machine: `next` gives one sample (peak about
 //! 1 at full level). Deterministic: the noise is seeded per voice.
 use niruaudio::dsp::{Biquad, Noise, Shape};
-use std::f32::consts::TAU;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SynthKind {
@@ -106,6 +105,20 @@ pub struct SynthVoice {
     done: bool,
 }
 
+/// A voice ends here (-66 dB under its start).
+const END_AMP: f32 = 5e-4;
+
+/// sin(2 pi p) for a phase `p` in 0..1: a parabola, refined (error under
+/// 0.1 %, its harmonics some 60 dB down), far cheaper than `sin` for 40
+/// voices at once.
+#[inline]
+pub fn sin_turn(p: f32) -> f32 {
+    let x = p - (p + 0.5).floor();
+    // x in -0.5..0.5: sin(2 pi x).
+    let y = 8.0 * x - 16.0 * x * x.abs();
+    0.225 * (y * y.abs() - y) + y
+}
+
 impl SynthVoice {
     /// A voice of `kind` at `pitch_hz` (the pitch its drop ends on), with
     /// `decay` scaling its length (1 natural).
@@ -187,25 +200,25 @@ impl SynthVoice {
         };
         self.t = self.t.saturating_add(1);
         let s = match self.kind {
-            SynthKind::Sub => (TAU * self.phase).sin(),
+            SynthKind::Sub => sin_turn(self.phase),
             SynthKind::Noise => {
                 let n = self.lp.tick(self.bp.tick(self.noise.next()));
-                1.6 * n + 0.35 * (TAU * self.phase).sin()
+                1.6 * n + 0.35 * sin_turn(self.phase)
             }
             SynthKind::TomTone => {
                 let tri = 1.0 - 4.0 * (self.phase - 0.5).abs();
                 // The triangle starts at its zero crossing too.
                 let tri = -tri;
-                0.78 * (TAU * self.phase).sin() + 0.22 * tri
+                0.78 * sin_turn(self.phase) + 0.22 * tri
             }
             SynthKind::Click => {
                 let n = self.lp.tick(self.bp.tick(self.noise.next()));
-                0.55 * (TAU * self.phase).sin() + 0.9 * n
+                0.55 * sin_turn(self.phase) + 0.9 * n
             }
             SynthKind::Boom => {
                 self.rumble *= self.rumble_k;
                 let n = self.lp.tick(self.bp.tick(self.noise.next()));
-                (TAU * self.phase).sin() + 2.5 * self.rumble * n
+                sin_turn(self.phase) + 2.5 * self.rumble * n
             }
         };
         self.phase += inc;
@@ -216,7 +229,7 @@ impl SynthVoice {
         if self.phase2 >= 1.0 {
             self.phase2 -= 1.0;
         }
-        if self.t > self.att && self.amp < 1e-4 {
+        if self.t > self.att && self.amp < END_AMP {
             self.done = true;
         }
         s * a

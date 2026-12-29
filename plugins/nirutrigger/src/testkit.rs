@@ -102,6 +102,8 @@ pub fn hit(drum: Drum, sr: f32, len: usize, vary: u32) -> Vec<f32> {
         ),
         Drum::HiHat => (0.0, 0.0, 1.0, 1.0, 1.0, 70.0, 9000.0),
     };
+    let mut click = Biquad::default();
+    click.design(Shape::HighPass, sr, 1200.0, 0.7, 0.0);
     bp.design(Shape::HighPass, sr, nf * 0.5, 0.7, 0.0);
     bp2.design(Shape::LowPass, sr, nf * 2.0, 0.7, 0.0);
     let dec = dec_ms * j(&mut rng, 0.12);
@@ -115,13 +117,26 @@ pub fn hit(drum: Drum, sr: f32, len: usize, vary: u32) -> Vec<f32> {
         if ph >= 1.0 {
             ph -= 1.0;
         }
+        // A real skin: the strike is a few dB over the ring that follows
+        // (a fast first fall, then the long ring), and the stick or beater
+        // adds a short broadband click.
+        let body = 0.45 * (-t * 1000.0 / 10.0).exp() + 0.55 * (-t * 1000.0 / dec).exp();
         let tone = if f0 > 0.0 {
-            (TAU * ph).sin() * (-t * 1000.0 / dec).exp()
+            (TAU * ph).sin() * body
         } else {
             0.0
         };
-        let n = bp2.tick(bp.tick(noise.next())) * noise_amt * (-t * 1000.0 / noise_dec_ms).exp();
-        *o = a * (tone + n);
+        let w = noise.next();
+        let n = bp2.tick(bp.tick(w)) * noise_amt * (-t * 1000.0 / noise_dec_ms).exp();
+        let stick = click.tick(w) * 1.4 * (-t * 1000.0 / 1.2).exp();
+        *o = a * (tone + n + stick);
+    }
+    // A short fade at the end: a cut ring would be a click.
+    let fade = (0.02 * sr) as usize;
+    let fade = fade.min(len / 2);
+    for k in 0..fade {
+        let i = len - 1 - k;
+        out[i] *= k as f32 / fade as f32;
     }
     let peak = out.iter().fold(0.0f32, |m, v| m.max(v.abs())).max(1e-9);
     out.iter_mut().for_each(|v| *v /= peak);
@@ -146,13 +161,44 @@ pub fn track(
     bleed: Option<(Drum, f32)>,
     seed: u32,
 ) -> (Vec<f32>, Vec<TrueHit>) {
+    let (x, truth, _) = track_with_bleed(
+        pattern,
+        sr,
+        bpm,
+        bars,
+        loose_ms,
+        gain_db_spread,
+        top,
+        noise_db,
+        bleed,
+        seed,
+    );
+    (x, truth)
+}
+
+/// `track`, also giving the bleed drum's own track at `top` (what its own
+/// mic hears: a sidechain key).
+#[allow(clippy::too_many_arguments)]
+pub fn track_with_bleed(
+    pattern: &[(Drum, f32)],
+    sr: f32,
+    bpm: f32,
+    bars: usize,
+    loose_ms: f32,
+    gain_db_spread: f32,
+    top: f32,
+    noise_db: f32,
+    bleed: Option<(Drum, f32)>,
+    seed: u32,
+) -> (Vec<f32>, Vec<TrueHit>, Vec<f32>) {
     let beat = 60.0 / bpm * sr;
     let len = (bars as f32 * 4.0 * beat) as usize + (sr as usize);
     let mut x = vec![0.0f32; len];
     let mut rng = Noise::new(seed.max(1));
     let mut truth = Vec::new();
     let steps = bars * 16;
-    let hit_len = (sr * 0.8) as usize;
+    let hit_len = (sr * 2.0) as usize;
+    let mut ringing: [Option<(usize, Vec<f32>, f32)>; 6] = Default::default();
     for st in 0..steps {
         let (drum, prob) = pattern[st % pattern.len()];
         let roll = rng.next() * 0.5 + 0.5;
@@ -164,13 +210,20 @@ pub fn track(
         let gdb = -(rng.next() * 0.5 + 0.5) * gain_db_spread;
         let g = top * 10f32.powf(gdb / 20.0);
         let h = hit(drum, sr, hit_len, st as u32 ^ seed);
-        for (i, v) in h.iter().enumerate() {
-            if pos + i < len {
-                x[pos + i] += v * g;
-            }
+        // A new stroke on the same skin stops what it was still ringing.
+        let m = membrane(drum);
+        if let Some((p0, h0, g0)) = ringing[m].take() {
+            add_until(&mut x, p0, &h0, g0, Some(pos), sr);
         }
+        ringing[m] = Some((pos, h, g));
         truth.push(TrueHit { drum, pos, gain: g });
     }
+    for r in ringing.iter_mut() {
+        if let Some((p0, h0, g0)) = r.take() {
+            add_until(&mut x, p0, &h0, g0, None, sr);
+        }
+    }
+    let mut own = vec![0.0f32; len];
     if let Some((bd, bleed_db)) = bleed {
         let g = top * 10f32.powf(bleed_db / 20.0);
         for st in (2..steps).step_by(8) {
@@ -179,6 +232,7 @@ pub fn track(
             for (i, v) in h.iter().enumerate() {
                 if pos + i < len {
                     x[pos + i] += v * g;
+                    own[pos + i] += v * top;
                 }
             }
         }
@@ -188,7 +242,38 @@ pub fn track(
     for v in x.iter_mut() {
         *v += n.next() * ng;
     }
-    (x, truth)
+    (x, truth, own)
+}
+
+/// The skin a drum sound is played on: one stroke stops the last one's
+/// ring on the same skin (open, slap and mute are one conga).
+fn membrane(d: Drum) -> usize {
+    match d {
+        Drum::Kick => 0,
+        Drum::Snare => 1,
+        Drum::Tom => 2,
+        Drum::FloorTom => 3,
+        Drum::CongaOpen | Drum::CongaSlap | Drum::CongaMute => 4,
+        Drum::HiHat => 5,
+    }
+}
+
+/// Add `h * g` at `p0`, up to `stop` (then a 3 ms fade: the hand or the
+/// next stroke on the skin).
+fn add_until(x: &mut [f32], p0: usize, h: &[f32], g: f32, stop: Option<usize>, sr: f32) {
+    let fade = (0.003 * sr) as usize;
+    for (i, v) in h.iter().enumerate() {
+        let at = p0 + i;
+        if at >= x.len() {
+            break;
+        }
+        let k = match stop {
+            Some(s) if at >= s + fade => break,
+            Some(s) if at >= s => 1.0 - (at - s) as f32 / fade as f32,
+            _ => 1.0,
+        };
+        x[at] += v * g * k;
+    }
 }
 
 /// A hit-like sample to load as a slot source in tests: `drum` normalized,
