@@ -120,6 +120,8 @@ pub struct Engine {
     /// Samples the room rings on after its last send.
     room_hold: u32,
     shared: Option<Arc<Shared>>,
+    /// PHASE ALIGN's scratch (reserved here, never grown).
+    align: [Vec<f32>; 3],
 }
 
 impl Engine {
@@ -129,8 +131,11 @@ impl Engine {
         let look_choice = look_choice.min(LOOKAHEADS.len() - 1);
         let look = (LOOKAHEAD_MS[look_choice] * 0.001 * sr).round() as usize;
         // Room for the longest look-ahead, so a change never allocates.
-        let dlen =
-            ((LOOKAHEAD_MS[LOOKAHEADS.len() - 1] * 0.001 * sr) as usize + 2).next_power_of_two();
+        // Room for the longest look-ahead plus what PHASE ALIGN looks back
+        // at (it runs when a hit is confirmed, 25 ms or more after it).
+        let dlen = (((LOOKAHEAD_MS[LOOKAHEADS.len() - 1] + 40.0) * 0.001 * sr) as usize + 2)
+            .next_power_of_two();
+        let scratch = crate::render::align_scratch_len(sr);
         let det_s = DetectSettings::default();
         let col_len = ((HISTORY_S * sr) / scope::COLS as f32).max(1.0) as u32;
         let mut e = Engine {
@@ -171,6 +176,11 @@ impl Engine {
             out_peak: 0.0,
             room_hold: 0,
             shared,
+            align: [
+                Vec::with_capacity(scratch),
+                Vec::with_capacity(scratch),
+                Vec::with_capacity(scratch),
+            ],
         };
         e.det_wait = e.wanted_wait(false);
         e.det = Detector::new(sr, &e.det_s, e.det_wait);
@@ -209,7 +219,9 @@ impl Engine {
     }
 
     fn wanted_wait(&self, split: bool) -> Wait {
-        if split {
+        // SPLIT, and the 30 ms look-ahead always: hits with their full
+        // features (the class, TOM TONE's pitch, PHASE ALIGN).
+        if split || self.look_choice == LOOKAHEADS.len() - 1 {
             Wait::Full
         } else {
             let lead = (LEAD_MS * 0.001 * self.sr) as usize;
@@ -471,6 +483,10 @@ impl Engine {
             nudge: 0.0,
         };
         let mut replaced = false;
+        // PHASE ALIGN live needs the original some 23 ms past the onset
+        // before the voice starts: the 30 ms look-ahead (hits confirmed
+        // with full features) has it.
+        let can_align = self.det_wait == Wait::Full && self.look >= self.align_need();
         for i in 0..SLOTS {
             let Some(what) = self.what[i] else { continue };
             if !self.slots[i].accepts(hit) {
@@ -479,11 +495,15 @@ impl Engine {
             if self.slots[i].mode == Mode::Replace {
                 replaced = true;
             }
+            let mut st = strike;
+            if can_align && self.slots[i].phase_align {
+                st.nudge = self.live_nudge(i, &st);
+            }
             self.banks[i].start_with(
                 &self.slots[i],
                 what,
                 self.sets[i].as_deref(),
-                &strike,
+                &st,
                 self.n,
                 self.sr,
                 false,
@@ -505,6 +525,50 @@ impl Engine {
         if let Some(sh) = shared {
             self.write_history(sh, hit);
         }
+    }
+
+    /// The look-ahead PHASE ALIGN needs (samples).
+    fn align_need(&self) -> usize {
+        use crate::render::{ALIGN_MS, ALIGN_SEARCH_MS};
+        (((ALIGN_MS + ALIGN_SEARCH_MS) * 0.001 + 0.003) * self.sr) as usize
+    }
+
+    /// PHASE ALIGN for slot `i` live: the probe against the delayed
+    /// original, on the output's time line (the original at `m` is the
+    /// input at `m - look`).
+    fn live_nudge(&mut self, i: usize, st: &Strike) -> f64 {
+        let (look, mask, written) = (self.look as u64, self.dmask as u64, self.n);
+        let delay = &self.delay;
+        let orig = |m: usize| -> f32 {
+            let m = m as u64;
+            if m < look || m - look > written {
+                return 0.0;
+            }
+            let k = ((m - look) & mask) as usize;
+            0.5 * (delay[0][k] + delay[1][k])
+        };
+        let [a, b, v] = &mut self.align;
+        let Some(what) = self.what[i] else {
+            return 0.0;
+        };
+        let set = match what {
+            What::Samples => self.sets[i].as_deref(),
+            _ => None,
+        };
+        crate::render::phase_nudge(
+            &self.banks[i],
+            &self.slots[i],
+            what,
+            set,
+            st,
+            self.n,
+            self.sr,
+            &orig,
+            usize::MAX / 2,
+            a,
+            b,
+            v,
+        )
     }
 
     fn write_history(&mut self, sh: &Shared, hit: &Hit) {

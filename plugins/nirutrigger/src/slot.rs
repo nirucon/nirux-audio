@@ -146,8 +146,8 @@ pub struct Slot {
     /// Phase (polarity) invert.
     pub invert: bool,
     /// Nudge each hit within ±2 ms so the low end sums with the original
-    /// (correlation below 200 Hz). Offline, and live with 10 ms or more of
-    /// look-ahead.
+    /// (correlation below 200 Hz). Offline, and live with the 30 ms
+    /// look-ahead (shorter ones play the hit unnudged).
     pub phase_align: bool,
     /// The send to the room (0..1).
     pub room: f32,

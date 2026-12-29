@@ -59,6 +59,8 @@ pub struct Setup {
     /// The plugin's LOOKAHEAD (ms; one of 0, 3, 5, 10, 30). Offline
     /// renders are exact whatever it is.
     pub lookahead_ms: f32,
+    /// The preset name the plugin shows ("Init" when empty).
+    pub name: String,
 }
 
 impl Default for Setup {
@@ -112,6 +114,7 @@ impl Setup {
             classifier,
             mix: mix_of(&v),
             lookahead_ms: lookahead_ms(&v),
+            name: String::new(),
         }
     }
 
@@ -141,7 +144,7 @@ impl Setup {
             },
         );
         set(KEY_ON, d.key.is_some() as u8 as f32);
-        set(KEY_MARGIN, d.key.map(|k| k.margin_db).unwrap_or(0.0));
+        set(KEY_MARGIN, d.key.unwrap_or_default().margin_db);
         let look = LOOKAHEAD_MS
             .iter()
             .enumerate()
@@ -188,7 +191,9 @@ impl Setup {
         let data: Vec<u32> = (0..crate::classify::WORDS)
             .map(|i| shared.data_get(i))
             .collect();
-        Some(Setup::from_values(&v, &strings, &data, sr))
+        let mut s = Setup::from_values(&v, &strings, &data, sr);
+        s.name = shared.preset_name();
+        Some(s)
     }
 
     /// The setup as a NIRUTRIGGER state text, for NIRUDAW's ADD AS PLUGIN
@@ -197,9 +202,12 @@ impl Setup {
     pub fn to_state(&self) -> String {
         let shared = new_shared::<NiruTrigger>();
         let (v, strings, data) = self.to_values();
-        for (i, x) in v.iter().enumerate() {
-            shared.set(i, *x);
-        }
+        let name = if self.name.is_empty() {
+            "Init"
+        } else {
+            &self.name
+        };
+        shared.apply(&v, name, false);
         for (i, s) in strings.iter().enumerate() {
             shared.set_string(i, s);
         }
@@ -233,7 +241,9 @@ impl Setup {
                     .unwrap_or_default()
             })
             .collect();
-        Some(Setup::from_values(&p.values, &strings, &[], sr))
+        let mut s = Setup::from_values(&p.values, &strings, &[], sr);
+        s.name = p.name;
+        Some(s)
     }
 
     /// Find the hits on `audio` (summed to mono) and, under SPLIT, give

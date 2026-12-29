@@ -263,7 +263,7 @@ macro_rules! slot_rows {
                 concat!("Align", $n),
                 false,
             )
-            .help("Nudge each hit so the lows sum"),
+            .help("Nudge each hit so the lows sum (30 ms look-ahead live)"),
             pct(
                 concat!("s", $n, "_room"),
                 concat!("Slot ", $n, " Room"),

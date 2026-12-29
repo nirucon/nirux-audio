@@ -271,8 +271,8 @@ fn advanced_page(add: Add, s: usize) {
         add,
         760.0,
         200.0,
-        430.0,
-        32.0,
+        420.0,
+        30.0,
         &[(MIX, "Mix"), (OUTPUT, "Output")],
         page,
     );
@@ -280,13 +280,13 @@ fn advanced_page(add: Add, s: usize) {
         add,
         760.0,
         200.0,
-        508.0,
-        28.0,
+        492.0,
+        24.0,
         &[(DUCK, "Duck"), (ROOM_SIZE, "Room size")],
         page,
     );
-    toggle(add, SPLIT, R::new(776.0, 554.0, 72.0, 24.0), "Split", page);
-    knob(add, CONFIDENCE, 906.0, 566.0, 22.0, "Conf", page);
+    toggle(add, SPLIT, R::new(776.0, 548.0, 72.0, 24.0), "Split", page);
+    knob(add, CONFIDENCE, 906.0, 558.0, 15.0, "Conf", page);
     display(add, ADV_LEARN, ui::LEARN, page);
 }
 

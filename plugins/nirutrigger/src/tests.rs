@@ -574,6 +574,58 @@ fn live_engine_matches_the_offline_render() {
     }
 }
 
+/// PHASE ALIGN live (30 ms look-ahead) against the offline render.
+#[test]
+fn live_phase_align_matches_the_offline_render() {
+    let c = &cases()[0];
+    let (x, _, _) = case_track(c, 0);
+    let mut setup = Setup::new();
+    setup.detect = c.settings;
+    setup.slots[0] = synth_slot(SynthKind::Sub);
+    setup.slots[0].phase_align = true;
+    setup.lookahead_ms = 30.0;
+    let (values, _, _) = setup.to_values();
+    let hits = setup.find_hits(&[&x], SR, None);
+    let off = setup.render(&hits, &[&x], SR, x.len());
+    let mut plain = setup.clone();
+    plain.slots[0].phase_align = false;
+    let unaligned = plain.render(&hits, &[&x], SR, x.len());
+    let hand = Arc::new(Hand::new());
+    let mut e = Engine::new(SR, 4, hand, None);
+    let lat = e.latency();
+    let n = x.len();
+    let mut out = vec![0.0f32; n + lat];
+    let mut input = x.clone();
+    input.resize(n + lat, 0.0);
+    let mut i = 0;
+    while i < input.len() {
+        let m = 256.min(input.len() - i);
+        let mut l = input[i..i + m].to_vec();
+        let mut r = l.clone();
+        e.process(&values, None, None, false, &mut l, &mut r, &mut []);
+        out[i..i + m].copy_from_slice(&l);
+        i += m;
+    }
+    let rel = |a: &[f32], b: &[f32]| {
+        let mut err = 0.0f64;
+        let mut e = 0.0f64;
+        for (p, q) in a.iter().zip(b) {
+            err += ((p - q) as f64).powi(2);
+            e += (*q as f64).powi(2);
+        }
+        (err / e.max(1e-12)).sqrt()
+    };
+    let live = &out[lat..];
+    let r_aligned = rel(live, &off.main[0]);
+    let r_plain = rel(&unaligned.main[0], &off.main[0]);
+    println!(
+        "phase align: live against offline {:.1} dB (aligned against unaligned offline {:.1} dB)",
+        20.0 * r_aligned.log10(),
+        20.0 * r_plain.log10()
+    );
+    assert!(r_aligned < 0.03, "{r_aligned}");
+}
+
 /// CPU: 8 slots (every SYNTH layer and three sample slots) at 48 kHz,
 /// 512-sample blocks, a busy drum track. Run with --ignored --nocapture
 /// in release.

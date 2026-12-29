@@ -2,7 +2,7 @@
 use crate::detect::Hit;
 use crate::samples::SampleSet;
 use crate::slot::{Mix, Mode, Out, Slot, Source};
-use crate::voice::{best_lag, low_band, Bank, Bus, Duck, Room, Strike, DUCK_MARGIN_MS};
+use crate::voice::{best_lag, low_band, Bank, Bus, Duck, Room, Strike, What, DUCK_MARGIN_MS};
 
 /// What `render` gives: every buffer `len` long, stereo.
 #[derive(Clone, Debug, Default)]
@@ -166,6 +166,7 @@ pub fn render(
     let mut de = 0;
     let mut scratch_a = Vec::new();
     let mut scratch_b = Vec::new();
+    let mut scratch_v = Vec::new();
 
     for n in 0..len {
         while de < duck_events.len() {
@@ -189,10 +190,16 @@ pub fn render(
                 if st.onset - leads[i] > n as f64 {
                     break;
                 }
-                if slot.phase_align {
+                let what = match &slot.source {
+                    Source::Synth(k) => Some(What::Synth(*k)),
+                    Source::Samples(_) => Some(What::Samples),
+                    _ => None,
+                };
+                if let (true, Some(what)) = (slot.phase_align, what) {
                     st.nudge = phase_nudge(
                         &banks[i],
                         slot,
+                        what,
                         sets[i],
                         &st,
                         n as u64,
@@ -201,6 +208,7 @@ pub fn render(
                         len,
                         &mut scratch_a,
                         &mut scratch_b,
+                        &mut scratch_v,
                     );
                 }
                 banks[i].start(slot, sets[i], &st, n as u64, sr, true);
@@ -244,12 +252,22 @@ pub fn render(
     out
 }
 
-/// PHASE ALIGN for one strike offline: the voice alone (a probe bank with
-/// the same round robin) against the original, both below 200 Hz.
+/// The scratch PHASE ALIGN needs at `sr` (each of its three buffers), so
+/// the real-time engine can reserve it once.
+pub fn align_scratch_len(sr: f32) -> usize {
+    (((ALIGN_MS + 2.0 * ALIGN_SEARCH_MS) * 0.001 + 0.01) * sr) as usize + 16
+}
+
+/// PHASE ALIGN for one strike: the voice alone (a probe bank with the same
+/// round robin) against the original, both below 200 Hz. `orig(i)` is the
+/// original on the strike's time line, known up to the window's end; `len`
+/// is where it ends. Allocates nothing when the scratch buffers hold
+/// `align_scratch_len`.
 #[allow(clippy::too_many_arguments)]
-fn phase_nudge(
+pub fn phase_nudge(
     bank: &Bank,
     slot: &Slot,
+    what: What,
     set: Option<&SampleSet>,
     st: &Strike,
     now: u64,
@@ -258,6 +276,7 @@ fn phase_nudge(
     len: usize,
     a: &mut Vec<f32>,
     b: &mut Vec<f32>,
+    voice: &mut Vec<f32>,
 ) -> f64 {
     let w = (ALIGN_MS * 0.001 * sr) as usize;
     let pre = (ALIGN_PRE_MS * 0.001 * sr) as usize;
@@ -268,10 +287,10 @@ fn phase_nudge(
         return 0.0;
     }
     let mut probe = bank.probe();
-    probe.start(slot, set, st, now, sr, true);
+    probe.start_with(slot, what, set, st, now, sr, true);
     // The probe from `now` up to the window's end.
     let end = (v0 as usize + w) as u64;
-    let mut voice: Vec<f32> = Vec::with_capacity(w);
+    voice.clear();
     let mut t = now;
     while t < end {
         let (l, r) = probe.tick(set, None);

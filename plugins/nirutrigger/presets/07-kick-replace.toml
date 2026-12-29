@@ -3,7 +3,7 @@ name = "Kick Replace"
 category = "Kick"
 
 [params]
-det_lp = 250
+det_lp = 2000
 retrigger = 60
 s1_source = "Sample"
 s1_mode = "Replace"

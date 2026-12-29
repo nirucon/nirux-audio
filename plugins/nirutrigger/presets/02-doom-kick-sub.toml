@@ -4,7 +4,7 @@ category = "Kick"
 
 [params]
 sensitivity = 45
-det_lp = 300
+det_lp = 2000
 retrigger = 60
 mix = 50
 s1_source = "SUB"
