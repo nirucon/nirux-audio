@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.63.0 (2026-12-29)
 
 - NIRUDAW 1.12.1: quitting asks first when work would be lost. Super+Q
   in NIRUWM, the window's close button (WM_DELETE_WINDOW), the new
