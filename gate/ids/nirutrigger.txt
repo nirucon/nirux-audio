@@ -1,0 +1,159 @@
+0	Sensitivity	0	100	0
+1	Threshold	-80	0	0
+2	Retrigger Guard	5	500	0
+3	Flam Guard	0	40	0
+4	Detector High-pass	20	2000	0
+5	Detector Low-pass	200	20000	0
+6	Sidechain Key	0	1	1
+7	Key Margin	0	30	0
+8	Look-ahead	0	4	1
+9	Mix	0	100	0
+10	Duck Fade	0.5	20	0
+11	Split	0	1	1
+12	Split Confidence	0	100	0
+13	Room Size	0	100	0
+14	Output	-24	12	0
+15	Slot 1 Source	0	6	1
+16	Slot 1 Mode	0	2	1
+17	Slot 1 Level	-60	12	0
+18	Slot 1 Pan	-100	100	0
+19	Slot 1 Pitch	-24	24	0
+20	Slot 1 Fine	-100	100	0
+21	Slot 1 Decay	10	4000	0
+22	Slot 1 Tone	-100	100	0
+23	Slot 1 Invert	0	1	1
+24	Slot 1 Phase Align	0	1	1
+25	Slot 1 Room	0	100	0
+26	Slot 1 Velocity Curve	-100	100	0
+27	Slot 1 Dynamics	0	48	0
+28	Slot 1 Round Robin	0	2	1
+29	Slot 1 Auto Gain	0	1	1
+30	Slot 1 Fill Below	-80	0	0
+31	Slot 1 Follow Pitch	0	1	1
+32	Slot 1 Output	0	1	1
+33	Slot 2 Source	0	6	1
+34	Slot 2 Mode	0	2	1
+35	Slot 2 Level	-60	12	0
+36	Slot 2 Pan	-100	100	0
+37	Slot 2 Pitch	-24	24	0
+38	Slot 2 Fine	-100	100	0
+39	Slot 2 Decay	10	4000	0
+40	Slot 2 Tone	-100	100	0
+41	Slot 2 Invert	0	1	1
+42	Slot 2 Phase Align	0	1	1
+43	Slot 2 Room	0	100	0
+44	Slot 2 Velocity Curve	-100	100	0
+45	Slot 2 Dynamics	0	48	0
+46	Slot 2 Round Robin	0	2	1
+47	Slot 2 Auto Gain	0	1	1
+48	Slot 2 Fill Below	-80	0	0
+49	Slot 2 Follow Pitch	0	1	1
+50	Slot 2 Output	0	1	1
+51	Slot 3 Source	0	6	1
+52	Slot 3 Mode	0	2	1
+53	Slot 3 Level	-60	12	0
+54	Slot 3 Pan	-100	100	0
+55	Slot 3 Pitch	-24	24	0
+56	Slot 3 Fine	-100	100	0
+57	Slot 3 Decay	10	4000	0
+58	Slot 3 Tone	-100	100	0
+59	Slot 3 Invert	0	1	1
+60	Slot 3 Phase Align	0	1	1
+61	Slot 3 Room	0	100	0
+62	Slot 3 Velocity Curve	-100	100	0
+63	Slot 3 Dynamics	0	48	0
+64	Slot 3 Round Robin	0	2	1
+65	Slot 3 Auto Gain	0	1	1
+66	Slot 3 Fill Below	-80	0	0
+67	Slot 3 Follow Pitch	0	1	1
+68	Slot 3 Output	0	1	1
+69	Slot 4 Source	0	6	1
+70	Slot 4 Mode	0	2	1
+71	Slot 4 Level	-60	12	0
+72	Slot 4 Pan	-100	100	0
+73	Slot 4 Pitch	-24	24	0
+74	Slot 4 Fine	-100	100	0
+75	Slot 4 Decay	10	4000	0
+76	Slot 4 Tone	-100	100	0
+77	Slot 4 Invert	0	1	1
+78	Slot 4 Phase Align	0	1	1
+79	Slot 4 Room	0	100	0
+80	Slot 4 Velocity Curve	-100	100	0
+81	Slot 4 Dynamics	0	48	0
+82	Slot 4 Round Robin	0	2	1
+83	Slot 4 Auto Gain	0	1	1
+84	Slot 4 Fill Below	-80	0	0
+85	Slot 4 Follow Pitch	0	1	1
+86	Slot 4 Output	0	1	1
+87	Slot 5 Source	0	6	1
+88	Slot 5 Mode	0	2	1
+89	Slot 5 Level	-60	12	0
+90	Slot 5 Pan	-100	100	0
+91	Slot 5 Pitch	-24	24	0
+92	Slot 5 Fine	-100	100	0
+93	Slot 5 Decay	10	4000	0
+94	Slot 5 Tone	-100	100	0
+95	Slot 5 Invert	0	1	1
+96	Slot 5 Phase Align	0	1	1
+97	Slot 5 Room	0	100	0
+98	Slot 5 Velocity Curve	-100	100	0
+99	Slot 5 Dynamics	0	48	0
+100	Slot 5 Round Robin	0	2	1
+101	Slot 5 Auto Gain	0	1	1
+102	Slot 5 Fill Below	-80	0	0
+103	Slot 5 Follow Pitch	0	1	1
+104	Slot 5 Output	0	1	1
+105	Slot 6 Source	0	6	1
+106	Slot 6 Mode	0	2	1
+107	Slot 6 Level	-60	12	0
+108	Slot 6 Pan	-100	100	0
+109	Slot 6 Pitch	-24	24	0
+110	Slot 6 Fine	-100	100	0
+111	Slot 6 Decay	10	4000	0
+112	Slot 6 Tone	-100	100	0
+113	Slot 6 Invert	0	1	1
+114	Slot 6 Phase Align	0	1	1
+115	Slot 6 Room	0	100	0
+116	Slot 6 Velocity Curve	-100	100	0
+117	Slot 6 Dynamics	0	48	0
+118	Slot 6 Round Robin	0	2	1
+119	Slot 6 Auto Gain	0	1	1
+120	Slot 6 Fill Below	-80	0	0
+121	Slot 6 Follow Pitch	0	1	1
+122	Slot 6 Output	0	1	1
+123	Slot 7 Source	0	6	1
+124	Slot 7 Mode	0	2	1
+125	Slot 7 Level	-60	12	0
+126	Slot 7 Pan	-100	100	0
+127	Slot 7 Pitch	-24	24	0
+128	Slot 7 Fine	-100	100	0
+129	Slot 7 Decay	10	4000	0
+130	Slot 7 Tone	-100	100	0
+131	Slot 7 Invert	0	1	1
+132	Slot 7 Phase Align	0	1	1
+133	Slot 7 Room	0	100	0
+134	Slot 7 Velocity Curve	-100	100	0
+135	Slot 7 Dynamics	0	48	0
+136	Slot 7 Round Robin	0	2	1
+137	Slot 7 Auto Gain	0	1	1
+138	Slot 7 Fill Below	-80	0	0
+139	Slot 7 Follow Pitch	0	1	1
+140	Slot 7 Output	0	1	1
+141	Slot 8 Source	0	6	1
+142	Slot 8 Mode	0	2	1
+143	Slot 8 Level	-60	12	0
+144	Slot 8 Pan	-100	100	0
+145	Slot 8 Pitch	-24	24	0
+146	Slot 8 Fine	-100	100	0
+147	Slot 8 Decay	10	4000	0
+148	Slot 8 Tone	-100	100	0
+149	Slot 8 Invert	0	1	1
+150	Slot 8 Phase Align	0	1	1
+151	Slot 8 Room	0	100	0
+152	Slot 8 Velocity Curve	-100	100	0
+153	Slot 8 Dynamics	0	48	0
+154	Slot 8 Round Robin	0	2	1
+155	Slot 8 Auto Gain	0	1	1
+156	Slot 8 Fill Below	-80	0	0
+157	Slot 8 Follow Pitch	0	1	1
+158	Slot 8 Output	0	1	1
