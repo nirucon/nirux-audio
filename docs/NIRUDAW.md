@@ -1935,6 +1935,94 @@ the first 30 seconds; **A/B** (A) flips to the sources alone. **APPLY**
 of the track under it are muted, not deleted. **CANCEL** (Esc) leaves
 everything as it was.
 
+### Trigger: samples and synth layers on the drum hits
+
+**TRIGGER...** (1.13.0) beefs up or replaces recorded drums and
+percussion with samples or NIRUTRIGGER's synth layers: a sub under the
+kick, body under the snare, a tone under the toms, or a whole new sound
+on a conga or a cymbow. It finds every hit, sorts the hits into slots
+(also different sounds on one mic: conga open, slap and mute, or two toms
+on one overhead) and makes the result you pick, sample exact and in one
+undo step. Open it from an audio track's menu (**TRIGGER...**), from
+TOOLS > AUDIO, from COMMANDS (Ctrl+K, type "trig") or with
+**Ctrl+Alt+Shift+T**.
+
+It takes the picked audio tracks (Ctrl+click or Shift+click their
+headers: TOM L, TOM R and CONGAS recorded together), or the selected
+track, or the tracks of the selected clips. It reads the time selection
+(Record's), else the selected clips, else the whole tracks.
+
+On top is the waveform of what the hits are found on, every hit a line
+in its slot's colour (taller: harder), and the threshold line (drag it
+up or down). Under it the slots are pads: a click picks a slot and plays
+it once, **+** adds one (eight at most), `1` to `8` pick one too.
+
+- **Click a hit**: it plays the picked slot. **Right click** a hit:
+  it is left out (it plays nothing); again: it is back. **Click between
+  hits**: a hit is added there.
+- **LEARN** (`L`): clicks on hits are examples of the picked slot (a ring
+  marks them). Pick slot 1, click two or three of its hits, pick slot 2,
+  click a few of its, and every hit goes to the slot whose examples it
+  sounds nearest to (band energies, brightness, decay and pitch). A hit
+  too unlike any slot plays none.
+- **AUTO SPLIT** (`N`): the hits in as many groups as there are slots
+  (two at least), without examples. Click the odd one to move it.
+- The wheel zooms the waveform, Shift+wheel scrolls it.
+
+The rows on the left say where and how the hits are found and what you
+get:
+
+- **GUIDE**: THE SUM of the tracks, or one of them (as QUANTIZE AUDIO's
+  GUIDE). With one track, that track.
+- **KEY (SIDECHAIN)**: another track: a hit is not taken when that track
+  has a louder hit at the same moment (snare bleed in a tom mic).
+- **PRESET**: NIRUTRIGGER's presets (synth layers, no samples needed);
+  CUSTOM is your own.
+- **SENSITIVITY**, **THRESHOLD** (the line), **RETRIGGER** (the shortest
+  time between two hits), **FLAM GUARD** (a second stroke this close is
+  part of the first), **BLEED HIGH PASS** and **BLEED LOW PASS** (a
+  filter on what the detector hears only).
+- **MIX**: the original against the samples: 50 % (the default) both
+  at full level, 0 % the original alone, 100 % the samples alone.
+- **RESULT**:
+  - **ADD AS PLUGIN**: NIRUTRIGGER after the track's effects with these
+    settings (and the KEY as its sidechain), playing live from then on.
+  - **NEW AUDIO TRACK**: the slots rendered into one new audio track
+    right under the source, named "TOM L TRIG TOM TONE" (the track and
+    the slot; "TOM L TRIG" for several slots). Its clip starts on the very
+    sample the read starts on, so it lines up with the source to the
+    sample; it rings out two seconds after the range.
+  - **ONE TRACK PER SLOT**: a new track for each slot that plays, named
+    "<track> TRIG <slot>", for mixing them apart.
+  - **NEW MIDI TRACK WITH NIRUDRUMS**: a NIRUDRUMS track under the source
+    with one note per hit and slot (the slot's **NIRUDRUMS NOTE**, the
+    hit's velocity, as played: no humanize).
+  - **REPLACE IN PLACE**: every clip of the track (of the GUIDE, or the
+    first of the tracks) gets a new take that plays NIRUTRIGGER's output:
+    the original with the slots, ducked where a slot is in REPLACE mode.
+    The other tracks get a ducked take only when a slot is in REPLACE
+    mode. The recording stays under TAKES, one click away.
+
+The rows on the right are the slots: **SLOTS** (how many), **SLOT** (the
+one shown, as the pads), and the slot's **SOURCE** (SYNTH SUB, NOISE, TOM
+TONE, CLICK and BOOM, a piece of an installed NIRUDRUMS kit, or a folder
+of samples from your libraries, `~/Music/Drum-machines` and
+`~/Music/Samples`, played in turn), **MODE** (LAYER: the
+original plus the sample; REPLACE: the original muted where the slot
+plays; FILL: only the softer hits play it, to lift ghost notes),
+**LEVEL**, **PITCH**, **DECAY** (the fade to silence in ms; 0 lets the
+sound ring its own length), **TONE**, **PAN**, **NIRUDRUMS NOTE**
+(for the MIDI result) and **SPLIT** (OFF: every hit plays every slot,
+LEARN, AUTO 2 to AUTO 8).
+
+The line under the waveform says how many hits, how many each slot has
+and how many play none. **PREVIEW** (Space) renders the result as
+NIRUTRIGGER plays it and plays 30 seconds from the start of the view;
+**A/B** (A) flips to the original. **APPLY** (Enter) makes the RESULT:
+one undo step takes all of it back (the new tracks, the plugin, the
+takes). The audio results render in the background and come in when the
+files are written. **CANCEL** (Esc) leaves everything as it was.
+
 ### Drum mode
 
 A drum track's clip opens as a grid of hits instead of a piano roll:
@@ -4659,6 +4747,8 @@ The defaults:
 | `Q` | Edit, audio: QUANTIZE AUDIO | | `Alt+Q` | Edit, audio: TIMING CHECK |
 | `Alt+Shift+Q` | Edit, audio: TEMPO MAP FROM TRACK | | `R`, `S` | QUANTIZE AUDIO: the report, SAVE PRESET... |
 | `Ctrl+Alt+B` | BASS FOLLOW for the selected track | | `Space`, `A` | BASS FOLLOW: PREVIEW, A/B |
+| `Ctrl+Alt+Shift+T` | TRIGGER for the picked audio tracks | | `Space`, `A` | TRIGGER: PREVIEW, A/B |
+| `L`, `N` | TRIGGER: LEARN, AUTO SPLIT | | `1` to `8` | TRIGGER: pick a slot and hear it |
 
 The version you run shows quietly at the right end of the status line, in
 Settings and on the `?` card.
@@ -4719,8 +4809,24 @@ hits, the roots and how sure, the key) and the line (`--list`: every
 note and keyswitch); `--apply` keeps a version first, adds the clip and
 saves.
 
-`quantize --apply`, `tempo-from --apply` and `bass-follow --apply`
-refuse a project that is open: in a running NIRUDAW here, or (with
+Trigger (1.13.0): `nirudaw trigger DIR --tracks 'TOM L,TOM R'
+[--guide TRACK|sum] [--range BEAT:BEAT] [--preset NAME]
+[--slot NAME=SOURCE]... [--auto-split N] [--mode layer|replace|fill]
+[--sensitivity %] [--retrigger MS] [--flam MS] [--key TRACK] [--mix %]
+[--to plugin|audio|audio-per-slot|midi|replace] [--list] [--apply]` is
+TRIGGER as APPLY does it. A SOURCE is `synth:sub`, `synth:noise`,
+`synth:tom`, `synth:click`, `synth:boom`, a sample (`/path/kick.wav`,
+or `file:/path/kick.wav`), a folder of samples played in turn
+(`/path/kicks`, or `folder:/path/kicks`), an SFZ piece
+(`/path/kit.sfz#Snare`) or a NIRUDRUMS kit's piece (`kit:KIT#Snare`);
+`--auto-split N` adds slots up to N. Without `--apply` it prints the
+hits per song (per part without songs) and per slot as a table (`| song
+| hits | KICK | SUB | none |`; `--list`: every hit with its sample,
+velocity and slot); `--apply` keeps a version first, makes the result
+(`--to`, NEW AUDIO TRACK by default) and saves.
+
+`quantize --apply`, `tempo-from --apply`, `bass-follow --apply` and
+`trigger --apply` refuse a project that is open: in a running NIRUDAW here, or (with
 NIRUVAULT) open on another computer.
 
 Settings live in `~/.config/nirudaw/` (`devices.json` for the device

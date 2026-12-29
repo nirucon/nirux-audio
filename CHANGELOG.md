@@ -52,6 +52,29 @@
   the draggable threshold and coloured hit markers, pads that light and
   audition. Eight presets. The same engine offline as `nirutrigger::api`
   for NIRUDAW (hits, render per slot, MIDI, state).
+- NIRUDAW 1.13.0: TRIGGER (an audio track's menu, TOOLS > AUDIO,
+  COMMANDS, Ctrl+Alt+Shift+T): samples or NIRUTRIGGER's synth layers on
+  the hits of recorded drums and percussion. It takes the picked tracks
+  (several recorded together, such as TOM L, TOM R and CONGAS) over the
+  time selection, the selected clips or the whole tracks, and finds the
+  hits on a GUIDE track or the sum, with a sidechain KEY against bleed.
+  The waveform shows every hit in its slot's colour and the threshold
+  line (drag it); the slots are pads (a click auditions one). A click on
+  a hit moves it to the picked slot, a right click leaves it out, a click
+  between hits adds one. LEARN sorts the hits by a few clicked examples
+  per slot, AUTO SPLIT into N groups. PREVIEW renders the result and
+  plays it, A/B the original.
+- NIRUDAW 1.13.0: TRIGGER's results, each one undo step: ADD AS PLUGIN
+  (NIRUTRIGGER on the track with the dialog's settings), NEW AUDIO TRACK
+  or ONE TRACK PER SLOT (rendered sample exact into new tracks under the
+  source, named "<track> TRIG <slot>"), NEW MIDI TRACK WITH NIRUDRUMS (a
+  note per hit and slot, the hit's velocity) and REPLACE IN PLACE (a new
+  take; the recording stays under TAKES). The audio results render in the
+  background.
+- NIRUDAW 1.13.0: `nirudaw trigger DIR --tracks ... [--slot
+  NAME=SOURCE]... [--auto-split N] [--to plugin|audio|audio-per-slot|
+  midi|replace] [--apply]`: the dry run prints the hits per song and per
+  slot; `--apply` keeps a version, makes the result and saves.
 
 ## 0.62.0 (2026-12-29)
 
