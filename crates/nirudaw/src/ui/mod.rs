@@ -59,6 +59,7 @@ pub mod peaks;
 mod peaks_tests; // 1.7.0 perf
 pub mod perfpop;
 pub mod presets;
+pub mod quitask; // 1.12.1 quit
 pub mod reclive;
 pub mod record;
 pub mod samples;

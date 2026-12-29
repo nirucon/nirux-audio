@@ -64,6 +64,7 @@ pub mod project;
 pub mod projtemplates; // 1.11.0 proj
 pub mod punch;
 pub mod quantize; // 1.11.0 quant2
+pub mod quitsig; // 1.12.1 quit
 pub mod recmode;
 pub mod recsafety;
 pub mod retime;

@@ -377,6 +377,9 @@ fn layout() -> Vec<(&'static str, Vec<T>)> {
                 Sep,
                 K("show_mode", "SHOW MODE"),
                 K("assist", "ASSIST..."),
+                Sep,
+                // 1.12.1 quit
+                K("quit", "QUIT"),
             ],
         ),
         (

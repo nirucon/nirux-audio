@@ -29,6 +29,10 @@ pub struct Fake {
     started_beat: f64,
     export: Option<f32>,
     pub quit: bool,
+    /// 1.12.1 quit: unsaved changes (an Op, `NIRUDAW_FAKE_STATE=dirty`).
+    dirty: bool,
+    /// `ToEngine::Quit`'s `save`, once the window sent it.
+    pub quit_with: Option<bool>,
     /// 1.6.4 devices: `NIRUDAW_FAKE_DEVICES=split` shows a card whose
     /// input and output are two devices (a Scarlett on split PipeWire
     /// profiles); the device in use and its INPUT DEVICE.
@@ -424,7 +428,10 @@ fn add_demo_clips(p: &mut Project, dir: &Path) {
 impl Fake {
     pub fn new(dir: &Path, template_: Template, first_start: bool) -> Fake {
         let project = template(template_, "Fake 01", dir, true);
-        Fake {
+        // 1.12.1 quit: `NIRUDAW_FAKE_STATE=dirty,recording,live` (any of
+        // them) starts with unsaved changes, recording, playing in Live.
+        let state = std::env::var("NIRUDAW_FAKE_STATE").unwrap_or_default();
+        let mut f = Fake {
             project,
             dir: dir.to_path_buf(),
             hist: History::default(),
@@ -436,6 +443,8 @@ impl Fake {
                 ..Status::default()
             },
             clients: Vec::new(),
+            dirty: false,
+            quit_with: None,
             first_start,
             started: Instant::now(),
             started_beat: 0.0,
@@ -450,7 +459,19 @@ impl Fake {
                     io: studio_io(),
                 }
             }),
-        }
+        };
+        f.set_state(&state);
+        f
+    }
+
+    /// 1.12.1 quit: `dirty`, `recording`, `live` (any of them, comma
+    /// separated): unsaved changes, recording, playing in Live.
+    pub fn set_state(&mut self, state: &str) {
+        let has = |w: &str| state.split(',').any(|x| x.trim() == w);
+        self.dirty |= has("dirty");
+        self.status.recording |= has("recording");
+        self.status.live |= has("live");
+        self.status.playing |= has("recording") || has("live");
     }
 
     // 1.6.5 io
@@ -533,7 +554,7 @@ impl Fake {
             version: self.version,
             can_undo: self.hist.can_undo(),
             can_redo: self.hist.can_redo(),
-            dirty: false,
+            dirty: self.dirty,
         }
     }
 
@@ -619,6 +640,7 @@ impl Fake {
             ToEngine::Op { op } => match self.hist.apply(&mut self.project, &op) {
                 Ok(()) => {
                     self.version += 1;
+                    self.dirty |= op.undoable();
                     let m = FromEngine::Applied {
                         op,
                         version: self.version,
@@ -743,7 +765,11 @@ impl Fake {
                     false,
                 );
             }
-            ToEngine::Save => self.say("Saved", false),
+            ToEngine::Save => {
+                self.dirty = false;
+                println!("fake engine: saved");
+                self.say("Saved", false);
+            }
             // 1.6.5 io: the studio's outputs (for Settings, OUTPUTS).
             ToEngine::Outputs if self.studio.is_some() => {
                 let n = self
@@ -817,6 +843,19 @@ impl Fake {
                 if quit {
                     self.quit = true;
                 }
+            }
+            // 1.12.1 quit: what a test of the window reads on stdout.
+            ToEngine::Quit { save } => {
+                println!(
+                    "fake engine: quit, {}",
+                    match (save, self.dirty) {
+                        (true, true) => "saved",
+                        (_, true) => "autosaved",
+                        _ => "nothing to save",
+                    }
+                );
+                self.quit_with = Some(save);
+                self.quit = true;
             }
             ToEngine::Import { path, track, beat } => {
                 self.say(
@@ -971,7 +1010,13 @@ impl Fake {
     }
 
     /// Run until a client says `Bye{quit:true}`.
-    pub fn serve(mut self, path: &Path) -> std::io::Result<()> {
+    pub fn serve(self, path: &Path) -> std::io::Result<()> {
+        self.run(path).map(|_| ())
+    }
+
+    /// 1.12.1 quit: as `serve`, giving the fake back at the end (what the
+    /// window asked for: `quit_with`).
+    pub fn run(mut self, path: &Path) -> std::io::Result<Fake> {
         let _ = std::fs::remove_file(path);
         let l = UnixListener::bind(path)?;
         l.set_nonblocking(true)?;
@@ -1022,6 +1067,6 @@ impl Fake {
             std::thread::sleep(Duration::from_millis(5));
         }
         let _ = std::fs::remove_file(path);
-        Ok(())
+        Ok(self)
     }
 }

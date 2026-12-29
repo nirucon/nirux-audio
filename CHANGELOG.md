@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- NIRUDAW 1.12.1: quitting asks first when work would be lost. Super+Q
+  in NIRUWM, the window's close button (WM_DELETE_WINDOW), the new
+  `Ctrl+Q` and TOOLS > PROJECT > QUIT quit at once with nothing unsaved;
+  with unsaved changes a dialog "Save changes to PROJECT?" offers SAVE
+  AND QUIT (`Enter`), QUIT WITHOUT SAVING (the autosave is still written)
+  and CANCEL (`Esc`); while recording, or playing in Live or show mode,
+  "Recording in progress" (or "Playing live") offers STOP AND SAVE, THEN
+  QUIT and CANCEL, with CANCEL the default, so one Super+Q never cuts a
+  take. A second close request while it is open does not quit, and the
+  engine keeps playing until a choice is made.
+- NIRUDAW 1.12.1: the session ending (logout, shutdown, SIGTERM, SIGHUP,
+  SIGINT) saves the project, stops cleanly and logs it, in the window and
+  in the engine, without a dialog. Before, SIGTERM stopped the engine
+  without even the autosave. Saving on the way out calls NIRUVAULT's
+  saved hook, then its close hook, as before.
 - NIRUDAW 1.12.1: the 20 bass sounds everywhere. A NIRUBASS track's
   preset list starts with SOUNDS (WHOLE CHANNEL), and its track menu has
   BASS SOUND... (DI ONLY and the 20 sounds): a sound becomes the whole

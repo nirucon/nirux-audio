@@ -286,6 +286,14 @@ pub const ACTIONS: &[ActionDef] = &[
         None,
     ),
     a("save", G, "Save", &["Ctrl+S"], None),
+    // 1.12.1 quit
+    a(
+        "quit",
+        G,
+        "Quit (asks first when there are unsaved changes)",
+        &["Ctrl+Q"],
+        None,
+    ),
     a("projects", G, "Projects", &["Ctrl+O"], None),
     a("export", G, "Export", &["Ctrl+E"], None),
     a("new_track", G, "New track", &["N", "Ctrl+T"], None),

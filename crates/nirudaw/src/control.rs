@@ -773,6 +773,9 @@ pub struct Engine {
     /// Dropped files being decoded (`ToEngine::ImportFiles`).
     imports: Vec<import_engine::Importing>,
     quit: bool,
+    /// 1.12.1 quit: save the project on the way out (SAVE AND QUIT, the
+    /// session ending), not only the autosave.
+    save_on_quit: bool,
     /// NIRUVAULT (crate::vault): a project waiting for the vault before
     /// its load, the answer for the project just loaded, and the folder
     /// the vault was told is open here.
@@ -977,6 +980,7 @@ impl Engine {
             renders: Vec::new(),
             imports: Vec::new(),
             quit: false,
+            save_on_quit: false,
             vault_open: None,
             vault_after: None,
             vault_dir: None,
@@ -1719,7 +1723,8 @@ impl Engine {
                         | Op::SetTrack {
                             field: TrackField::Height(_)
                                 | TrackField::AutoOpen(_)
-                                | TrackField::AutoH(_),
+                                | TrackField::AutoH(_)
+                                | TrackField::BassSound(_),
                             ..
                         }
                 ) {
@@ -6167,6 +6172,19 @@ impl Engine {
                     self.quit = true;
                 }
             }
+            // 1.12.1 quit: the window's QUIT (after its dialog) or the
+            // session ending.
+            ToEngine::Quit { save } => {
+                if let Some(c) = self.clients.iter_mut().find(|c| c.id == client) {
+                    c.bye = true;
+                }
+                eprintln!(
+                    "nirudaw engine: quit from the window{}",
+                    if save { ", saving first" } else { "" }
+                );
+                self.quit = true;
+                self.save_on_quit |= save;
+            }
         }
     }
 
@@ -9224,7 +9242,26 @@ impl Engine {
             self.finish_records(true);
         }
         self.flush_states();
-        if self.dirty {
+        // 1.12.1 quit: SAVE AND QUIT and the session ending save the
+        // project (NIRUVAULT hears it as a save); else, or when the save
+        // fails, the autosave keeps the changes.
+        let mut saved = false;
+        if self.save_on_quit && self.dirty {
+            match project::save(&self.dir, &self.project) {
+                Ok(()) => {
+                    saved = true;
+                    self.dirty = false;
+                    crate::vault::notify("saved", &self.dir);
+                    eprintln!(
+                        "nirudaw engine: saved {} ({}) before stopping",
+                        self.project.name,
+                        self.dir.display()
+                    );
+                }
+                Err(e) => eprintln!("nirudaw engine: save on quit: {e}; writing the autosave"),
+            }
+        }
+        if self.dirty && !saved {
             if let Err(e) = project::autosave(&self.dir, &self.project) {
                 eprintln!("nirudaw engine: autosave: {e}");
             }
@@ -10049,6 +10086,8 @@ pub fn run_engine(args: &[String]) -> i32 {
         }
     };
     let mut e = Engine::new(p, dir);
+    // 1.12.1 quit: logout, shutdown and `kill` save and stop cleanly.
+    crate::quitsig::install();
     eprintln!(
         "nirudaw engine: ready in {} ms ({}, {} DSP worker threads)",
         t0.elapsed().as_millis(),
@@ -10087,6 +10126,14 @@ pub fn run_engine(args: &[String]) -> i32 {
         }
         e.read_clients();
         e.housekeeping();
+        if let Some(sig) = crate::quitsig::caught() {
+            eprintln!(
+                "nirudaw engine: {}: the session ends; saving and stopping",
+                crate::quitsig::name(sig)
+            );
+            e.quit = true;
+            e.save_on_quit = true;
+        }
     }
     e.shutdown();
     for c in e.clients.iter_mut() {

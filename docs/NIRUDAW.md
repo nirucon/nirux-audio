@@ -126,6 +126,32 @@ Every change can be undone (`Ctrl+Z`) and redone (`Ctrl+Shift+Z`): edits,
 mixing, plugin settings, automation. A fader drag or a knob turn is one
 step.
 
+### Quitting
+
+Closing NIRUDAW (Super+Q in NIRUWM, the window's close button, `Ctrl+Q`,
+or TOOLS > PROJECT > QUIT) quits at once when nothing would be lost. From
+1.12.1 it asks first otherwise:
+
+- **Unsaved changes**: "Save changes to PROJECT?" with **SAVE AND QUIT**
+  (`Enter`, the default), **QUIT WITHOUT SAVING** (the autosave is still
+  written, so PROJECTS... offers the changes next time) and **CANCEL**
+  (`Esc`). `Tab`, `Left` and `Right` move between the buttons.
+- **Recording, or playing in Live or show mode**: "Recording in progress"
+  (or "Playing live") with **STOP AND SAVE, THEN QUIT** and **CANCEL**, and
+  CANCEL is the default: a single Super+Q (or `Enter`) never cuts a take.
+  STOP AND SAVE, THEN QUIT stops the recording, keeps the take and saves.
+
+A second close request while the dialog is open does nothing. The sound
+keeps running until you choose. Saving on the way out is a save as
+`Ctrl+S` makes it (NIRUVAULT hears it, then the project closes there).
+
+When the session ends (logout, shutdown, `kill`: SIGTERM, also SIGHUP and
+SIGINT), nothing asks: the project is saved (or, if that fails, the
+autosave written), NIRUDAW stops cleanly and both the window and the
+engine say so in their logs (`$XDG_RUNTIME_DIR/nirudaw/engine.log` for the
+engine). If the window crashes it comes back by itself, without the
+dialog, and the engine never stops on its own.
+
 ### Undo history
 
 `Ctrl+Alt+Z` (or a right click on the undo or redo button) lists the last
@@ -4598,6 +4624,7 @@ The defaults:
 | `Ctrl+B` | new bus | | `S`, `J` | split (at the mouse over a clip), join MIDI clips |
 | `Ctrl+Z`, `Ctrl+Shift+Z` | undo, redo | | `Delete` | delete |
 | `Ctrl+S` | save | | `Ctrl+O` | projects |
+| `Ctrl+Q` | quit (asks when work would be lost) | | | |
 | `Ctrl+Alt+Z` | undo history | | `Ctrl+Alt+O` | versions of the project |
 | `Home`, `W`, `End` | start, end | | `,` `.` | move the play position a bar |
 | `F` | the selected track's instrument window | | `Shift+F` | the FX panel |

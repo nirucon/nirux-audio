@@ -480,6 +480,8 @@ pub struct App {
     /// The TOOLS menu (the top bar's button, F10) and COMMANDS (Ctrl+K).
     tools_menu: Option<super::menu::Menu<super::cmds::Run>>,
     cmdpal: Option<super::cmdpal::CmdPalette>,
+    /// 1.12.1 quit: the dialog a close request opened (`quitask`).
+    quit_ask: Option<super::quitask::QuitAsk>,
     top_edit: Option<(TopField, TextEdit)>,
     split: bool,
     prof: Option<Prof>,
@@ -619,6 +621,7 @@ impl App {
             raw_key: false,
             tools_menu: None,
             cmdpal: None,
+            quit_ask: None,
             new_clip: None,
             pending: Vec::new(),
             quit: false,
@@ -828,6 +831,9 @@ impl App {
 
     /// Run until the main window closes or the engine says goodbye.
     pub fn run(&mut self) -> i32 {
+        // 1.12.1 quit: logout, shutdown and `kill` reach the window as
+        // SIGTERM (`quitsig`).
+        crate::quitsig::install();
         loop {
             self.render();
             if self.quit {
@@ -855,6 +861,16 @@ impl App {
             // SAFETY: poll over our own descriptors.
             unsafe {
                 libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, t);
+            }
+            // 1.12.1 quit: the session ends (logout, shutdown, kill): no
+            // dialog; the engine saves the project and stops.
+            if let Some(sig) = crate::quitsig::caught() {
+                eprintln!(
+                    "nirudaw: {}: the session ends; asking the engine to save and stop",
+                    crate::quitsig::name(sig)
+                );
+                self.conn.send(&ToEngine::Quit { save: true });
+                return 0;
             }
             // 1.5.2 perf-ui: the time awake (everything but the poll).
             let t_wake = Instant::now();
@@ -1571,6 +1587,13 @@ impl App {
             }
             Kind::View(v) => draw_dock(&mut c, R::new(0.0, 0.0, size.0, DOCK), v, &pal),
         }
+        // 1.12.1 quit: the dialog over everything.
+        if kind == Kind::Main {
+            if let Some(q) = &self.quit_ask {
+                let area = R::new(0.0, TOP, size.0, (size.1 - TOP - STATUS).max(0.0));
+                q.draw(&mut c, area, &pal);
+            }
+        }
         let _ = c;
         self.slots[i].covers = w::take_on_top();
         win.keep_base();
@@ -1608,7 +1631,8 @@ impl App {
             0
         };
         // Under the first-start chooser's shade nothing moves.
-        let modal = kind == Kind::Main && (self.panels.modal() || self.help);
+        let modal =
+            kind == Kind::Main && (self.panels.modal() || self.help || self.quit_ask.is_some());
         let views = !modal && (force || look != self.slots[i].ov_look);
         let frame = kind == Kind::Main && (force || flook != self.slots[i].ov_frame_look);
         let chips = if kind == Kind::Main && !self.panels.modal() {
@@ -1757,9 +1781,10 @@ impl App {
                 }
             }
             WinEv::Close(win) => {
+                // 1.12.1 quit: Super+Q (WM_DELETE_WINDOW) asks first when
+                // work would be lost.
                 if win == self.main_id() {
-                    self.conn.send(&ToEngine::Bye { quit: true });
-                    self.quit = true;
+                    self.request_quit();
                 } else if let Some(s) = self.slots.iter().find(|s| s.id == win) {
                     if let Kind::View(v) = s.kind {
                         self.dock(v);
@@ -1936,6 +1961,12 @@ impl App {
 
     fn key(&mut self, win: u32, k: KeyEvent) {
         let is_main = win == self.main_id();
+        // 1.12.1 quit: the dialog takes every key, in every window.
+        if let Some(mut q) = self.quit_ask.take() {
+            let o = q.key(&k);
+            self.quit_out(q, o);
+            return;
+        }
         if let Some(slot) = self.slots.iter().position(|s| s.id == win) {
             if let Some(size) = self.d.win(win).map(|w| w.size()) {
                 super::menu::set_room(Some(menu_room(self.slots[slot].kind, size)));
@@ -2346,6 +2377,8 @@ impl App {
             }
             (_, Some('s')) if k.ctrl && k.shift => self.open_panel(PanelKind::Project),
             (_, Some('s')) if k.ctrl => self.conn.send(&ToEngine::Save),
+            // 1.12.1 quit
+            (_, Some('q')) if k.ctrl && !k.alt && !k.shift => self.request_quit(),
             (_, Some('s')) if k.alt => {
                 if let Some(t) = self.selected_track() {
                     self.op(Op::SetTrack {
@@ -2680,6 +2713,59 @@ impl App {
     }
 
     /// COMMANDS: the search field over every action.
+    // 1.12.1 quit
+    /// A close request (Super+Q, the close button, Ctrl+Q, PROJECT >
+    /// QUIT): quits at once when nothing would be lost, else opens the
+    /// dialog; while it is open another request does nothing.
+    fn request_quit(&mut self) {
+        use super::quitask::{request, Request};
+        if !self.conn.connected() {
+            self.quit = true;
+            return;
+        }
+        let st = &self.conn.st;
+        match request(
+            self.quit_ask.is_some(),
+            st.dirty,
+            &st.status,
+            &st.project.name,
+        ) {
+            Request::QuitNow => {
+                self.conn.send(&ToEngine::Quit { save: false });
+                self.quit = true;
+            }
+            Request::Opened(q) => {
+                self.cmdpal = None;
+                self.tools_menu = None;
+                self.help = false;
+                self.click_pop.open = false;
+                self.perf.pin = false;
+                self.quit_ask = Some(q);
+                self.all_full();
+            }
+            Request::AlreadyOpen => {
+                self.say("Quit: choose in the dialog (Esc cancels)", false);
+            }
+        }
+    }
+
+    /// What a key or a click in the quit dialog did.
+    fn quit_out(&mut self, q: super::quitask::QuitAsk, o: super::quitask::Out) {
+        use super::quitask::{Choice, Out};
+        match o {
+            Out::Keep => self.quit_ask = Some(q),
+            Out::Pick(Choice::Cancel) => self.say("Quit cancelled", false),
+            Out::Pick(c) => {
+                if let Some(m) = c.message() {
+                    eprintln!("nirudaw: quit: {}", c.label());
+                    self.conn.send(&m);
+                    self.quit = true;
+                }
+            }
+        }
+        self.all_full();
+    }
+
     fn open_palette(&mut self) {
         let cmds = self.all_cmds();
         self.tools_menu = None;
@@ -2980,6 +3066,20 @@ impl App {
         };
         let kind = self.slots[slot].kind;
         super::menu::set_room(Some(menu_room(kind, size)));
+        // 1.12.1 quit: the dialog takes the main window's mouse.
+        if kind == Kind::Main && self.quit_ask.is_some() {
+            if let Some(mut q) = self.quit_ask.take() {
+                let area = R::new(0.0, TOP, size.0, (size.1 - TOP - STATUS).max(0.0));
+                let before = q.hover;
+                let o = q.mouse(&m, area);
+                let moved = matches!(m.ev, MouseEv::Move) && q.hover == before;
+                self.quit_out(q, o);
+                if moved {
+                    self.slots[0].full = false;
+                }
+            }
+            return;
+        }
         if kind == Kind::Main && self.tools.is_some() {
             let area = R::new(0.0, TOP, size.0, (size.1 - TOP - STATUS).max(0.0));
             let done = {

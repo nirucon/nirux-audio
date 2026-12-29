@@ -7818,3 +7818,49 @@ fn dropped_files_become_new_tracks_in_one_undo_step() {
     c.send(ToEngine::Bye { quit: true });
     assert_eq!(e.wait_exit(10), Some(0));
 }
+
+// 1.12.1 quit
+/// QUIT from the window's dialog: SAVE AND QUIT saves the project (no
+/// autosave left), QUIT WITHOUT SAVING writes only the autosave; the
+/// session ending (SIGTERM) saves the project and stops cleanly.
+#[test]
+fn quit_saves_or_autosaves_and_sigterm_saves() {
+    for (tag, how) in [("save", 0), ("nosave", 1), ("sigterm", 2)] {
+        let mut e = Engine::start(&format!("quit-{tag}"), &[("NIRUDAW_AUTOSAVE", "600")]);
+        let mut c = e.connect();
+        let _ = c.hello();
+        c.send(ToEngine::New {
+            name: format!("Q {tag}"),
+            template: Template::Empty,
+        });
+        let (_, dir) = c.project();
+        c.op(Op::AddTrack {
+            kind: TrackKind::Bus,
+            name: "KEPT".into(),
+            plugin: None,
+            index: None,
+        });
+        match how {
+            0 => c.send(ToEngine::Quit { save: true }),
+            1 => c.send(ToEngine::Quit { save: false }),
+            _ => {
+                // SAFETY: a signal to the engine this test started.
+                unsafe { libc::kill(e.child.id() as i32, libc::SIGTERM) };
+            }
+        }
+        assert_eq!(e.wait_exit(15), Some(0), "{tag}: a clean stop");
+        let saved = nirudaw::project::load(&dir, false).unwrap();
+        let has = saved.tracks.iter().any(|t| t.name == "KEPT");
+        let auto = dir.join("autosave.json").exists();
+        match how {
+            1 => {
+                assert!(!has, "{tag}: the project as it was saved");
+                assert!(auto, "{tag}: the autosave keeps the change");
+            }
+            _ => {
+                assert!(has, "{tag}: saved");
+                assert!(!auto, "{tag}: no autosave left");
+            }
+        }
+    }
+}

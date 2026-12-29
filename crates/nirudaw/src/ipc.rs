@@ -1229,6 +1229,13 @@ pub enum ToEngine {
     Bye {
         quit: bool,
     },
+    /// 1.12.1 quit: the UI leaves and the engine stops: with `save` it
+    /// saves the project (as SAVE does, NIRUVAULT's saved hook too), else
+    /// it writes the autosave when there are unsaved changes. A recording
+    /// in progress is stopped and kept first.
+    Quit {
+        save: bool,
+    },
     // 1.6.0 assist-tools
     /// ASSIST: tool calls, action cards, the AI version
     /// (`crate::assist::wire`). Refused while ASSIST is off or MANUAL.
