@@ -50,6 +50,7 @@ mod hw_engine;
 mod import_engine; // 1.11.0 proj
 mod outs_engine; // 1.6.1 outs // 1.9.0 hw
 mod proj_engine; // 1.11.0 proj
+mod trigger_engine; // 1.13.0 trigger
 mod warp_engine; // 1.10.0 quant
 pub use warp_engine::{render_offline, WarpJob}; // 1.11.0 quant2
 
@@ -683,6 +684,8 @@ pub struct Engine {
     glue_rx: Vec<mpsc::Receiver<GlueDone>>,
     // 1.5.1 vocal
     vocal_rx: Vec<mpsc::Receiver<VocalDone>>,
+    // 1.13.0 trigger
+    trigger_rx: Vec<mpsc::Receiver<trigger_engine::TriggerDone>>,
     /// Range edits across clips waiting for their renders (1.4.1): by
     /// group, the count still out and the ops so far.
     fx_groups: HashMap<u32, (usize, Vec<Op>)>,
@@ -936,6 +939,7 @@ impl Engine {
             warp_rx: Vec::new(),
             glue_rx: Vec::new(),
             vocal_rx: Vec::new(),
+            trigger_rx: Vec::new(), // 1.13.0 trigger
             fx_groups: HashMap::new(),
             fx_group: 0,
             inst_rx: Vec::new(),
@@ -5793,6 +5797,8 @@ impl Engine {
             ToEngine::Extend { clip, b0, b1 } => self.extend_clip(clip, b0, b1),
             // 1.5.1 vocal
             ToEngine::VocalFx { clip, f0, f1, fx } => self.vocal_fx(clip, f0, f1, *fx),
+            // 1.13.0 trigger
+            ToEngine::Trigger { job } => self.trigger(*job),
             ToEngine::MakeInstrument { clip, from, to } => self.make_instrument(clip, from, to),
             ToEngine::VaryPreset { slot, amount, seed } => self.vary_preset(slot, amount, seed),
             ToEngine::Reference { path } => self.load_reference(path),
@@ -9157,6 +9163,7 @@ impl Engine {
         self.warp_tick(); // 1.10.0 quant
         self.glue_tick();
         self.vocal_tick();
+        self.trigger_tick(); // 1.13.0 trigger
         self.inst_tick();
         self.ref_tick();
         self.test_tick();
@@ -10594,7 +10601,7 @@ fn render_clip_fx(
 
 /// Write rendered channels as a new file next to `from`'s, named after
 /// it and `tag` ("rec-001-x8.wav"): the project-relative path and frames.
-fn write_take(
+pub(crate) fn write_take(
     dir: &Path,
     from: &str,
     tag: &str,

@@ -53,6 +53,13 @@ const HELP: &str = "nirudaw: the lean DAW of the NIRUX audio suite
                       [--seed N] [--list] [--apply]
                              BASS FOLLOW: a bass line from the kick or the guitar
                              (without --apply: what it hears and would write)
+  nirudaw trigger DIR --tracks 'A,B' [--guide TRACK|sum] [--range BEAT:BEAT]
+                  [--preset NAME] [--slot NAME=SOURCE]... [--auto-split N]
+                  [--mode layer|replace|fill] [--sensitivity %] [--retrigger MS]
+                  [--flam MS] [--key TRACK] [--mix %]
+                  [--to plugin|audio|audio-per-slot|midi|replace] [--list] [--apply]
+                             TRIGGER: samples or synth layers on the drum hits
+                             (without --apply: the hits per song and per slot)
   nirudaw --bench [DIR] [--json]
                              how NIRUDAW runs here: processor, DSP load per
                              track, UI frame times, start (DIR: that project)
@@ -115,6 +122,7 @@ fn main() {
         Some("tempo-from") => nirudaw::timingcli::tempo_from(&rest),
         Some("bass-sounds") => nirudaw::bass_sounds::cli(&rest), // 1.12.0 bass sounds
         Some("bass-follow") => nirudaw::bassfollow::cli::run(&rest), // 1.12.0 bass-follow
+        Some("trigger") => nirudaw::trigger::cli::run(&rest),    // 1.13.0 trigger
         Some("ctl") => control::ctl(&rest),
         Some("mcp") => nirudaw::assist::mcp::run(&rest),
         Some("assist") => nirudaw::assist::cli::run(&rest), // 1.6.0 core

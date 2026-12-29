@@ -1071,6 +1071,13 @@ pub enum ToEngine {
         f1: u64,
         fx: Box<crate::vocal::VocalFx>,
     },
+    // 1.13.0 trigger
+    /// TRIGGER's audio result (NEW AUDIO TRACK, ONE TRACK PER SLOT,
+    /// REPLACE IN PLACE): the hits found again from the job, rendered on a
+    /// worker thread; one undo step when the files are written.
+    Trigger {
+        job: Box<crate::trigger::Job>,
+    },
     /// An edit of frames `f0..f1` of audio clip `clip` that reads the
     /// audio (normalize, reverse): one undo step when it is done.
     RangeFx {

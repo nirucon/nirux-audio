@@ -83,7 +83,8 @@ pub mod templates;
 pub mod tempo;
 pub mod tempofrom; // 1.11.0 tempo-from
 pub mod timingcli; // 1.11.0 quant2
-                   // 1.5.1 tune
+pub mod trigger; // 1.13.0 trigger
+                 // 1.5.1 tune
 pub mod tuning;
 pub mod ui;
 pub mod variation;
