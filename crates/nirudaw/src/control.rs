@@ -654,6 +654,8 @@ pub struct Engine {
     last_cpu_at: Instant,
     /// Xruns and the CPU details (the top bar's popover).
     perf: Perf,
+    /// 1.15 perf: the CPU wake limit while sound runs.
+    cpu_wake: crate::cpuwake::CpuWake,
     pending_states: HashMap<u32, (String, Instant)>,
     last_state_poll: Instant,
     last_full_poll: Instant,
@@ -918,6 +920,7 @@ impl Engine {
             rehearse_next: false,
             last_cpu_at: Instant::now(),
             perf: Perf::new(),
+            cpu_wake: Default::default(),
             pending_states: HashMap::new(),
             last_state_poll: Instant::now(),
             last_full_poll: Instant::now(),
@@ -1361,12 +1364,15 @@ impl Engine {
         }
         let (host, mut rt) = pair(rate as f32, reader);
         // Worker threads for the tracks, made here (never on the audio
-        // thread), real time just under the audio thread when allowed.
+        // thread), real time when allowed; from the first block they
+        // follow the audio thread's priority, one under it (1.15 perf,
+        // engine/pool.rs).
         rt.set_pool(
             crate::engine::pool::Pool::new(self.settings.dsp_workers(), 9),
             false,
         );
         self.dsp_workers = rt.workers();
+        self.perf.prio_logged = false;
         // 1.5.2 perf-dsp: the layout, once per device.
         eprintln!(
             "nirudaw engine: cpu: {}; {} dsp workers{}; simd {} (this build {})",
@@ -5010,6 +5016,14 @@ impl Engine {
             heavy: self.perf.heavy.clone(),
             heavy_fx: self.perf.heavy_fx.clone(),
             dsp_ready: self.dsp_workers as u32,
+            audio_prio: Some(s.audio_prio.load(Ordering::Relaxed)).filter(|p| *p >= 0),
+            worker_prio: s.worker_prio.load(Ordering::Relaxed),
+            cpu_p99: self.perf.cb_p99,
+            cpu_wake: match self.cpu_wake.state {
+                crate::cpuwake::Wake::Held(us) => us as i32,
+                crate::cpuwake::Wake::Denied => -1,
+                crate::cpuwake::Wake::Off => 0,
+            },
             xrun_at: self.perf.xrun_at,
             xrun_cause: self.perf.xrun_cause.clone(),
             // 1.11.0 proj
@@ -5333,6 +5347,43 @@ impl Engine {
         f.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
         f.truncate(3);
         self.perf.heavy_fx = f;
+        // 1.15 perf: the slowest blocks of the last second (p99), and
+        // the threads' classes, logged once per device.
+        let h = s.cb.since(&self.perf.cb_seen);
+        self.perf.cb_seen = s.cb.snapshot();
+        self.perf.cb_p99 =
+            (crate::engine::rt::cb_quantile(&h, 0.99) * 1000.0).round() as f32 / 1000.0;
+        // The CPUs wake in time while sound runs: playing, recording, or
+        // an armed or monitored track listening to its input.
+        let listening = self
+            .project
+            .tracks
+            .iter()
+            .any(|t| t.arm || t.monitor == crate::model::Monitor::On);
+        let want = (self.audio.out.is_some() && (self.moving() || listening))
+            .then(|| self.settings.cpu_wake_limit())
+            .flatten();
+        let was = self.cpu_wake.state;
+        self.cpu_wake.set(want);
+        if self.cpu_wake.state != was {
+            match self.cpu_wake.state {
+                crate::cpuwake::Wake::Held(us) => {
+                    eprintln!("nirudaw engine: CPUs kept within {us} us of waking while sound runs")
+                }
+                crate::cpuwake::Wake::Denied => eprintln!(
+                    "nirudaw engine: /dev/cpu_dma_latency is not writable: the CPUs may wake late at small buffers (nirux audio check)"
+                ),
+                crate::cpuwake::Wake::Off => {}
+            }
+        }
+        let ap = s.audio_prio.load(Ordering::Relaxed);
+        if ap >= 0 && !self.perf.prio_logged {
+            self.perf.prio_logged = true;
+            eprintln!(
+                "nirudaw engine: {}",
+                prio_words(ap, s.worker_prio.load(Ordering::Relaxed), self.dsp_workers)
+            );
+        }
     }
 
     /// Why the last xrun likely happened, in words.
@@ -10994,6 +11045,32 @@ struct Perf {
     /// 1.6.5 ui: the heaviest plugins (slot id, % of one core).
     heavy_fx: Vec<(u32, f32)>,
     detail: bool,
+    // 1.15 perf
+    /// `Status::cb` at the last window.
+    cb_seen: Vec<u32>,
+    /// The p99 block load of the last window (0..1+).
+    cb_p99: f32,
+    /// The threads' classes were logged for this device.
+    prio_logged: bool,
+}
+
+/// 1.15 perf: the audio thread's and the workers' scheduling, in words
+/// (the engine log and the CPU popover).
+pub fn prio_words(audio: i32, workers: i32, n: usize) -> String {
+    let a = if audio > 0 {
+        format!("audio thread real time (priority {audio})")
+    } else {
+        "audio thread NOT real time (normal class)".to_string()
+    };
+    if n == 0 {
+        return format!("{a}, no dsp workers");
+    }
+    let w = if workers > 0 {
+        format!("{n} dsp workers real time (priority {workers})")
+    } else {
+        format!("{n} dsp workers NOT real time")
+    };
+    format!("{a}, {w}")
 }
 
 impl Perf {
@@ -11010,6 +11087,9 @@ impl Perf {
             heavy: Vec::new(),
             heavy_fx: Vec::new(),
             detail: false,
+            cb_seen: Vec::new(),
+            cb_p99: 0.0,
+            prio_logged: false,
         }
     }
 

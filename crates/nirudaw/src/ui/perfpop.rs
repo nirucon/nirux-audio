@@ -350,7 +350,54 @@ fn cores_lines(st: &Status) -> Vec<String> {
     } else {
         format!("One core: the tracks take {tracks:.0}% of the block (no worker threads).")
     };
-    wrap(&text, 56)
+    let mut v = wrap(&text, 56);
+    // 1.15 perf: the slowest blocks, and whether the threads run real
+    // time (the system's limits decide; `nirux doctor` checks them).
+    if st.cpu_p99 > 0.0 {
+        v.extend(wrap(
+            &format!(
+                "Slowest 1% of blocks: {:.0}% of the block time.",
+                st.cpu_p99 * 100.0
+            ),
+            56,
+        ));
+    }
+    if st.cpu_wake > 0 {
+        v.extend(wrap(
+            &format!(
+                "CPUs kept within {} us of waking while sound runs.",
+                st.cpu_wake
+            ),
+            56,
+        ));
+    } else if st.cpu_wake < 0 {
+        v.extend(wrap(
+            "The system does not let NIRUDAW keep the CPUs awake: blocks may start late at small buffers. Run nirux audio check.",
+            56,
+        ));
+    }
+    let Some(ap) = st.audio_prio else {
+        return v;
+    };
+    if ap == 0 {
+        v.extend(wrap(
+            "The audio thread is not real time: other programs can delay it. Run nirux doctor.",
+            56,
+        ));
+    } else if st.dsp_ready > 0 && st.worker_prio == 0 {
+        v.extend(wrap(
+            "The worker threads are not real time, so they stay off. Run nirux doctor.",
+            56,
+        ));
+    } else {
+        let w = if st.dsp_ready > 0 {
+            format!(", workers {}", st.worker_prio)
+        } else {
+            String::new()
+        };
+        v.extend(wrap(&format!("Real time: audio thread {ap}{w}."), 56));
+    }
+    v
 }
 
 /// Words into lines of at most `n` characters.
@@ -509,6 +556,38 @@ mod tests {
         let r2 = pop.rect(cpu, 1920.0);
         assert!(r2.h < r.h);
         assert_ne!(pop.hit(r2, b.cx(), b.cy()), Some(PopHit::Raise(512)));
+    }
+
+    // 1.15 perf
+    #[test]
+    fn the_popover_says_when_threads_are_not_real_time() {
+        let mut st = Status {
+            rate: 48000,
+            buffer: 128,
+            dsp_ready: 5,
+            tracks_load: 0.3,
+            cpu_p99: 0.42,
+            ..Status::default()
+        };
+        let text = |st: &Status| cores_lines(st).join(" ");
+        assert!(!text(&st).contains("real time"), "{}", text(&st));
+        assert!(text(&st).contains("Slowest 1% of blocks: 42%"));
+        st.audio_prio = Some(0);
+        assert!(text(&st).contains("audio thread is not real time"));
+        st.audio_prio = Some(83);
+        assert!(text(&st).contains("worker threads are not real time"));
+        st.worker_prio = 82;
+        assert!(
+            text(&st).contains("Real time: audio thread 83, workers 82."),
+            "{}",
+            text(&st)
+        );
+        st.dsp_ready = 0;
+        assert!(text(&st).contains("Real time: audio thread 83."));
+        st.cpu_wake = 50;
+        assert!(text(&st).contains("CPUs kept within 50 us of waking"));
+        st.cpu_wake = -1;
+        assert!(text(&st).contains("does not let NIRUDAW keep the CPUs awake"));
     }
 
     #[test]

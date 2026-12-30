@@ -350,6 +350,12 @@ pub struct Settings {
     /// thread), absent = automatic (one less than the cores, at most 7).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dsp_threads: Option<u32>,
+    // 1.15 perf
+    /// While playing, recording or listening to an input: the CPUs wake
+    /// within this many microseconds (`/dev/cpu_dma_latency`, where the
+    /// system allows it); absent: 50; 0: off (`cpuwake`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_wake_us: Option<u32>,
     // 1.6.0 assist
     /// ASSIST, the optional AI module: off until turned on.
     #[serde(
@@ -388,6 +394,7 @@ impl Default for Settings {
             clock_in_port: String::new(),
             retro_secs: retro_secs(),
             dsp_threads: None,
+            cpu_wake_us: None,
             assist: Default::default(),
             machine: None,
         }
@@ -410,6 +417,19 @@ impl Settings {
         n.or(self.dsp_threads.map(|n| n as usize))
             .unwrap_or_else(crate::engine::pool::auto_workers)
             .min(crate::engine::pool::MAX_WORKERS)
+    }
+
+    /// 1.15 perf: the CPU wake limit while sound runs (us; None: off):
+    /// `NIRUDAW_CPU_WAKE_US`, else `cpu_wake_us`, else 50.
+    pub fn cpu_wake_limit(&self) -> Option<u32> {
+        let env = std::env::var("NIRUDAW_CPU_WAKE_US")
+            .ok()
+            .and_then(|v| v.trim().parse::<u32>().ok());
+        Some(
+            env.or(self.cpu_wake_us)
+                .unwrap_or(crate::cpuwake::DEFAULT_US),
+        )
+        .filter(|us| *us > 0)
     }
 
     pub fn path() -> PathBuf {

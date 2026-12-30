@@ -12,6 +12,7 @@ pub mod bassfollow; // 1.12.0 bass-follow
 pub mod capture; // 1.9.0 hw
 pub mod ccshape;
 pub mod clipfx;
+pub mod cpuwake; // 1.15 perf
 pub mod texture; // 1.10.0 texture
                  // 1.5.2 toms
 pub mod cleanmic;

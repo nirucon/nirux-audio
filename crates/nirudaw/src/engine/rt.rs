@@ -9,7 +9,9 @@ use super::queue::{Rx, Tx};
 use crate::model::{db_to_gain, Change, ClickOut, TrackKind};
 use crate::plugins::Slot;
 use niruaudio::plugin::{Note, NoteKind, Transport};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{
+    AtomicBool, AtomicI32, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering,
+};
 use std::sync::Arc;
 
 pub const MAX_TRACKS: usize = 256;
@@ -224,6 +226,99 @@ pub struct Status {
     /// Their ids, and how many there are.
     pub mod_id: Vec<AtomicU32>,
     pub mod_count: AtomicU32,
+    // 1.15 perf
+    /// The audio thread's real-time priority (SCHED_FIFO/RR; 0: the
+    /// normal class; -1: no block yet).
+    pub audio_prio: AtomicI32,
+    /// The lowest priority of the worker threads (0: normal class or no
+    /// workers).
+    pub worker_prio: AtomicI32,
+    /// Every device block's DSP time as a share of the block's real
+    /// time ([`CbHist`]): the p99 and the late blocks.
+    pub cb: CbHist,
+}
+
+/// 1.15 perf: a histogram of the device blocks' DSP load (time spent in
+/// `process_io` over the block's real time), in steps of
+/// `1 / CB_STEPS`, the last bin for everything from `CB_BINS /
+/// CB_STEPS` up. Counters only grow; a reader keeps a copy and takes the
+/// difference. Updated with three relaxed atomic adds a block.
+pub struct CbHist {
+    pub bins: Vec<AtomicU32>,
+    /// Blocks whose DSP took longer than the block lasts (a late block:
+    /// an xrun unless the device has more buffering).
+    pub late: AtomicU64,
+    /// The longest block (ns) since the last [`CbHist::take_max`].
+    pub max_ns: AtomicU64,
+}
+
+/// [`CbHist`] bins per 100 % load (0.5 % steps).
+pub const CB_STEPS: usize = 200;
+/// [`CbHist`] bins (up to 256 % load, the last bin is the overflow).
+pub const CB_BINS: usize = 512;
+
+impl Default for CbHist {
+    fn default() -> CbHist {
+        CbHist {
+            bins: (0..CB_BINS).map(|_| AtomicU32::new(0)).collect(),
+            late: AtomicU64::new(0),
+            max_ns: AtomicU64::new(0),
+        }
+    }
+}
+
+impl CbHist {
+    /// Count one block that took `spent` of `avail` ns.
+    #[inline]
+    pub fn add(&self, spent: u64, avail: u64) {
+        let share = spent as f64 / avail.max(1) as f64;
+        let k = ((share * CB_STEPS as f64) as usize).min(CB_BINS - 1);
+        self.bins[k].fetch_add(1, Ordering::Relaxed);
+        if spent > avail {
+            self.late.fetch_add(1, Ordering::Relaxed);
+        }
+        self.max_ns.fetch_max(spent, Ordering::Relaxed);
+    }
+
+    /// The counts now (for a later [`CbHist::since`]).
+    pub fn snapshot(&self) -> Vec<u32> {
+        self.bins
+            .iter()
+            .map(|b| b.load(Ordering::Relaxed))
+            .collect()
+    }
+
+    /// The counts added since `before` (a snapshot).
+    pub fn since(&self, before: &[u32]) -> Vec<u32> {
+        self.bins
+            .iter()
+            .zip(before.iter().chain(std::iter::repeat(&0)))
+            .map(|(b, a)| b.load(Ordering::Relaxed).wrapping_sub(*a))
+            .collect()
+    }
+
+    /// The longest block since the last call (ns).
+    pub fn take_max(&self) -> u64 {
+        self.max_ns.swap(0, Ordering::Relaxed)
+    }
+}
+
+/// The load (share of the block's time, the bin's upper edge) at
+/// quantile `q` (0..1) of counts `h` from [`CbHist::since`].
+pub fn cb_quantile(h: &[u32], q: f64) -> f64 {
+    let n: u64 = h.iter().map(|&c| c as u64).sum();
+    if n == 0 {
+        return 0.0;
+    }
+    let want = ((n as f64 * q).ceil() as u64).clamp(1, n);
+    let mut acc = 0u64;
+    for (k, &c) in h.iter().enumerate() {
+        acc += c as u64;
+        if acc >= want {
+            return (k + 1) as f64 / CB_STEPS as f64;
+        }
+    }
+    CB_BINS as f64 / CB_STEPS as f64
 }
 
 /// `Status::correlation` while the master is too quiet to tell.
@@ -272,6 +367,9 @@ impl Status {
                 .map(|_| AtomicU32::new(0))
                 .collect(),
             mod_count: AtomicU32::new(0),
+            audio_prio: AtomicI32::new(-1),
+            worker_prio: AtomicI32::new(0),
+            cb: CbHist::default(),
         })
     }
 
@@ -1134,6 +1232,9 @@ impl Rt {
     /// thread would be short of time (`PAR_ON`, until under `PAR_OFF`).
     pub fn set_pool(&mut self, pool: Option<super::pool::Pool>, always: bool) {
         self.pool = pool;
+        // The next block reads its thread's class again (the workers
+        // follow its priority).
+        self.caller_rt = 0;
         // 1.5.2 perf-dsp: a live device's audio thread keeps to the fast
         // cores (made here, off the audio thread).
         self.pin = if always {
@@ -1581,6 +1682,21 @@ impl Rt {
         if let Some(m) = self.pin.take() {
             m.apply(); // 1.5.2 perf-dsp: one system call, once
         }
+        if self.caller_rt == 0 {
+            // 1.15 perf: once, the audio thread's class (one system
+            // call); the workers follow its priority.
+            let prio = super::pool::this_thread_priority();
+            self.caller_rt = if prio > 0 { 2 } else { 1 };
+            self.status.audio_prio.store(prio, Ordering::Relaxed);
+            if let Some(p) = self.pool.as_ref() {
+                p.follow(prio);
+            }
+        }
+        if let Some(p) = self.pool.as_ref() {
+            self.status
+                .worker_prio
+                .store(p.min_priority(), Ordering::Relaxed);
+        }
         self.undefer_live();
         self.commands();
         self.status.set_clock(self.pos, t0 as i64);
@@ -1684,8 +1800,12 @@ impl Rt {
         self.status.pos.store(self.pos, Ordering::Relaxed);
         self.status.playing.store(self.playing, Ordering::Relaxed);
         self.status.blocks.fetch_add(1, Ordering::Relaxed);
-        let spent = mono_ns().saturating_sub(t0) as f32;
+        let spent_ns = mono_ns().saturating_sub(t0);
+        let spent = spent_ns as f32;
         let avail = n as f32 / self.rate * 1e9;
+        if !self.offline {
+            self.status.cb.add(spent_ns, avail as u64);
+        }
         let load = self.status.load.get();
         self.status.load.set(load + (spent / avail - load) * 0.1);
         self.status.load_peak.raise(spent / avail);
@@ -2170,18 +2290,11 @@ impl Rt {
         let mut probe = false;
         let pool = match self.pool.as_ref() {
             Some(p) if *heavy >= 2 && n > 1 => {
-                if self.caller_rt == 0 {
-                    self.caller_rt = if super::pool::this_thread_realtime() {
-                        2
-                    } else {
-                        1
-                    };
-                }
                 let (on, pr) = self.switch.plan(len, self.rate);
                 probe = pr;
                 // A real-time audio thread never waits on workers that
                 // could not get the real-time class.
-                (on && (p.realtime || self.caller_rt == 1)).then_some(p)
+                (on && (p.realtime() || self.caller_rt == 1)).then_some(p)
             }
             _ => None,
         };

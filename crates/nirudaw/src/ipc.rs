@@ -1379,6 +1379,23 @@ pub struct Status {
     /// only, by setting or a machine with one core to spare).
     #[serde(default)]
     pub dsp_ready: u32,
+    // 1.15 perf
+    /// The audio thread's real-time priority (0: the normal class; None:
+    /// not known yet).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_prio: Option<i32>,
+    /// The lowest real-time priority of the worker threads (0: the
+    /// normal class or none).
+    #[serde(default)]
+    pub worker_prio: i32,
+    /// The slowest 1 % of the device blocks over the last second: their
+    /// DSP time as a share of the block's time (0..1+).
+    #[serde(default)]
+    pub cpu_p99: f32,
+    /// The CPU wake limit held while sound runs (us; 0: none; -1: the
+    /// system does not allow it).
+    #[serde(default)]
+    pub cpu_wake: i32,
     /// When the last xrun was seen (Unix seconds; 0: none since reset).
     #[serde(default)]
     pub xrun_at: f64,

@@ -8,12 +8,20 @@
 //! each job (the next slice usually comes within a few milliseconds) and
 //! then park.
 //!
+//! Priority (1.15): the workers start real time at a low priority and
+//! then follow the audio thread: at its first block the audio thread
+//! reads its own priority and [`Pool::follow`] moves every worker to one
+//! under it (clamped to `RLIMIT_RTPRIO`). Under PipeWire the callback
+//! thread runs around 80 to 88, the kernel's interrupt threads at 50:
+//! workers at a fixed low priority were preempted by every interrupt
+//! thread while the audio thread waited on them.
+//!
 //! A job is a list of tasks (the program's tracks). Task `i` may start
 //! once `Job::ready(i)`; the audio thread itself walks the tasks in order
 //! (it mixes them, so the sums happen in exactly the single-thread order
 //! and the result is bit-identical), claiming any it reaches first and
 //! waiting for the ones a worker has.
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread::{JoinHandle, Thread};
 
@@ -47,6 +55,13 @@ struct Shared {
     claimed: [AtomicBool; MAX_TASKS],
     done: [AtomicBool; MAX_TASKS],
     parked: [AtomicBool; MAX_WORKERS],
+    /// The SCHED_FIFO priority the workers should have (0: the normal
+    /// class); each worker applies a change itself when it wakes.
+    want: AtomicI32,
+    /// Each worker's priority now (0: the normal class).
+    prio: [AtomicI32; MAX_WORKERS],
+    /// The last `want` each worker tried (it asks once per value).
+    tried: [AtomicI32; MAX_WORKERS],
     /// Allocations the workers made inside jobs (tests).
     #[cfg(test)]
     allocs: AtomicU64,
@@ -55,14 +70,60 @@ struct Shared {
 pub struct Pool {
     shared: Arc<Shared>,
     threads: Vec<(Thread, JoinHandle<()>)>,
-    /// Every worker got the real-time class (SCHED_FIFO) it asked for.
-    pub realtime: bool,
+    /// Follow the audio thread's priority (off with `NIRUDAW_DSP_PRIO`).
+    follows: bool,
+    /// `RLIMIT_RTPRIO` when the pool was made (None: unlimited).
+    limit: Option<i32>,
+}
+
+/// The real-time priority for the workers from `NIRUDAW_DSP_PRIO` (a
+/// number 1 to 99: fixed, they do not follow the audio thread; 0: the
+/// normal class). None: follow the audio thread.
+pub fn fixed_priority() -> Option<i32> {
+    std::env::var("NIRUDAW_DSP_PRIO")
+        .ok()
+        .and_then(|v| v.trim().parse::<i32>().ok())
+        .map(|p| p.clamp(0, 99))
+}
+
+/// The workers' priority for an audio thread at `audio` (SCHED_FIFO
+/// priority): one under it, so the audio thread and the sound server's
+/// own threads come first on a shared core, and at most the
+/// `RLIMIT_RTPRIO` the session allows (`limit`; None: no limit, as for
+/// root). At least 1.
+pub fn worker_priority(audio: i32, limit: Option<i32>) -> i32 {
+    let p = (audio - 1).max(1);
+    match limit {
+        Some(l) if l >= 1 => p.min(l),
+        _ => p,
+    }
+}
+
+/// `RLIMIT_RTPRIO` (soft) of this process; None when unlimited.
+pub fn rtprio_limit() -> Option<i32> {
+    let mut r = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit writes the local struct.
+    if unsafe { libc::getrlimit(libc::RLIMIT_RTPRIO, &mut r) } != 0 {
+        return Some(0);
+    }
+    if r.rlim_cur == libc::RLIM_INFINITY {
+        None
+    } else {
+        Some(r.rlim_cur.min(99) as i32)
+    }
 }
 
 impl Pool {
     /// `n` workers (at most `MAX_WORKERS`), real time at `priority` when
-    /// the system allows it. None for 0 or when no thread starts.
+    /// the system allows it. None for 0 or when no thread starts. They
+    /// follow the audio thread's priority from its first block
+    /// ([`Pool::follow`]) unless `NIRUDAW_DSP_PRIO` fixes it.
     pub fn new(n: usize, priority: i32) -> Option<Pool> {
+        let fixed = fixed_priority();
+        let priority = fixed.unwrap_or(priority);
         let n = n.min(MAX_WORKERS);
         if n == 0 {
             return None;
@@ -75,10 +136,12 @@ impl Pool {
             claimed: std::array::from_fn(|_| AtomicBool::new(true)),
             done: std::array::from_fn(|_| AtomicBool::new(true)),
             parked: std::array::from_fn(|_| AtomicBool::new(false)),
+            want: AtomicI32::new(priority.max(0)),
+            prio: std::array::from_fn(|_| AtomicI32::new(0)),
+            tried: std::array::from_fn(|_| AtomicI32::new(priority.max(0))),
             #[cfg(test)]
             allocs: AtomicU64::new(0),
         });
-        let rt_ok = Arc::new(AtomicUsize::new(0));
         let tried = Arc::new(AtomicUsize::new(0));
         let mut threads = Vec::new();
         // 1.5.2 perf-dsp: one worker per physical core of the fast cache
@@ -88,7 +151,6 @@ impl Pool {
         let plan = super::topo::pinning().then(|| super::topo::machine().plan(Some(n)));
         for k in 0..n {
             let s = shared.clone();
-            let ok = rt_ok.clone();
             let tr = tried.clone();
             let own = plan
                 .as_ref()
@@ -99,9 +161,7 @@ impl Pool {
                 .name(format!("nirudaw-dsp{}", k + 1))
                 .spawn(move || {
                     let rt = realtime(priority);
-                    if rt {
-                        ok.fetch_add(1, Ordering::Relaxed);
-                    }
+                    s.prio[k].store(if rt { priority } else { 0 }, Ordering::SeqCst);
                     if let Some(m) = if rt { own.or(group) } else { group } {
                         m.apply();
                     }
@@ -123,16 +183,47 @@ impl Pool {
         {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
-        let realtime = rt_ok.load(Ordering::Relaxed) == threads.len();
         Some(Pool {
             shared,
             threads,
-            realtime,
+            follows: fixed.is_none(),
+            limit: rtprio_limit(),
         })
     }
 
     pub fn workers(&self) -> usize {
         self.threads.len()
+    }
+
+    /// Every worker runs in the real-time class (SCHED_FIFO).
+    pub fn realtime(&self) -> bool {
+        self.min_priority() > 0
+    }
+
+    /// The lowest priority of the workers (0: one is in the normal
+    /// class).
+    pub fn min_priority(&self) -> i32 {
+        (0..self.threads.len())
+            .map(|k| self.shared.prio[k].load(Ordering::Relaxed))
+            .min()
+            .unwrap_or(0)
+    }
+
+    /// The audio thread runs real time at `audio`: move the workers to
+    /// [`worker_priority`] (each worker applies it itself, at once if it
+    /// sleeps). Called on the audio thread: atomic stores and, for a
+    /// parked worker, one futex wake. A worker the system refuses keeps
+    /// the priority it has. No change with `NIRUDAW_DSP_PRIO`.
+    pub fn follow(&self, audio: i32) {
+        if !self.follows || audio <= 0 {
+            return;
+        }
+        let p = worker_priority(audio, self.limit);
+        if self.shared.want.swap(p, Ordering::SeqCst) != p {
+            for (t, _) in &self.threads {
+                t.unpark();
+            }
+        }
     }
 
     /// Run `job` with the workers: `main` runs on this (the audio) thread
@@ -239,6 +330,7 @@ fn worker(s: &Shared, k: usize) {
             if s.stop.load(Ordering::SeqCst) {
                 return;
             }
+            retune(s, k);
             let e = s.epoch.load(Ordering::SeqCst);
             if e != seen {
                 seen = e;
@@ -249,7 +341,10 @@ fn worker(s: &Shared, k: usize) {
                 continue;
             }
             s.parked[k].store(true, Ordering::SeqCst);
-            if s.epoch.load(Ordering::SeqCst) == seen && !s.stop.load(Ordering::SeqCst) {
+            if s.epoch.load(Ordering::SeqCst) == seen
+                && !s.stop.load(Ordering::SeqCst)
+                && s.want.load(Ordering::SeqCst) == s.tried[k].load(Ordering::SeqCst)
+            {
                 std::thread::park();
             }
             s.parked[k].store(false, Ordering::SeqCst);
@@ -313,6 +408,19 @@ fn now_ns() -> u64 {
     ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
 }
 
+/// Apply a new wanted priority on worker `k` (its own thread, between
+/// jobs), once per value. Refused (a lower limit than asked for): the
+/// worker keeps the class it has.
+fn retune(s: &Shared, k: usize) {
+    let want = s.want.load(Ordering::SeqCst);
+    if s.tried[k].swap(want, Ordering::SeqCst) == want || want <= 0 {
+        return;
+    }
+    if realtime(want) {
+        s.prio[k].store(want, Ordering::SeqCst);
+    }
+}
+
 /// Ask for SCHED_FIFO at `priority` for this thread (whether it worked).
 fn realtime(priority: i32) -> bool {
     if priority <= 0 {
@@ -329,9 +437,21 @@ fn realtime(priority: i32) -> bool {
 
 /// Whether the calling thread runs in a real-time class.
 pub fn this_thread_realtime() -> bool {
-    // SAFETY: a plain query of the current thread.
-    let p = unsafe { libc::sched_getscheduler(0) };
-    p == libc::SCHED_FIFO || p == libc::SCHED_RR
+    this_thread_priority() > 0
+}
+
+/// The calling thread's real-time priority (SCHED_FIFO or SCHED_RR;
+/// 0: the normal class). One system call.
+pub fn this_thread_priority() -> i32 {
+    let mut policy = 0;
+    let mut param = libc::sched_param { sched_priority: 0 };
+    // SAFETY: a plain query of the current thread into locals.
+    let r = unsafe { libc::pthread_getschedparam(libc::pthread_self(), &mut policy, &mut param) };
+    if r == 0 && (policy == libc::SCHED_FIFO || policy == libc::SCHED_RR) {
+        param.sched_priority.max(1)
+    } else {
+        0
+    }
 }
 
 /// Worker threads by default: one per physical fast core of one cache
@@ -365,6 +485,52 @@ mod tests {
             assert!(self.ready(i));
             self.hits[i].fetch_add(1, Ordering::Relaxed);
             self.order.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn worker_priority_is_one_under_the_audio_thread_within_the_limit() {
+        assert_eq!(worker_priority(83, None), 82);
+        assert_eq!(worker_priority(83, Some(95)), 82);
+        assert_eq!(worker_priority(83, Some(70)), 70);
+        assert_eq!(worker_priority(20, Some(95)), 19);
+        assert_eq!(worker_priority(1, None), 1);
+        // A limit of 0 says nothing (root, CAP_SYS_NICE): ask anyway.
+        assert_eq!(worker_priority(50, Some(0)), 49);
+    }
+
+    #[test]
+    fn following_the_audio_thread_keeps_the_pool_working() {
+        // Made in the normal class; asking for real time may be refused
+        // (a test runner has no RLIMIT_RTPRIO): the workers keep their
+        // class, still run every task and still go to sleep.
+        let pool = Pool::new(3, 0).unwrap();
+        assert_eq!(pool.min_priority(), 0);
+        pool.follow(60);
+        let job = Count {
+            hits: (0..40).map(|_| AtomicU32::new(0)).collect(),
+            order: AtomicUsize::new(0),
+            wait: vec![0; 40],
+            mixed: AtomicUsize::new(0),
+        };
+        for _ in 0..200 {
+            for h in &job.hits {
+                h.store(0, Ordering::Relaxed);
+            }
+            pool.run(&job, |lane| {
+                for i in 0..40 {
+                    lane.finish(i, true);
+                }
+            });
+            assert!(job.hits.iter().all(|h| h.load(Ordering::Relaxed) == 1));
+        }
+        let p = pool.min_priority();
+        assert!(p == 0 || p == worker_priority(60, rtprio_limit()), "{p}");
+        // Every worker parks again (none spins on a refused change).
+        let t = std::time::Instant::now();
+        while (0..pool.workers()).any(|k| !pool.shared.parked[k].load(Ordering::SeqCst)) {
+            assert!(t.elapsed() < std::time::Duration::from_secs(2));
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
     }
 
