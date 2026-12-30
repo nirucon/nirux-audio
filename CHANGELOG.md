@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.65.0 (2026-12-30)
+
+- NIRUDAW 1.15.0: recording at small buffers (below).
 
 - NIRUDAW: recording at small buffers (128 frames) through plugins as
   safely as REAPER. The DSP worker threads follow the audio thread's own

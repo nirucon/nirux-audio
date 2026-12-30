@@ -4582,7 +4582,7 @@ does what it can of them itself:
 - **Full clock speed.** On a laptop or desktop in a balanced power profile
   the cores slow down between short bursts of work; a big project then
   needs three times the time. Studio mode (on by itself when NIRUDAW
-  opens, from NIRUWM's next release) selects the performance profile on
+  opens, from NIRUWM 0.58) selects the performance profile on
   the charger.
 
 The CPU popover also shows the slowest 1 % of blocks ("Slowest 1% of
