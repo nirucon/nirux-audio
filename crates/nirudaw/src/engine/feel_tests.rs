@@ -184,7 +184,7 @@ fn feel_renders_the_same_offline_and_live_and_baked_bit_for_bit() {
 /// The seed (searched) with which FEEL moves the note at `beat` earlier.
 fn early_at(p: &mut Project, t: u32, beat: f64) -> f64 {
     for seed in 1..400u32 {
-        let mut f = p.feel.clone().unwrap();
+        let mut f = *p.feel.clone().unwrap();
         f.seed = seed;
         op(p, Op::SetFeel { feel: Some(f) });
         let m = crate::feel::project_map(p).unwrap();

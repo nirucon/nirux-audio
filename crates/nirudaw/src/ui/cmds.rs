@@ -307,6 +307,7 @@ fn layout() -> Vec<(&'static str, Vec<T>)> {
                 K("hide_track", "HIDE THE SELECTED TRACK"),
                 K("show_all", "SHOW EVERY TRACK"),
                 K("tracks_panel", "TRACKS..."),
+                K("feel", "FEEL..."),
                 Sep,
                 K("mute", "MUTE"),
                 K("solo", "SOLO"),

@@ -1,5 +1,38 @@
 # Changelog
 
+## Unreleased
+
+- NIRUDAW: FEEL, a band's performance feel on MIDI tracks, off by
+  default. The FEEL chip in the top bar opens a chooser with every MIDI
+  track and a suggested role (kick, snare, hi-hat, ride, toms, cymbals, a
+  whole kit, bass, keys, pad), all unticked; tick the band, pick a style
+  (DOOM, FUNERAL DOOM, BLACK RAW, BLACK ATMOSPHERIC, DEATH OLD SCHOOL,
+  DEATH TIGHT, AMBIENT / RITUAL, ROCK 8, ROCK 16) and START FEEL. Drums:
+  accents by the place in the bar, a band stream the tracks share, dynamics
+  that follow note density, fatigue in long blasts and double kick that
+  recovers in breaks, the weaker foot and hand in fast runs, a lighter hat
+  on the backbeat, soft ghosts, rising fills, crashes at part starts,
+  timing as a share of the note step. Bass locks to the kick or lays back,
+  with its own lengths. Keys roll chords, bring out the top voice, play
+  the left hand softer and later, vary lengths and breathe (pads less).
+  AMOUNT, ENERGY (per part or as a curve), MORE (accent, push, drift,
+  length, keys spread, top voice), NEW TAKE, optional tempo breathing that
+  the click follows, LOCK FEEL, A/B on `F` while it plays.
+- NIRUDAW: FEEL never moves a stored note. It is worked out on the
+  control thread and compiled in place of the clip's notes, so every
+  instrument and MIDI out gets the same notes, live input and monitoring
+  are never changed, the audio thread does no new work and an export plays
+  what playback plays. The same seed always gives the same take.
+- NIRUDAW: BAKE FEEL writes the feel into clips as real notes that play
+  sample for sample as FEEL played them; `Ctrl+Z` undoes it and RESTORE
+  PRE-FEEL brings the clip back later (kept in the project until DISCARD
+  PRE-FEEL). PIN (FEEL) (`Shift+P`) keeps notes as written; FEEL OFF FOR
+  CLIP; the Edit view shows shadows of where FEEL plays each note; track
+  headers show a FEEL chip ("HH 70%").
+- NIRUDAW: projects without FEEL load and save exactly as before (the
+  format stays `nirudaw-project 1`; the new fields are optional).
+
+
 ## 0.65.0 (2026-12-30)
 
 - NIRUDAW 1.15.0: recording at small buffers (below).

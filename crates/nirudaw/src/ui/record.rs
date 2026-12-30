@@ -617,6 +617,10 @@ pub struct RecordView {
     // 1.7.0 timing
     /// Where each header shows its TIME OFFSET mark (Alt+wheel there).
     offset_marks: HashMap<u32, R>,
+    // 1.16 feel
+    /// Where each header shows its FEEL chip ("HH 70%"; a click opens
+    /// the FEEL chooser on it).
+    feel_marks: HashMap<u32, R>,
     /// The clip menu (a right click on a clip) and the clip clicked.
     clip_menu: Option<(u32, super::menu::Menu<super::clipmenu::ClipAct>)>,
     rename: Option<(Rename, TextEdit, R)>,
@@ -1254,6 +1258,7 @@ impl RecordView {
             menu: None,
             track_menu: None,
             offset_marks: HashMap::new(),
+            feel_marks: HashMap::new(),
             clip_menu: None,
             rename: None,
             meters: RefCell::new(HashMap::new()),
@@ -3747,7 +3752,9 @@ impl RecordView {
                     0.0
                 }
                 // 1.7.0 timing
-                - if t.x.time_offset_ms != 0.0 { 48.0 } else { 0.0 };
+                - if t.x.time_offset_ms != 0.0 { 48.0 } else { 0.0 }
+                // 1.16 feel
+                - if t.x.feel.is_some() { 52.0 } else { 0.0 };
             let shown = w::fit(c, Face::Sans, 11.5, room, &name);
             w::text_in(
                 c,
@@ -3782,6 +3789,37 @@ impl RecordView {
                 }
                 None => {
                     self.offset_marks.remove(&t.id);
+                }
+            }
+            // 1.16 feel: the FEEL chip, faint while FEEL is off.
+            match super::feelui::chip(t) {
+                Some(m) => {
+                    let x0 = tx
+                        + self
+                            .offset_marks
+                            .get(&t.id)
+                            .map(|r| r.w + 3.0)
+                            .unwrap_or(0.0);
+                    let on = ctx.project.feel.as_ref().is_some_and(|f| f.on)
+                        && t.x.feel.is_some_and(|f| f.on);
+                    let tw = c.text_width(Face::Sans, 7.5, &m, 0.8) + 8.0;
+                    let r = R::new(x0, (name_r.cy() - 6.0).round(), tw, 12.0);
+                    c.rrect(r, 2.5, pal.accent, if on { 0.55 } else { 0.15 });
+                    c.text_spaced(
+                        Face::Sans,
+                        7.5,
+                        r.x + 4.0,
+                        r.y + 1.5,
+                        Align::Left,
+                        pal.text,
+                        if on { 1.0 } else { 0.6 },
+                        &m,
+                        0.8,
+                    );
+                    self.feel_marks.insert(t.id, r);
+                }
+                None => {
+                    self.feel_marks.remove(&t.id);
                 }
             }
         }
@@ -9135,6 +9173,17 @@ impl RecordView {
             RowKind::Track(ti) => {
                 let t = &ctx.project.tracks[ti];
                 let id = t.id;
+                // 1.16 feel: the FEEL chip opens the chooser on this track.
+                if button == 1
+                    && self
+                        .feel_marks
+                        .get(&id)
+                        .is_some_and(|r| r.grow(2.0).contains(x, y))
+                {
+                    out.push(Action::SelectTrack(Some(id)));
+                    out.push(Action::Feel(Some(id)));
+                    return true;
+                }
                 // The height grab: the bottom 4 px, except where a
                 // plugin chip reaches into it (the chip wins).
                 let on_chip = self.chip_rects(g, row, t).is_some_and(|ch| {

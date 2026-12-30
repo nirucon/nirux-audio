@@ -328,6 +328,14 @@ pub const ACTIONS: &[ActionDef] = &[
         &["Ctrl+Shift+H"],
         None,
     ),
+    // 1.16 feel
+    a(
+        "feel",
+        G,
+        "FEEL: the band's performance feel (F is A/B while it plays)",
+        &["Ctrl+Alt+Shift+F"],
+        None,
+    ),
     a(
         "tracks_panel",
         G,
@@ -868,6 +876,14 @@ pub const ACTIONS: &[ActionDef] = &[
         ED,
         "Mute or unmute the selected notes",
         &["Shift+M"],
+        None,
+    ),
+    // 1.16 feel
+    a(
+        "pin_notes",
+        ED,
+        "PIN (FEEL): the selected notes play as written",
+        &["Shift+P"],
         None,
     ),
     a(

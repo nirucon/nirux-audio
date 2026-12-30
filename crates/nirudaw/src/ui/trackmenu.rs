@@ -74,6 +74,10 @@ pub enum Item {
     NewFolder,
     NewEmptyFolder,
     MoveToFolder,
+    // 1.16 feel
+    /// FEEL...: the FEEL chooser on this track; BAKE FEEL for its clips.
+    Feel,
+    BakeFeel,
     MoveInto(u8, u32),
     OutOfFolder,
     /// A folder: back to a plain bus (its tracks go up a level), and
@@ -315,6 +319,8 @@ impl Item {
             Item::BassSound(0) => "DI ONLY",
             Item::BassSound(_) => "BASS SOUND",
             Item::Trigger => "TRIGGER...", // 1.13.0 trigger
+            Item::Feel => "FEEL...",       // 1.16 feel
+            Item::BakeFeel => "BAKE FEEL INTO CLIPS",
             Item::Automation(false) => "SHOW AUTOMATION",
             Item::Automation(true) => "HIDE AUTOMATION",
         }
@@ -522,6 +528,13 @@ impl TrackMenu {
             && t.clips.iter().any(|c| c.audio().is_some())
         {
             items.push(Item::Trigger);
+        }
+        // 1.16 feel: MIDI tracks.
+        if t.kind == TrackKind::Instrument {
+            items.push(Item::Feel);
+            if t.x.feel.is_some() {
+                items.push(Item::BakeFeel);
+            }
         }
         items.push(Item::Modulate);
         // 1.8.0 strips
@@ -1460,6 +1473,28 @@ pub fn act(
         }
         Pick::Item(Item::BassSounds) => {}
         Pick::Item(Item::Trigger) => super::cliptools::trigger::request(vec![id], None),
+        // 1.16 feel
+        Pick::Item(Item::Feel) => out.push(Action::Feel(Some(id))),
+        Pick::Item(Item::BakeFeel) => {
+            let ids: Vec<u32> = proj
+                .tracks
+                .iter()
+                .filter(|t| t.id == id || picked.contains(&t.id))
+                .flat_map(|t| t.clips.iter())
+                .filter(|c| c.is_midi() && !c.x.feel_off)
+                .map(|c| c.id)
+                .collect();
+            if proj.feel.as_ref().is_some_and(|f| f.on) && !ids.is_empty() {
+                out.push(Action::Op(Op::BakeFeel { clips: ids }));
+                out.push(Action::Say(
+                    "FEEL baked into the clips (Ctrl+Z undoes it)".into(),
+                ));
+            } else {
+                out.push(Action::Say(
+                    "start FEEL first: BAKE writes what FEEL plays".into(),
+                ));
+            }
+        }
         Pick::Item(Item::Modulate) => {
             OPEN.with(|c| *c.borrow_mut() = Some(super::app::PanelKind::Mods { track: Some(id) }))
         }
@@ -1730,6 +1765,7 @@ mod tests {
                 Item::RenderMenu,
                 Item::TimeOffset,
                 Item::BassFollow,
+                Item::Feel,
                 Item::Modulate,
                 Item::Strips,
                 Item::SaveStrip,

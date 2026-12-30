@@ -1724,7 +1724,7 @@ fn apply_op(p: &mut Project, op: &Op) -> Result<(), String> {
             p.feel = feel.clone().map(|mut f| {
                 f.amount = f.amount.clamp(0.0, 1.0);
                 f.energy = f.energy.clamp(0.0, 1.0);
-                f
+                Box::new(f)
             });
         }
         Op::BakeFeel { clips } => {

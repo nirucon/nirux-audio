@@ -3222,6 +3222,92 @@ called "part" and its number. Settings > TIME > Click: VOICE CUES on or
 off and its level (0, -6, -12 or +6 dB against the click). It is on in
 new and old projects; it only speaks when the click does.
 
+## Feel
+
+FEEL makes programmed drums, bass and keys sound played: a drummer's
+accents and drift, a tired foot at the end of a long double kick part,
+ghost notes that stay soft, a bassist on the kick or laid back, a pianist's
+rolled chords. It is meant for music that should live (doom, funeral doom,
+black, death, ambient and ritual), not for tight, straight music. Your
+notes never move: FEEL changes what is played, and BAKE writes it into the
+clips when you are happy.
+
+FEEL is off until you start it.
+
+1. Click **FEEL** in the top bar (after CLICK), or `Ctrl+Alt+Shift+F`. The
+   chooser lists every MIDI track with the role FEEL suggests (from the
+   track's name, its NIRUSAMPLE sample or pack, NIRUDRUMS as a whole kit,
+   NIRUBASS as bass, synths as pads). None is ticked.
+2. Tick the tracks that play in the band. Click a role to change it
+   (KICK, SNARE, HI-HAT, RIDE, TOMS, CYMBALS, DRUM KIT, BASS, KEYS, PAD /
+   SYNTH; a right click goes back). Drag a track's amount (100 % is the
+   band's).
+3. Pick a **STYLE**: DOOM, FUNERAL DOOM, BLACK RAW, BLACK ATMOSPHERIC,
+   DEATH OLD SCHOOL, DEATH TIGHT, AMBIENT / RITUAL (ROCK 8 and ROCK 16 as
+   extras). Each style sets its own AMOUNT (DEATH TIGHT is light).
+4. Press **START FEEL** (or Enter). From now on every change in the
+   chooser is heard at once and is an undo step.
+
+Play and listen. **`F`** while it plays switches A/B: B is the band as
+written, A with FEEL (the chip shows B; a right click on the chip does the
+same). A/B is only what you hear: an export always has FEEL when it is on.
+
+The controls:
+
+- **AMOUNT**: how much feel. **ENERGY**: softer and laid back (low) to
+  harder and pushing (high). Energy can follow the arrangement: each part
+  can have its own (the project's `part_energy`), or a curve over the song.
+- **NEW TAKE**: the same feel, played another time (a new seed). The
+  same take always plays the same, in every playback and export, so you
+  can record guitars against it.
+- **MORE**: ACCENT, PUSH / LAY BACK, DRIFT (how much the band leans
+  together), LENGTH, KEYS SPREAD (how chords are rolled) and TOP VOICE.
+- **TEMPO BREATHING** (in MORE, off by default): the whole band breathes
+  a little in tempo, and the click follows it. Audio you recorded does not
+  move, so with audio in the project the chooser offers **LOCK FEEL**:
+  locked, nothing that changes the sound can change until you unlock it.
+
+What FEEL does, by role:
+
+- drums: accents by the place in the bar (the downbeat, the backbeat, the
+  offbeats); fast notes lower and more even, slow notes with a wide range;
+  fatigue over long blasts and double kick (the velocity sinks and the
+  timing wobbles, and it comes back after a break); the left foot and the
+  other hand a little weaker in fast runs; the hi-hat lighter on the
+  backbeat; ghost notes stay soft; fills rise; crashes speak at the start
+  of a part; timing moves by a share of the note step, never by fixed
+  milliseconds; the whole band leans together;
+- bass: on the kick where they play together, or laid back in the doom
+  styles, with its own feel for note lengths;
+- keys: chords rolled a little, the top voice brought out, the left hand
+  softer and a little later, lengths that vary, a slow rubato; pads and
+  synths vary less.
+
+Fine-tuning:
+
+- The Edit view shows **shadows** where FEEL plays each note (stronger is
+  louder) under the notes as you wrote them. Edit the notes; the shadows
+  follow.
+- **PIN (FEEL)** in the note menu or `Shift+P` keeps the selected notes
+  exactly as written (a small mark on the note).
+- In a clip's menu: **FEEL OFF FOR CLIP** (and on again), **BAKE FEEL
+  INTO CLIP**. The track menu has **FEEL...** and **BAKE FEEL INTO
+  CLIPS**; the chooser has **BAKE INTO CLIPS** for the whole band.
+- BAKE writes real notes that play exactly as FEEL played them and turns
+  FEEL off for those clips. `Ctrl+Z` undoes it. The clip from before is
+  kept in the project: **RESTORE PRE-FEEL** brings it back later, even
+  after saving, until you choose **DISCARD PRE-FEEL**.
+- Each track in the band has a chip in its header ("HH 70%"); a click
+  opens the chooser on that track. STOP FEEL turns FEEL off and keeps
+  everything for the next time.
+
+FEEL works on the notes NIRUDAW sends, before the instrument: NIRUSAMPLE,
+NIRUBASS, every other instrument and MIDI out get the same notes, so
+layered instruments stay together. Notes an instrument makes itself (an
+arpeggiator, a sequencer inside a plugin) and live playing and monitoring
+are never changed. MIDI that was played in (off the grid) gets half the
+amount, as it has its own feel already.
+
 ## Mixing and automation
 
 Each track has a fader, pan, mute, solo and phase, sends to busses, and
@@ -4758,6 +4844,7 @@ The defaults:
 | `Alt+K` | jump to the next clip mark | | `Alt+Shift+K` | the previous clip mark |
 | `C`, `Shift+C` | click, count-in (0, 1, 2 bars) | | `Ctrl+Alt+C` | pre-roll |
 | `I` | input monitoring (auto, on, off) | | `L` | loop |
+| `Ctrl+Alt+Shift+F` | FEEL (the chooser) | | `F` (FEEL on, playing) | FEEL A/B |
 | `Enter`, `F2` | edit the selected clip | | `Insert` | new MIDI clip |
 | `M`, `Alt+S` | mute, solo the selected track | | `N`, `Ctrl+T` | new track |
 | `Ctrl+B` | new bus | | `S`, `J` | split (at the mouse over a clip), join MIDI clips |

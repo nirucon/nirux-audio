@@ -2480,3 +2480,155 @@ FTZ and DAZ are on in the audio thread and every worker
 (`DenormalGuard`), the prefetch thread reads from disk ahead of the
 audio thread, recording goes through a lock-free ring to writer threads,
 and recorded audio is moved by the measured round trip (section 4).
+
+## 34. FEEL: the band's performance feel (1.16)
+
+FEEL makes programmed MIDI sound played by a band: velocities, timing and
+lengths move the way a drummer, a bassist and a keys player move them. It
+is for music that should live (doom, funeral doom, black, death, ambient
+and ritual), not for tight, straight music. It never moves a stored note.
+
+### Model
+
+- `Project::feel` (`feel::Feel`, boxed, None in older projects): `on`,
+  `style` (`feel::STYLES`), `amount` (0..1, each style has its default),
+  `energy` (0..1, 0.5 neutral), `part_energy` (part id, value: Energy
+  follows the arrangement), `energy_points` (a curve that wins over the
+  parts), `seed`, `more` (accent, push, drift, length, keys spread, top
+  voice), `breathe` (tempo breathing, off by default), `locked`.
+- `TrackX::feel` (`feel::TrackFeel`): the role (`Role`: kick, snare,
+  hi-hat, ride, toms, cymbals, a whole kit by GM key, bass, keys, pad),
+  the track's amount (0..1.5) and on. A track without it is not in the
+  band.
+- `ClipX::feel_off` (FEEL leaves the clip alone: baked, or turned off for
+  it) and `ClipX::pre_feel` (the whole clip as it was before BAKE).
+- `NOTE_PIN` (bit 15 of a note's channel word): FEEL plays the note as
+  written. Older versions ignore the bit.
+- Every field is a serde default and skipped when empty, so a project
+  without FEEL saves byte for byte as before and the format string stays
+  `nirudaw-project 1` (the repository's convention: additive fields, no
+  new format). Older NIRUDAW versions open a project with FEEL and play it
+  as written.
+- Ops: `SetFeel` (a drag merges into one undo step), `SetTrack` with
+  `TrackField::Feel`, `BakeFeel`, `RestoreFeel`, `DiscardPreFeel`,
+  `ClipFeel`. LOCK FEEL refuses `SetFeel` changes to the sound and
+  `TrackField::Feel` until it is unlocked. `ToEngine::FeelAb` is the A/B
+  (not an Op, never saved).
+
+### Where it is applied
+
+`feel::project_map(&Project)` is a pure function: for every MIDI clip of
+every track in the band it returns the take as it plays (loops and comps
+written out) with the feel applied, in beats, and the breathing curve.
+`engine::program::compile` calls it once and compiles that take
+(`clip_midi_take`) instead of the stored one. So:
+
+- the audio thread does nothing new: the events are in the program like
+  any others (the only addition is `Program::click_warp`, read only when
+  breathing is on), and nothing allocates there (the no-allocation test
+  plays a band with breathing and the click on);
+- every instrument gets the same notes: NIRUSAMPLE, NIRUBASS, any other
+  plugin, MIDI out; layered instruments stay in phase;
+- live input and monitoring never pass through it;
+- an export is the same compile as playback (`render` makes a fresh
+  host, so A/B never reaches an export);
+- the cost is on the control thread at each compile, proportional to the
+  notes of the band.
+
+`Resolve::feel_b` (the host's `feel_b`, set by `ToEngine::FeelAb`) makes
+the compile skip FEEL: the B of A/B.
+
+### Early notes, loops and locates
+
+Notes may move earlier than written. A note keeps its end after its own
+written place (`len` grows by the move), so a start, a locate or a loop
+pass that begins at the written place finds it held and the engine's
+chase plays it at once (the existing chase of held notes). With a loop on,
+no note moves into the loop from outside it or out past its end
+(`LOOP_GUARD`, 1/960 beat). Notes stay inside their clip (a clip's first
+note cannot rush before the clip starts).
+
+### The models
+
+All randomness is hashed from the seed, the track and the note's place
+(beat in 1/3840 and key), so editing one note does not reshuffle the
+others, and the same seed gives the same take on any machine. NEW TAKE
+changes the seed.
+
+- **Accents by place**: the downbeat 1.0, the middle count 0.78, other
+  counts 0.6, the "and" 0.4, triplets 0.3, 16ths 0.2, scaled by the
+  style's accent, Energy and density. The hi-hat is lighter on the
+  backbeat (2 and 4), the ride a little, the snare's backbeat a little
+  stronger.
+- **Band stream**: two-octave smooth (C1) value noise at the style's rate
+  that every track of the band shares, so the band leans together; each
+  track adds its own smooth drift and a small per-note part.
+- **Density**: the rate of the role's notes (per second, through the
+  tempo map) gives `fast` (4 to 12 notes a second): fast notes are lower
+  (`fast_drop`) and their range narrower; slow notes get the full range.
+- **Fatigue**: per role stream, exertion grows with fast notes (5 to 14 a
+  second) and decays (6 s while playing, 2 s in a break of 0.45 s or
+  more): velocity sinks up to 12 % and timing wobbles up to 2.5 times.
+- **Limbs**: in runs faster than 7 a second, every second hit is the weak
+  limb (the left foot in double kick, the other hand in rolls and
+  blasts): softer, a little late, more wobble. A pause of 0.3 s starts
+  again on the strong limb.
+- **Ghosts and fills**: snare and tom notes under velocity 50 stay ghosts
+  (little change, never above 49). Runs of three or more notes within half
+  a beat rise across the run on toms (fills), and on the snare when it is
+  four or more fast notes. Cymbals speak at part starts and every fourth
+  bar line.
+- **Timing as a fraction**: the per-note part is a fraction of the local
+  note step (clamped to 1/24 to 1/4 beat) and never more than 0.45 of the
+  step, so notes never swap places; everything is within 0.08 beats.
+- **Bass**: locks to a kick at the same place (within 1/32 beat) by the
+  style's `lock` (death tight 1.0, funeral doom 0.3), lays back by `lay`,
+  and its lengths lean legato in doom and shorter in tight styles, with
+  variation, never into the next note when it was not legato before.
+- **Keys**: notes starting within 0.03 beats are a chord: one timing for
+  the hand, rolled upwards by the style's spread, the top voice louder,
+  inner voices softer; with two hands (notes below G3 and above C4) the
+  left hand is softer and a little later; lengths vary; slow rubato over
+  four beats. Pads vary less (timing 0.3, spread 0.5, length 0.4).
+- **Energy** scales velocity (0.86 to 1.14), accents and rush (black and
+  death rush at high Energy, doom drags).
+- **Played-in MIDI**: when most notes are off the 1/32 grid, the track's
+  amount is halved (it already has a feel).
+- **Tempo breathing** (off by default): a slow band-wide curve (eight
+  beat knots) added to every track of the band; `Program::click_warp`
+  holds it in samples and the click counts where the band's beat is
+  (`rt::click_warped`, continuous, so a count is never doubled or lost).
+  Audio clips do not move, which is why LOCK FEEL is offered when audio is
+  in the project.
+
+### Bake and restore
+
+`feel::bake` replaces each clip with the take FEEL plays (one take, no
+loop, no comp, FEEL off for it) and keeps the whole clip as it was in
+`pre_feel`. A baked clip's notes from before still give the band its
+context (density, fatigue, the kicks the bass locks to), so baking one
+clip changes nothing else: bake equals playback sample for sample, events
+and velocities (`feel_tests::bake_plays_exactly...`, the engine test
+renders bit for bit). Undo works as for any Op; RESTORE PRE-FEEL works
+later from the saved project; DISCARD PRE-FEEL forgets the kept notes.
+
+### UI
+
+- Top bar: the FEEL chip after CLICK (OFF, the style's first word, B while
+  A/B is on B). A click opens the chooser, a right click is A/B while FEEL
+  plays. `Ctrl+Alt+Shift+F` opens it too.
+- `ui::feelui::FeelPanel`: every instrument track with its suggested role
+  (`feel::suggest_role`: the track name, the NIRUSAMPLE sample or pack
+  (NIRU-DS and NIRU-INST names), the folder, NIRUDRUMS as a kit, NIRUBASS
+  as bass, synths as pads), all unticked the first time. While FEEL is off
+  nothing is sent until START FEEL (one undo step); while it runs every
+  change is an Op at once.
+- Record: the header chip ("HH 70%", faint when off) opens the chooser
+  on that track. Track menu: FEEL..., BAKE FEEL INTO CLIPS. Clip menu:
+  BAKE FEEL INTO CLIP, FEEL OFF/ON FOR CLIP, RESTORE PRE-FEEL, DISCARD
+  PRE-FEEL. Note menu and `Shift+P`: PIN (FEEL).
+- Edit: shadows of where FEEL plays the notes (their strength is the
+  velocity) under the notes as written (`feelui::ghost`, worked out once
+  per change of the project); a pinned note has a small mark.
+- `F` while FEEL is on and the transport runs is A/B; otherwise `F` does
+  what it did before (the instrument window, FOLLOW in Edit).

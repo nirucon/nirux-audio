@@ -64,7 +64,7 @@ fn start(p: &mut Project, style: Style) {
 }
 
 fn feel_mut(p: &mut Project, f: impl FnOnce(&mut Feel)) {
-    let mut x = p.feel.clone().unwrap();
+    let mut x = *p.feel.clone().unwrap();
     f(&mut x);
     op(p, Op::SetFeel { feel: Some(x) });
 }
@@ -639,7 +639,7 @@ fn feel_off_for_a_clip_and_a_b_and_lock() {
     assert!(project_map(&p).unwrap().clips.contains_key(&kc));
     // LOCK FEEL: no change to the sound until unlocked.
     feel_mut(&mut p, |f| f.locked = true);
-    let mut f = p.feel.clone().unwrap();
+    let mut f = *p.feel.clone().unwrap();
     f.amount = 0.9;
     assert!(apply(
         &mut p,
@@ -694,5 +694,39 @@ fn breathing_moves_the_click_with_the_band() {
     feel_mut(&mut p, |f| f.breathe = true);
     let m = project_map(&p).unwrap();
     assert!(m.warp.iter().any(|w| w.1.abs() > 1e-3));
-    assert!(audio_under(&p) == false);
+    assert!(!audio_under(&p));
+}
+
+/// The cost of working FEEL out (on the control thread, once per compile)
+/// for a long song: `cargo test --release --lib feel_cost -- --ignored
+/// --nocapture`.
+#[test]
+#[ignore]
+fn feel_cost_of_a_long_band() {
+    let mut p = project(180.0);
+    let beats = 4.0 * 200.0;
+    let parts = [
+        ("KICK", Role::Kick, grid(0.25, beats, 36, 110)),
+        ("SNARE", Role::Snare, grid(1.0, beats, 38, 110)),
+        ("HIHAT", Role::Hihat, grid(0.5, beats, 42, 100)),
+        ("RIDE", Role::Ride, grid(0.5, beats, 51, 100)),
+        ("TOMS", Role::Toms, grid(2.0, beats, 45, 100)),
+        ("BASS", Role::Bass, grid(0.25, beats, 28, 100)),
+        ("KEYS", Role::Keys, grid(0.5, beats, 60, 90)),
+        ("PAD", Role::Pad, grid(4.0, beats, 48, 80)),
+    ];
+    let mut notes = 0;
+    for (name, role, n) in parts {
+        notes += n.len();
+        let id = track(&mut p, name, "nirusample", n, beats);
+        join(&mut p, id, role);
+    }
+    start(&mut p, Style::DeathTight);
+    let t = std::time::Instant::now();
+    let runs = 5;
+    for _ in 0..runs {
+        std::hint::black_box(project_map(&p));
+    }
+    let ms = t.elapsed().as_secs_f64() * 1000.0 / runs as f64;
+    eprintln!("FEEL: {notes} notes in 8 tracks over 200 bars: {ms:.2} ms a compile");
 }

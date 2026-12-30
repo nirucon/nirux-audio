@@ -26,6 +26,9 @@ const SWINGS: [f32; 7] = [0.5, 0.54, 0.58, 0.62, 0.66, 0.70, 0.75];
 #[derive(Clone, Debug, PartialEq)]
 pub enum ToolAct {
     Mute,
+    // 1.16 feel
+    /// PIN (FEEL): the selection plays as written, or FEEL moves it again.
+    Pin,
     /// The selection's chance in percent (1.4).
     Chance(u8),
     /// The selection's ratchet hits (1.4).
@@ -224,6 +227,7 @@ impl EditView {
         };
         let act = match (k.ctrl, k.shift, ch) {
             (false, true, 'm') => ToolAct::Mute,
+            (false, true, 'p') => ToolAct::Pin,
             (false, true, 'i') => ToolAct::Inspector,
             (false, true, 'k') => ToolAct::ScaleView,
             (false, true, 'v') => ToolAct::VelColors,
@@ -280,6 +284,38 @@ impl EditView {
                     "{} notes {}",
                     self.sel.len(),
                     if on { "muted" } else { "playing again" }
+                )));
+            }
+            // 1.16 feel
+            ToolAct::Pin => {
+                if !need_sel(self, out) {
+                    return;
+                }
+                let mut on = false;
+                self.edit_take(
+                    ctx,
+                    out,
+                    |t, s| {
+                        on = !s
+                            .iter()
+                            .all(|&i| t.notes.get(i).is_some_and(|n| n.pinned()));
+                        for &i in s {
+                            if let Some(n) = t.notes.get_mut(i) {
+                                n.set_pinned(on);
+                            }
+                        }
+                        Some(s.to_vec())
+                    },
+                    false,
+                );
+                out.push(Action::Say(format!(
+                    "{} notes {}",
+                    self.sel.len(),
+                    if on {
+                        "pinned: FEEL plays them as written"
+                    } else {
+                        "unpinned: FEEL plays them"
+                    }
                 )));
             }
             ToolAct::Reroll => {

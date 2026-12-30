@@ -874,7 +874,7 @@ fn clip_len(c: &Clip) -> f64 {
 
 /// FEEL for the whole project (None: off, or nobody in the band).
 pub fn project_map(p: &Project) -> Option<FeelOut> {
-    let f = p.feel.as_ref().filter(|f| f.on)?;
+    let f: &Feel = p.feel.as_deref().filter(|f| f.on)?;
     let band: Vec<&Track> = p
         .tracks
         .iter()

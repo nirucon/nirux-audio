@@ -185,6 +185,8 @@ enum TopHit {
     Tools,
     /// 1.5.0 recmode: the REC MODE chip next to REC.
     RecMode,
+    /// 1.16 feel: the FEEL chip after CLICK.
+    Feel,
     Lcd,
     /// 1.5.1 clock: the counter's second line (the other unit): a click
     /// swaps which one is large.
@@ -220,6 +222,8 @@ struct TopL {
     recmode: R,
     loop_: R,
     click: R,
+    // 1.16 feel
+    feel: R,
     /// 1.11.0 tools: the TOOLS menu, after the view tabs.
     tools: R,
     lcd: R,
@@ -292,7 +296,8 @@ fn top_layout_at(wd: f32, level: u8) -> TopL {
     let tools_w = match level {
         0 => 66.0,
         1..=3 => 60.0,
-        4 | 5 => 52.0,
+        4 => 52.0,
+        5 => 48.0,
         6 => 30.0,
         _ => 26.0,
     };
@@ -328,10 +333,21 @@ fn top_layout_at(wd: f32, level: u8) -> TopL {
     x = recmode.right() + 3.0;
     let loop_ = b(&mut x);
     let click = b(&mut x);
+    // 1.16 feel: FEEL after CLICK ("FEEL" over the style's short word).
+    let fw = match level {
+        0 => 52.0,
+        1 | 2 => 46.0,
+        3 | 4 => 30.0,
+        _ => 24.0,
+    };
+    let feel = R::new(x, y, fw, h);
+    x = feel.right() + 3.0;
     x += if level >= 5 { 1.0 } else { 5.0 };
     // The LCD: the position, then the cells that are kept.
     let pos_w = match level {
         0 => 170.0,
+        // 1.16 feel: a little narrower at 5 for the FEEL chip.
+        5 => 130.0,
         6.. => 122.0,
         _ => 144.0,
     };
@@ -383,6 +399,7 @@ fn top_layout_at(wd: f32, level: u8) -> TopL {
         recmode,
         loop_,
         click,
+        feel,
         tools,
         lcd,
         lcd_alt,
@@ -419,6 +436,7 @@ fn top_hit(l: &TopL, x: f32, y: f32) -> Option<TopHit> {
         (l.recmode, TopHit::RecMode),
         (l.loop_, TopHit::Loop),
         (l.click, TopHit::Click),
+        (l.feel, TopHit::Feel),
         (l.tools, TopHit::Tools),
         (l.tempo, TopHit::Tempo),
         (l.meter, TopHit::Meter),
@@ -482,6 +500,11 @@ pub struct App {
     cmdpal: Option<super::cmdpal::CmdPalette>,
     /// 1.12.1 quit: the dialog a close request opened (`quitask`).
     quit_ask: Option<super::quitask::QuitAsk>,
+    // 1.16 feel
+    /// The FEEL chooser (open) and the project version it last followed.
+    feel_ui: Option<(super::feelui::FeelPanel, u64)>,
+    /// A/B: B (FEEL bypassed) is heard.
+    feel_b: bool,
     top_edit: Option<(TopField, TextEdit)>,
     split: bool,
     prof: Option<Prof>,
@@ -622,6 +645,8 @@ impl App {
             tools_menu: None,
             cmdpal: None,
             quit_ask: None,
+            feel_ui: None,
+            feel_b: false,
             new_clip: None,
             pending: Vec::new(),
             quit: false,
@@ -1145,6 +1170,13 @@ impl App {
         mix(st.auto_mode as u64);
         mix(p.looping.on as u64);
         mix(p.click.on as u64);
+        // 1.16 feel: the FEEL chip.
+        mix(p
+            .feel
+            .as_ref()
+            .map(|f| f.on as u64 | (f.style as u64) << 1)
+            .unwrap_or(99));
+        mix(self.feel_b as u64);
         mix(p.click.count_in as u64);
         mix(p.click.pre_roll as u64);
         // 1.5.0 recmode: the mode chip and its pre/post-roll cells.
@@ -1392,6 +1424,7 @@ impl App {
     }
 
     fn draw_full(&mut self, i: usize) {
+        self.follow_feel();
         let id = self.slots[i].id;
         let kind = self.slots[i].kind;
         let Some(size) = self.d.win(id).map(|w| w.size()) else {
@@ -1481,6 +1514,7 @@ impl App {
                     &self.top_edit,
                     &self.cfg,
                     self.tools_menu.is_some(),
+                    self.feel_b,
                 );
                 if regions.is_empty() {
                     let area = R::new(0.0, TOP, size.0, size.1 - TOP - STATUS);
@@ -1587,6 +1621,13 @@ impl App {
             }
             Kind::View(v) => draw_dock(&mut c, R::new(0.0, 0.0, size.0, DOCK), v, &pal),
         }
+        // 1.16 feel: the FEEL chooser over the views.
+        if kind == Kind::Main {
+            if let Some((f, _)) = &self.feel_ui {
+                let area = R::new(0.0, TOP, size.0, (size.1 - TOP - STATUS).max(0.0));
+                f.draw(&mut c, area, &pal);
+            }
+        }
         // 1.12.1 quit: the dialog over everything.
         if kind == Kind::Main {
             if let Some(q) = &self.quit_ask {
@@ -1631,8 +1672,11 @@ impl App {
             0
         };
         // Under the first-start chooser's shade nothing moves.
-        let modal =
-            kind == Kind::Main && (self.panels.modal() || self.help || self.quit_ask.is_some());
+        let modal = kind == Kind::Main
+            && (self.panels.modal()
+                || self.help
+                || self.quit_ask.is_some()
+                || self.feel_ui.is_some());
         let views = !modal && (force || look != self.slots[i].ov_look);
         let frame = kind == Kind::Main && (force || flook != self.slots[i].ov_frame_look);
         let chips = if kind == Kind::Main && !self.panels.modal() {
@@ -1967,6 +2011,34 @@ impl App {
             self.quit_out(q, o);
             return;
         }
+        // 1.16 feel: the FEEL chooser takes the main window's keys.
+        if is_main && self.feel_ui.is_some() {
+            if let Some((mut f, v)) = self.feel_ui.take() {
+                let (out, close) = f.key(&k, &self.conn.st.project);
+                self.feel_b = f.b;
+                if !close {
+                    self.feel_ui = Some((f, v));
+                }
+                self.act(out);
+                self.all_full();
+            }
+            return;
+        }
+        // 1.16 feel: F is A/B while FEEL plays (else its own key).
+        if is_main
+            && !k.ctrl
+            && !k.alt
+            && !k.shift
+            && matches!(k.ch(), Some('f') | Some('F'))
+            && self.conn.st.status.playing
+            && self.conn.st.project.feel.as_ref().is_some_and(|f| f.on)
+            && self.top_edit.is_none()
+        {
+            self.feel_b = !self.feel_b;
+            self.conn.send(&ToEngine::FeelAb { b: self.feel_b });
+            self.slots[0].full = true;
+            return;
+        }
         if let Some(slot) = self.slots.iter().position(|s| s.id == win) {
             if let Some(size) = self.d.win(win).map(|w| w.size()) {
                 super::menu::set_room(Some(menu_room(self.slots[slot].kind, size)));
@@ -2224,6 +2296,8 @@ impl App {
                     Action::Redraw,
                 ]);
             }
+            // 1.16 feel: the FEEL chooser.
+            (_, Some('f')) if k.ctrl && k.shift && k.alt => self.open_feel(None),
             (_, Some('f')) if k.ctrl && k.shift && !k.alt => self.set_follow(!self.ui.follow),
             // Ctrl+Alt+G: group editing off for a while, and on again.
             (_, Some('g')) if k.ctrl && k.alt && !k.shift => {
@@ -2510,6 +2584,35 @@ impl App {
             _ => return,
         }
         self.slots[0].full = true;
+    }
+
+    // 1.16 feel
+    /// Open the FEEL chooser (on `track`'s row), or close it.
+    fn open_feel(&mut self, track: Option<u32>) {
+        if self.feel_ui.is_some() && track.is_none() {
+            self.feel_ui = None;
+        } else {
+            let p = &self.conn.st.project;
+            self.feel_ui = Some((
+                super::feelui::FeelPanel::open(p, track, self.feel_b),
+                self.conn.st.version,
+            ));
+        }
+        self.all_full();
+    }
+
+    /// The FEEL chooser follows the project while FEEL runs (undo, an
+    /// edit elsewhere).
+    fn follow_feel(&mut self) {
+        let v = self.conn.st.version;
+        if let Some((f, at)) = self.feel_ui.as_mut() {
+            if *at != v {
+                *at = v;
+                if f.running || self.conn.st.project.feel.as_ref().is_some_and(|x| x.on) {
+                    f.refresh(&self.conn.st.project);
+                }
+            }
+        }
     }
 
     fn op(&mut self, op: Op) {
@@ -3071,6 +3174,28 @@ impl App {
         };
         let kind = self.slots[slot].kind;
         super::menu::set_room(Some(menu_room(kind, size)));
+        // 1.16 feel: the FEEL chooser takes the main window's mouse.
+        if kind == Kind::Main && self.quit_ask.is_none() && self.feel_ui.is_some() {
+            if let Some((mut f, v)) = self.feel_ui.take() {
+                let area = R::new(0.0, TOP, size.0, (size.1 - TOP - STATUS).max(0.0));
+                let in_top = m.y < TOP;
+                if !in_top {
+                    let (out, close) = f.mouse(&m, area, &self.conn.st.project);
+                    self.feel_b = f.b;
+                    let redraw = !out.is_empty();
+                    if !close {
+                        self.feel_ui = Some((f, v));
+                    }
+                    self.act(out);
+                    if redraw || close {
+                        self.slots[0].full = true;
+                    }
+                    return;
+                }
+                // The top bar stays usable (play, stop) under it.
+                self.feel_ui = Some((f, v));
+            }
+        }
         // 1.12.1 quit: the dialog takes the main window's mouse.
         if kind == Kind::Main && self.quit_ask.is_some() {
             if let Some(mut q) = self.quit_ask.take() {
@@ -3446,6 +3571,15 @@ impl App {
             }
             TopHit::Tools => self.toggle_tools_menu(false),
             TopHit::RecMode => self.rec_mode_cycle(button == 3),
+            // 1.16 feel: the chooser; a right click is A/B while it runs.
+            TopHit::Feel if button == 3 && p.feel.as_ref().is_some_and(|f| f.on) => {
+                self.feel_b = !self.feel_b;
+                if let Some((f, _)) = self.feel_ui.as_mut() {
+                    f.b = self.feel_b;
+                }
+                self.conn.send(&ToEngine::FeelAb { b: self.feel_b });
+            }
+            TopHit::Feel => self.open_feel(None),
             // In the punch modes the two cells are the punch's pre-roll
             // and post-roll; from the cursor the count-in and PRE (the
             // song plays in the count-in).
@@ -3824,6 +3958,8 @@ impl App {
                     self.all_full();
                 }
                 Action::Say(s) => self.say(&s, false),
+                // 1.16 feel
+                Action::Feel(track) => self.open_feel(track),
                 Action::RenameTrack(id) => {
                     // 1.6.5 tracks: Mix types the name on the channel.
                     if self.ui.view == ViewId::Mix {
@@ -4477,6 +4613,7 @@ fn draw_top(
     edit: &Option<(TopField, TextEdit)>,
     _cfg: &UiConfig,
     tools_open: bool,
+    feel_b: bool,
 ) {
     let st = &conn.st.status;
     let p = &conn.st.project;
@@ -4701,6 +4838,49 @@ fn draw_top(
         p.click.on,
         pal.accent,
     );
+    // 1.16 feel: FEEL, lit while it plays ("B" while A/B is on B).
+    {
+        let r = l.feel;
+        let f = p.feel.as_ref().filter(|f| f.on);
+        w::button(c, r, pal, "", hover == Some(TopHit::Feel), f.is_some());
+        let word = match f {
+            None => "OFF".to_string(),
+            Some(_) if feel_b => "B".to_string(),
+            Some(f) => {
+                let n = f.style.name();
+                let short: String = n
+                    .split([' ', '/'])
+                    .next()
+                    .unwrap_or(n)
+                    .chars()
+                    .take(if r.w < 40.0 { 3 } else { 6 })
+                    .collect();
+                short
+            }
+        };
+        c.text_spaced(
+            Face::Sans,
+            7.0,
+            r.cx(),
+            r.y + 5.0,
+            Align::Center,
+            pal.label,
+            1.0,
+            "FEEL",
+            0.5,
+        );
+        c.text_spaced(
+            Face::Sans,
+            9.0,
+            r.cx(),
+            r.y + 16.0,
+            Align::Center,
+            if f.is_some() { pal.accent } else { pal.text },
+            1.0,
+            &word,
+            0.3,
+        );
+    }
     draw_tools_button(c, l.tools, pal, hover == Some(TopHit::Tools), tools_open);
     // The LCD's glass; the numbers are drawn each frame (draw_lcd).
     w::lcd(c, l.lcd, pal);

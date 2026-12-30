@@ -255,6 +255,16 @@ impl EditView {
                         .all(|&i| t.notes.get(i).is_some_and(|n| n.muted()))
             })
             .unwrap_or(false);
+        let pinned = self
+            .take(ctx)
+            .map(|t| {
+                !self.sel.is_empty()
+                    && self
+                        .sel
+                        .iter()
+                        .all(|&i| t.notes.get(i).is_some_and(|n| n.pinned()))
+            })
+            .unwrap_or(false);
         let mut select = vec![Row::item("ALL IN THE BAR", NoteAct::InBar(bar, bar_len))];
         let mut rows = vec![
             Row::item("CUT", NoteAct::Cut).key("Ctrl+X"),
@@ -267,6 +277,12 @@ impl EditView {
                 NoteAct::Tool(super::tools::ToolAct::Mute),
             )
             .key(key(ctx, "mute_notes")),
+            // 1.16 feel
+            Row::item(
+                if pinned { "UNPIN (FEEL)" } else { "PIN (FEEL)" },
+                NoteAct::Tool(super::tools::ToolAct::Pin),
+            )
+            .key(key(ctx, "pin_notes")),
             Row::Sep,
         ];
         // SELECT, LENGTH, TRANSFORM from the tools; "all in the bar"

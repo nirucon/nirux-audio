@@ -1919,7 +1919,7 @@ pub struct Project {
     // 1.16 feel
     /// FEEL, the band's performance feel (None: never used; off).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub feel: Option<crate::feel::Feel>,
+    pub feel: Option<Box<crate::feel::Feel>>,
 }
 
 impl Project {
