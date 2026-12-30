@@ -151,6 +151,58 @@ pub fn read_header(f: &mut File) -> Result<Header, String> {
     Err("WAV without data".into())
 }
 
+/// What a WAV file's `smpl` chunk says: the unity note, its fine tuning
+/// in cents, and the first loop (frames, end exclusive).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Smpl {
+    pub note: Option<u8>,
+    pub cents: f32,
+    pub looped: Option<(u64, u64)>,
+}
+
+/// Read the `smpl` chunk of a WAV file, walking the chunks with seeks (the
+/// audio is not read). None for FLAC files and WAV files without one.
+pub fn read_smpl(path: &Path) -> Option<Smpl> {
+    let mut f = File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    let mut riff = [0u8; 12];
+    f.read_exact(&mut riff).ok()?;
+    if &riff[0..4] != b"RIFF" || &riff[8..12] != b"WAVE" {
+        return None;
+    }
+    let mut pos = 12u64;
+    while pos + 8 <= len {
+        let mut ch = [0u8; 8];
+        f.seek(SeekFrom::Start(pos)).ok()?;
+        f.read_exact(&mut ch).ok()?;
+        let size = u32::from_le_bytes([ch[4], ch[5], ch[6], ch[7]]) as u64;
+        if &ch[0..4] == b"smpl" {
+            let mut b = vec![0u8; size.min(36 + 24 * 4) as usize];
+            f.read_exact(&mut b).ok()?;
+            let note = u32_at(&b, 12).filter(|n| *n <= 127).map(|n| n as u8);
+            let frac = u32_at(&b, 16).unwrap_or(0);
+            let cents = (frac as f64 / 4_294_967_296.0 * 100.0) as f32;
+            let loops = u32_at(&b, 28).unwrap_or(0);
+            let mut looped = None;
+            if loops > 0 {
+                // The first loop: type at +4, start at +8, last frame at +12.
+                if let (Some(a), Some(e)) = (u32_at(&b, 36 + 8), u32_at(&b, 36 + 12)) {
+                    if e >= a {
+                        looped = Some((a as u64, e as u64 + 1));
+                    }
+                }
+            }
+            return Some(Smpl {
+                note,
+                cents,
+                looped,
+            });
+        }
+        pos = pos + 8 + size + (size & 1);
+    }
+    None
+}
+
 /// The header of a WAV or FLAC file (by its first bytes).
 pub fn header_of(path: &Path) -> Result<Header, String> {
     let mut f = File::open(path).map_err(|e| format!("{}: {e}", short_name(path)))?;
@@ -294,6 +346,25 @@ mod tests {
             let n = read_frames(&f, &h, 280, 50, &[0], &mut buf, |_, _, _| {}).unwrap();
             assert_eq!(n, 20);
         }
+        // A smpl chunk after the data: unity note 57 + 25 cents, a loop.
+        let mut w = write(48000, 16, false, std::slice::from_ref(&a));
+        let mut body = vec![0u8; 36 + 24];
+        body[12..16].copy_from_slice(&57u32.to_le_bytes());
+        body[16..20].copy_from_slice(&(1u32 << 30).to_le_bytes());
+        body[28..32].copy_from_slice(&1u32.to_le_bytes());
+        body[44..48].copy_from_slice(&100u32.to_le_bytes());
+        body[48..52].copy_from_slice(&199u32.to_le_bytes());
+        w.extend_from_slice(b"smpl");
+        w.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        w.extend_from_slice(&body);
+        let riff = (w.len() - 8) as u32;
+        w[4..8].copy_from_slice(&riff.to_le_bytes());
+        std::fs::write(dir.join("smpl.wav"), &w).unwrap();
+        let s = read_smpl(&dir.join("smpl.wav")).unwrap();
+        assert_eq!((s.note, s.looped), (Some(57), Some((100, 200))));
+        assert!((s.cents - 25.0).abs() < 0.01);
+        assert_eq!(header_of(&dir.join("smpl.wav")).unwrap().frames, 300);
+        assert!(read_smpl(&dir.join("t16false.wav")).is_none());
         std::fs::write(dir.join("bad.wav"), b"RIFF....WAVEjunk").unwrap();
         assert!(header_of(&dir.join("bad.wav")).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
