@@ -96,7 +96,7 @@ struct Ap {
 impl Ap {
     fn new(size: usize, len: usize) -> Ap {
         Ap {
-            buf: vec![0.0; size].into_boxed_slice(),
+            buf: niruaudio::dsp::touched_zeros(size),
             mask: size - 1,
             pos: 0,
             len: len.clamp(1, size - 1),
@@ -196,7 +196,7 @@ impl Delay {
             .map(|c| {
                 let k = if c == 0 { 1.0 } else { 1.07 };
                 Line {
-                    buf: vec![0.0; len].into_boxed_slice(),
+                    buf: niruaudio::dsp::touched_zeros(len),
                     hp: Biquad::default(),
                     lp: Biquad::default(),
                     tone: 0.0,

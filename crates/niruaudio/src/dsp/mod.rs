@@ -282,6 +282,34 @@ impl Noise {
     }
 }
 
+/// A zeroed buffer of `n` samples whose every page has been written once
+/// already, here (on the thread that makes it, never the audio thread).
+/// `vec![0.0; n]` gets fresh pages from the kernel that are only mapped
+/// at their first write: a delay line made that way takes a page fault on
+/// the audio thread every 1024 samples its write head moves, for as long
+/// as its first pass through the buffer lasts (seconds for a long delay).
+pub fn touched_zeros(n: usize) -> Box<[f32]> {
+    let mut v = vec![0.0f32; n].into_boxed_slice();
+    prefault(&mut v);
+    v
+}
+
+/// Write every page of `v` once (its own values), so later writes on the
+/// audio thread take no page fault.
+pub fn prefault<T: Copy>(v: &mut [T]) {
+    let step = (4096 / std::mem::size_of::<T>().max(1)).max(1);
+    let mut i = 0;
+    while i < v.len() {
+        // SAFETY: an in-bounds element written with its own value; the
+        // volatile write keeps the compiler from dropping it.
+        unsafe {
+            let p = v.as_mut_ptr().add(i);
+            std::ptr::write_volatile(p, std::ptr::read(p));
+        }
+        i += step;
+    }
+}
+
 /// Flush denormals to zero for the scope of a process call (x86 SSE).
 pub struct DenormalGuard {
     #[cfg(target_arch = "x86_64")]
@@ -323,6 +351,43 @@ impl Drop for DenormalGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Minor page faults of this thread so far.
+    fn faults() -> i64 {
+        // SAFETY: getrusage fills the local struct.
+        unsafe {
+            let mut u: libc::rusage = std::mem::zeroed();
+            libc::getrusage(libc::RUSAGE_THREAD, &mut u);
+            u.ru_minflt
+        }
+    }
+
+    #[test]
+    fn a_touched_buffer_takes_no_page_faults_when_written() {
+        // 16 MB: the allocator maps it fresh, so an untouched buffer
+        // faults once per page (4096 of them) on its first pass.
+        const N: usize = 4 << 20;
+        let write = |v: &mut [f32]| {
+            let f0 = faults();
+            for k in (0..v.len()).step_by(256) {
+                v[k] = k as f32;
+            }
+            std::hint::black_box(&v);
+            faults() - f0
+        };
+        let mut lazy = vec![0.0f32; N];
+        let lazy_faults = write(&mut lazy);
+        let mut t = touched_zeros(N);
+        assert!(t.iter().all(|x| *x == 0.0));
+        let touched_faults = write(&mut t);
+        // (With transparent huge pages always on, the lazy buffer faults
+        // only once per 2 MB; the touched one never.)
+        assert!(touched_faults < 50, "{touched_faults} (lazy {lazy_faults})");
+        assert!(
+            touched_faults <= lazy_faults,
+            "{touched_faults} {lazy_faults}"
+        );
+    }
 
     #[test]
     fn db_conversions() {

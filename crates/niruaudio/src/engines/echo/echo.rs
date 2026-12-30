@@ -101,7 +101,7 @@ struct Chan {
 impl Chan {
     fn new(len: usize, seed: u32) -> Self {
         Chan {
-            buf: vec![0.0; len].into_boxed_slice(),
+            buf: crate::dsp::touched_zeros(len),
             lc: Biquad::default(),
             hc: Biquad::default(),
             tone: 0.0,

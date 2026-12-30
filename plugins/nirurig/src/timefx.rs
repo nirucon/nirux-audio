@@ -157,7 +157,7 @@ impl Spring {
                     let len = (ms * 0.001 * sr) as usize;
                     let size = (len + 4).next_power_of_two();
                     Coil {
-                        buf: vec![0.0; size].into_boxed_slice(),
+                        buf: niruaudio::dsp::touched_zeros(size),
                         mask: size - 1,
                         len,
                         w: 0,
