@@ -918,4 +918,69 @@ mod tests {
             assert_eq!(e.save(t.shared()), st, "{}", e.slug);
         }
     }
+
+    #[test]
+    fn nirusample_multi_loads_a_pack_and_plays() {
+        // A generated two-note pack (no real samples).
+        let dir = std::env::temp_dir().join(format!("nirudaw-multi-{}", std::process::id()));
+        let pack = dir.join("NIRU-INST-TEST");
+        std::fs::create_dir_all(&pack).unwrap();
+        for (key, name) in [(57u8, "A3"), (69, "A4")] {
+            let f = 440.0 * ((key as f32 - 69.0) / 12.0).exp2();
+            let x: Vec<f32> = (0..48000)
+                .map(|i| 0.3 * (i as f32 * 2.0 * std::f32::consts::PI * f / 48000.0).sin())
+                .collect();
+            std::fs::write(
+                pack.join(format!("TEST_{name}.wav")),
+                nirusample::wav::write(48000, 24, false, &[x]),
+            )
+            .unwrap();
+        }
+        let e = find("nirusample").unwrap();
+        let base = e.default_state();
+        let p = pack.display().to_string();
+        let state = e.with_values(&base, |v| {
+            let mut v = v.to_vec();
+            v[nirusample::params::MODE] = nirusample::params::M_MULTI as f32;
+            v
+        });
+        // The pack as a project names it (both text slots).
+        let state = state
+            .lines()
+            .map(|l| {
+                if l.starts_with("string.pack = ") {
+                    format!("string.pack = \"{p}\"")
+                } else if l.starts_with("string.pack_abs = ") {
+                    format!("string.pack_abs = \"{p}\"")
+                } else {
+                    l.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut s = e.instantiate(&state, 48000.0, 512);
+        let notes = [Note {
+            offset: 0,
+            kind: niruaudio::plugin::NoteKind::On {
+                key: 64,
+                velocity: 0.8,
+            },
+            channel: 0,
+        }];
+        let tr = Transport {
+            offline: true,
+            ..Transport::default()
+        };
+        let mut energy = 0.0f32;
+        for k in 0..40 {
+            let (mut l, mut r) = (vec![0.0f32; 512], vec![0.0f32; 512]);
+            let n: &[Note] = if k == 0 { &notes } else { &[] };
+            s.process(&mut l, &mut r, n, tr, &[]);
+            energy += l.iter().map(|v| v * v).sum::<f32>();
+        }
+        assert!(energy > 1.0, "{energy}");
+        let st = e.save(s.shared());
+        assert!(st.contains("NIRU-INST-TEST"), "{st}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
