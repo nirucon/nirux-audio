@@ -2364,6 +2364,54 @@ busses) and must run live, resident and peak memory, and the time to
 load the project. `--frames`, `--rate`, `--secs`, `--warm`, `--idle`,
 `--workers`, `--cpu-wake` and `--no-record` set the run.
 
+`--rig` (1.15.1) builds a recording project instead: busses DRUMS
+(NIRUCOMP) and GIT (NIRUVERB), `--armed` inputs through a guitar
+NIRURIG, GIT L and GIT R (a chord stem) through the same rig and BASS
+through a bass rig (a fuzz, a NAM amp, the bass cab), all three playing
+8 s and resting 8 s, and eight NIRUSAMPLE drum tracks with generated hits
+and sixteenth patterns. The NAM captures are generated standard WaveNets
+(13802 weights, random: the cost of a real capture, none of its sound)
+and the user IR is decaying noise. Each phase also reports the slowest
+1 % of blocks against the middle tenth, the tracks in them (mean slow
+against typical), the engine time outside the tracks and the commonest
+gaps between slow blocks: a gap of 25 is the sleep check below.
+The driver sets `SCHED_FIFO|SCHED_RESET_ON_FORK`, as PipeWire does.
+
+### Sleeping plugins and their checks (1.15.1)
+
+A plugin that says it is silent sleeps: it is not called while its
+input is silent, no notes or events reach it and it was not woken. It
+is still called every `SLEEP_CHECK` (24) blocks, or `SLEEP_DEEP` (240)
+when stopped with no edit since it fell asleep, so that an edit that
+makes sound is heard. In 1.15.0 every plugin's counter started at 0
+when it fell asleep, so plugins that fell asleep in the same block
+(the transport stops, a part where the guitars rest) were checked in
+the same block for good. A check of a NIRURIG that slept is cold
+(its weights and state left the caches): a quarter of a 128-frame block
+against 8 % warm. Two guitars and a bass made a block of 113 % every
+25 blocks: 92 misses in 20 s with `--rig`. Each slot now gets its own
+phase (`SLEEP_STAGGER`, 7 blocks apart, from a global counter) that
+seeds the counter when it falls asleep, and an effect (no instrument,
+no note output) that fell asleep while playing uses `SLEEP_DEEP` while
+the transport keeps playing and its edit generation stands still (its
+input, an edit, an automation event or a wake wakes it at once): 4
+misses, the slowest 1 % 66 %. What is left: tracks whose clips start
+in the same block wake together, cold; a wake ahead of a clip from the
+timeline would take that too.
+
+### The audio thread's class (1.15.1)
+
+`pool::this_thread_priority` asks the kernel (`sched_getscheduler`,
+`sched_getparam`), not glibc: `pthread_getschedparam` keeps the policy
+it read first in the thread descriptor, so a class rtkit or PipeWire's
+module-rt sets later is never seen, and the kernel reports
+`SCHED_FIFO|SCHED_RESET_ON_FORK` for PipeWire's data loop, which 1.15.0
+compared with `SCHED_FIFO` as it was. `Rt::process_io` checks again every
+100 ms until the thread is real time and every 2 s after (one syscall
+pair, on the audio thread, rate-limited by the block clock), and calls
+`Pool::follow` when the priority changed; `set_pool` (a device opened
+again) checks at the next block.
+
 `NIRUDAW_DSP_PRIO` (0 to 99) fixes the workers' priority (1.14 used 9)
 and `--cpu-wake 0` leaves the CPUs alone, which is how the before column
 below was measured.

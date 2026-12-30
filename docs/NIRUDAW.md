@@ -4599,14 +4599,21 @@ how much of each block the DSP needed (average, the slowest 1 % and
 audio thread woke, the CPU of each part, the cost of each plugin, memory
 and whether recording lost anything. `--frames 64`, `--tracks 80`,
 `--armed 0`, `--load 8` (programs streaming memory beside it) and
-`--json` change the run; it needs no audio device and touches none of
-your projects. Run it with the same rights as NIRUDAW (in your session)
+`--json` change the run; `--rig` plays a recording project instead (two
+guitars and a bass through NIRURIG, eight sampled drum tracks, an input
+recording through NIRURIG, with the guitars resting every other 8
+seconds). It needs no audio device and touches none of your projects. Run it with the same rights as NIRUDAW (in your session)
 to see what NIRUDAW gets.
 
 Measured on an i7-11700K at 128 frames with 8 inputs recording: the
 slowest 1 % of blocks went from 67 % to 59 % of the block and the worst
 from 139 % (a dropout) to 77 %; with other real-time work on every core,
 a 92 track project went from 370 dropouts in 20 seconds to none.
+In 1.15.1, with `--rig` (one input recording, two guitars and a bass
+through NIRURIG, eight drum tracks): 92 dropouts in 20 seconds became 4,
+the slowest 1 % of blocks went from 113 % to 66 %. The CPU popover shows
+"real time" with the audio thread's priority (PipeWire's, 83 on a tuned
+system) and the workers one under.
 
 ### This machine: the performance profile
 

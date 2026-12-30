@@ -41,6 +41,11 @@ pub const FOLLOW_READY: u32 = 2;
 pub const FOLLOW_RUNNING: u32 = 3;
 /// A clock silent this long counts as gone (ns).
 const CLOCK_GONE_NS: u64 = 500_000_000;
+/// 1.15.1: how often the audio thread's class is read while it is not
+/// real time (two system calls each).
+const RT_RECHECK_NS: u64 = 100_000_000;
+/// ... and once it is.
+const RT_KEEP_NS: u64 = 2_000_000_000;
 
 /// The leader's tempo from its last ticks: a straight line through their
 /// times (least squares), which a jitter of a millisecond on each tick
@@ -1047,6 +1052,12 @@ pub struct Rt {
     /// Whether this (the calling) thread is real time: 0 not known yet,
     /// 1 no, 2 yes.
     caller_rt: u8,
+    /// 1.15.1: when the audio thread's class is read again (`mono_ns`):
+    /// soon while it is not real time (rtkit or PipeWire raise it after
+    /// the first blocks), rarely once it is.
+    rt_check_ns: u64,
+    /// The audio thread priority the workers were last told (-1: none).
+    rt_followed: i32,
     /// Whether the workers take a slice.
     switch: ParSwitch,
     // 1.6.1 outs
@@ -1219,10 +1230,33 @@ impl Rt {
             pool: None,
             pin: None,
             caller_rt: 0,
+            rt_check_ns: 0,
+            rt_followed: -1,
             switch: ParSwitch::default(),
             studio: super::monitor::Studio::new(rate),
             mrows: super::modrt::ModRows::new(),
             capture: None,
+        }
+    }
+
+    /// 1.15.1: read the audio thread's class (two system calls) and let
+    /// the workers follow its priority. While it is not real time this
+    /// runs every `RT_RECHECK_NS` (rtkit or the sound server may raise
+    /// the thread after its first block), once it is every `RT_KEEP_NS`,
+    /// so a changed priority is followed too; never every block. 1.15
+    /// read it once, through glibc's cached copy and without dropping
+    /// `SCHED_RESET_ON_FORK`, and so kept "not real time" on PipeWire's
+    /// FIFO data loop for good (`pool::this_thread_priority`).
+    fn check_rt(&mut self, now: u64) {
+        let prio = super::pool::this_thread_priority();
+        self.caller_rt = if prio > 0 { 2 } else { 1 };
+        self.rt_check_ns = now + if prio > 0 { RT_KEEP_NS } else { RT_RECHECK_NS };
+        self.status.audio_prio.store(prio, Ordering::Relaxed);
+        if prio != self.rt_followed {
+            self.rt_followed = prio;
+            if let Some(p) = self.pool.as_ref() {
+                p.follow(prio);
+            }
         }
     }
 
@@ -1235,6 +1269,8 @@ impl Rt {
         // The next block reads its thread's class again (the workers
         // follow its priority).
         self.caller_rt = 0;
+        self.rt_check_ns = 0;
+        self.rt_followed = -1;
         // 1.5.2 perf-dsp: a live device's audio thread keeps to the fast
         // cores (made here, off the audio thread).
         self.pin = if always {
@@ -1682,15 +1718,8 @@ impl Rt {
         if let Some(m) = self.pin.take() {
             m.apply(); // 1.5.2 perf-dsp: one system call, once
         }
-        if self.caller_rt == 0 {
-            // 1.15 perf: once, the audio thread's class (one system
-            // call); the workers follow its priority.
-            let prio = super::pool::this_thread_priority();
-            self.caller_rt = if prio > 0 { 2 } else { 1 };
-            self.status.audio_prio.store(prio, Ordering::Relaxed);
-            if let Some(p) = self.pool.as_ref() {
-                p.follow(prio);
-            }
+        if t0 >= self.rt_check_ns {
+            self.check_rt(t0);
         }
         if let Some(p) = self.pool.as_ref() {
             self.status

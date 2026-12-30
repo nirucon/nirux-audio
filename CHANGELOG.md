@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.65.1 (2026-12-30)
+
+- NIRUDAW 1.15.1: the audio thread is seen as real time. NIRUDAW read
+  the audio thread's class through glibc's `pthread_getschedparam`,
+  which keeps the class it saw first, and compared it without the
+  `SCHED_RESET_ON_FORK` flag PipeWire and JACK set on their data loop
+  (FIFO 83 reads as FIFO|RESET_ON_FORK). The CPU popover said "the audio
+  thread is not real time" and the DSP workers stayed at priority 9
+  under the interrupt threads. It now asks the kernel, every 100 ms
+  until the thread is real time and every 2 s after, and the workers
+  follow each change (also after the device opens again).
+- NIRUDAW 1.15.1: sleeping plugins no longer make the rare slow block.
+  A silent plugin that sleeps is checked now and then; plugins that fell
+  asleep together were all checked in the same block, and a check of a
+  cold NIRURIG costs a quarter of a 128-frame block, so two guitars and a
+  bass on a quiet part turned a 48 % block into 113 % every 25 blocks.
+  Each plugin now has its own offset, and an effect that sleeps while
+  the song plays is checked as seldom as a stopped one until something
+  is edited (an edit, an automation event or sound at its input wakes it
+  at once). `nirudaw rtbench --rig` at 128 frames: dropouts in 20 s of
+  playing 92 to 4, the slowest 1 % of blocks 113 % to 66 %, stopped
+  119 % to 86 % at worst.
+- NIRUDAW: `nirudaw rtbench --rig`, a recording project like the
+  owner's: two guitars and a bass through NIRURIG (generated NAM
+  captures, a user IR, 4x), eight NIRUSAMPLE drum tracks with generated
+  hits, an input that records through NIRURIG. The report names the
+  tracks in the slowest 1 % of blocks and the gaps between them.
+  `crates/nirudaw/tools/rtfixtures.py` makes NIRURIG's `block_spread`
+  fixtures.
+
 ## 0.65.0 (2026-12-30)
 
 - NIRUDAW 1.15.0: recording at small buffers (below).
