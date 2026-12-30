@@ -472,9 +472,71 @@ Since 0.9 NIRUSAMPLE is also a small sample studio, on pages next to PLAY:
   again. Search, filter by category and tag, preview, load, rename,
   re-tag and delete (after a second click).
 
+* **PACKS** and the **Multi** play mode: multisampled instruments that you
+  record elsewhere (a vintage synth, a pad, an organ) play across the
+  keyboard. See [Instrument packs](#instrument-packs-multi) below.
+
 PLAY and LOOP next to the page tabs work on every page, without a MIDI
 keyboard: PLAY plays the sample as it is (on EDIT the selection, when there
 is one) through the plugin's output, and turns into STOP while it plays.
+
+### Instrument packs (MULTI)
+
+Play mode **Multi** plays an instrument pack: a folder of samples, one or
+more per note. The PACKS page lists the packs in the instrument home,
+`~/Music/Instruments/NIRU Instruments` (on NIRUX it is synced from the home
+server), and in any folder you add with OTHER FOLDER.... Pick one and press
+LOAD (or double-click it): the mode switches to Multi and the pack brings
+its own release, glide, mono and sustain settings.
+
+A pack is read in this order:
+
+1. a ready `.sfz` in its top folder, used as it is (`sample`, `lokey`,
+   `hikey`, `pitch_keycenter`, `lovel`, `hivel`, `seq_length`,
+   `seq_position`, `loop_mode`, `loop_start`, `loop_end`, `ampeg_release`,
+   `tune`, `transpose`, `volume`, `offset`, `group`, `off_by`); several
+   `.sfz` files are several articulations;
+2. else files named `<NAME>_<NOTE>_v<LAYER>_rr<TAKE>.flac` (or `.wav`),
+   with `C4` = MIDI 60, `v1` the softest layer and `rr` the round robin
+   take (both left out when there is one), plus an optional `pack.toml`;
+3. else any folder of files with a note in their name.
+
+Keys between sampled notes play the nearest sample, pitched (a tie goes to
+the higher one). Velocity chooses the layer, round robins take turns per
+key, and subfolders are articulations: a leading number ("01 Dark") only
+orders them and is not shown. The Articulation choice plays one of them,
+and WHEEL X-FADE (off by default) lets the mod wheel crossfade all of them
+in folder order. The pack name is its folder name without `NIRU-INST-`.
+Filter, envelopes, LFO, drive, tape and reverb work on top as usual.
+
+Optional `pack.toml` keys: `name`, `source`, `description`, `tuning`
+(440), `mono`, `glide_ms`, `release_ms`, `loop` (`"auto"`, `"none"` or
+`"file"`), `sustain` (`"loop"` or `"freeze"`), `modwheel` (articulation
+names, a mod wheel set of its own), `loop_crossfade_ms` and a `[loops]`
+table (`"FILE.wav" = [start, end]` in frames).
+
+Held notes sustain. A pack's own loops come from the WAV smpl chunk or
+`[loops]`; without them (`loop = "auto"`, the default) NIRUSAMPLE finds a
+long loop in the held part of each sample: it ends well before the sound
+starts to fade for good, starts after the attack, sits on matching zero
+crossings and is crossfaded with equal power over 100 to 500 ms. Found
+loops are cached in `~/.cache/nirux-audio/nirusample-loops/`, never in the
+pack. Sustain **Loop** plays the loop; **Freeze** turns into grains that
+slowly scan the loop region, so there is no audible loop. A note let go
+inside the loop keeps sustaining while the amp release fades it; one let
+go before the loop plays on into the file's own tail. A file that was cut
+while it still sounded ends with a short fade. The LOOP panel shows each
+sample with its loop and where it starts to decay: AUTO, OFF, XF - and
+XF +, and drag a marker to adjust it; changes are saved in the project.
+
+Big packs stream from disk: up to 512 MB (as 32-bit samples) load whole;
+bigger ones keep the first 0.15 to 0.5 s of every sample in RAM (and, for
+looped samples, everything up to the loop end) and stream the rest. Packs
+at another rate are converted when they load. A project keeps its pack
+relative to the instrument home, with the absolute path as a fallback, so
+it opens on every machine that has the pack; a missing pack says
+PACK NOT FOUND and keeps every setting. `~/.config/nirux-audio/instruments.toml`
+can set another `home = "..."` and more `[[folder]] path = "..."`.
 
 [Notes](plugins/nirusample/NOTES.md)
 

@@ -475,3 +475,68 @@ WAV metadata, library, JSON, PipeWire parsing and the capture plumbing).
 Pictures of the pages: `NIRUAUDIO_SNAP_PAGE=1..4` with the snap tool (run
 it with a temporary `HOME` and `XDG_DATA_HOME`: page 4 writes demo entries
 into the library).
+
+## MULTI: instrument packs
+
+Code in `src/multi/`:
+
+* `pack.rs` reads a pack folder into a `PackDesc`: SFZ first (the
+  shared `niruaudio::sfz` reader, as NIRUDRUMS), else spec names
+  (`NAME_NOTE[_vL][_rrT]`, parsed from the end), else loose names (the
+  last note word in the name). Key ranges reach halfway to the
+  neighbouring sampled notes (a tie goes to the higher one), the ends to 0
+  and 127; layers split velocity 1..127 evenly. Articulation folders sort
+  naturally and show without a leading number. `pack.toml` is read by a
+  small TOML reader (strings, numbers, booleans, arrays over lines and the
+  `[loops]` table); unknown values give a warning, never a failure.
+* `inst.rs` builds the instrument at the host rate: unique files, a
+  resampler per source rate (the shared polyphase sinc), the loops, the
+  heads and the key maps. Up to `FULL_LIMIT` (512 MB as f32) everything is
+  in RAM; above it the heads take `HEAD_BUDGET` (256 MB) at 0.15 to 0.5 s
+  each, plus everything up to the loop end of looped samples (a loop is
+  always played from RAM), and the rest streams through the shared
+  `niruaudio::stream` pool (64 slots, 3 chunks of 4096 frames each). The
+  streamer thread fills it; the audio thread only reads chunks it owns and
+  hands them back. `select` picks the zones of a note without allocating.
+* `autoloop.rs`: the automatic sustain loop. RMS envelope in 50 ms hops,
+  smoothed over 1 s (a slow LFO does not count); the attack ends where it
+  comes within 3 dB of its peak; the decay starts where it never again
+  comes within 2.5 dB of it (a file whose last 50 ms are within 12 dB of
+  the peak "ends loud" and has no decay). The loop runs from 0.25 s after
+  the attack to 0.5 s before the decay (0.1 s before the end of a loud
+  file), at least 1.5 s where the file allows; `analyze::find_loop` puts
+  both ends on upward zero crossings whose 30 ms before them match best,
+  with a minimum length of 70 % of that span. The crossfade is a quarter
+  of the loop, 100 to 500 ms. The result is cached per file in
+  `$XDG_CACHE_HOME/nirux-audio/nirusample-loops/` keyed by path, size and
+  modification time.
+* `LoopCell` (per sample, atomics) is the loop the audio thread plays:
+  auto, from the file, set by hand or off. The editor writes it at once
+  and saves the changes in the `loops` text slot (`path<TAB>off` or
+  `path<TAB>start<TAB>end<TAB>xfade`, seconds); the loader applies the
+  slot again after every load and every slot change.
+* The loop seam: the frames before the loop end fade (equal power) into
+  the frames before the loop start, then the read jumps back by the loop
+  length, so the sound is continuous at both ends of the crossfade.
+* Freeze: when a held note reaches its loop start, a cloud of 200 ms
+  sine-windowed grains (half overlapping, at most 3) takes over in 0.2 s;
+  their start scans the loop region at a quarter of real time, back and
+  forth, with 15 ms of spray. Release behaves as with the loop.
+* Note-off: a Held zone released inside its loop keeps looping (or
+  freezing) under the amp release; released before the loop start it plays
+  on into the file's own tail. File ends get a 15 ms fade.
+* `mod.rs`: the loader thread (watches the text slots `pack`, `pack_abs`,
+  `loops`), the mailbox to the audio thread, the `View` and `Status` the
+  editor reads, and the settings a pack brings when it is chosen (mode,
+  articulation 1, release, glide and mono, sustain). A pack picked by path
+  (an absolute path in `pack` that differs from `pack_abs`) counts as
+  chosen; a project that opens keeps its own settings. A missing pack is
+  looked for again every 2 s.
+* `home.rs`: the instrument home and `instruments.toml`, the browser's
+  scan, and the relative and absolute paths a project keeps.
+* `page.rs`: the PACKS page and the PLAY display in Multi mode.
+
+Offline renders wait for the pack loader and, before every block, for the
+stream chunks the voices want. Measured on urdr: 16 streamed stereo notes
+cost 0.27 % of a core per voice; no allocation while playing a streamed
+pack (Loop and Freeze, the mod wheel, releases).

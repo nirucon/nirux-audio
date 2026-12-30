@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+- NIRUSAMPLE: play mode Multi plays multisampled instrument packs made
+  elsewhere: SFZ, NIRU pack names (`NAME_C4_v2_rr1.flac`) with an
+  optional `pack.toml`, or a folder of note-named files. Key zones fill
+  the gaps from the nearest sample, velocity layers, round robins,
+  articulation folders (choosable, numbers like "01 " only order them),
+  an opt-in mod wheel crossfade over the articulations, loops, mono and
+  legato with glide.
+- NIRUSAMPLE: held notes sustain. Packs without loops get an automatic
+  long loop in each sample's held part (cached under
+  `~/.cache/nirux-audio/nirusample-loops/`); Sustain Mode Loop or Freeze
+  (grains scanning the loop region), also set per pack with
+  `sustain = "loop" | "freeze"` in pack.toml. Release inside the loop
+  keeps sustaining under the amp release. A LOOP panel shows and adjusts
+  each sample's loop (AUTO, OFF, crossfade, drag), saved in the project.
+- NIRUSAMPLE: a PACKS page lists the packs in the instrument home
+  (`~/Music/Instruments/NIRU Instruments`, `instruments.toml` sets another
+  and more folders) with name, source, description and articulations.
+  Projects keep the pack relative to the home with the absolute path as a
+  fallback; a missing pack is named on screen and the settings stay.
+- NIRUSAMPLE: big packs stream from disk (heads in RAM, nothing
+  allocated or locked on the audio thread); packs at another rate are
+  converted when they load. New parameters Articulation, Wheel X-Fade and
+  Sustain Mode (appended).
+- niruaudio: disk streaming, the FLAC and WAV readers, the resampler and
+  the SFZ reader are shared by NIRUDRUMS and NIRUSAMPLE (`stream`
+  feature); the WAV reader reads smpl loops.
+
 ## 0.63.1 (2026-12-29)
 
 - NIRUDAW 1.13.1: two saves within the same second no longer overwrite
