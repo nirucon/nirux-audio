@@ -68,6 +68,11 @@ const HELP: &str = "nirudaw: the lean DAW of the NIRUX audio suite
                              a cable from output N to input N: round trip, record
                              alignment, reamp, punch, crossfades, polarity, groups
                              (exit 0 PASS, 1 FAIL, 3 nothing came back, 2 cannot run)
+  nirudaw rtbench [--frames N] [--secs S] [--tracks N] [--armed N] [--load N]
+                  [--workers N|auto] [--prio N] [--cpu-wake US] [--no-record] [--jack] [--json]
+                             the real-time path on a generated heavy project:
+                             block DSP p50/p99/max, deadline misses, CPU and
+                             wakeups playing and stopped, heaviest plugins
   nirudaw mcp                an MCP server on standard input and output for agent
                              programs (Claude Code, OpenCode, Codex): ASSIST tools
   nirudaw assist models|test NAME|fetch NAME|spend
@@ -127,6 +132,7 @@ fn main() {
         Some("mcp") => nirudaw::assist::mcp::run(&rest),
         Some("assist") => nirudaw::assist::cli::run(&rest), // 1.6.0 core
         Some("loopback-test") => control::loopback::cli(&rest),
+        Some("rtbench") => nirudaw::engine::bench::cli(&rest), // 1.15 perf
         Some(a) if a.starts_with('-') => nirudaw::ui::run(&args),
         Some(a) => {
             eprintln!("nirudaw: unknown command {a:?} (see --help)");

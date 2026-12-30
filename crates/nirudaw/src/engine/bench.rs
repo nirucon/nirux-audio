@@ -1,0 +1,1236 @@
+//! 1.15 perf: `nirudaw rtbench`, a reproducible real-time benchmark of
+//! the engine (docs/NIRUDAW-DESIGN.md, "The real-time benchmark").
+//!
+//! It generates a heavy project in a temporary folder (generated audio
+//! only: noise, tones and chords, never a recording), then plays it the
+//! way a device does: a driver thread at SCHED_FIFO wakes at absolute
+//! times every `frames / rate` seconds (as PipeWire's driver does) and
+//! calls the real audio path (`Rt::process_io`) with the worker pool
+//! the DAW makes. With `--jack` the same engine runs as a JACK client
+//! instead (PipeWire's JACK or a JACK server), and the device decides
+//! the block. It records the armed inputs to disk through the real
+//! recording path while it plays, then stops and measures the engine
+//! at rest.
+//!
+//! What it reports: each block's DSP time against the block's time (p50,
+//! p99, p99.9, max), the blocks that missed their deadline, how late the
+//! driver woke, the CPU and wakeups of the engine's threads playing and
+//! at rest, the heaviest tracks and plugins, page faults on the audio
+//! thread, the memory and how long the project took to load.
+use super::host::{pair, Host};
+use super::media::{write_wav_f32, StreamWriter};
+use super::rt::{cb_quantile, mono_ns, Cmd, RecordSet, Rt, Status};
+use crate::model::*;
+use crate::ops::{apply, Op, TrackField};
+use serde::Serialize;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// Generated clips are this long (s).
+const CLIP_SECS: f64 = 8.0;
+/// The project's tempo (beats a second = BPM / 60).
+const BPM: f64 = 120.0;
+/// Device input channels the driver hands the engine.
+const INPUTS: usize = 8;
+
+/// The benchmark's options.
+#[derive(Clone, Debug, Serialize)]
+pub struct Opts {
+    /// The device block (frames).
+    pub frames: usize,
+    pub rate: u32,
+    /// Seconds measured while playing (after `warm` seconds).
+    pub secs: f64,
+    pub warm: f64,
+    /// Seconds measured stopped, after playing.
+    pub idle: f64,
+    /// Playback audio tracks (each with clips and plugins).
+    pub tracks: usize,
+    /// Armed, monitored input tracks (amp and channel strip on each).
+    pub armed: usize,
+    /// Worker threads (None: the DAW's automatic count).
+    pub workers: Option<usize>,
+    /// The driver thread's SCHED_FIFO priority (0: normal class).
+    pub prio: i32,
+    /// Busy threads in the normal class on the other cores (a stand-in
+    /// for stress-ng: they stream through 16 MB each).
+    pub load: usize,
+    /// Record the armed inputs to disk while playing.
+    pub record: bool,
+    /// Run as a JACK client instead of the built-in driver.
+    pub jack: bool,
+    /// The CPU wake limit held while it runs (us; 0: none), as the
+    /// engine does (`cpuwake`).
+    pub cpu_wake: u32,
+}
+
+impl Default for Opts {
+    fn default() -> Opts {
+        Opts {
+            frames: 128,
+            rate: 48_000,
+            secs: 20.0,
+            warm: 3.0,
+            idle: 5.0,
+            tracks: 40,
+            armed: 8,
+            workers: None,
+            prio: 83,
+            load: 0,
+            record: true,
+            jack: false,
+            cpu_wake: crate::cpuwake::DEFAULT_US,
+        }
+    }
+}
+
+/// Quantiles of the blocks' DSP time (share of the block's time).
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Blocks {
+    pub count: u64,
+    pub p50: f64,
+    pub p99: f64,
+    pub p999: f64,
+    pub max: f64,
+    /// Blocks whose DSP took longer than the block lasts.
+    pub over: u64,
+    /// The mean DSP time (share of the block's time).
+    pub mean: f64,
+}
+
+/// One thread group's cost over a phase.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Threads {
+    pub name: String,
+    pub threads: usize,
+    /// CPU, % of one core.
+    pub cpu: f64,
+    /// Context switches a second (each is a wakeup or a preemption).
+    pub switches: f64,
+}
+
+/// One phase (playing, or stopped).
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Phase {
+    pub secs: f64,
+    pub blocks: Blocks,
+    /// The driver woke this late (us): p50, p99, max (built-in driver).
+    pub wake_us: [f64; 3],
+    /// Deadline misses: the block was not done by the next wakeup
+    /// (built-in driver), or the device's xruns (JACK).
+    pub misses: u64,
+    /// The whole process, % of one core (the load threads left out).
+    pub process_cpu: f64,
+    pub process_switches: f64,
+    pub threads: Vec<Threads>,
+    /// Page faults on the audio thread (minor, major).
+    pub audio_faults: [u64; 2],
+}
+
+/// The whole report.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Report {
+    pub version: String,
+    pub cpu: String,
+    pub driver: String,
+    pub frames: usize,
+    pub rate: u32,
+    pub budget_us: f64,
+    pub tracks: usize,
+    pub plugins: usize,
+    pub workers: usize,
+    pub load_threads: usize,
+    /// The CPU wake limit: "50 us", "off" or "not allowed".
+    pub cpu_wake: String,
+    /// The audio thread's and the workers' real-time priority (0: the
+    /// normal class).
+    pub audio_prio: i32,
+    pub worker_prio: i32,
+    /// Generating the media (s) and loading the project (compile and
+    /// make every plugin, s).
+    pub generate_secs: f64,
+    pub load_secs: f64,
+    pub playing: Phase,
+    pub stopped: Phase,
+    /// The heaviest tracks while playing: (name, % of one core).
+    pub heavy_tracks: Vec<(String, f64)>,
+    /// The tracks' time while playing (% of one core): those that could
+    /// be rendered ahead (not armed or monitored, not busses) and the
+    /// rest, which must run at the device block (the 1.6 design).
+    pub ahead_able: f64,
+    pub live_tracks: f64,
+    /// The heaviest tracks while stopped: (name, % of one core).
+    pub stopped_tracks: Vec<(String, f64)>,
+    /// Per plugin: (name, instances, % of one core in all, per instance).
+    pub plugins_cpu: Vec<(String, usize, f64, f64)>,
+    /// Resident memory at the end (MB): all, anonymous (not the media
+    /// files' pages), the peak.
+    pub rss_mb: f64,
+    pub anon_mb: f64,
+    pub peak_mb: f64,
+    /// Frames the recorders dropped (the disk was late).
+    pub rec_dropped: u64,
+    pub recorded_secs: f64,
+}
+
+fn op(p: &mut Project, o: Op) -> Result<(), String> {
+    apply(p, &o).map(|_| ()).map_err(|e| format!("{o:?}: {e}"))
+}
+
+fn last_id(p: &Project) -> u32 {
+    p.tracks.iter().map(|t| t.id).max().unwrap_or(0)
+}
+
+/// A small deterministic noise source.
+struct Lcg(u32);
+
+impl Lcg {
+    fn next(&mut self) -> f32 {
+        self.0 = self.0.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (self.0 >> 8) as f32 / (1u32 << 24) as f32 * 2.0 - 1.0
+    }
+}
+
+/// Four generated stems (`CLIP_SECS` each, mono): drums (decaying noise
+/// bursts and a kick), bass (a saw-ish line), chords (detuned saws) and a
+/// "voice" (filtered noise with a moving formant). Peak about -6 dBFS.
+pub fn stems(rate: u32) -> Vec<(&'static str, Vec<f32>)> {
+    let n = (CLIP_SECS * rate as f64) as usize;
+    let sr = rate as f32;
+    let beat = (sr * 60.0 / BPM as f32) as usize;
+    let mut rng = Lcg(7);
+    let drums: Vec<f32> = (0..n)
+        .map(|i| {
+            let t = (i % beat) as f32 / sr;
+            let kick = (std::f32::consts::TAU * (50.0 + 120.0 * (-t * 30.0).exp()) * t).sin()
+                * (-t * 8.0).exp();
+            let hat = rng.next() * (-((i % (beat / 2)) as f32 / sr) * 40.0).exp() * 0.3;
+            0.45 * kick + hat
+        })
+        .collect();
+    let notes = [41.0f32, 41.0, 44.0, 39.0];
+    let saw = |f: f32, i: usize| (i as f32 * f / sr).fract() * 2.0 - 1.0;
+    let bass: Vec<f32> = (0..n)
+        .map(|i| {
+            let m = notes[(i / (beat * 4)) % notes.len()];
+            let f = 440.0 * 2f32.powf((m - 69.0) / 12.0);
+            0.4 * saw(f, i)
+        })
+        .collect();
+    let chords: Vec<f32> = (0..n)
+        .map(|i| {
+            let m = notes[(i / (beat * 4)) % notes.len()] + 24.0;
+            [0.0, 4.0, 7.0, 12.1]
+                .iter()
+                .map(|d| saw(440.0 * 2f32.powf((m + d - 69.0) / 12.0), i))
+                .sum::<f32>()
+                * 0.12
+        })
+        .collect();
+    let mut lp = 0.0f32;
+    let mut voice: Vec<f32> = (0..n)
+        .map(|i| {
+            let t = i as f32 / sr;
+            let a = 0.05 + 0.04 * (t * 1.3).sin();
+            lp += (rng.next() - lp) * a;
+            lp * (0.5 + 0.5 * (t * 2.0).sin().abs())
+        })
+        .collect();
+    // Filtered noise has no fixed peak: set it to -6 dBFS.
+    let peak = voice.iter().fold(1e-9f32, |m, v| m.max(v.abs()));
+    voice.iter_mut().for_each(|v| *v *= 0.5 / peak);
+    vec![
+        ("drums", drums),
+        ("bass", bass),
+        ("chords", chords),
+        ("voice", voice),
+    ]
+}
+
+/// The benchmark project in `dir` (media written there): busses DRUMS
+/// (NIRUCOMP), MUSIC (NIRUEQ), VERB (NIRUVERB) and DELAY (NIRUDELAY);
+/// `armed` input tracks with NIRURIG and NIRUSTRIP, monitoring their
+/// input, sending to VERB; `tracks` audio tracks playing the stems
+/// through NIRUSTRIP and NIRUCOMP (every fourth also NIRUTAPE), into a
+/// bus, with a send to VERB and every third to DELAY.
+pub fn project(dir: &Path, o: &Opts, secs: f64) -> Result<Project, String> {
+    std::fs::create_dir_all(dir.join("media")).map_err(|e| e.to_string())?;
+    let st = stems(o.rate);
+    for (name, x) in &st {
+        write_wav_f32(&dir.join(format!("media/{name}.wav")), o.rate, &[x])?;
+    }
+    let frames = (CLIP_SECS * o.rate as f64) as u64;
+    let clip_beats = CLIP_SECS * BPM / 60.0;
+    let clips = (secs / CLIP_SECS).ceil() as usize + 1;
+    let mut p = Project::new("rtbench");
+    let bus = |p: &mut Project, name: &str, fx: &str| -> Result<u32, String> {
+        op(
+            p,
+            Op::AddTrack {
+                kind: TrackKind::Bus,
+                name: name.into(),
+                plugin: None,
+                index: None,
+            },
+        )?;
+        let id = last_id(p);
+        slot(p, id, fx)?;
+        Ok(id)
+    };
+    let drums = bus(&mut p, "DRUMS", "nirucomp")?;
+    let music = bus(&mut p, "MUSIC", "nirueq")?;
+    let verb = bus(&mut p, "VERB", "niruverb")?;
+    let delay = bus(&mut p, "DELAY", "nirudelay")?;
+    for k in 0..o.armed {
+        op(
+            &mut p,
+            Op::AddTrack {
+                kind: TrackKind::Audio,
+                name: format!("IN {}", k + 1),
+                plugin: None,
+                index: None,
+            },
+        )?;
+        let id = last_id(&p);
+        for f in [
+            TrackField::Input(Input {
+                audio: vec![(k % INPUTS) as u16],
+                name: None,
+            }),
+            TrackField::Arm(true),
+            TrackField::Monitor(Monitor::On),
+        ] {
+            op(&mut p, Op::SetTrack { id, field: f })?;
+        }
+        slot(&mut p, id, if k % 2 == 0 { "nirurig" } else { "nirustrip" })?;
+        slot(&mut p, id, "nirustrip")?;
+        send(&mut p, id, verb, -14.0)?;
+    }
+    for k in 0..o.tracks {
+        op(
+            &mut p,
+            Op::AddTrack {
+                kind: TrackKind::Audio,
+                name: format!("PLAY {}", k + 1),
+                plugin: None,
+                index: None,
+            },
+        )?;
+        let id = last_id(&p);
+        let (stem, _) = st[k % st.len()];
+        for c in 0..clips {
+            let clip = Clip {
+                color: None,
+                comp: Vec::new(),
+                x: Default::default(),
+                id: 0,
+                start: c as f64 * clip_beats,
+                name: String::new(),
+                mute: false,
+                take: 0,
+                data: ClipData::Audio {
+                    frames,
+                    takes: vec![AudioTake {
+                        file: format!("media/{stem}.wav"),
+                        src: 0,
+                    }],
+                    fade_in: 64,
+                    fade_out: 64,
+                    gain_db: -6.0,
+                    fade_curve: 0,
+                    looped: None,
+                    ext: Default::default(),
+                },
+            };
+            op(&mut p, Op::AddClip { track: id, clip })?;
+        }
+        slot(&mut p, id, "nirustrip")?;
+        slot(&mut p, id, "nirucomp")?;
+        if k % 4 == 3 {
+            slot(&mut p, id, "nirutape")?;
+        }
+        let out = if stem == "drums" { drums } else { music };
+        op(
+            &mut p,
+            Op::SetTrack {
+                id,
+                field: TrackField::Output(Some(out)),
+            },
+        )?;
+        send(&mut p, id, verb, -18.0)?;
+        if k % 3 == 0 {
+            send(&mut p, id, delay, -20.0)?;
+        }
+    }
+    Ok(p)
+}
+
+fn slot(p: &mut Project, track: u32, plugin: &str) -> Result<(), String> {
+    op(
+        p,
+        Op::AddSlot {
+            track,
+            plugin: plugin.into(),
+            instrument: false,
+            index: None,
+            state: String::new(),
+        },
+    )
+}
+
+fn send(p: &mut Project, track: u32, to: u32, level_db: f32) -> Result<(), String> {
+    op(
+        p,
+        Op::AddSend {
+            track,
+            to,
+            level_db,
+            pre: false,
+        },
+    )
+}
+
+/// One thread's counters from /proc.
+#[derive(Clone, Debug, Default)]
+struct Task {
+    name: String,
+    run_ns: u64,
+    switches: u64,
+    minflt: u64,
+    majflt: u64,
+}
+
+fn tasks() -> Vec<(u32, Task)> {
+    let mut v = Vec::new();
+    let Ok(rd) = std::fs::read_dir("/proc/self/task") else {
+        return v;
+    };
+    for e in rd.flatten() {
+        let Some(tid) = e.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else {
+            continue;
+        };
+        let base = e.path();
+        let mut t = Task::default();
+        if let Ok(s) = std::fs::read_to_string(base.join("schedstat")) {
+            t.run_ns = s
+                .split_whitespace()
+                .next()
+                .and_then(|x| x.parse().ok())
+                .unwrap_or(0);
+        }
+        if let Ok(s) = std::fs::read_to_string(base.join("status")) {
+            for l in s.lines() {
+                if let Some(v) = l.strip_prefix("Name:") {
+                    t.name = v.trim().to_string();
+                } else if let Some(v) = l
+                    .strip_prefix("voluntary_ctxt_switches:")
+                    .or_else(|| l.strip_prefix("nonvoluntary_ctxt_switches:"))
+                {
+                    t.switches += v.trim().parse::<u64>().unwrap_or(0);
+                }
+            }
+        }
+        if let Ok(s) = std::fs::read_to_string(base.join("stat")) {
+            // Fields after the ")" of the name: 3 state ... 10 minflt,
+            // 12 majflt (1-based in proc(5)).
+            if let Some(rest) = s.rsplit_once(')').map(|x| x.1) {
+                let f: Vec<&str> = rest.split_whitespace().collect();
+                t.minflt = f.get(7).and_then(|x| x.parse().ok()).unwrap_or(0);
+                t.majflt = f.get(9).and_then(|x| x.parse().ok()).unwrap_or(0);
+            }
+        }
+        v.push((tid, t));
+    }
+    v
+}
+
+/// The group a thread's name belongs to.
+fn group(name: &str) -> String {
+    if name.starts_with("nirudaw-dsp") {
+        "dsp workers".into()
+    } else if name == "rtbench-audio" {
+        "audio thread".into()
+    } else if name.starts_with("nirudaw-rec") {
+        "recorders".into()
+    } else if name.starts_with("nirudaw-prefet") {
+        "prefetch".into()
+    } else if name == "rtbench-load" {
+        "load".into()
+    } else if name.starts_with("nirudaw") || name.starts_with("rtbench") {
+        "engine main".into()
+    } else {
+        "plugins and other".into()
+    }
+}
+
+/// The difference of two task snapshots over `secs`, by group.
+fn costs(a: &[(u32, Task)], b: &[(u32, Task)], secs: f64) -> (Vec<Threads>, f64, f64) {
+    let mut out: Vec<Threads> = Vec::new();
+    let (mut cpu, mut sw) = (0.0, 0.0);
+    for (tid, tb) in b {
+        let ta = a
+            .iter()
+            .find(|(t, _)| t == tid)
+            .map(|x| x.1.clone())
+            .unwrap_or_default();
+        let g = group(&tb.name);
+        let c = tb.run_ns.saturating_sub(ta.run_ns) as f64 / (secs * 1e9) * 100.0;
+        let s = tb.switches.saturating_sub(ta.switches) as f64 / secs;
+        if g != "load" {
+            cpu += c;
+            sw += s;
+        }
+        match out.iter_mut().find(|t| t.name == g) {
+            Some(t) => {
+                t.threads += 1;
+                t.cpu += c;
+                t.switches += s;
+            }
+            None => out.push(Threads {
+                name: g,
+                threads: 1,
+                cpu: c,
+                switches: s,
+            }),
+        }
+    }
+    for t in &mut out {
+        t.cpu = (t.cpu * 10.0).round() / 10.0;
+        t.switches = t.switches.round();
+    }
+    out.sort_by(|x, y| y.cpu.total_cmp(&x.cpu));
+    (out, (cpu * 10.0).round() / 10.0, sw.round())
+}
+
+/// What the driver thread shares with the control thread.
+struct Drive {
+    /// Blocks done.
+    blocks: AtomicU64,
+    stop: AtomicBool,
+    /// The driver's thread id (for its page faults).
+    tid: AtomicU64,
+    /// Deadline misses so far.
+    misses: AtomicU64,
+    /// Got the real-time class it asked for.
+    rt: AtomicBool,
+}
+
+/// Per-block data the built-in driver keeps (preallocated: the driver
+/// never allocates while it runs).
+struct Trace {
+    wake_ns: Vec<u32>,
+}
+
+fn set_fifo(prio: i32) -> bool {
+    if prio <= 0 {
+        return false;
+    }
+    let p = libc::sched_param {
+        sched_priority: prio,
+    };
+    // SAFETY: plain call on this thread.
+    unsafe { libc::pthread_setschedparam(libc::pthread_self(), libc::SCHED_FIFO, &p) == 0 }
+}
+
+/// The built-in driver: wakes every block at absolute times, as a sound
+/// server's driver does, and runs the audio path.
+fn driver(mut rt: Rt, o: Opts, d: Arc<Drive>, total: u64) -> (Rt, Trace) {
+    d.rt.store(set_fifo(o.prio), Ordering::SeqCst);
+    // SAFETY: gettid has no preconditions.
+    d.tid
+        .store(unsafe { libc::gettid() } as u64, Ordering::SeqCst);
+    let n = o.frames;
+    let period = (n as f64 * 1e9 / o.rate as f64) as u64;
+    // The input: the stems, one per channel, read round.
+    let st = stems(o.rate);
+    let ins: Vec<Vec<f32>> = (0..INPUTS).map(|c| st[c % st.len()].1.clone()).collect();
+    let len = ins[0].len();
+    let mut outs: Vec<Vec<f32>> = (0..4).map(|_| vec![0.0; n]).collect();
+    let mut aux: niruio::multi::Aux = Default::default();
+    let mut hw: niruio::multi::Hw = Default::default();
+    let mut trace = Trace {
+        wake_ns: Vec::with_capacity(total as usize + 16),
+    };
+    let mut at = 0usize;
+    let mut next = mono_ns() + period;
+    while !d.stop.load(Ordering::Relaxed) {
+        sleep_until(next);
+        let woke = mono_ns();
+        if at + n > len {
+            at = 0;
+        }
+        let slices: [&[f32]; INPUTS] = std::array::from_fn(|c| &ins[c][at..at + n]);
+        at += n;
+        let [a, b, c, e] = &mut outs[..] else {
+            unreachable!()
+        };
+        rt.process_io(&slices, [a, b, c, e], &mut aux, &mut hw);
+        let end = mono_ns();
+        if trace.wake_ns.len() < trace.wake_ns.capacity() {
+            trace
+                .wake_ns
+                .push(woke.saturating_sub(next).min(u32::MAX as u64) as u32);
+        }
+        // The block must be ready by the next wakeup; a late one is an
+        // xrun: start again from now, as a server does.
+        if end > next + period {
+            d.misses.fetch_add(1, Ordering::Relaxed);
+            next = end + period;
+        } else {
+            next += period;
+        }
+        d.blocks.fetch_add(1, Ordering::Release);
+    }
+    (rt, trace)
+}
+
+fn sleep_until(ns: u64) {
+    let ts = libc::timespec {
+        tv_sec: (ns / 1_000_000_000) as libc::time_t,
+        tv_nsec: (ns % 1_000_000_000) as libc::c_long,
+    };
+    // SAFETY: a valid timespec; EINTR just wakes early.
+    unsafe {
+        libc::clock_nanosleep(
+            libc::CLOCK_MONOTONIC,
+            libc::TIMER_ABSTIME,
+            &ts,
+            std::ptr::null_mut(),
+        )
+    };
+}
+
+/// The JACK client: the same audio path, the device's block.
+struct JackSource {
+    rt: Rt,
+    d: Arc<Drive>,
+    seen: bool,
+}
+
+impl niruio::multi::MultiSource for JackSource {
+    fn render(&mut self, inputs: &[&[f32]], outputs: [&mut [f32]; 4]) {
+        if !self.seen {
+            self.seen = true;
+            // SAFETY: gettid has no preconditions.
+            self.d
+                .tid
+                .store(unsafe { libc::gettid() } as u64, Ordering::SeqCst);
+        }
+        self.d.blocks.fetch_add(1, Ordering::Release);
+        let mut aux: niruio::multi::Aux = Default::default();
+        let mut hw: niruio::multi::Hw = Default::default();
+        self.rt.process_io(inputs, outputs, &mut aux, &mut hw);
+    }
+}
+
+/// Busy threads in the normal class: each streams through 16 MB (cache
+/// and memory pressure, like `stress-ng --vm`), until `stop`.
+fn load_threads(n: usize, stop: &Arc<AtomicBool>) -> Vec<std::thread::JoinHandle<()>> {
+    (0..n)
+        .filter_map(|k| {
+            let stop = stop.clone();
+            std::thread::Builder::new()
+                .name("rtbench-load".into())
+                .spawn(move || {
+                    let mut buf = vec![k as u64; 2 << 20];
+                    let mut x = 1u64;
+                    while !stop.load(Ordering::Relaxed) {
+                        for v in buf.iter_mut().step_by(8) {
+                            x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(*v);
+                            *v = x;
+                        }
+                    }
+                    std::hint::black_box(&buf);
+                })
+                .ok()
+        })
+        .collect()
+}
+
+fn mem() -> (f64, f64, f64) {
+    let s = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let kb = |k: &str| {
+        s.lines()
+            .find_map(|l| l.strip_prefix(k))
+            .and_then(|v| v.split_whitespace().next())
+            .and_then(|v| v.parse::<f64>().ok())
+            .unwrap_or(0.0)
+            / 1024.0
+    };
+    let r = |x: f64| (x * 10.0).round() / 10.0;
+    (r(kb("VmRSS:")), r(kb("RssAnon:")), r(kb("VmHWM:")))
+}
+
+fn blocks(st: &Status, before: &[u32], budget_ns: f64) -> Blocks {
+    let h = st.cb.since(before);
+    let count: u64 = h.iter().map(|&c| c as u64).sum();
+    let over: u64 = h
+        .iter()
+        .enumerate()
+        .filter(|(k, _)| *k >= super::rt::CB_STEPS)
+        .map(|(_, &c)| c as u64)
+        .sum();
+    let r = |x: f64| (x * 1000.0).round() / 1000.0;
+    Blocks {
+        count,
+        p50: r(cb_quantile(&h, 0.5)),
+        p99: r(cb_quantile(&h, 0.99)),
+        p999: r(cb_quantile(&h, 0.999)),
+        max: r(st.cb.take_max() as f64 / budget_ns),
+        over,
+        mean: r(hist_mean(&h)),
+    }
+}
+
+/// The weighted mean of a histogram (bin centres), share of the block.
+fn hist_mean(h: &[u32]) -> f64 {
+    let n: u64 = h.iter().map(|&c| c as u64).sum();
+    if n == 0 {
+        return 0.0;
+    }
+    h.iter()
+        .enumerate()
+        .map(|(k, &c)| (k as f64 + 0.5) / super::rt::CB_STEPS as f64 * c as f64)
+        .sum::<f64>()
+        / n as f64
+}
+
+fn pct_u32(v: &[u32], q: f64) -> f64 {
+    if v.is_empty() {
+        return 0.0;
+    }
+    let mut s = v.to_vec();
+    s.sort_unstable();
+    s[((s.len() - 1) as f64 * q).round() as usize] as f64
+}
+
+/// Run the benchmark in a temporary folder (removed after).
+pub fn run(o: &Opts) -> Result<Report, String> {
+    let dir = std::env::temp_dir().join(format!("nirudaw-rtbench-{}", std::process::id()));
+    run_at(o, &dir)
+}
+
+/// Run the benchmark in `dir` (made, and removed after).
+pub fn run_at(o: &Opts, dir: &Path) -> Result<Report, String> {
+    let _ = std::fs::remove_dir_all(dir);
+    let r = run_in(o, dir);
+    let _ = std::fs::remove_dir_all(dir);
+    r
+}
+
+fn run_in(o: &Opts, dir: &Path) -> Result<Report, String> {
+    let t0 = Instant::now();
+    let total_secs = o.warm + o.secs + o.idle + 1.0;
+    let p = project(dir, o, total_secs)?;
+    let generate_secs = t0.elapsed().as_secs_f64();
+    let rate = o.rate as f32;
+    let (mut host, mut rt) = pair(rate, None);
+    let workers = o.workers.unwrap_or_else(crate::engine::pool::auto_workers);
+    rt.set_pool(crate::engine::pool::Pool::new(workers, 9), false);
+    let nworkers = rt.workers();
+    let t1 = Instant::now();
+    host.sync(&p, dir);
+    let load_secs = t1.elapsed().as_secs_f64();
+    let plugins = host.slots.len();
+    let mut wake = crate::cpuwake::CpuWake::default();
+    wake.set(Some(o.cpu_wake).filter(|us| *us > 0));
+    let cpu_wake = match wake.state {
+        crate::cpuwake::Wake::Held(us) => format!("{us} us"),
+        crate::cpuwake::Wake::Denied => "not allowed".into(),
+        crate::cpuwake::Wake::Off => "off".into(),
+    };
+    let stop_load = Arc::new(AtomicBool::new(false));
+    let loaders = load_threads(o.load, &stop_load);
+    let st = host.status.clone();
+    let budget = o.frames as f64 * 1e9 / o.rate as f64;
+    let d = Arc::new(Drive {
+        blocks: AtomicU64::new(0),
+        stop: AtomicBool::new(false),
+        tid: AtomicU64::new(0),
+        misses: AtomicU64::new(0),
+        rt: AtomicBool::new(false),
+    });
+    let total_blocks = (total_secs * o.rate as f64 / o.frames as f64) as u64 + 64;
+    // Start the device.
+    enum Dev {
+        Own(std::thread::JoinHandle<(Rt, Trace)>),
+        Jack(Box<niruio::multi::MultiOutput>),
+    }
+    let dev = if o.jack {
+        let mo = niruio::multi::MultiOptions {
+            rate: o.rate,
+            client_name: "nirudaw-rtbench".into(),
+            backend: niruio::audio::Backend::Jack,
+            buffer_frames: Some(o.frames as u32),
+            jack_lib: std::env::var("NIRUDAW_LIBJACK").ok(),
+            ..Default::default()
+        };
+        let src = JackSource {
+            rt,
+            d: d.clone(),
+            seen: false,
+        };
+        Dev::Jack(Box::new(niruio::multi::MultiOutput::open(
+            &mo,
+            Box::new(src),
+        )?))
+    } else {
+        let (oc, dc) = (o.clone(), d.clone());
+        Dev::Own(
+            std::thread::Builder::new()
+                .name("rtbench-audio".into())
+                .spawn(move || driver(rt, oc, dc, total_blocks))
+                .map_err(|e| e.to_string())?,
+        )
+    };
+    let driver_name = match &dev {
+        Dev::Own(_) => format!("built-in driver, SCHED_FIFO {}", o.prio),
+        Dev::Jack(m) => format!("{} {}", m.backend_name(), m.device()),
+    };
+    let frames = match &dev {
+        Dev::Jack(m) => m.buffer_frames() as usize,
+        Dev::Own(_) => o.frames,
+    };
+    let budget = if o.jack {
+        frames as f64 * 1e9 / o.rate as f64
+    } else {
+        budget
+    };
+    let xruns = |dev: &Dev| match dev {
+        Dev::Jack(m) => m.xruns(),
+        Dev::Own(_) => d.misses.load(Ordering::Relaxed),
+    };
+    let wait = |host: &mut Host, secs: f64| {
+        let until = Instant::now() + Duration::from_secs_f64(secs);
+        while Instant::now() < until {
+            host.collect();
+            while host.events.pop().is_some() {}
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    host.send(Cmd::Play);
+    // Recording: one writer per armed track.
+    let mut writers = Vec::new();
+    if o.record && o.armed > 0 {
+        let mut inputs = Vec::new();
+        for (k, t) in p.tracks.iter().filter(|t| t.arm).enumerate() {
+            let (w, tap) =
+                StreamWriter::create(&dir.join(format!("media/rec-{k}.wav")), 1, o.rate, 10.0)?;
+            writers.push(w);
+            inputs.push((t.id, tap));
+        }
+        host.send(Cmd::Record(
+            Box::new(RecordSet {
+                inputs,
+                outputs: vec![],
+                master: None,
+                start: 0,
+                frames: 0,
+                punch: None,
+                punch_h: 0,
+                fly: true,
+                count: false,
+                x: Default::default(),
+            }),
+            false,
+        ));
+    }
+    wait(&mut host, o.warm);
+    // Playing.
+    let audio_tid = d.tid.load(Ordering::SeqCst) as u32;
+    let phase = |host: &mut Host, secs: f64, dev: &Dev| -> (Phase, (usize, usize)) {
+        for a in st.track_ns.iter().chain(st.slot_ns.iter()) {
+            a.store(0, Ordering::Relaxed);
+        }
+        let h0 = st.cb.snapshot();
+        st.cb.take_max();
+        let x0 = xruns(dev);
+        let w0 = d.blocks.load(Ordering::Relaxed) as usize;
+        let ta = tasks();
+        let t = Instant::now();
+        wait(host, secs);
+        let el = t.elapsed().as_secs_f64();
+        let tb = tasks();
+        let (threads, cpu, sw) = costs(&ta, &tb, el);
+        let fault = |v: &[(u32, Task)]| {
+            v.iter()
+                .find(|(t, _)| *t == audio_tid)
+                .map(|x| [x.1.minflt, x.1.majflt])
+                .unwrap_or_default()
+        };
+        let (fa, fb) = (fault(&ta), fault(&tb));
+        let ph = Phase {
+            secs: (el * 10.0).round() / 10.0,
+            blocks: blocks(&st, &h0, budget),
+            wake_us: [0.0; 3],
+            misses: xruns(dev) - x0,
+            process_cpu: cpu,
+            process_switches: sw,
+            threads,
+            audio_faults: [fb[0].saturating_sub(fa[0]), fb[1].saturating_sub(fa[1])],
+        };
+        (ph, (w0, d.blocks.load(Ordering::Relaxed) as usize))
+    };
+    let (mut playing, w_play) = phase(&mut host, o.secs, &dev);
+    // The heaviest tracks and plugins of the playing phase.
+    let ns = playing.secs * 1e9;
+    let mut heavy: Vec<(String, f64)> = p
+        .tracks
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let v = st
+                .track_ns
+                .get(i)
+                .map(|a| a.load(Ordering::Relaxed))
+                .unwrap_or(0);
+            (t.name.clone(), (v as f64 / ns * 1000.0).round() / 10.0)
+        })
+        .collect();
+    let (mut ahead_able, mut live_tracks) = (0.0, 0.0);
+    for (t, (_, v)) in p.tracks.iter().zip(heavy.iter()) {
+        if t.kind != TrackKind::Bus && !t.arm && t.monitor != Monitor::On {
+            ahead_able += v;
+        } else {
+            live_tracks += v;
+        }
+    }
+    let r1 = |x: f64| (x * 10.0).round() / 10.0;
+    let (ahead_able, live_tracks) = (r1(ahead_able), r1(live_tracks));
+    heavy.sort_by(|a, b| b.1.total_cmp(&a.1));
+    heavy.truncate(6);
+    let mut per: Vec<(String, usize, f64, f64)> = Vec::new();
+    for info in host.slots.values() {
+        let v = st
+            .slot_ns
+            .get(info.idx)
+            .map(|a| a.load(Ordering::Relaxed))
+            .unwrap_or(0) as f64
+            / ns
+            * 100.0;
+        match per.iter_mut().find(|x| x.0 == info.entry.name) {
+            Some(x) => {
+                x.1 += 1;
+                x.2 += v;
+            }
+            None => per.push((info.entry.name.to_string(), 1, v, 0.0)),
+        }
+    }
+    for x in &mut per {
+        x.3 = (x.2 / x.1 as f64 * 100.0).round() / 100.0;
+        x.2 = (x.2 * 10.0).round() / 10.0;
+    }
+    per.sort_by(|a, b| b.2.total_cmp(&a.2));
+    // Stop (and the recording), then measure at rest.
+    if !writers.is_empty() {
+        host.send(Cmd::StopRecord);
+    }
+    host.send(Cmd::Stop);
+    wait(&mut host, 1.0);
+    let (mut stopped, w_stop) = phase(&mut host, o.idle, &dev);
+    let sns = stopped.secs * 1e9;
+    let mut stopped_tracks: Vec<(String, f64)> = p
+        .tracks
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let v = st
+                .track_ns
+                .get(i)
+                .map(|a| a.load(Ordering::Relaxed))
+                .unwrap_or(0);
+            (t.name.clone(), (v as f64 / sns * 1000.0).round() / 10.0)
+        })
+        .filter(|x| x.1 > 0.0)
+        .collect();
+    stopped_tracks.sort_by(|a, b| b.1.total_cmp(&a.1));
+    stopped_tracks.truncate(8);
+    let audio_prio = st.audio_prio.load(Ordering::Relaxed).max(0);
+    let worker_prio = st.worker_prio.load(Ordering::Relaxed);
+    // Stop the device.
+    let trace = match dev {
+        Dev::Own(h) => {
+            d.stop.store(true, Ordering::SeqCst);
+            let (rt, trace) = h
+                .join()
+                .map_err(|_| "the driver thread panicked".to_string())?;
+            drop(rt);
+            Some(trace)
+        }
+        Dev::Jack(m) => {
+            drop(m);
+            None
+        }
+    };
+    stop_load.store(true, Ordering::SeqCst);
+    for l in loaders {
+        let _ = l.join();
+    }
+    if let Some(t) = trace {
+        for (ph, (a, b)) in [(&mut playing, w_play), (&mut stopped, w_stop)] {
+            let s = &t.wake_ns[a.min(t.wake_ns.len())..b.min(t.wake_ns.len())];
+            let us = |q: f64| (pct_u32(s, q) / 100.0).round() / 10.0;
+            ph.wake_us = [us(0.5), us(0.99), us(1.0)];
+        }
+    }
+    drop(wake);
+    let mut recorded = 0u64;
+    for w in writers {
+        recorded = recorded.max(w.finish()?);
+    }
+    let (rss, anon, peak) = mem();
+    Ok(Report {
+        version: env!("CARGO_PKG_VERSION").into(),
+        cpu: crate::engine::topo::machine().plan(None).summary(),
+        driver: driver_name,
+        frames,
+        rate: o.rate,
+        budget_us: (budget / 100.0).round() / 10.0,
+        tracks: p.tracks.len(),
+        plugins,
+        workers: nworkers,
+        load_threads: o.load,
+        cpu_wake,
+        audio_prio,
+        worker_prio,
+        generate_secs: (generate_secs * 100.0).round() / 100.0,
+        load_secs: (load_secs * 100.0).round() / 100.0,
+        playing,
+        stopped,
+        heavy_tracks: heavy,
+        ahead_able,
+        live_tracks,
+        stopped_tracks,
+        plugins_cpu: per,
+        rss_mb: rss,
+        anon_mb: anon,
+        peak_mb: peak,
+        rec_dropped: st.rec_dropped.load(Ordering::Relaxed),
+        recorded_secs: (recorded as f64 / o.rate as f64 * 10.0).round() / 10.0,
+    })
+}
+
+/// The report in words (a table per phase).
+pub fn text(r: &Report) -> String {
+    let mut s = String::new();
+    let pc = |x: f64| format!("{:.1}%", x * 100.0);
+    s += &format!(
+        "NIRUDAW {} rtbench: {} frames at {} Hz ({:.0} us a block), {}\n",
+        r.version, r.frames, r.rate, r.budget_us, r.driver
+    );
+    s += &format!("cpu: {}\n", r.cpu);
+    s += &format!(
+        "project: {} tracks, {} plugins; {} dsp workers; {} load threads\n",
+        r.tracks, r.plugins, r.workers, r.load_threads
+    );
+    s += &format!(
+        "real time: audio thread {}, workers {}\n",
+        prio(r.audio_prio),
+        if r.workers == 0 {
+            "none".into()
+        } else {
+            prio(r.worker_prio)
+        }
+    );
+    s += &format!("cpu wake limit: {}\n", r.cpu_wake);
+    s += &format!(
+        "load: media {:.2} s, project (compile, every plugin) {:.2} s\n",
+        r.generate_secs, r.load_secs
+    );
+    for (name, ph) in [("PLAYING", &r.playing), ("STOPPED", &r.stopped)] {
+        let b = &ph.blocks;
+        s += &format!(
+            "{name} {:.1} s, {} blocks: DSP mean {} p50 {} p99 {} p99.9 {} max {}; over {} ; misses {}\n",
+            ph.secs,
+            b.count,
+            pc(b.mean),
+            pc(b.p50),
+            pc(b.p99),
+            pc(b.p999),
+            pc(b.max),
+            b.over,
+            ph.misses
+        );
+        s += &format!(
+            "  wake late p50 {:.1} us p99 {:.1} us max {:.1} us; audio thread page faults {} minor {} major\n",
+            ph.wake_us[0], ph.wake_us[1], ph.wake_us[2], ph.audio_faults[0], ph.audio_faults[1]
+        );
+        s += &format!(
+            "  process {:.1}% of a core, {:.0} switches/s\n",
+            ph.process_cpu, ph.process_switches
+        );
+        for t in &ph.threads {
+            s += &format!(
+                "    {:<18} {:>2} threads {:>6.1}% {:>7.0}/s\n",
+                t.name, t.threads, t.cpu, t.switches
+            );
+        }
+    }
+    s += &format!(
+        "tracks: {:.1}% of a core could be rendered ahead, {:.1}% must run live (armed, monitored, busses)\n",
+        r.ahead_able, r.live_tracks
+    );
+    s += "heaviest tracks (% of a core):";
+    for (n, v) in &r.heavy_tracks {
+        s += &format!(" {n} {v:.1}");
+    }
+    s += "\nstopped, heaviest tracks (% of a core):";
+    for (n, v) in &r.stopped_tracks {
+        s += &format!(" {n} {v:.1}");
+    }
+    s += "\nplugins (instances, % of a core in all, each):\n";
+    for (n, k, all, each) in &r.plugins_cpu {
+        s += &format!("  {n:<16} {k:>3} {all:>6.1}% {each:>6.2}%\n");
+    }
+    s += &format!(
+        "memory: {:.1} MB resident ({:.1} MB anonymous), peak {:.1} MB\n",
+        r.rss_mb, r.anon_mb, r.peak_mb
+    );
+    s += &format!(
+        "recorded {:.1} s per armed track, {} frames dropped\n",
+        r.recorded_secs, r.rec_dropped
+    );
+    s
+}
+
+fn prio(p: i32) -> String {
+    if p > 0 {
+        format!("SCHED_FIFO {p}")
+    } else {
+        "normal class (not real time)".into()
+    }
+}
+
+/// `nirudaw rtbench ...`.
+pub fn cli(args: &[String]) -> i32 {
+    const USAGE: &str = "rtbench [--frames N] [--rate HZ] [--secs S] [--warm S] [--idle S] [--tracks N] [--armed N] [--workers N|auto] [--prio N] [--load N] [--cpu-wake US] [--no-record] [--jack] [--json]";
+    let mut o = Opts::default();
+    let mut json = false;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut num = || it.next().and_then(|v| v.trim().parse::<f64>().ok());
+        let ok = match a.as_str() {
+            "--frames" => num().map(|v| o.frames = (v as usize).clamp(16, 4096)),
+            "--rate" => num().map(|v| o.rate = v as u32),
+            "--secs" => num().map(|v| o.secs = v.max(1.0)),
+            "--warm" => num().map(|v| o.warm = v.max(0.0)),
+            "--idle" => num().map(|v| o.idle = v.max(1.0)),
+            "--tracks" => num().map(|v| o.tracks = v as usize),
+            "--armed" => num().map(|v| o.armed = (v as usize).min(32)),
+            "--workers" => match it.next().map(String::as_str) {
+                Some("auto") => {
+                    o.workers = None;
+                    Some(())
+                }
+                Some(v) => v.parse::<usize>().ok().map(|n| o.workers = Some(n)),
+                None => None,
+            },
+            "--prio" => num().map(|v| o.prio = (v as i32).clamp(0, 99)),
+            "--load" => num().map(|v| o.load = v as usize),
+            "--cpu-wake" => num().map(|v| o.cpu_wake = v as u32),
+            "--no-record" => {
+                o.record = false;
+                Some(())
+            }
+            "--jack" => {
+                o.jack = true;
+                Some(())
+            }
+            "--json" => {
+                json = true;
+                Some(())
+            }
+            _ => None,
+        };
+        if ok.is_none() {
+            eprintln!("usage: nirudaw {USAGE}");
+            return 2;
+        }
+    }
+    match run(&o) {
+        Ok(r) => {
+            if json {
+                match serde_json::to_string_pretty(&r) {
+                    Ok(t) => println!("{t}"),
+                    Err(e) => {
+                        eprintln!("nirudaw rtbench: {e}");
+                        return 1;
+                    }
+                }
+            } else {
+                print!("{}", text(&r));
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("nirudaw rtbench: {e}");
+            1
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_bench_project_has_the_tracks_and_plugins_asked_for() {
+        let dir = crate::engine::tests::tmp("rtbench-project");
+        let o = Opts {
+            tracks: 6,
+            armed: 2,
+            ..Opts::default()
+        };
+        let p = project(&dir, &o, 10.0).unwrap();
+        assert_eq!(p.tracks.len(), 4 + 2 + 6);
+        assert_eq!(p.tracks.iter().filter(|t| t.arm).count(), 2);
+        let armed: Vec<_> = p.tracks.iter().filter(|t| t.arm).collect();
+        assert_eq!(armed[1].input.audio, vec![1]);
+        assert!(armed.iter().all(|t| t.monitor == Monitor::On));
+        assert_eq!(armed[0].fx[0].plugin, "nirurig");
+        // Every playback track covers the run with clips and has its
+        // plugins, a bus and the VERB send.
+        for t in p.tracks.iter().filter(|t| t.name.starts_with("PLAY")) {
+            assert_eq!(t.clips.len(), 3);
+            assert!(t.fx.len() >= 2 && t.output.is_some() && !t.sends.is_empty());
+        }
+        for s in ["drums", "bass", "chords", "voice"] {
+            assert!(dir.join(format!("media/{s}.wav")).exists());
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_stems_are_sound_and_never_clip() {
+        for (name, x) in stems(48_000) {
+            let peak = x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+            assert!(peak > 0.1 && peak < 0.9, "{name} {peak}");
+        }
+    }
+
+    #[test]
+    fn a_short_run_reports_every_phase() {
+        let base = crate::engine::tests::tmp("rtbench-run");
+        let o = Opts {
+            frames: 256,
+            secs: 1.0,
+            warm: 0.5,
+            idle: 1.0,
+            tracks: 4,
+            armed: 1,
+            workers: Some(1),
+            prio: 0,
+            ..Opts::default()
+        };
+        let r = run_at(&o, &base.join("run")).unwrap();
+        assert!(r.playing.blocks.count > 100, "{r:?}");
+        assert!(r.stopped.blocks.count > 100, "{r:?}");
+        assert!(r.playing.blocks.p99 >= r.playing.blocks.p50);
+        assert!(r.recorded_secs > 1.0, "{r:?}");
+        assert!(r.plugins_cpu.iter().any(|x| x.0 == "NIRUSTRIP"), "{r:?}");
+        assert!(text(&r).contains("PLAYING"));
+        let _ = std::fs::remove_dir_all(base);
+    }
+}

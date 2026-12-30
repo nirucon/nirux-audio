@@ -1,5 +1,6 @@
 //! The sound: the compiled program, the audio thread, media, recording
 //! and the engine's own DSP. See docs/NIRUDAW-DESIGN.md, 4.
+pub mod bench; // 1.15 perf
 pub mod dsp;
 pub mod heat;
 pub mod host;
