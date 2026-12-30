@@ -32,12 +32,13 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 // Pages (the kit's tabs; the page lives in scope slot `sample::S_PAGE`).
-pub const PAGES: &[&str] = &["Play", "Edit", "Effects", "Record", "Library"];
+pub const PAGES: &[&str] = &["Play", "Edit", "Effects", "Record", "Library", "Packs"];
 pub const PAGE_PLAY: usize = 0;
 pub const PAGE_EDIT: usize = 1;
 pub const PAGE_FX: usize = 2;
 pub const PAGE_RECORD: usize = 3;
 pub const PAGE_LIBRARY: usize = 4;
+pub const PAGE_PACKS: usize = 5;
 
 // Text slots (`lib::STRINGS`).
 pub const SLOT_SAMPLE: usize = 0;

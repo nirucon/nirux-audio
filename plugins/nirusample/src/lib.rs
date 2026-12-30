@@ -25,6 +25,7 @@ pub mod fx;
 pub mod json;
 pub mod library;
 pub mod meta;
+pub mod multi;
 pub mod params;
 pub mod peaks;
 pub mod player;
@@ -35,6 +36,8 @@ pub mod sample;
 pub mod studio;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_multi;
 #[cfg(test)]
 mod tests_studio;
 pub mod ui;
@@ -115,6 +118,11 @@ pub const STRINGS: &[&str] = &[
     "entry_tags",
     // 1.7.0 timing: "1" once the trigger was chosen by hand.
     "trigger_set",
+    // MULTI: the instrument pack (relative to the instrument home when it
+    // is inside it), its absolute path, and the loops set by hand.
+    "pack",
+    "pack_abs",
+    "loops",
 ];
 
 pub const WIDTH_PX: f32 = 980.0;
@@ -302,6 +310,7 @@ pub fn editor_spec() -> EditorSpec {
         (studio::PAGE_FX, ui::ID_FX),
         (studio::PAGE_RECORD, ui::ID_RECORD),
         (studio::PAGE_LIBRARY, ui::ID_LIBRARY),
+        (studio::PAGE_PACKS, ui::ID_PACKS),
     ] {
         w.push(Widget::Display {
             rect: PAGE_RECT,
@@ -362,9 +371,41 @@ pub struct NiruSample {
     fade_step: f32,
     tail: u32,
     heads: [f32; HEADS],
+    /// MULTI: the instrument the loader posts, its streamer and loader,
+    /// and what the editor shows of it.
+    multi_mail: Arc<Mailbox<multi::Loaded>>,
+    pub streamer: Arc<multi::Streamer>,
+    multi_loader: multi::Loader,
+    pub multi_status: Arc<multi::Status>,
+}
+
+impl Drop for NiruSample {
+    fn drop(&mut self) {
+        self.streamer.quit.store(true, Ordering::Release);
+    }
 }
 
 impl NiruSample {
+    /// Whether an instrument pack is in place (tests).
+    pub fn has_pack(&self) -> bool {
+        self.engine.multi.is_some()
+    }
+
+    /// Wait until the pack loader has finished with the current text slots
+    /// (tests; at most `secs`).
+    pub fn wait_pack(&self, secs: f32) -> bool {
+        let t = std::time::Instant::now();
+        while t.elapsed().as_secs_f32() < secs {
+            if self.multi_loader.done.load(Ordering::Acquire)
+                == self.shared.strings_gen.load(Ordering::Acquire)
+            {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        false
+    }
+
     /// Whether a sample is in place (tests and the snap tool).
     pub fn has_sample(&self) -> bool {
         self.engine.sample.is_some()
@@ -383,6 +424,29 @@ impl NiruSample {
                 != self.shared.strings_gen.load(Ordering::Acquire)
         {
             std::thread::sleep(Duration::from_millis(2));
+        }
+        // The pack too (packs take longer: up to two minutes).
+        while t.elapsed() < Duration::from_secs(120)
+            && !self.multi_loader.quit.load(Ordering::Acquire)
+            && self.multi_loader.done.load(Ordering::Acquire)
+                != self.shared.strings_gen.load(Ordering::Acquire)
+        {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// Put in an instrument the loader posted (offline: at once, and the
+    /// stream chunks the voices want are read before the block renders).
+    fn take_multi(&mut self, offline: bool) {
+        if self.multi_mail.pending() {
+            let ok = if offline {
+                self.multi_mail.take_wait(&mut self.engine.multi)
+            } else {
+                self.multi_mail.take(&mut self.engine.multi)
+            };
+            if ok {
+                self.engine.multi_changed();
+            }
         }
     }
 
@@ -476,8 +540,19 @@ impl Plugin for NiruSample {
         let studio = Arc::new(Studio::new(shared.clone(), sr, mail.clone()));
         let worker = studio::spawn(studio.clone());
         let loader = sample::spawn(shared.clone(), sr, mail.clone(), Some(studio.clone()));
+        let multi_mail = Arc::new(Mailbox::default());
+        let streamer = multi::Streamer::spawn(multi::THREAD);
+        let multi_status = Arc::new(multi::Status::default());
+        let multi_loader = multi::spawn(
+            shared.clone(),
+            sr,
+            multi_mail.clone(),
+            streamer.clone(),
+            multi_status.clone(),
+        );
         let mb = max_block.max(1);
         let mut engine = Engine::new(sr);
+        engine.streamer = Some(streamer.clone());
         // No sample chosen yet: start with the built-in sound at once, so a
         // new instance plays from its first block (the loader then posts
         // the same, or the project's sample, when it has read it).
@@ -501,6 +576,10 @@ impl Plugin for NiruSample {
             fade_step: 1.0 / (0.01 * sr),
             tail: 0,
             heads: [-1.0; HEADS],
+            multi_mail,
+            streamer,
+            multi_loader,
+            multi_status,
         }
     }
 
@@ -542,6 +621,13 @@ impl Plugin for NiruSample {
         l.fill(0.0);
         r.fill(0.0);
         self.take_sample(ctx.transport.offline);
+        self.take_multi(ctx.transport.offline);
+        if ctx.transport.offline {
+            // Offline: the chunks notes want are read before they play.
+            if let Some(p) = self.engine.pool() {
+                niruaudio::stream::wait_filled(&p, std::time::Duration::from_secs(5));
+            }
+        }
         self.engine.process(values, ctx.notes, l, r);
         if self.mail.pending() {
             // A new sample is waiting: fade the voices out, then swap.
@@ -573,6 +659,8 @@ impl Plugin for NiruSample {
     fn draw_display(id: u32, c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
         if id == 0 {
             display::draw(id, c, rect, shared, pal);
+        } else if id == ui::ID_PACKS {
+            multi::page::draw(c, rect, shared, pal);
         } else {
             ui::draw(id, c, rect, shared, pal);
         }
@@ -589,6 +677,8 @@ impl Plugin for NiruSample {
                 s.drawn();
             }
             display::look(id, shared)
+        } else if id == ui::ID_PACKS {
+            multi::page::look(shared)
         } else {
             ui::look(id, shared)
         }
@@ -596,6 +686,8 @@ impl Plugin for NiruSample {
     fn display_mouse(id: u32, ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) -> bool {
         if id == 0 {
             display::mouse(id, ev, x, y, rect, shared)
+        } else if id == ui::ID_PACKS {
+            multi::page::mouse(ev, x, y, rect, shared)
         } else {
             ui::mouse(id, ev, x, y, rect, shared)
         }
@@ -603,6 +695,8 @@ impl Plugin for NiruSample {
     fn display_help(id: u32, x: f32, y: f32, rect: R, shared: &Shared) -> Option<String> {
         if id == 0 {
             display::help(x, y, rect, shared)
+        } else if id == ui::ID_PACKS {
+            multi::page::help(x, y, rect, shared)
         } else {
             ui::help(id, x, y, rect, shared)
         }

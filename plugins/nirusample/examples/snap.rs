@@ -45,6 +45,55 @@ fn demo_sample(path: &std::path::Path) {
     std::fs::write(path, nirusample::wav::write(44100, 24, false, &[l, r])).expect("demo wav");
 }
 
+/// Two generated pad packs shaped like the owner's (no real samples).
+fn demo_packs(home: &std::path::Path) {
+    let note = |k: u8| {
+        const N: [&str; 12] = [
+            "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+        ];
+        format!("{}{}", N[k as usize % 12], k as i32 / 12 - 1)
+    };
+    for (name, arts, toml) in [
+        (
+            "DJUP",
+            &["01 Still", "02 Pulsating"][..],
+            "name = \"Djup\"\nsource = \"Generated test pads\"\ndescription = \"Two articulations of a slow dark pad\"\nsustain = \"freeze\"\nrelease_ms = 4000\n",
+        ),
+        ("CINDER", &[][..], ""),
+    ] {
+        let d = home.join(format!("NIRU-INST-{name}"));
+        let folders: Vec<std::path::PathBuf> = if arts.is_empty() {
+            vec![d.clone()]
+        } else {
+            arts.iter().map(|a| d.join(a)).collect()
+        };
+        for (j, f) in folders.iter().enumerate() {
+            std::fs::create_dir_all(f).expect("pack dir");
+            for k in (36u8..=84).step_by(6) {
+                let hz = 440.0 * ((k as f32 - 69.0) / 12.0).exp2();
+                let n = 48000 * 4;
+                let x: Vec<f32> = (0..n)
+                    .map(|i| {
+                        let t = i as f32 / 48000.0;
+                        let env = t.min(1.0) * if t > 3.0 { (-(t - 3.0) * 3.0).exp() } else { 1.0 };
+                        0.3 * env
+                            * (1.0 + 0.2 * (t * 1.5 * (j + 1) as f32).sin())
+                            * (std::f32::consts::TAU * hz * t).sin()
+                    })
+                    .collect();
+                std::fs::write(
+                    f.join(format!("{name}_{}.wav", note(k))),
+                    nirusample::wav::write(48000, 24, false, &[x]),
+                )
+                .expect("pack wav");
+            }
+        }
+        if !toml.is_empty() {
+            std::fs::write(d.join("pack.toml"), toml).expect("pack.toml");
+        }
+    }
+}
+
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let theme = a.first().map(String::as_str).unwrap_or("niru-noir");
@@ -75,6 +124,24 @@ fn main() {
         shared.set_string(0, &file.to_string_lossy());
     }
     let mut dsp = NiruSample::new(48000.0, 512, shared.clone());
+    // NIRUAUDIO_SNAP_MULTI=1: generated instrument packs in a temporary
+    // instrument home (run it with XDG_CONFIG_HOME in a temporary folder:
+    // instruments.toml is written there), one of them loaded.
+    if std::env::var("NIRUAUDIO_SNAP_MULTI").is_ok_and(|v| v == "1") {
+        let home = dir.join("Instruments");
+        demo_packs(&home);
+        let cfg = nirusample::multi::home::Config {
+            home: Some(home.clone()),
+            folders: Vec::new(),
+        };
+        nirusample::multi::home::save_config(&cfg).expect("instruments.toml");
+        shared.set_string(
+            nirusample::multi::SLOT_PACK,
+            &home.join("NIRU-INST-DJUP").to_string_lossy(),
+        );
+        dsp.wait_pack(60.0);
+        std::thread::sleep(Duration::from_millis(300));
+    }
     let values = shared.snapshot();
     let slice = values[MODE] as usize == M_SLICE;
     let keys: Vec<u8> = if slice {
@@ -118,13 +185,13 @@ fn main() {
             _ => {}
         }
     }
-    // NIRUAUDIO_SNAP_PAGE=1..4: EDIT, EFFECTS, RECORD, LIBRARY.
+    // NIRUAUDIO_SNAP_PAGE=1..5: EDIT, EFFECTS, RECORD, LIBRARY, PACKS.
     let page = std::env::var("NIRUAUDIO_SNAP_PAGE")
         .ok()
         .and_then(|v| v.parse::<usize>().ok())
         .unwrap_or(0);
     shared.scope[nirusample::sample::S_PAGE].set(page as f32);
-    if page > 0 && !empty {
+    if page > 0 && page < 5 && !empty {
         // Wait for the editor's copy, then select a part and zoom a little.
         for _ in 0..400 {
             if !dsp.studio.state().audio.is_empty() && !dsp.studio.is_busy() {

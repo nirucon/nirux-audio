@@ -11,7 +11,7 @@ repository.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-niruaudio.workspace = true
+niruaudio = { workspace = true, features = ["stream"] }
 # Decoders for loading files into the editor (all pure Rust):
 # FLAC (Apache-2.0), Ogg Vorbis (MIT or Apache-2.0, with ogg: BSD-3-Clause),
 # MP3 (MIT or Apache-2.0, a port of minimp3; 0.2 needs Rust 1.89).
@@ -20,4 +20,4 @@ lewton = { version = "0.10.2", default-features = false, features = ["ogg"] }
 nanomp3 = ">=0.1.1, <0.2"
 
 [dev-dependencies]
-niruaudio = { workspace = true, features = ["snap"] }
+niruaudio = { workspace = true, features = ["snap", "stream"] }

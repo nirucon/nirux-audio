@@ -96,6 +96,9 @@ fn mix(h: u64, v: u64) -> u64 {
 }
 
 pub fn look(_id: u32, shared: &Shared) -> u64 {
+    if shared.get(MODE) as usize >= M_MULTI {
+        return crate::multi::page::play_look(shared) ^ 0x4d55;
+    }
     let sc = &shared.scope;
     let mut h = 0xcbf2_9ce4_8422_2325u64;
     for slot in [S_STATE, S_GEN, S_SLICE_GEN, S_GRAB] {
@@ -244,6 +247,10 @@ fn device(c: &Canvas, rect: R) -> (i32, i32, i32, i32) {
 }
 
 pub fn draw(id: u32, c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
+    if shared.get(MODE) as usize >= M_MULTI {
+        crate::multi::page::draw_play(c, rect, shared, pal);
+        return;
+    }
     let key = still_key(shared, c, rect, pal);
     let (dx, dy, dw, dh) = device(c, rect);
     CACHE.with(|cache| {
@@ -365,7 +372,7 @@ fn draw_still(_id: u32, c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette)
         );
         return;
     }
-    let mode = (shared.get(MODE) as usize).min(2);
+    let mode = (shared.get(MODE) as usize).min(M_SLICE);
     let xf = |f: f32| wa.x + f.clamp(0.0, 1.0) * wa.w;
     // The waveform as one filled shape.
     let mut pts: Vec<(f32, f32)> = Vec::with_capacity(2 * WAVE_BINS + 2);
@@ -478,6 +485,9 @@ fn draw_still(_id: u32, c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette)
 // 1.7.0 timing
 /// The waveform screen's help line (TRIM, the hint, the markers).
 pub fn help(x: f32, y: f32, rect: R, shared: &Shared) -> Option<String> {
+    if shared.get(MODE) as usize >= M_MULTI {
+        return Some("MULTI: the pack's keys (bright: sounding, marks: sampled)".into());
+    }
     let local = R::new(0.0, 0.0, rect.w, rect.h);
     if shared.scope[S_STATE].get() as u32 != 2 {
         return None;
@@ -502,6 +512,9 @@ pub fn start_ms_text(shared: &Shared) -> String {
 /// begun with Shift moves it at 1/8 speed (1.7.0). TRIM puts the start
 /// where the sound starts.
 pub fn mouse(_id: u32, ev: MouseEvent, x: f32, _y: f32, rect: R, shared: &Shared) -> bool {
+    if shared.get(MODE) as usize >= M_MULTI {
+        return false;
+    }
     let local = R::new(0.0, 0.0, rect.w, rect.h);
     let wa = wave_area(local);
     let frac = ((x - wa.x) / wa.w).clamp(0.0, 1.0);

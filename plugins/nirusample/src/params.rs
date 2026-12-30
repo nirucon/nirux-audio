@@ -15,10 +15,18 @@ pub const NOTES: [&str; 128] = [
     "F#8", "G8", "G#8", "A8", "A#8", "B8", "C9", "C#9", "D9", "D#9", "E9", "F9", "F#9", "G9",
 ];
 
-pub const MODES: [&str; 3] = ["Classic", "Granular", "Slice"];
+pub const MODES: [&str; 4] = ["Classic", "Granular", "Slice", "Multi"];
 pub const M_CLASSIC: usize = 0;
 pub const M_GRANULAR: usize = 1;
 pub const M_SLICE: usize = 2;
+/// A multisampled instrument pack (zones, layers, round robins).
+pub const M_MULTI: usize = 3;
+/// MULTI: how held notes sustain past their loop start.
+pub const SUSTAINS: [&str; 2] = ["Loop", "Freeze"];
+/// MULTI: the articulations one can choose (named by the pack).
+pub const ARTS: [&str; 16] = [
+    "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16",
+];
 
 pub const SLICE_BY: [&str; 2] = ["Equal", "Transient"];
 pub const SLICE_COUNTS: [&str; 9] = ["2", "4", "8", "12", "16", "24", "32", "48", "64"];
@@ -91,12 +99,15 @@ pub const RV_DECAY: usize = 47;
 pub const WIDTH: usize = 48;
 pub const OUTPUT: usize = 49;
 pub const TRIGGER: usize = 50;
+pub const ARTICULATION: usize = 51;
+pub const WHEEL_XF: usize = 52;
+pub const SUSTAIN_MODE: usize = 53;
 
-pub const COUNT: usize = 51;
+pub const COUNT: usize = 54;
 
 pub static PARAMS: [ParamInfo; COUNT] = [
     ParamInfo::choice("mode", "Play Mode", "Mode", &MODES, 0)
-        .help("Classic keys, granular cloud or slices"),
+        .help("Classic, granular, slices or a pack"),
     ParamInfo::choice("root", "Root Key", "Root", &NOTES, 60)
         .help("The key that plays the sample as is"),
     ParamInfo::float(
@@ -391,4 +402,10 @@ pub static PARAMS: [ParamInfo; COUNT] = [
     ParamInfo::float("output", "Output", "Output", -36.0, 12.0, 0.0, Unit::Db).help("Output level"),
     ParamInfo::choice("trigger", "Trigger", "Trigger", &TRIGGERS, 0)
         .help("Hold, play to the end, or drum"),
+    ParamInfo::choice("articulation", "Articulation", "Artic", &ARTS, 0)
+        .help("MULTI: the pack's articulation"),
+    ParamInfo::toggle("wheel_xfade", "Wheel X-Fade", "Wheel", false)
+        .help("MULTI: wheel fades across articulations"),
+    ParamInfo::choice("sustain_mode", "Sustain Mode", "Sustain", &SUSTAINS, 0)
+        .help("MULTI: held notes loop or freeze"),
 ];

@@ -5,16 +5,24 @@
 //! Granular reads short windowed grains around a playhead that moves at
 //! 1 / stretch of real time (or stands still when frozen), so the pitch
 //! comes from the key alone. Slice cuts the region into equal parts or at
-//! transients and plays slice k on key C1 + k.
+//! transients and plays slice k on key C1 + k. Multi plays an
+//! instrument pack: each note starts the zones of its key and velocity
+//! (round robin in turn) in the chosen articulation, or in every
+//! articulation of the mod wheel set with the wheel crossfading them;
+//! samples loop inside their heads and stream from disk past them.
 //!
 //! Processing runs in control slices of at most `SUB` samples, split at
 //! every note's offset: pitch, glide, bend, the LFO and the filter
 //! coefficients move once per slice, the envelopes and the sample reads
 //! per sample. Nothing here allocates, locks or does I/O.
 use crate::dsp::*;
+use crate::multi::inst::{Inst, Smp, Zone, MAX_LAYERS, MAX_XF, SLOTS};
+use crate::multi::pack::ZoneLoop;
+use crate::multi::Loaded;
 use crate::params::*;
 use crate::sample::{herm, Lod, Sample, MAX_SLICES};
 use niruaudio::plugin::{Note, NoteKind};
+use niruaudio::stream::{Pool, CHUNK};
 
 /// Physical voices: the playing limit (8, 12, 16) plus room for stolen
 /// voices to fade out while the new note starts at once.
@@ -179,18 +187,25 @@ pub struct Frame {
     pub lfo_pos: f64,
     /// Classic: TRIGGERS index (keys, one-shot, drum).
     pub trigger: usize,
+    /// Multi: the chosen articulation, the mod wheel crossfade, and
+    /// sustain by Freeze rather than the loop.
+    pub art: usize,
+    pub wheel_xf: bool,
+    pub freeze_sustain: bool,
 }
 
 impl Frame {
-    pub fn new(v: &[f32], s: &Sample, sr: f32) -> Frame {
-        let len = s.len as f64;
+    /// The settings for a sample of `len` frames whose normalize gain is
+    /// `norm` (Multi: any length, it uses no positions).
+    pub fn new(v: &[f32], len: usize, norm: f32, sr: f32) -> Frame {
+        let len = len as f64;
         let pct = |i: usize| (v[i] as f64 * 0.01).clamp(0.0, 1.0) * len;
         let min_len = 64f64.min(len);
         let s0 = pct(START).min(pct(END)).min(len - min_len);
         let s1 = pct(START).max(pct(END)).max(s0 + min_len).min(len);
         let l0 = pct(LOOP_START).min(pct(LOOP_END)).clamp(s0, s1);
         let l1 = pct(LOOP_START).max(pct(LOOP_END)).clamp(s0, s1);
-        let mode = (v[MODE] as usize).min(2);
+        let mode = (v[MODE] as usize).min(M_MULTI);
         let trigger = if mode == M_CLASSIC {
             (v.get(TRIGGER).copied().unwrap_or(0.0) as usize).min(T_DRUM)
         } else {
@@ -212,7 +227,7 @@ impl Frame {
             l1,
             xf: (v[XFADE] as f64 * 0.01).clamp(0.0, 1.0) * 0.5 * (l1 - l0),
             reverse: v[REVERSE] >= 0.5,
-            norm: if v[NORMALIZE] >= 0.5 { s.norm } else { 1.0 },
+            norm: if v[NORMALIZE] >= 0.5 { norm } else { 1.0 },
             position: (v[POSITION] as f64 * 0.01).clamp(0.0, 1.0),
             spray: v[SPRAY].max(0.0) as f64 * 0.001 * sr as f64,
             grain_len: ((size_s * sr) as u32).max(16),
@@ -238,6 +253,9 @@ impl Frame {
             lfo_oct: 3.0 * v[LFO_FILTER] * 0.01,
             lfo_pos: 0.25 * v[LFO_POS] as f64 * 0.01,
             trigger,
+            art: v.get(ARTICULATION).copied().unwrap_or(0.0).max(0.0) as usize,
+            wheel_xf: v.get(WHEEL_XF).copied().unwrap_or(0.0) >= 0.5,
+            freeze_sustain: v.get(SUSTAIN_MODE).copied().unwrap_or(0.0) >= 0.5,
         }
     }
 }
@@ -251,6 +269,139 @@ struct Ctl {
     kill_step: f32,
     freeze_k: f64,
     fade_len: f64,
+    /// Multi: the mod wheel, 0..1 (smoothed).
+    wheel: f32,
+    /// Multi: the fade at a file's end, and Freeze's grain length,
+    /// spray, and the step of its fade in.
+    mfade_len: f64,
+    fz_len: u32,
+    fz_spray: f64,
+    fz_step: f32,
+}
+
+/// Multi, Freeze: grains a layer has going at most, and their gain (sine
+/// windows overlapping by half keep the power).
+const FZ_GRAINS: usize = 3;
+const FZ_GAIN: f32 = 0.85;
+
+/// Multi: one zone a voice plays.
+#[derive(Clone, Copy, Debug)]
+struct Layer {
+    zone: u32,
+    /// Where it reads (frames at the host rate).
+    pos: f64,
+    /// Which of the voice's articulations it belongs to (the wheel gain).
+    wheel: u8,
+    /// Its stream slot (-1: none) and that slot's generation.
+    slot: i16,
+    gen: u32,
+    /// The next chunk to hand back.
+    next_done: u32,
+    /// It reads only this far (the head, when no slot was free).
+    limit: usize,
+    done: bool,
+    /// It has reached its loop start (Held: a release now keeps looping).
+    entered: bool,
+    /// Let go before its loop: it plays on into the file's own tail.
+    free: bool,
+    /// Freeze: the grain cloud has taken over (`fz_mix` 0..1 the fade into
+    /// it), where it scans and which way, and the grains (on, pos, age).
+    fz: bool,
+    fz_mix: f32,
+    scan: f64,
+    sdir: f64,
+    spawn: f32,
+    grains: [(bool, f64, u32); FZ_GRAINS],
+}
+
+impl Default for Layer {
+    fn default() -> Self {
+        Layer {
+            zone: 0,
+            pos: 0.0,
+            wheel: 0,
+            slot: -1,
+            gen: 0,
+            next_done: 0,
+            limit: 0,
+            done: true,
+            entered: false,
+            free: false,
+            fz: false,
+            fz_mix: 0.0,
+            scan: 0.0,
+            sdir: 1.0,
+            spawn: 0.0,
+            grains: [(false, 0.0, 0); FZ_GRAINS],
+        }
+    }
+}
+
+/// What a layer reads beyond the head: its slot, generation and limit.
+#[derive(Clone, Copy)]
+struct Rd {
+    slot: i16,
+    gen: u32,
+    limit: usize,
+}
+
+/// Frame `i` of channel `c` of a sample: from its head, or from the
+/// layer's stream chunk (silence and an underrun when it is not there).
+#[inline]
+fn frame_at(s: &Smp, pool: &Pool, ly: &Rd, i: i64, c: usize, under: &mut u32) -> f32 {
+    if i < 0 || i as usize >= s.frames {
+        return 0.0;
+    }
+    let i = i as usize;
+    let c = c.min(s.chans - 1);
+    if i < s.head_len {
+        return s.head[c * s.head_len + i];
+    }
+    if ly.slot < 0 || i >= ly.limit.max(s.head_len) {
+        return 0.0;
+    }
+    let k = i - s.head_len;
+    match pool.chunk(ly.slot as usize, ly.gen, (k / CHUNK) as u32) {
+        Some(ch) => ch[c * CHUNK + k % CHUNK],
+        None => {
+            *under += 1;
+            0.0
+        }
+    }
+}
+
+/// Hermite read at `p` (both channels; mono samples give the same twice).
+#[inline]
+fn read_multi(s: &Smp, pool: &Pool, ly: &Rd, p: f64, under: &mut u32) -> (f32, f32) {
+    let i = p.floor();
+    let t = (p - i) as f32;
+    let i = i as i64;
+    if i >= 1 && (i + 2) < s.head_len as i64 {
+        let j = i as usize;
+        let h = s.head_len;
+        let d = &s.head[j - 1..j + 3];
+        let l = herm(d[0], d[1], d[2], d[3], t);
+        if s.chans > 1 {
+            let d = &s.head[h + j - 1..h + j + 3];
+            return (l, herm(d[0], d[1], d[2], d[3], t));
+        }
+        return (l, l);
+    }
+    let f = |c: usize, u: &mut u32| {
+        herm(
+            frame_at(s, pool, ly, i - 1, c, u),
+            frame_at(s, pool, ly, i, c, u),
+            frame_at(s, pool, ly, i + 1, c, u),
+            frame_at(s, pool, ly, i + 2, c, u),
+            t,
+        )
+    };
+    let l = f(0, under);
+    if s.chans > 1 {
+        (l, f(1, under))
+    } else {
+        (l, l)
+    }
 }
 
 struct Voice {
@@ -277,6 +428,11 @@ struct Voice {
     grains: [Grain; MAX_GRAINS],
     rng: Rng,
     filt: [Filter; 2],
+    /// Multi: the zones it plays.
+    multi: bool,
+    layers: [Layer; MAX_LAYERS],
+    /// Articulations crossfaded by the wheel (1: no crossfade).
+    wheel_n: u8,
 }
 
 impl Voice {
@@ -303,6 +459,9 @@ impl Voice {
             grains: [Grain::default(); MAX_GRAINS],
             rng: Rng(seed.max(1)),
             filt: [Filter::default(); 2],
+            multi: false,
+            layers: [Layer::default(); MAX_LAYERS],
+            wheel_n: 1,
         }
     }
 
@@ -313,6 +472,10 @@ impl Voice {
         self.fenv = Env::default();
         for g in self.grains.iter_mut() {
             g.on = false;
+        }
+        // (Stream slots are handed back by the engine's sweep.)
+        for ly in self.layers.iter_mut() {
+            ly.done = true;
         }
     }
 
@@ -421,6 +584,244 @@ impl Voice {
             out_r[i] += yr * g;
         }
         if self.env.done() {
+            self.stop();
+        }
+    }
+
+    /// Multi: render a slice of the voice's zones (see `render`).
+    #[allow(clippy::too_many_arguments)]
+    fn render_multi(
+        &mut self,
+        f: &Frame,
+        ld: &Loaded,
+        c: &Ctl,
+        amp: &EnvCoefs,
+        fenv: &EnvCoefs,
+        out_l: &mut [f32],
+        out_r: &mut [f32],
+        under: &mut u32,
+    ) {
+        let n = out_l.len();
+        let inst: &Inst = &ld.inst;
+        let pool: &Pool = &ld.pool;
+        if self.glide_step > 0.0 {
+            let d = self.target - self.pitch;
+            let step = self.glide_step * n as f32;
+            if d.abs() <= step {
+                self.pitch = self.target;
+                self.glide_step = 0.0;
+            } else {
+                self.pitch += step.copysign(d);
+            }
+        }
+        let fe = self.fenv.out as f32;
+        let coefs = if f.ftype != F_OFF {
+            let oct =
+                f.fenv_oct * fe + f.keytrack * (self.key as f32 - 60.0) / 12.0 + c.lfo * f.lfo_oct;
+            design(
+                f.ftype,
+                c.sr,
+                f.cutoff * oct.clamp(-12.0, 12.0).exp2(),
+                f.reso,
+            )
+        } else {
+            FilterCoefs::default()
+        };
+        // The wheel's gain for each articulation (equal power between the
+        // two it sits between).
+        let mut wg = [1.0f32; MAX_XF];
+        let m = self.wheel_n.max(1) as usize;
+        if m > 1 {
+            let p = c.wheel.clamp(0.0, 1.0) * (m - 1) as f32;
+            for (j, g) in wg.iter_mut().enumerate().take(m) {
+                let d = (j as f32 - p).abs().min(1.0);
+                *g = (d * std::f32::consts::FRAC_PI_2).cos().max(0.0);
+            }
+        }
+        let held = !self.released || self.pedal;
+        let bend = f.tune + c.bend + c.lfo * f.lfo_semis;
+        let mut bl = [0.0f32; SUB];
+        let mut br = [0.0f32; SUB];
+        let mut alive = false;
+        let freeze = f.freeze_sustain;
+        let rng = &mut self.rng;
+        for ly in self.layers.iter_mut() {
+            if ly.done {
+                continue;
+            }
+            let Some(z) = inst.zones.get(ly.zone as usize) else {
+                ly.done = true;
+                continue;
+            };
+            let Some(s) = inst.samples.get(z.sample as usize) else {
+                ly.done = true;
+                continue;
+            };
+            let semis = (self.pitch - z.center) * z.keytrack + bend;
+            let inc = ((semis / 12.0).exp2() as f64).clamp(1.0 / 256.0, 32.0);
+            let g = z.gain * wg[(ly.wheel as usize).min(MAX_XF - 1)];
+            let rd = Rd {
+                slot: ly.slot,
+                gen: ly.gen,
+                limit: ly.limit,
+            };
+            // The loop it plays now, if any.
+            if z.looping == ZoneLoop::Held && !held && !ly.entered {
+                ly.free = true;
+            }
+            let lp = match z.looping {
+                ZoneLoop::Continuous => Some((z.l0, z.l1, z.xf)),
+                ZoneLoop::Sustain if held => Some((z.l0, z.l1, z.xf)),
+                ZoneLoop::Held if !ly.free => s.cell.get(),
+                _ => None,
+            };
+            let lp = lp.filter(|l| l.1 - l.0 >= 32.0 && l.1 <= s.head_len as f64);
+            let end = if ly.limit < s.frames {
+                ly.limit as f64
+            } else {
+                s.frames as f64
+            };
+            // Freeze needs room for its grains in the loop.
+            let glen = c.fz_len;
+            let fz_ok = freeze
+                && z.looping == ZoneLoop::Held
+                && lp.is_some_and(|l| l.1 - l.0 > 3.0 * glen as f64 * inc);
+            if !fz_ok {
+                ly.fz = false;
+            }
+            for i in 0..n {
+                let p = ly.pos;
+                let (mut a, mut b) = (0.0f32, 0.0f32);
+                if let Some((l0, l1, xf)) = lp {
+                    if p >= l0 {
+                        if !ly.entered {
+                            ly.entered = true;
+                        }
+                        if fz_ok && !ly.fz {
+                            ly.fz = true;
+                            ly.fz_mix = 0.0;
+                            ly.scan = p;
+                            ly.sdir = 1.0;
+                            ly.spawn = 0.0;
+                        }
+                    }
+                    if !(ly.fz && ly.fz_mix >= 1.0) {
+                        // The seam: the frames before the loop end fade
+                        // (equal power) into the frames before its start.
+                        let len = l1 - l0;
+                        let x = xf.min(l0).min(0.5 * len);
+                        if x > 0.5 && p >= l1 - x && p < l1 {
+                            let t = ((p - (l1 - x)) / x) as f32;
+                            let u = read_multi(s, pool, &rd, p, under);
+                            let v = read_multi(s, pool, &rd, p - len, under);
+                            let (fo, fi) = (sin_t(0.25 + 0.25 * t), sin_t(0.25 * t));
+                            a = u.0 * fo + v.0 * fi;
+                            b = u.1 * fo + v.1 * fi;
+                        } else {
+                            (a, b) = read_multi(s, pool, &rd, p, under);
+                        }
+                        let mut q = p + inc;
+                        if q >= l1 {
+                            q -= len;
+                            if q >= l1 || q < 0.0 {
+                                q = l0;
+                            }
+                        }
+                        ly.pos = q;
+                    } else {
+                        ly.pos = p;
+                    }
+                    if ly.fz {
+                        // Grains from a position scanning slowly through
+                        // the loop, sprayed a little; faded in over 0.2 s.
+                        let top = l1 - glen as f64 * inc - 2.0;
+                        ly.scan += 0.25 * ly.sdir;
+                        if ly.scan >= top {
+                            ly.scan = top;
+                            ly.sdir = -1.0;
+                        } else if ly.scan <= l0 {
+                            ly.scan = l0;
+                            ly.sdir = 1.0;
+                        }
+                        ly.spawn -= 1.0;
+                        if ly.spawn <= 0.0 {
+                            ly.spawn += 0.5 * glen as f32 * (1.0 + 0.1 * rng.bi());
+                            if let Some(k) = ly.grains.iter().position(|g| !g.0) {
+                                let at = (ly.scan + c.fz_spray * rng.bi() as f64).clamp(l0, top);
+                                ly.grains[k] = (true, at, 0);
+                            }
+                        }
+                        let (mut ga, mut gb) = (0.0f32, 0.0f32);
+                        for gr in ly.grains.iter_mut().filter(|g| g.0) {
+                            let w = c.win[((gr.2 as usize * WIN) / glen as usize).min(WIN)];
+                            let (u, v) = read_multi(s, pool, &rd, gr.1, under);
+                            ga += u * w;
+                            gb += v * w;
+                            gr.1 += inc;
+                            gr.2 += 1;
+                            if gr.2 >= glen {
+                                gr.0 = false;
+                            }
+                        }
+                        if ly.fz_mix < 1.0 {
+                            ly.fz_mix = (ly.fz_mix + c.fz_step).min(1.0);
+                        }
+                        let m = ly.fz_mix;
+                        let straight = sin_t(0.25 + 0.25 * m);
+                        let k = sin_t(0.25 * m) * FZ_GAIN;
+                        a = a * straight + ga * k;
+                        b = b * straight + gb * k;
+                    }
+                } else {
+                    let left = end - 1.0 - p;
+                    if left <= 0.0 {
+                        ly.done = true;
+                        break;
+                    }
+                    (a, b) = read_multi(s, pool, &rd, p, under);
+                    // A file cut while it sounds ends with a short fade.
+                    if left < c.mfade_len {
+                        let k = (left / c.mfade_len) as f32;
+                        a *= k;
+                        b *= k;
+                    }
+                    ly.pos = p + inc;
+                }
+                bl[i] += a * g;
+                br[i] += b * g;
+            }
+            // Chunks behind the read position go back to the pool (a
+            // loop stays inside the head, so only a free run gets here).
+            if ly.slot >= 0 {
+                let need = ly.pos.floor() as i64 - 2 - s.head_len as i64;
+                while need >= 0 && (ly.next_done as i64 + 1) * CHUNK as i64 <= need {
+                    pool.done(ly.slot as usize, ly.gen, ly.next_done);
+                    ly.next_done += 1;
+                }
+            }
+            alive |= !ly.done;
+        }
+        let gain = self.vel_gain * VOICE_GAIN;
+        for i in 0..n {
+            let (mut yl, mut yr) = (bl[i], br[i]);
+            if f.ftype != F_OFF {
+                yl = self.filt[0].tick(f.ftype, yl, &coefs);
+                yr = self.filt[1].tick(f.ftype, yr, &coefs);
+            }
+            self.fenv.tick(fenv);
+            let mut g = self.env.tick(amp) * gain;
+            if self.killing {
+                self.kill -= c.kill_step;
+                if self.kill <= 0.0 {
+                    self.stop();
+                    return;
+                }
+                g *= self.kill;
+            }
+            out_l[i] += yl * g;
+            out_r[i] += yr * g;
+        }
+        if !alive || self.env.done() {
             self.stop();
         }
     }
@@ -593,6 +994,18 @@ pub struct Engine {
     pub nslices: usize,
     slice_key: [f32; 6],
     pub slices_changed: bool,
+    /// Multi: the instrument, its stream slots, the round robin turns
+    /// (per articulation and key) and the mod wheel.
+    pub multi: Option<Box<Loaded>>,
+    pub streamer: Option<std::sync::Arc<crate::multi::Streamer>>,
+    slot_used: [bool; SLOTS],
+    slot_gen: [u32; SLOTS],
+    turns: Box<[[u32; 128]; 32]>,
+    wheel: f32,
+    wheel_target: f32,
+    last_mode: usize,
+    /// Stream reads that came too late (counted, shown by the editor).
+    pub underruns: u32,
 }
 
 impl Engine {
@@ -622,6 +1035,15 @@ impl Engine {
             nslices: 0,
             slice_key: [f32::NAN; 6],
             slices_changed: true,
+            multi: None,
+            streamer: None,
+            slot_used: [false; SLOTS],
+            slot_gen: [0; SLOTS],
+            turns: Box::new([[0; 128]; 32]),
+            wheel: 0.0,
+            wheel_target: 0.0,
+            last_mode: usize::MAX,
+            underruns: 0,
         }
     }
 
@@ -636,6 +1058,46 @@ impl Engine {
         self.bend = 0.0;
         self.bend_target = 0.0;
         self.pedal = false;
+        self.sweep_slots();
+    }
+
+    /// Hand back the stream slots of layers that ended.
+    fn sweep_slots(&mut self) {
+        let pool = self.multi.as_deref().map(|m| &*m.pool);
+        for v in self.voices.iter_mut() {
+            for ly in v.layers.iter_mut() {
+                if ly.slot >= 0 && (ly.done || !v.on) {
+                    let s = ly.slot as usize;
+                    if let Some(p) = pool {
+                        if s < p.len() {
+                            p.stop(s);
+                        }
+                    }
+                    if s < SLOTS {
+                        self.slot_used[s] = false;
+                    }
+                    ly.slot = -1;
+                }
+            }
+        }
+    }
+
+    /// The instrument was replaced (its pool with it): every voice stops.
+    pub fn multi_changed(&mut self) {
+        for v in self.voices.iter_mut() {
+            v.stop();
+            for ly in v.layers.iter_mut() {
+                ly.slot = -1;
+            }
+        }
+        self.slot_used = [false; SLOTS];
+        self.mono = None;
+        self.stack_len = 0;
+    }
+
+    /// The stream pool of the instrument (tests, offline waits).
+    pub fn pool(&self) -> Option<std::sync::Arc<Pool>> {
+        self.multi.as_ref().map(|m| m.pool.clone())
     }
 
     /// Put in a new sample (the old one is returned to be dropped
@@ -651,6 +1113,7 @@ impl Engine {
         for v in self.voices.iter_mut() {
             v.stop();
         }
+        self.sweep_slots();
         self.mono = None;
         self.stack_len = 0;
         self.slice_key = [f32::NAN; 6];
@@ -668,12 +1131,28 @@ impl Engine {
 
     /// Read positions of the sounding voices as fractions of the sample.
     pub fn heads(&self, values: &[f32], out: &mut [f32]) -> usize {
+        let mode = (values[MODE] as usize).min(M_MULTI);
+        if mode == M_MULTI {
+            // Multi: the keys that sound, as fractions of the keyboard.
+            let mut k = 0;
+            for v in self.voices.iter().filter(|v| v.on && !v.killing && v.multi) {
+                if k >= out.len() {
+                    break;
+                }
+                out[k] = v.key as f32 / 127.0;
+                k += 1;
+            }
+            return k;
+        }
         let Some(s) = self.sample.as_ref() else {
             return 0;
         };
-        let mode = (values[MODE] as usize).min(2);
         let mut k = 0;
-        for v in self.voices.iter().filter(|v| v.on && !v.killing) {
+        for v in self
+            .voices
+            .iter()
+            .filter(|v| v.on && !v.killing && !v.multi)
+        {
             if k >= out.len() {
                 break;
             }
@@ -788,6 +1267,9 @@ impl Engine {
 
     /// Start a voice in slot `i`.
     fn start(&mut self, i: usize, f: &Frame, key: u8, vel: f32, from_pitch: Option<f32>) -> bool {
+        if f.mode == M_MULTI {
+            return self.start_multi(i, f, key, vel, from_pitch);
+        }
         if self.sample.is_none() {
             return false;
         }
@@ -806,8 +1288,10 @@ impl Engine {
         } else {
             key as f32 - f.root
         };
+        self.free_layers(i);
         let v = &mut self.voices[i];
         v.stop();
+        v.multi = false;
         v.on = true;
         v.key = key;
         v.vel_gain = 1.0 - f.vel_sens + f.vel_sens * vel * vel;
@@ -833,6 +1317,144 @@ impl Engine {
         true
     }
 
+    /// Hand back the stream slots of voice `i` (about to be reused).
+    fn free_layers(&mut self, i: usize) {
+        let pool = self.multi.as_deref().map(|m| &*m.pool);
+        for ly in self.voices[i].layers.iter_mut() {
+            if ly.slot >= 0 {
+                let s = ly.slot as usize;
+                if let Some(p) = pool {
+                    if s < p.len() {
+                        p.stop(s);
+                    }
+                }
+                if s < SLOTS {
+                    self.slot_used[s] = false;
+                }
+                ly.slot = -1;
+            }
+            ly.done = true;
+        }
+    }
+
+    /// Multi: start voice `i` on the zones of `key` at `vel`.
+    fn start_multi(
+        &mut self,
+        i: usize,
+        f: &Frame,
+        key: u8,
+        vel: f32,
+        from_pitch: Option<f32>,
+    ) -> bool {
+        self.free_layers(i);
+        let Some(ld) = self.multi.as_deref() else {
+            return false;
+        };
+        let inst: &Inst = &ld.inst;
+        let pool: &Pool = &ld.pool;
+        let v127 = (vel * 127.0).round().clamp(1.0, 127.0) as u8;
+        let arts = inst.playing(f.art, f.wheel_xf);
+        let mut layers = [Layer::default(); MAX_LAYERS];
+        let mut nl = 0;
+        let mut choke = [0u32; MAX_LAYERS];
+        for (j, &a) in arts.iter().enumerate().take(MAX_XF) {
+            let a = a as usize;
+            let t = &mut self.turns[a % 32][(key & 127) as usize];
+            let mut picked = [0u32; MAX_LAYERS];
+            let m = inst.select(a, key, v127, *t, &mut picked);
+            if m > 0 {
+                *t = t.wrapping_add(1);
+            }
+            for &zi in picked.iter().take(m) {
+                if nl >= MAX_LAYERS {
+                    break;
+                }
+                let z: &Zone = &inst.zones[zi as usize];
+                let smp = &inst.samples[z.sample as usize];
+                choke[nl] = z.group;
+                layers[nl] = Layer {
+                    zone: zi,
+                    pos: z.offset,
+                    wheel: j as u8,
+                    limit: smp.frames,
+                    done: false,
+                    ..Layer::default()
+                };
+                if smp.streamed() {
+                    match (0..pool.len().min(SLOTS)).find(|&s| !self.slot_used[s]) {
+                        Some(s) => {
+                            self.slot_used[s] = true;
+                            self.slot_gen[s] = self.slot_gen[s].wrapping_add(1).max(1);
+                            pool.start(s, self.slot_gen[s], z.sample);
+                            layers[nl].slot = s as i16;
+                            layers[nl].gen = self.slot_gen[s];
+                            if let Some(st) = self.streamer.as_ref() {
+                                st.kick.store(true, std::sync::atomic::Ordering::Release);
+                            }
+                        }
+                        None => layers[nl].limit = smp.head_len,
+                    }
+                }
+                nl += 1;
+            }
+        }
+        if nl == 0 {
+            return false;
+        }
+        // Choke groups: this note stops the zones whose off_by is its group.
+        for &g in choke.iter().take(nl).filter(|&&g| g != 0) {
+            for (k, v) in self.voices.iter_mut().enumerate() {
+                if k != i
+                    && v.on
+                    && v.multi
+                    && v.layers.iter().any(|ly| {
+                        !ly.done
+                            && inst
+                                .zones
+                                .get(ly.zone as usize)
+                                .is_some_and(|z| z.off_by == g)
+                    })
+                {
+                    v.killing = true;
+                }
+            }
+        }
+        self.order += 1;
+        let v = &mut self.voices[i];
+        v.stop();
+        v.layers = layers;
+        v.multi = true;
+        v.wheel_n = arts.len().clamp(1, MAX_XF) as u8;
+        v.on = true;
+        v.key = key;
+        v.vel_gain = 1.0 - f.vel_sens + f.vel_sens * vel * vel;
+        v.released = false;
+        v.pedal = false;
+        v.order = self.order;
+        v.kill = 1.0;
+        v.filt = [Filter::default(); 2];
+        match from_pitch {
+            Some(p) if f.glide > 1.0 => {
+                v.pitch = p;
+                v.aim(key as f32, f.glide);
+            }
+            _ => v.aim(key as f32, 0.0),
+        }
+        v.env.gate_on();
+        v.fenv.gate_on();
+        true
+    }
+
+    /// The pitch a key aims at: semitones from the root (Classic,
+    /// Granular), or the key itself (Multi).
+    fn target(f: &Frame, key: u8) -> f32 {
+        if f.mode == M_MULTI {
+            key as f32
+        } else {
+            key as f32 - f.root
+        }
+    }
+
     fn push_key(&mut self, key: u8) {
         self.remove_key(key);
         if self.stack_len == self.stack.len() {
@@ -856,7 +1478,11 @@ impl Engine {
     }
 
     fn note_on(&mut self, f: &Frame, key: u8, vel: f32) {
-        if self.sample.is_none() {
+        if f.mode == M_MULTI {
+            if self.multi.is_none() {
+                return;
+            }
+        } else if self.sample.is_none() {
             return;
         }
         if f.vmode == 0 {
@@ -878,7 +1504,7 @@ impl Engine {
             if legato {
                 let v = &mut self.voices[i];
                 v.key = key;
-                v.aim(key as f32 - f.root, f.glide);
+                v.aim(Self::target(f, key), f.glide);
                 return;
             }
             // Mono: the old note fades out, the new one starts (gliding
@@ -936,7 +1562,7 @@ impl Engine {
             } else {
                 let v = &mut self.voices[i];
                 v.key = back;
-                v.aim(back as f32 - f.root, f.glide);
+                v.aim(Self::target(f, back), f.glide);
             }
         } else if self.pedal {
             self.voices[i].pedal = true;
@@ -963,6 +1589,7 @@ impl Engine {
                 self.remove_key(key);
             }
             NoteKind::Bend(b) => self.bend_target = b.clamp(-1.0, 1.0),
+            NoteKind::Cc(1, val) => self.wheel_target = val.clamp(0.0, 1.0),
             NoteKind::Cc(64, val) => {
                 let down = val >= 0.5;
                 if self.pedal && !down {
@@ -980,7 +1607,29 @@ impl Engine {
     /// Add the voices' sound for `l.len()` samples into `l` and `r`.
     pub fn process(&mut self, values: &[f32], notes: &[Note], l: &mut [f32], r: &mut [f32]) {
         let sr = self.sr;
-        let Some(frame) = self.sample.as_ref().map(|s| Frame::new(values, s, sr)) else {
+        let mode = (values[MODE] as usize).min(M_MULTI);
+        if mode != self.last_mode {
+            // Another engine: what the last one played stops.
+            if self.last_mode != usize::MAX {
+                for v in self.voices.iter_mut() {
+                    v.stop();
+                }
+                self.sweep_slots();
+                self.mono = None;
+                self.stack_len = 0;
+            }
+            self.last_mode = mode;
+        }
+        let frame = if mode == M_MULTI {
+            self.multi
+                .as_ref()
+                .map(|_| Frame::new(values, 1 << 24, 1.0, sr))
+        } else {
+            self.sample
+                .as_ref()
+                .map(|s| Frame::new(values, s.len, s.norm, sr))
+        };
+        let Some(frame) = frame else {
             // Nothing to play: notes are dropped, voices are already off.
             return;
         };
@@ -1007,6 +1656,11 @@ impl Engine {
             kill_step: 1.0 / (0.004 * sr),
             freeze_k: 1.0 - (-1.0 / (0.03 * sr as f64)).exp(),
             fade_len: (0.003 * sr) as f64,
+            wheel: 0.0,
+            mfade_len: (0.015 * sr) as f64,
+            fz_len: ((0.2 * sr) as u32).max(64),
+            fz_spray: (0.015 * sr) as f64,
+            fz_step: 1.0 / (0.2 * sr),
         };
         let n = l.len();
         let mut at = 0;
@@ -1063,13 +1717,34 @@ impl Engine {
             // Bend (smoothed over about 4 ms) and the LFO.
             let k = (len as f32 / (0.004 * sr)).min(1.0);
             self.bend += (self.bend_target - self.bend) * k;
+            let kw = (len as f32 / (0.01 * sr)).min(1.0);
+            self.wheel += (self.wheel_target - self.wheel) * kw;
             self.lfo.advance(f.lfo_rate as f64 * len as f64 / sr as f64);
             let ctl = Ctl {
                 bend: self.bend * f.bend_range,
                 lfo: self.lfo.value(f.lfo_shape),
+                wheel: self.wheel,
                 ..ctl0
             };
-            if let Some(s) = self.sample.as_deref() {
+            if f.mode == M_MULTI {
+                if let Some(ld) = self.multi.as_deref() {
+                    let (amp, fenv) = (&self.amp, &self.fenv);
+                    let mut under = 0;
+                    for v in self.voices.iter_mut().filter(|v| v.on && v.multi) {
+                        v.render_multi(
+                            f,
+                            ld,
+                            &ctl,
+                            amp,
+                            fenv,
+                            &mut l[at..end],
+                            &mut r[at..end],
+                            &mut under,
+                        );
+                    }
+                    self.underruns = self.underruns.wrapping_add(under);
+                }
+            } else if let Some(s) = self.sample.as_deref() {
                 let (amp, fenv) = (&self.amp, &self.fenv);
                 for v in self.voices.iter_mut().filter(|v| v.on) {
                     v.render(f, s, &ctl, amp, fenv, &mut l[at..end], &mut r[at..end]);
@@ -1093,6 +1768,9 @@ impl Engine {
                 _ => self.handle(f, &nt),
             }
             next += 1;
+        }
+        if mode == M_MULTI {
+            self.sweep_slots();
         }
     }
 }
