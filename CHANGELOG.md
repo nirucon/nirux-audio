@@ -1,8 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.63.1 (2026-12-29)
 
-- NIRUDAW: two saves within the same second no longer overwrite each other's version in versions/; the second gets a -2 suffix.
+- NIRUDAW 1.13.1: two saves within the same second no longer overwrite
+  each other's version in `versions/`; the second gets a `-2` suffix.
 
 ## 0.63.0 (2026-12-29)
 
