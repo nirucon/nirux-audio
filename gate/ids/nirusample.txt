@@ -1,4 +1,4 @@
-0	Play Mode	0	2	1
+0	Play Mode	0	3	1
 1	Root Key	0	127	1
 2	Transpose	-24	24	0
 3	Fine Tune	-100	100	0
@@ -48,3 +48,7 @@
 47	Reverb Decay	300	30000	0
 48	Width	0	200	0
 49	Output	-36	12	0
+50	Trigger	0	2	1
+51	Articulation	0	15	1
+52	Wheel X-Fade	0	1	1
+53	Sustain Mode	0	1	1
