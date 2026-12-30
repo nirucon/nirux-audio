@@ -154,8 +154,8 @@ pub fn read_header(f: &mut File) -> Result<Header, String> {
 /// The header of a WAV or FLAC file (by its first bytes).
 pub fn header_of(path: &Path) -> Result<Header, String> {
     let mut f = File::open(path).map_err(|e| format!("{}: {e}", short_name(path)))?;
-    if crate::flac::is_flac(&mut f) {
-        return crate::flac::read_header(&mut f);
+    if super::flac::is_flac(&mut f) {
+        return super::flac::read_header(&mut f);
     }
     read_header(&mut f)
 }
@@ -259,7 +259,7 @@ mod tests {
 
     #[test]
     fn reads_headers_and_ranges_of_every_format() {
-        let dir = std::env::temp_dir().join(format!("nirudrums-wav-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("niruaudio-wav-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let a: Vec<f32> = (0..300).map(|i| ((i as f32) * 0.05).sin() * 0.8).collect();
         let b: Vec<f32> = a.iter().map(|v| -v * 0.5).collect();

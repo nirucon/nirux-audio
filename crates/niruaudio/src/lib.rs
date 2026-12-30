@@ -33,7 +33,10 @@ pub mod rack;
 #[cfg(all(feature = "decoders", feature = "engines"))]
 pub mod samplekit;
 pub mod settle;
+pub mod sfz;
 pub mod shared;
 pub mod simd;
+#[cfg(feature = "stream")]
+pub mod stream;
 pub mod wav;
 pub mod wrap;

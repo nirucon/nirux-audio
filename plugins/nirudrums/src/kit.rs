@@ -4,8 +4,6 @@
 //! (heads in RAM, the rest streamed), instruments with velocity layers
 //! and round robins, and the choice of a sample for a hit.
 use crate::params::{BUSES, PIECES};
-use crate::wav;
-use std::path::PathBuf;
 
 /// Articulations: the internal targets of the mapping presets.
 pub const KICK: u8 = 0;
@@ -557,51 +555,7 @@ pub fn route_mics(names: &[String]) -> Vec<KitChannel> {
 
 // ------------------------------------------------------------- samples
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct FileInfo {
-    pub path: PathBuf,
-    pub header: wav::Header,
-    /// Where the FLAC frames start (FLAC files that stream).
-    pub index: Option<crate::flac::Index>,
-}
-
-/// Scratch for reading WAV and FLAC frames (reused).
-#[derive(Default)]
-pub struct ReadBufs {
-    pub bytes: Vec<u8>,
-    pub flac: crate::flac::Scratch,
-}
-
-impl FileInfo {
-    /// Read `count` frames from `start` of the wanted file channels:
-    /// `out(index_in_wanted, frame, value)`. Returns the frames read.
-    pub fn read(
-        &self,
-        f: &std::fs::File,
-        start: usize,
-        count: usize,
-        wanted: &[usize],
-        bufs: &mut ReadBufs,
-        out: impl FnMut(usize, usize, f32),
-    ) -> usize {
-        if self.header.flac.is_some() {
-            crate::flac::read_frames(
-                f,
-                &self.header,
-                self.index.as_ref(),
-                start,
-                count,
-                wanted,
-                &mut bufs.flac,
-                out,
-            )
-            .unwrap_or(0)
-        } else {
-            wav::read_frames(f, &self.header, start, count, wanted, &mut bufs.bytes, out)
-                .unwrap_or(0)
-        }
-    }
-}
+pub use niruaudio::stream::{FileInfo, ReadBufs};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SampleChan {

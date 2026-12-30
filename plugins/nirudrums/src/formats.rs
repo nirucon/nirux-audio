@@ -381,217 +381,22 @@ fn merge_hands(d: &mut Desc) {
 
 /// "c4" = 60, "c#4", "db4", or a number.
 pub fn sfz_key(v: &str) -> Option<i32> {
-    let v = v.trim();
-    if let Ok(n) = v.parse::<i32>() {
-        return Some(n);
-    }
-    let b = v.to_ascii_lowercase();
-    let mut ch = b.chars();
-    let base = match ch.next()? {
-        'c' => 0,
-        'd' => 2,
-        'e' => 4,
-        'f' => 5,
-        'g' => 7,
-        'a' => 9,
-        'b' => 11,
-        _ => return None,
-    };
-    let rest: String = ch.collect();
-    let (acc, num) = if let Some(r) = rest.strip_prefix('#') {
-        (1, r)
-    } else if let Some(r) = rest.strip_prefix('b').filter(|r| !r.is_empty()) {
-        (-1, r)
-    } else {
-        (0, rest.as_str())
-    };
-    let oct: i32 = num.parse().ok()?;
-    Some((oct + 1) * 12 + base + acc)
+    niruaudio::sfz::key(v)
 }
 
-fn strip_comments(t: &str) -> String {
-    let mut out = String::with_capacity(t.len());
-    let mut rest = t;
-    loop {
-        let line = rest.find("//");
-        let block = rest.find("/*");
-        match (line, block) {
-            (None, None) => {
-                out.push_str(rest);
-                break;
-            }
-            (Some(l), b) if b.is_none_or(|b| l < b) => {
-                out.push_str(&rest[..l]);
-                rest = &rest[l..];
-                rest = rest.find('\n').map(|e| &rest[e..]).unwrap_or("");
-            }
-            (_, Some(b)) => {
-                out.push_str(&rest[..b]);
-                rest = &rest[b + 2..];
-                rest = rest.find("*/").map(|e| &rest[e + 2..]).unwrap_or("");
-                out.push(' ');
-            }
-            _ => break,
-        }
-    }
-    out
-}
-
-/// Expand #include and #define (paths relative to the main file's folder).
-fn sfz_text(path: &Path, base: &Path, defs: &mut Vec<(String, String)>, depth: usize) -> String {
-    let Ok(t) = read_text(path) else {
-        return String::new();
-    };
-    let t = strip_comments(&t);
-    let mut out = String::new();
-    for line in t.lines() {
-        let l = line.trim();
-        if let Some(r) = l.strip_prefix("#define") {
-            let mut it = r.split_whitespace();
-            if let (Some(k), Some(v)) = (it.next(), it.next()) {
-                defs.push((k.to_string(), v.to_string()));
-            }
-            continue;
-        }
-        if let Some(r) = l.strip_prefix("#include") {
-            let f = r.trim().trim_matches('"');
-            if depth < 8 {
-                out.push_str(&sfz_text(
-                    &base.join(f.replace('\\', "/")),
-                    base,
-                    defs,
-                    depth + 1,
-                ));
-            }
-            out.push('\n');
-            continue;
-        }
-        let mut line = line.to_string();
-        if line.contains('$') {
-            // Longest names first so $KEY2 is not read as $KEY.
-            let mut d = defs.clone();
-            d.sort_by_key(|(k, _)| std::cmp::Reverse(k.len()));
-            for (k, v) in &d {
-                line = line.replace(k.as_str(), v);
-            }
-        }
-        out.push_str(&line);
-        out.push('\n');
-    }
-    out
-}
-
-/// Opcodes of one header's body: `name=value`, values may hold spaces
-/// (sample paths) up to the next opcode.
-fn opcodes(body: &str) -> Vec<(String, String)> {
-    let b = body.as_bytes();
-    let mut starts = Vec::new();
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'=' {
-            let mut k = i;
-            while k > 0 && (b[k - 1].is_ascii_alphanumeric() || b[k - 1] == b'_') {
-                k -= 1;
-            }
-            if k < i && (k == 0 || b[k - 1].is_ascii_whitespace()) {
-                starts.push((k, i));
-            }
-        }
-        i += 1;
-    }
-    let mut out = Vec::new();
-    for (n, &(k, eq)) in starts.iter().enumerate() {
-        let end = starts.get(n + 1).map(|s| s.0).unwrap_or(b.len());
-        let key = body[k..eq].to_ascii_lowercase();
-        let val = body[eq + 1..end].trim().to_string();
-        out.push((key, val));
-    }
-    out
-}
-
-#[derive(Clone, Debug, Default)]
-struct SfzRegion {
-    ops: Vec<(String, String)>,
-}
-
-impl SfzRegion {
-    fn get(&self, k: &str) -> Option<&str> {
-        self.ops
-            .iter()
-            .rev()
-            .find(|(a, _)| a == k)
-            .map(|(_, v)| v.as_str())
-    }
-    fn num(&self, k: &str) -> Option<f32> {
-        self.get(k).and_then(|v| v.trim().parse::<f32>().ok())
-    }
-    fn key(&self, k: &str) -> Option<i32> {
-        self.get(k).and_then(sfz_key)
-    }
-}
+/// The opcodes of a region (shared with NIRUSAMPLE in `niruaudio::sfz`).
+type SfzRegion = niruaudio::sfz::Ops;
 
 pub fn sfz(path: &Path) -> Result<Desc, String> {
-    let dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
-    let mut defs = Vec::new();
-    let text = sfz_text(path, &dir, &mut defs, 0);
+    let mut parsed = niruaudio::sfz::parse(path);
     let name = path
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "SFZ".into());
     let mut d = Desc::new(&name, "SFZ", path);
     d.self_choke = true;
-    // Split into headers.
-    let mut control: Vec<(String, String)> = Vec::new();
-    let mut global: Vec<(String, String)> = Vec::new();
-    let mut master: Vec<(String, String)> = Vec::new();
-    let mut group: Vec<(String, String)> = Vec::new();
-    let mut regions: Vec<SfzRegion> = Vec::new();
-    let mut rest = text.as_str();
-    let mut current = String::new();
-    loop {
-        let (body, next) = match rest.find('<') {
-            Some(i) => (&rest[..i], Some(i)),
-            None => (rest, None),
-        };
-        let ops = opcodes(body);
-        match current.as_str() {
-            "control" => control.extend(ops),
-            "global" => global.extend(ops),
-            "master" => master.extend(ops),
-            "group" => group.extend(ops),
-            "region" => {
-                let mut all = Vec::new();
-                all.extend(global.iter().cloned());
-                all.extend(master.iter().cloned());
-                all.extend(group.iter().cloned());
-                all.extend(ops);
-                regions.push(SfzRegion { ops: all });
-            }
-            _ => {}
-        }
-        let Some(i) = next else { break };
-        let Some(e) = rest[i..].find('>') else { break };
-        let h = rest[i + 1..i + e].trim().to_ascii_lowercase();
-        match h.as_str() {
-            "global" => {
-                global.clear();
-                master.clear();
-                group.clear();
-            }
-            "master" => {
-                master.clear();
-                group.clear();
-            }
-            "group" => group.clear(),
-            _ => {}
-        }
-        current = h;
-        rest = &rest[i + e + 1..];
-    }
-    let ctl = SfzRegion { ops: control };
-    let default_path = ctl.get("default_path").unwrap_or("").replace('\\', "/");
-    let note_offset = ctl.num("note_offset").unwrap_or(0.0) as i32
-        + 12 * ctl.num("octave_offset").unwrap_or(0.0) as i32;
+    let note_offset = parsed.note_offset();
+    let regions = std::mem::take(&mut parsed.regions);
     // Instruments per key; layers per velocity range.
     let mut per_key: Vec<Vec<(SfzRegion, i32)>> = vec![Vec::new(); 128];
     let mut samples: HashMap<PathBuf, u32> = HashMap::new();
@@ -616,7 +421,7 @@ pub fn sfz(path: &Path) -> Result<Desc, String> {
             let hi = r.key("hikey").unwrap_or(127);
             (lo, hi, r.key("pitch_keycenter").unwrap_or(60))
         };
-        let p = dir.join(&default_path).join(sample.replace('\\', "/"));
+        let p = parsed.sample_path(sample);
         if !samples.contains_key(&p) {
             let stem = p
                 .file_stem()
@@ -1114,20 +919,5 @@ mod tests {
         assert_eq!(sfz_key("C#1"), Some(25));
         assert_eq!(sfz_key("eb2"), Some(39));
         assert_eq!(sfz_key("36"), Some(36));
-    }
-
-    #[test]
-    fn sfz_opcodes_with_spaces() {
-        let o = opcodes(" sample=Kick Hard 01.wav key=36 lovel=1 hivel=64 ");
-        assert_eq!(
-            o,
-            vec![
-                ("sample".to_string(), "Kick Hard 01.wav".to_string()),
-                ("key".into(), "36".into()),
-                ("lovel".into(), "1".into()),
-                ("hivel".into(), "64".into()),
-            ]
-        );
-        assert_eq!(strip_comments("a // b\nc /* d */ e"), "a \nc   e");
     }
 }

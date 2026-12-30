@@ -72,7 +72,7 @@ impl Rig {
     fn new(sr: f32, kit: Option<KitData>) -> Rig {
         let shared = niruaudio::plugin::new_shared::<NiruDrums>();
         let mail = Arc::new(Mailbox::default());
-        let streamer = Streamer::spawn();
+        let streamer = Streamer::spawn(stream::THREAD);
         let mut v = shared.snapshot();
         v[HUMANIZE] = 0.0;
         v[VARIATION] = 0.0;
@@ -449,7 +449,7 @@ fn look_ahead_keeps_hits_on_the_grid_at_humanize_zero() {
         48000.0,
         512,
         Arc::new(Mailbox::default()),
-        Streamer::spawn(),
+        Streamer::spawn(stream::THREAD),
         false,
     );
     assert_eq!(e.latency, 0);

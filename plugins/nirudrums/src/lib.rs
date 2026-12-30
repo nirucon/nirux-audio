@@ -7,7 +7,6 @@
 //! CLAP and VST3 (an instrument that loads files).
 pub mod builtin;
 pub mod engine;
-pub mod flac;
 pub mod formats;
 pub mod help;
 pub mod humanize;
@@ -15,11 +14,11 @@ pub mod kit;
 pub mod loader;
 pub mod mapping;
 pub mod params;
-pub mod resample;
 pub mod stream;
 pub mod ui;
-pub mod wav;
 pub mod xml;
+/// WAV and FLAC reading and the rate converter, shared in `niruaudio::stream`.
+pub use niruaudio::stream::{flac, resample, wav};
 
 #[cfg(test)]
 mod tests;
@@ -129,7 +128,7 @@ impl Plugin for NiruDrums {
     fn new(sr: f32, max_block: usize, shared: Arc<Shared>) -> Self {
         let sr = sr.max(8000.0);
         let mail: Arc<Mailbox<Loaded>> = Arc::new(Mailbox::default());
-        let streamer = Streamer::spawn();
+        let streamer = Streamer::spawn(stream::THREAD);
         let lookahead = shared.get(LOOKAHEAD) >= 0.5;
         let engine = Engine::new(sr, max_block, mail.clone(), streamer.clone(), lookahead);
         let info = Arc::new(Mutex::new(KitInfo::of(

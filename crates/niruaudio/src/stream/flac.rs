@@ -6,7 +6,7 @@
 //! frame of every FLAC frame, found by decoding the file once with a
 //! cursor, so it is exact), and the streamer decodes only the frames a
 //! chunk needs. Nothing here runs on the audio thread.
-use crate::wav::{Format, Header};
+use super::wav::{Format, Header};
 use claxon::frame::FrameReader;
 use std::fs::File;
 use std::io::{Cursor, Read};
@@ -416,7 +416,7 @@ mod tests {
 
     #[test]
     fn decodes_whole_and_indexed_ranges() {
-        let dir = std::env::temp_dir().join(format!("nirudrums-flac-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("niruaudio-flac-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let a = tone(10_000, 0.031, 0.9);
         let b = tone(10_000, 0.17, 0.4);
