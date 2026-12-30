@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.64.0 (2026-12-30)
+
+- NIRUDAW 1.14.0: NIRUSAMPLE tracks play instrument packs (Multi, below).
 
 - NIRUSAMPLE: play mode Multi plays multisampled instrument packs made
   elsewhere: SFZ, NIRU pack names (`NAME_C4_v2_rr1.flac`) with an
@@ -28,6 +30,13 @@
 - niruaudio: disk streaming, the FLAC and WAV readers, the resampler and
   the SFZ reader are shared by NIRUDRUMS and NIRUSAMPLE (`stream`
   feature); the WAV reader reads smpl loops.
+
+- Gate: NIRUSAMPLE's ids re-blessed with `xtask gate DIST nirusample
+  --bless`: Multi is appended as the fourth Play Mode choice (0..2 to
+  0..3), and Trigger, Articulation, Wheel X-Fade and Sustain Mode are
+  recorded at the end of the list. Saved projects and presets keep their
+  mode; a VST3 automation lane of Play Mode, stored normalised, moves.
+  No golden fingerprint changed.
 
 ## 0.63.1 (2026-12-29)
 
