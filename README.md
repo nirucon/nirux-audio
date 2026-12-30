@@ -1338,7 +1338,10 @@ across the song, comping, clip effects (reverse, half speed, extreme
 stretch), retro capture of what was just played, NIRUOMEN's Generate in
 Edit, preset variation, slow automation shapes and a loudness-matched
 reference A/B. The engine and the window are
-separate programs, so the sound goes on if the window crashes. The full
+separate programs, so the sound goes on if the window crashes. It records
+through plugins at 128 frames: the worker threads run real time just
+under the audio thread, the CPUs are kept awake while sound runs, and
+`nirudaw rtbench` measures what this computer can do. The full
 guide: [docs/NIRUDAW.md](docs/NIRUDAW.md).
 
 ![NIRUDAW, the piano roll](docs/screenshots/nirudaw-edit.png)

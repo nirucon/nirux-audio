@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased
+
+- NIRUDAW: recording at small buffers (128 frames) through plugins as
+  safely as REAPER. The DSP worker threads follow the audio thread's own
+  real-time priority at one under (they were fixed at 9, so interrupt
+  threads and other real-time work held a busy project up: 370 dropouts
+  in 20 s became none in the benchmark); `NIRUDAW_DSP_PRIO` fixes it.
+- NIRUDAW: while sound runs (playing, recording, an armed or monitoring
+  track) the engine asks the system to keep the CPUs within 50 us of
+  waking (PM QoS, `/dev/cpu_dma_latency`), so blocks no longer start up
+  to 230 us late out of deep C-states; released when stopped. Where the
+  system allows it (the audio group may write the file). `cpu_wake_us` in
+  settings.json (0: off) and `NIRUDAW_CPU_WAKE_US` set it.
+- NIRUDAW: the CPU popover shows the slowest 1 % of blocks, whether the
+  audio thread and the workers run real time (with their priorities) and
+  whether the CPUs are kept awake, with what to run when not.
+- NIRUDAW: `nirudaw rtbench`, a headless real-time benchmark of the
+  engine with a generated project (playing tracks, recording inputs
+  through NIRURIG and NIRUSTRIP, busses): DSP time against the block
+  (p50, p99, p99.9, max), misses, wake latency, CPU and context switches
+  per thread, faults on the audio thread, plugin costs, the share that
+  could be rendered ahead, memory, load time; `--json`.
+- niruaudio: `dsp::touched_zeros` and `dsp::prefault` make delay lines
+  resident when they are made. NIRUDELAY's echo line and NIRURIG's delays
+  and time effects use them: no more page faults on the audio thread on
+  the first pass through the line (234 in 5 s at 128 frames before).
+
 ## 0.64.0 (2026-12-30)
 
 - NIRUDAW 1.14.0: NIRUSAMPLE tracks play instrument packs (Multi, below).

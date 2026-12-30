@@ -271,8 +271,9 @@ plugins' own headroom there is no audible gain from 64-bit summing, and
 ### Worker threads (1.3.0)
 
 `engine::pool::Pool` holds N worker threads, made when a device opens
-(never on the RT thread) with SCHED_FIFO just under the audio thread when
-allowed. `Rt::run` splits each slice in two per track:
+(never on the RT thread) with SCHED_FIFO when allowed; since 1.15 they
+follow the audio thread's own priority at one under (section 33, "Worker
+priority"). `Rt::run` splits each slice in two per track:
 `process_track` (input, notes and live notes (`live`, `live_to`), generators,
 instrument, clips or device input, trim, HEAT, FX, part morphing values,
 delay compensation, fader and pan, meters; the result stays in the
@@ -1579,6 +1580,9 @@ section lands first.
 
 ## 28. Anticipative processing (design for 1.6, not built)
 
+1.15 measured it again with `nirudaw rtbench` and still did not build it
+(section 33, "Anticipative processing").
+
 1.5.2 measured anticipative processing and did not ship it. The probe
 `engine::ahead_tests::ahead_probe` (`#[ignore]`, run by hand) plays a
 project block by block and splits each block's DSP time into what could be
@@ -2319,3 +2323,160 @@ it is off.
   tracks, before NEW FOLDER FROM n TRACKS) sends `ToEngine::MakeKit`;
   the sample panel's NEW KIT button and a right click on a folder send
   `ToEngine::KitFromFolder`.
+
+## 33. Recording at small buffers (1.15)
+
+The goal: record guitar and vocals at 128 frames (2.7 ms at 48 kHz)
+through plugins as safely as REAPER does, on every NIRUX machine. 1.15
+measures the engine at the device block and fixes what the measurements
+point at.
+
+### The real-time benchmark
+
+`engine::bench` (`nirudaw rtbench`) plays a generated project through the
+real engine with no device: busses DRUMS (NIRUCOMP), MUSIC (NIRUEQ), VERB
+(NIRUVERB) and DELAY (NIRUDELAY); `--armed` input tracks (default 8) that
+monitor and record through NIRURIG or NIRUSTRIP plus NIRUSTRIP with a
+send to VERB; `--tracks` playing tracks (default 40) of generated stems
+(drums, bass, chords, voice) with NIRUSTRIP and NIRUCOMP, NIRUTAPE on
+every fourth, a DELAY send on every third. The stems are made at the run
+and never clip.
+
+A driver thread "rtbench-audio" stands in for the device: SCHED_FIFO at
+`--prio` (83, othala's PipeWire data loop), `clock_nanosleep` to absolute
+block deadlines, so it wakes as a device callback does. It counts the
+blocks whose DSP ran past the deadline (misses) and how late each wake
+was. `--load N` adds N threads that stream 16 MB through the caches, and
+`--jack` drives the engine from a JACK server (PipeWire's libjack with
+`NIRUDAW_LIBJACK`) instead. Recording (on by default) writes the armed
+inputs through the normal ring and `StreamWriter` threads and checks that
+no frame was dropped.
+
+The report, as text or `--json`: per phase (playing, then stopped after
+a one second rest) the DSP time against the block (mean, p50, p99,
+p99.9, max, blocks over 100 %), misses, the wake latency (p50, p99, max),
+CPU and context switches per second per thread group (audio thread, DSP
+workers, plugins and other, engine main, prefetch, writers, read from
+`/proc/self/task`), minor faults on the audio thread, the heaviest tracks
+playing and stopped, the plugins' cost per instance, how much of the
+tracks' time could be rendered ahead (not armed, not monitored, not
+busses) and must run live, resident and peak memory, and the time to
+load the project. `--frames`, `--rate`, `--secs`, `--warm`, `--idle`,
+`--workers`, `--cpu-wake` and `--no-record` set the run.
+
+`NIRUDAW_DSP_PRIO` (0 to 99) fixes the workers' priority (1.14 used 9)
+and `--cpu-wake 0` leaves the CPUs alone, which is how the before column
+below was measured.
+
+### Waking in time
+
+With the CPUs idle between blocks the kernel puts them into their deepest
+C-state. urdr's (an i7-11700K) takes 1048 us to leave; the measured wake
+of the audio thread was 100 to 170 us late at p50 and 230 us at worst,
+9 % of a 128 frame block lost before any DSP ran, and one block in 20 s
+went over. A PM QoS request (`/dev/cpu_dma_latency`, the same file
+`cyclictest` and JACK2's `-R` setups use) for any value from 1 to 200 us
+keeps the cores in shallow states: p50 9 us, worst 20 to 25 us.
+
+`cpuwake::CpuWake` holds the request while sound runs: the device is open
+and the transport moves, or a track is armed, or a track monitors. The
+request is the file's open descriptor; closing it drops it, so a crash
+cannot leave it behind. `cpu_wake_us` in settings.json (absent: 50; 0:
+off) and `NIRUDAW_CPU_WAKE_US` set the limit. 0 us (polling) is not used:
+it costs a whole core per CPU and measured no better than 50.
+
+The file is root only on most systems. When opening it is refused the
+engine notes it once (`Status::cpu_wake` -1) and the CPU popover says so;
+`nirux audio check` gives the udev rule
+`KERNEL=="cpu_dma_latency", GROUP="audio", MODE="0660"` that lets the
+audio group make the request. The cost is power: the cores do not reach
+their deepest sleep while a project plays, records or monitors, about
+what a playing video costs; stopped and unarmed it is released.
+
+### No page faults on the audio thread
+
+`vec![0.0; n]` of a few hundred kB is mapped lazily as zero pages: the
+first write to each 4 kB page faults on the audio thread. `perf` put all
+of them in NIRUDELAY's echo line: 234 minor faults in 5 s at 128 frames,
+each a few microseconds on a lightly loaded machine and much more under
+memory pressure. `niruaudio::dsp::touched_zeros(n)` (and `prefault`)
+writes each page once when the buffer is made, on the control thread; the
+echo engine and NIRURIG's delays and time effects use it. Playing, the
+audio thread now takes 2 to 15 faults per run (the first blocks).
+`mlockall` was not used: the engine maps 300 MB of virtual memory for 62
+MB resident, and media files are mapped read-only.
+
+### Worker priority
+
+1.14 made the workers SCHED_FIFO at 9. An interrupt thread (threadirqs
+runs them at 50) or any FIFO task between 10 and the audio thread's
+priority preempted them while the audio thread waited for their tracks:
+with a FIFO 50 load of 25 % on every CPU the benchmark's 92 track project
+missed 370 blocks in 20 s (p99 150 %). Now the audio thread reads its own
+class and priority with `pthread_getschedparam` at its first block
+(`Status::audio_prio`), and the workers follow it at one under
+(`pool::worker_priority`, at least 1 and at most `RLIMIT_RTPRIO`), as
+REAPER's and JACK2's do. The audio thread asks once (`Pool::follow`),
+each worker changes its own class at its next wake and tries each value
+once (`tried`), so a refused change never spins. The same load now
+misses nothing (p99 21.5 %). `Status::worker_prio` is the lowest worker's
+priority, and the popover shows both ("Real time: audio thread 83,
+workers 82.").
+
+### Clock speed
+
+On intel_pstate with the balanced energy preference, a project spread
+over the workers ran each core at 0.9 GHz (each was busy in short
+bursts), the 92 track project at 75 % of the block; with the performance
+preference the same cores ran at 3.6 to 3.8 GHz and the project at 20 %.
+The audio thread of a single threaded project at 57 % ran at 4.3 GHz
+on the balanced preference. NIRUDAW does not change the power profile itself: studio
+mode does (NIRUWM counts the `nirudaw` window class as a DAW), and `nirux
+audio check` reports the governor, preference and profile.
+
+### Measured (urdr, i7-11700K, 48 kHz, 20 s playing, 8 inputs recording)
+
+DSP time as % of the block (p99 / max), misses, wake latency (p50 / max):
+
+| Case | 1.14 behaviour | 1.15 |
+| --- | --- | --- |
+| 128 frames, 52 tracks | 66.5 / 138.9 %, 1 miss, 168 / 228 us | 59.0 / 77.3 %, 0, 10 / 25 us |
+| 64 frames, 52 tracks | 65.5 / 68.2 %, 0, 10 / 21 us | 68.5 / 71.0 %, 0, 10 / 21 us |
+| 256 frames, 52 tracks | 59.5 / 62.6 %, 0, 151 / 230 us | 57.0 / 60.2 %, 0, 9 / 31 us |
+| 128 frames, 92 tracks (workers on) | 87.0 / 92.7 %, 0, 10 / 172 us | 86.0 / 91.3 %, 0, 10 / 74 us |
+| 128 frames, 52 tracks, 14 CPU and 2 memory hogs | 26.5 / 91.5 %, 0 | 19.5 / 81.8 %, 0 |
+| 128 frames, 92 tracks, hogs | 26.0 / 29.7 %, 0 | 27.5 / 29.5 %, 0 |
+| 128 frames, 92 tracks, FIFO 50 load 25 % on all CPUs | 150.5 / 216.9 %, 370 misses | 21.5 / 25.1 %, 0 |
+
+At 64 frames the blocks come every 1.3 ms and the CPUs never reach the
+deep state, so the wake hold changes nothing there. Under the hogs the
+cores run at full clock, which is why those loads are lower. Recording
+dropped no frame in any run. Resident memory 64 MB (76 MB with 92
+tracks), peak 99 to 194 MB; the project loads in 0.15 s.
+
+The engine at rest (null device, the synth template, the window on Xvfb):
+engine 1.2 % of a core and 145 switches a second stopped (the null
+device's 100 blocks a second), UI 0 % and 0 switches; playing, engine
+2.5 % and UI 1.7 % (60 switches a second); the window opens in 0.5 s.
+
+### Anticipative processing (section 28), measured again
+
+In the benchmark project 35 % of a core of the tracks' 56 % could be
+rendered ahead; the rest (inputs that monitor through NIRURIG and
+NIRUSTRIP, the busses) must run at the device block. With the wake hold
+and the priorities above, the 128 frame project already plays at p99
+59 % on one thread, and the 92 track one at 21.5 % under interference.
+The requirements of section 28 (checkpointable DSP, exact replay) are
+unchanged, so 1.15 does not build it: the gain is real only for projects
+that one thread cannot carry and whose workers lose to other real-time
+work, and the risk (a plugin whose state cannot be restored makes a
+different sound after a seek) is the kind REAPER accepts and NIRUDAW
+does not. The order stays as section 28 lists it, starting with
+`Plugin::checkpoint`.
+
+### Already in place
+
+FTZ and DAZ are on in the audio thread and every worker
+(`DenormalGuard`), the prefetch thread reads from disk ahead of the
+audio thread, recording goes through a lock-free ring to writer threads,
+and recorded audio is moved by the measured round trip (section 4).

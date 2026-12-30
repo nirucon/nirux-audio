@@ -4557,6 +4557,57 @@ instruments you are not changing (the FX panel): a frozen track costs what
 an audio track costs. Live recording of 65 files writes about 1.5 GB a
 minute; the engine CPU above the DSP load is mostly those writers.
 
+### Recording at small buffers
+
+NIRUDAW is made to record guitar and vocals through plugins at 128 frames
+(2.7 ms at 48 kHz) without dropouts. Three things matter, and NIRUDAW
+does what it can of them itself:
+
+- **The CPUs wake in time.** Between blocks the processor sleeps, and its
+  deepest sleep can take a millisecond to leave, a third of a 128 frame
+  block. While sound runs (playing, recording, an armed track, or a track
+  that monitors its input), NIRUDAW asks the system to keep the CPUs
+  within 50 us of waking, and lets them sleep deeply again when you stop.
+  The system must allow it: `nirux audio check` says whether it does and
+  gives the one line rule that allows it. `"cpu_wake_us"` in
+  `settings.json` sets the limit (0 turns it off); `NIRUDAW_CPU_WAKE_US`
+  sets it for one run. It costs some power while sound runs, about what a
+  playing video costs.
+- **Real time all the way.** The audio thread runs at the priority
+  PipeWire gives it, and NIRUDAW's worker threads now run one step under
+  it, as REAPER's do, so interrupt threads and other real-time programs
+  no longer hold up a busy project. The CPU popover says what they got:
+  "Real time: audio thread 83, workers 82.", or that the threads are not
+  real time with what to run.
+- **Full clock speed.** On a laptop or desktop in a balanced power profile
+  the cores slow down between short bursts of work; a big project then
+  needs three times the time. Studio mode (on by itself when NIRUDAW
+  opens, from NIRUWM's next release) selects the performance profile on
+  the charger.
+
+The CPU popover also shows the slowest 1 % of blocks ("Slowest 1% of
+blocks: 61% of the block time."): under about 80 % is safe at that
+buffer. It says "CPUs kept within 50 us of waking while sound runs." when
+the wake limit holds, and that the system does not allow it otherwise.
+
+**Measure this computer.** `nirudaw rtbench` plays a generated project
+(40 playing tracks with NIRUSTRIP and NIRUCOMP, 8 inputs that record and
+monitor through NIRURIG or NIRUSTRIP, reverb, delay and bus compressor)
+through the engine for 20 seconds at 128 frames, then stopped, and prints
+how much of each block the DSP needed (average, the slowest 1 % and
+0.1 %, the worst), the blocks that would have dropped out, how late the
+audio thread woke, the CPU of each part, the cost of each plugin, memory
+and whether recording lost anything. `--frames 64`, `--tracks 80`,
+`--armed 0`, `--load 8` (programs streaming memory beside it) and
+`--json` change the run; it needs no audio device and touches none of
+your projects. Run it with the same rights as NIRUDAW (in your session)
+to see what NIRUDAW gets.
+
+Measured on an i7-11700K at 128 frames with 8 inputs recording: the
+slowest 1 % of blocks went from 67 % to 59 % of the block and the worst
+from 139 % (a dropout) to 77 %; with other real-time work on every core,
+a 92 track project went from 370 dropouts in 20 seconds to none.
+
 ### This machine: the performance profile
 
 At the first start NIRUDAW measures the computer it runs on, for about
