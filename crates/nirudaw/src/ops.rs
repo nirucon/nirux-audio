@@ -72,6 +72,9 @@ pub enum TrackField {
     // 1.12.1 bass
     /// The bass sound on the track and what it placed (`TrackX::bass_sound`).
     BassSound(Option<crate::model::BassMark>),
+    // 1.16 feel
+    /// In the FEEL band (role, amount, on) or not.
+    Feel(Option<crate::feel::TrackFeel>),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -445,6 +448,29 @@ pub enum Op {
         #[serde(default)]
         states: Vec<(u32, String)>,
     },
+    // 1.16 feel
+    /// The project's FEEL (style, Amount, Energy, More, seed, lock); a
+    /// knob's drag merges into one step.
+    SetFeel {
+        feel: Option<crate::feel::Feel>,
+    },
+    /// BAKE FEEL: the feel written into these clips as real notes.
+    BakeFeel {
+        clips: Vec<u32>,
+    },
+    /// RESTORE PRE-FEEL: the clips as they were before BAKE.
+    RestoreFeel {
+        clips: Vec<u32>,
+    },
+    /// DISCARD PRE-FEEL: forget the notes kept for RESTORE.
+    DiscardPreFeel {
+        clips: Vec<u32>,
+    },
+    /// FEEL off (or on again) for these clips without baking.
+    ClipFeel {
+        clips: Vec<u32>,
+        off: bool,
+    },
     /// Several Ops as one undo step.
     Batch {
         ops: Vec<Op>,
@@ -485,6 +511,8 @@ impl Op {
                     TrackField::Gain(_) => "gain",
                     // 1.7.0 timing: a wheel's steps make one undo step.
                     TrackField::TimeOffset(_) => "offset",
+                    // 1.16 feel: the chip's amount drag.
+                    TrackField::Feel(Some(_)) => "feel",
                     _ => return None,
                 }
             )),
@@ -500,6 +528,8 @@ impl Op {
             Op::SetLane { track, lane } => Some(format!("lane:{track}:{:?}", lane.target)),
             Op::SetMod { m } => Some(format!("mod:{}", m.id)),
             Op::SetAmount { index, .. } => Some(format!("amount:{index}")),
+            // 1.16 feel: a knob's drag is one step.
+            Op::SetFeel { .. } => Some("feel".into()),
             Op::SetClickLevel { .. } => Some("click:level".into()),
             Op::Retime { step: true, .. } => Some("time:step".into()),
             // An edit with its linked parts' copies merges like the edit.
@@ -554,6 +584,8 @@ impl Op {
                 TrackField::TimeOffset(v) => format!("Time offset {v:+.1} ms"),
                 TrackField::BassSound(Some(m)) => format!("Bass sound {}", m.name),
                 TrackField::BassSound(None) => "Bass sound off".into(),
+                TrackField::Feel(Some(_)) => "Track feel".into(),
+                TrackField::Feel(None) => "Leave feel".into(),
                 _ => "Track setting".into(),
             },
             Op::AddSlot { plugin, .. } => format!("Add {}", plugin.to_uppercase()),
@@ -607,6 +639,15 @@ impl Op {
             } => "Master preset".into(),
             Op::SetMaster { .. } => "Master".into(),
             Op::SetAmount { .. } => "AMOUNT".into(),
+            Op::SetFeel { feel } => match feel {
+                Some(f) if f.on => "FEEL".into(),
+                _ => "FEEL off".into(),
+            },
+            Op::BakeFeel { .. } => "Bake feel".into(),
+            Op::RestoreFeel { .. } => "Restore pre-feel".into(),
+            Op::DiscardPreFeel { .. } => "Discard pre-feel".into(),
+            Op::ClipFeel { off: true, .. } => "Feel off for clip".into(),
+            Op::ClipFeel { .. } => "Feel on for clip".into(),
             Op::SetName { .. } => "Rename project".into(),
             Op::SetNotes { .. } => "Project notes".into(),
             Op::InsertTime { .. } => "Insert bars".into(),
@@ -892,6 +933,16 @@ fn duplicate_track(p: &mut Project, i: usize, clips: bool, states: &[(u32, Strin
 }
 
 pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
+    // 1.16 feel: LOCK FEEL keeps the band as it is.
+    if let Op::SetTrack {
+        field: TrackField::Feel(_),
+        ..
+    } = op
+    {
+        if p.feel.as_ref().is_some_and(|f| f.locked) {
+            return Err("FEEL is locked (unlock it first)".into());
+        }
+    }
     apply_op(p, op)?;
     // 1.6.2 folders: every folder's tracks follow it.
     crate::folders::normalize(p);
@@ -1156,6 +1207,12 @@ fn apply_op(p: &mut Project, op: &Op) -> Result<(), String> {
                 TrackField::AutoOpen(v) => t.x.auto_open = v,
                 TrackField::AutoH(v) => t.x.auto_h = v.min(400),
                 TrackField::BassSound(m) => t.x.bass_sound = m,
+                TrackField::Feel(f) => {
+                    t.x.feel = f.map(|mut f| {
+                        f.amount = f.amount.clamp(0.0, 1.5);
+                        f
+                    })
+                }
             }
             if matches!(field, TrackField::Output(_)) && has_cycle(p) {
                 return Err("that would make a loop of busses".into());
@@ -1655,6 +1712,40 @@ fn apply_op(p: &mut Project, op: &Op) -> Result<(), String> {
             c.amount = amount.clamp(0.0, 1.0);
             for (id, st) in states {
                 p.slot_mut(*id).ok_or("no such plugin")?.state = st.clone();
+            }
+        }
+        // 1.16 feel
+        Op::SetFeel { feel } => {
+            if let (Some(old), Some(new)) = (p.feel.as_ref(), feel.as_ref()) {
+                if old.locked && new.locked && !old.same_sound(new) {
+                    return Err("FEEL is locked (unlock it first)".into());
+                }
+            }
+            p.feel = feel.clone().map(|mut f| {
+                f.amount = f.amount.clamp(0.0, 1.0);
+                f.energy = f.energy.clamp(0.0, 1.0);
+                f
+            });
+        }
+        Op::BakeFeel { clips } => {
+            crate::feel::bake(p, clips)?;
+        }
+        Op::RestoreFeel { clips } => {
+            crate::feel::restore(p, clips)?;
+        }
+        Op::DiscardPreFeel { clips } => {
+            crate::feel::discard(p, clips);
+        }
+        Op::ClipFeel { clips, off } => {
+            for t in p.tracks.iter_mut() {
+                if !t.clips.iter().any(|c| clips.contains(&c.id) && c.is_midi()) {
+                    continue;
+                }
+                for c in std::sync::Arc::make_mut(t).clips.iter_mut() {
+                    if clips.contains(&c.id) && c.is_midi() {
+                        Arc::make_mut(c).x.feel_off = *off;
+                    }
+                }
             }
         }
         Op::SetName { name } => p.name = name.clone(),

@@ -48,6 +48,18 @@ impl Note {
             self.4 &= !NOTE_MUTED;
         }
     }
+    // 1.16 feel
+    /// Pinned: FEEL plays it exactly as written.
+    pub fn pinned(&self) -> bool {
+        self.4 & NOTE_PIN != 0
+    }
+    pub fn set_pinned(&mut self, on: bool) {
+        if on {
+            self.4 |= NOTE_PIN;
+        } else {
+            self.4 &= !NOTE_PIN;
+        }
+    }
     /// Set the channel, keeping the flags.
     pub fn set_ch(&mut self, ch: u8) {
         self.4 = (self.4 & !15) | u16::from(ch & 15);
@@ -90,6 +102,9 @@ pub const NOTE_MUTED: u16 = 0x80;
 pub const NOTE_RATCHET: u16 = 0x70;
 /// The chance bits (percent of passes skipped) in a note's channel word.
 pub const NOTE_SKIP: u16 = 0x7f00;
+// 1.16 feel
+/// PIN (FEEL): the note plays exactly as written, FEEL leaves it alone.
+pub const NOTE_PIN: u16 = 0x8000;
 
 /// Whether a note with `chance` percent plays on `pass` (a turn of the
 /// loop; 0 from each start and in every export). Decided from a hash of
@@ -572,6 +587,14 @@ pub struct ClipX {
     pub comps: Vec<NamedComp>,
     #[serde(default, skip_serializing_if = "is_zero_usize")]
     pub active: usize,
+    // 1.16 feel
+    /// FEEL leaves this clip alone (it was baked, or turned off for it).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub feel_off: bool,
+    /// The clip as it was before BAKE FEEL (RESTORE PRE-FEEL brings it
+    /// back) until DISCARD PRE-FEEL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pre_feel: Option<Box<Clip>>,
 }
 
 // 1.11.0 proj
@@ -1099,6 +1122,10 @@ pub struct TrackX {
     /// never the user's own effects or sends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bass_sound: Option<BassMark>,
+    // 1.16 feel
+    /// In the FEEL band: its role and amount (None: not in it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feel: Option<crate::feel::TrackFeel>,
 }
 
 // 1.12.1 bass
@@ -1889,6 +1916,10 @@ pub struct Project {
     /// any clip of the project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub noise: Option<Box<crate::denoise::Profile>>,
+    // 1.16 feel
+    /// FEEL, the band's performance feel (None: never used; off).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feel: Option<crate::feel::Feel>,
 }
 
 impl Project {
@@ -1926,6 +1957,7 @@ impl Project {
             mods: Vec::new(),
             views: Vec::new(),
             noise: None,
+            feel: None,
         }
     }
 

@@ -811,6 +811,12 @@ pub enum ToEngine {
         sound: crate::model::ClickSound,
         accent: bool,
     },
+    // 1.16 feel
+    /// A/B (key F): hear the band without FEEL (b) or with it. Never
+    /// saved, never in a render.
+    FeelAb {
+        b: bool,
+    },
     /// The CPU popover shows: send the CPU details twice a second.
     PerfDetail {
         on: bool,

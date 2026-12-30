@@ -45,6 +45,9 @@ pub struct Host {
     /// Stem renders: only this track (id) plays into the master
     /// (`Program::only`); applies from the next `sync`.
     pub only: Option<u32>,
+    // 1.16 feel
+    /// A/B: FEEL bypassed (B) in what plays now (never in renders).
+    pub feel_b: bool,
     // 1.5.0 loop
     /// The last program's `Program::mix_delay`.
     pub mix_delay: usize,
@@ -113,6 +116,7 @@ pub fn pair(rate: f32, midi: Option<niruio::midi::MidiReader>) -> (Host, Rt) {
             serial: 0,
             pending: Vec::new(),
             only: None,
+            feel_b: false,
             mix_delay: 0,
             held: Vec::new(),
             held_cc: Vec::new(),
@@ -149,6 +153,9 @@ impl Resolve for Resolver<'_> {
     }
     fn only(&self) -> Option<u32> {
         self.host.only
+    }
+    fn feel_b(&self) -> bool {
+        self.host.feel_b
     }
     fn media(&mut self, file: &str) -> Option<Arc<Media>> {
         if let Some(m) = self.host.media.get(file) {

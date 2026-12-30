@@ -57,6 +57,9 @@ mod click_tests;
 // 1.7.0 timing
 #[cfg(test)]
 mod timing_tests;
+// 1.16 feel
+#[cfg(test)]
+mod feel_tests;
 // 1.9.0 hw
 #[cfg(test)]
 mod hw_tests;

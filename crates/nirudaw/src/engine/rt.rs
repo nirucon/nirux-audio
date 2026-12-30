@@ -2787,6 +2787,10 @@ enum Tick {
 /// on, an eighth or sixteenth between them (never during a count-in
 /// before the start).
 fn click_tick(p: &Program, s: i64) -> Option<Tick> {
+    // 1.16 feel: tempo breathing moves the click with the band.
+    if let Some(w) = p.click_warp.as_ref().filter(|_| s >= 0) {
+        return click_warped(p, w, s);
+    }
     if let Some(a) = click_beat(p, s) {
         return Some(Tick::Count(a));
     }
@@ -2801,6 +2805,42 @@ fn click_tick(p: &Program, s: i64) -> Option<Tick> {
         return None;
     }
     // Not where a count is (that one is the count's).
+    let count = 4.0 / p.tempo.meter_at(b1).1 as f64;
+    let at = n1 * step / count;
+    if (at - at.round()).abs() < 1e-6 {
+        return None;
+    }
+    Some(Tick::Sub)
+}
+
+// 1.16 feel
+/// `click_tick` with the click moved by tempo breathing: the count falls
+/// where the band's breathing puts its beat (continuous, so a count is
+/// never doubled or lost to rounding).
+fn click_warped(p: &Program, w: &super::program::PLane, s: i64) -> Option<Tick> {
+    let x0 = s as f64 - f64::from(w.at(s));
+    let x1 = (s + 1) as f64 - f64::from(w.at(s + 1));
+    if x1 <= 0.0 {
+        return None;
+    }
+    if x0 <= 0.0 {
+        return Some(Tick::Count(true));
+    }
+    let b0 = p.tempo.sample_to_beat(x0);
+    let b1 = p.tempo.sample_to_beat(x1);
+    let (bar0, c0, _) = p.tempo.bar_of(b0);
+    let (bar1, c1, f1) = p.tempo.bar_of(b1);
+    if (bar1, c1) != (bar0, c0) && f1 < 0.5 {
+        return Some(Tick::Count(c1 == 0));
+    }
+    if p.click_sub == 0 {
+        return None;
+    }
+    let step = 4.0 / p.click_sub as f64;
+    let (n0, n1) = ((b0 / step).floor(), (b1 / step).floor());
+    if n1 <= n0 {
+        return None;
+    }
     let count = 4.0 / p.tempo.meter_at(b1).1 as f64;
     let at = n1 * step / count;
     if (at - at.round()).abs() < 1e-6 {

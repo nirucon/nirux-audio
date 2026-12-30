@@ -5756,6 +5756,21 @@ impl Engine {
             ToEngine::ClickPreview { sound, accent } => {
                 self.host.send(Cmd::ClickPreview(sound, accent))
             }
+            // 1.16 feel
+            ToEngine::FeelAb { b } => {
+                if self.host.feel_b != b {
+                    self.host.feel_b = b;
+                    self.host.sync(&self.project, &self.dir);
+                }
+                self.message(
+                    if b {
+                        "FEEL B: as written"
+                    } else {
+                        "FEEL A: with feel"
+                    },
+                    false,
+                );
+            }
             ToEngine::Audition { path } => self.audition(path),
             ToEngine::SampleTrack { path, index } => self.sample_track(&path, index),
             ToEngine::MakeKit { tracks } => self.make_kit(&tracks),

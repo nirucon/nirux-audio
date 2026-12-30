@@ -30,6 +30,9 @@ pub mod drumkit; // 1.7.0 kit
 pub mod drumsmidi; // 1.5.2 drums
 pub mod engine;
 pub mod export;
+pub mod feel; // 1.16 feel
+#[cfg(test)]
+mod feel_tests; // 1.16 feel
 pub mod flac;
 pub mod folders; // 1.6.2 folders
 pub mod generate;

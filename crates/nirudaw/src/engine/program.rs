@@ -354,6 +354,10 @@ pub struct Program {
     /// The hardware inserts that play (engine slots): their sends go to
     /// the device after each slice.
     pub hw: Vec<usize>,
+    // 1.16 feel
+    /// Tempo breathing: how many samples late the click counts at each
+    /// place (None: no breathing).
+    pub click_warp: Option<PLane>,
 }
 
 /// A cue mix in the program (`Program::cues`).
@@ -425,6 +429,12 @@ pub trait Resolve {
     fn only(&self) -> Option<u32> {
         None
     }
+    // 1.16 feel
+    /// A/B: FEEL is heard bypassed (B) while this is set (never in a
+    /// render, which makes its own host).
+    fn feel_b(&self) -> bool {
+        false
+    }
 }
 
 fn lane_points(l: &Lane, tm: &TempoMap) -> Vec<(i64, f32)> {
@@ -435,18 +445,31 @@ fn lane_points(l: &Lane, tm: &TempoMap) -> Vec<(i64, f32)> {
 }
 
 /// The MIDI of a clip in samples.
+#[cfg(test)]
 pub(crate) fn clip_midi(
     c: &Clip,
     tm: &TempoMap,
     out: &mut Vec<(i64, [u8; 3])>,
     gated: &mut Vec<(i64, [u8; 3], u32)>,
 ) {
+    clip_midi_take(c, tm, None, out, gated)
+}
+
+/// `clip_midi` with the take FEEL plays in place of the clip's own
+/// (1.16 feel: loops and comps already written out).
+pub(crate) fn clip_midi_take(
+    c: &Clip,
+    tm: &TempoMap,
+    feel: Option<&MidiTake>,
+    out: &mut Vec<(i64, [u8; 3])>,
+    gated: &mut Vec<(i64, [u8; 3], u32)>,
+) {
     // A looped clip plays its repeats (written out here, off the audio
     // thread).
-    let looped = (c.loop_len().is_some() || !c.comp.is_empty())
+    let looped = (feel.is_none() && (c.loop_len().is_some() || !c.comp.is_empty()))
         .then(|| c.played_midi())
         .flatten();
-    let Some(take) = looped.as_ref().or(c.midi()) else {
+    let Some(take) = feel.or(looped.as_ref()).or(c.midi()) else {
         return;
     };
     let len = match &c.data {
@@ -506,6 +529,12 @@ pub(crate) fn clip_midi(
 /// Compile `p` for the engine.
 pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Program {
     let tm = TempoMap::new(&p.time, rate as u32);
+    // 1.16 feel: the band's takes, worked out here, off the audio thread.
+    let feel = if r.feel_b() {
+        None
+    } else {
+        crate::feel::project_map(p)
+    };
     let solo = p.tracks.iter().any(|t| t.solo);
     // 1.6.1 route: a soloed VCA solos its members, a muted one mutes them.
     let vca_of = |t: &Track, f: fn(&Track) -> bool| {
@@ -618,7 +647,13 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
         let mut audio = Vec::new();
         for c in t.clips.iter().filter(|c| !c.mute) {
             match &c.data {
-                ClipData::Midi { .. } => clip_midi(c, &tm, &mut midi, &mut gated),
+                ClipData::Midi { .. } => clip_midi_take(
+                    c,
+                    &tm,
+                    feel.as_ref().and_then(|f| f.clips.get(&c.id)),
+                    &mut midi,
+                    &mut gated,
+                ),
                 ClipData::Audio { .. } => audio_pclips(c, &tm, &mut |f| r.media(f), &mut audio),
             }
         }
@@ -902,6 +937,12 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
     let cues = cue_program(p);
     let voice = super::voice::compile(p, &tm, rate);
     let buf = || [vec![0.0f32; BLOCK], vec![0.0f32; BLOCK]];
+    // 1.16 feel: the click follows the band's tempo breathing.
+    let click_warp = feel.as_ref().filter(|f| !f.warp.is_empty()).map(|f| PLane {
+        target: PTarget::Volume,
+        points: crate::feel::warp_samples(f, &tm),
+        db: false,
+    });
     Program {
         morph,
         voice,
@@ -938,6 +979,7 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
         cues,
         mods,
         hw: hw_slots(p, r),
+        click_warp,
     }
 }
 

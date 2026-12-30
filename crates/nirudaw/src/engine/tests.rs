@@ -828,6 +828,26 @@ fn never_allocates(workers: usize) {
             },
         );
     }
+    // 1.16 feel: S and D play in the FEEL band with tempo breathing and
+    // the click on (the click follows the breathing).
+    for (n, role) in [
+        ("S", crate::feel::Role::Keys),
+        ("D", crate::feel::Role::Pad),
+    ] {
+        let id = p.tracks.iter().find(|t| t.name == n).unwrap().id;
+        op(
+            &mut p,
+            Op::SetTrack {
+                id,
+                field: TrackField::Feel(Some(crate::feel::TrackFeel::new(role))),
+            },
+        );
+    }
+    let mut feel = crate::feel::Feel::default().with_style(crate::feel::Style::FuneralDoom);
+    feel.on = true;
+    feel.breathe = true;
+    op(&mut p, Op::SetFeel { feel: Some(feel) });
+    p.click.on = true;
     let bus = p
         .tracks
         .iter()
