@@ -74,7 +74,16 @@ pub fn kit_path(t: &Track, project: &Path) -> Option<PathBuf> {
     let s = t.instrument.as_ref().filter(|s| s.plugin == "nirudrums")?;
     let k = string_slot(&s.state, "kit").filter(|k| !k.is_empty())?;
     let p = PathBuf::from(&k);
-    Some(if p.is_relative() { project.join(p) } else { p })
+    if !p.is_relative() {
+        return Some(p);
+    }
+    // 1.16: a pack by name, in the sample root (NIRUDRUMS 2.0), or a kit
+    // kept in the project.
+    let here = project.join(&p);
+    if here.exists() {
+        return Some(here);
+    }
+    Some(drumpack::resolve_pack(&k, Some(project)).unwrap_or(here))
 }
 
 /// Whether KIT TO TRACKS can work on the track (the menu shows it then).
@@ -83,7 +92,7 @@ pub fn can(t: &Track, project: &Path) -> bool {
         && t.frozen.is_none()
         && kit_path(t, project).is_some_and(|k| {
             k.extension().is_some_and(|e| e.eq_ignore_ascii_case("sfz"))
-                || drumpack::is_drum_pack(&k)
+                || drumpack::is_kit_pack(&k)
         })
 }
 
@@ -194,12 +203,11 @@ pub fn plan(t: &Track, project: &Path, map: Option<&Path>) -> Result<Plan, Strin
         .is_some_and(|e| e.eq_ignore_ascii_case("sfz"))
     {
         plan_sfz(&kit, &used, &values)?
-    } else if drumpack::is_drum_pack(&kit) {
+    } else if drumpack::is_kit_pack(&kit) {
         plan_pack(&kit, &used, &values)?
     } else {
         return Err(
-            "KIT TO TRACKS needs an SFZ kit or a layered drum pack (NIRU-DS layered drum pack v1)"
-                .into(),
+            "KIT TO TRACKS needs an SFZ kit or a NIRU-DS drum pack (docs/DRUMPACK.md)".into(),
         );
     };
     if plan.pieces.is_empty() {
@@ -437,6 +445,7 @@ fn kit_name(kit: &Path) -> String {
 fn pack_plan(
     d: &drumpack::DrumPack,
     rows: &[(usize, usize, u8)],
+    mics: &[(usize, Vec<(usize, f32)>)],
     name: &str,
     velocity: f32,
 ) -> Plan {
@@ -464,11 +473,30 @@ fn pack_plan(
                 }
             }
             let keys = rows.iter().filter(|r| r.0 == pi).map(|r| r.2).collect();
+            // v1.1: the mic layers the kit map plays with the piece, at
+            // its levels (the others off); none said: the pack's own.
+            let mic_map: Vec<(String, Option<f32>)> = match mics.iter().find(|m| m.0 == pi) {
+                Some((_, on)) => p
+                    .mics
+                    .iter()
+                    .map(|pm| {
+                        (
+                            d.mics[pm.mic].folder.clone(),
+                            on.iter().find(|x| x.0 == pm.mic).map(|x| x.1),
+                        )
+                    })
+                    .collect(),
+                None => Vec::new(),
+            };
             PieceTrack {
                 label: label_of(&p.id),
                 dir: d.dir.clone(),
                 piece: p.id.clone(),
-                map: drumpack::PieceMap { keys: map }.text(),
+                map: drumpack::PieceMap {
+                    keys: map,
+                    mics: mic_map,
+                }
+                .text(),
                 keys,
                 velocity: d
                     .toml
@@ -538,7 +566,7 @@ fn plan_pack(dir: &Path, used: &[u8], values: &[f32]) -> Result<Plan, String> {
             rows.push((pi, ai, k));
         }
     }
-    Ok(pack_plan(&d, &rows, &kit_name(dir), vel))
+    Ok(pack_plan(&d, &rows, &[], &kit_name(dir), vel))
 }
 
 /// A kit map file (CSV or SFZ) of a layered pack: its keys.
@@ -548,8 +576,8 @@ fn plan_map(map: &Path, used: &[u8], _values: &[f32]) -> Result<Plan, String> {
     let dir = map
         .ancestors()
         .skip(1)
-        .find(|a| drumpack::is_drum_pack(a))
-        .ok_or("the kit map is not in a layered drum pack")?;
+        .find(|a| drumpack::is_kit_pack(a))
+        .ok_or("the kit map is not in a drum pack")?;
     let d = drumpack::read(dir)?;
     let km = d
         .kits
@@ -562,7 +590,24 @@ fn plan_map(map: &Path, used: &[u8], _values: &[f32]) -> Result<Plan, String> {
         .filter(|r| used.is_empty() || used.contains(&r.key))
         .map(|r| (r.piece, r.art, r.key))
         .collect();
-    let mut plan = pack_plan(&d, &rows, &kit_name(map), 25.0);
+    let mut mics: Vec<(usize, Vec<(usize, f32)>)> = Vec::new();
+    for r in km
+        .rows
+        .iter()
+        .filter(|r| used.is_empty() || used.contains(&r.key))
+    {
+        match mics.iter_mut().find(|m| m.0 == r.piece) {
+            Some(m) => {
+                for x in &r.mics {
+                    if !m.1.iter().any(|y| y.0 == x.0) {
+                        m.1.push(*x);
+                    }
+                }
+            }
+            None => mics.push((r.piece, r.mics.clone())),
+        }
+    }
+    let mut plan = pack_plan(&d, &rows, &mics, &kit_name(map), 25.0);
     plan.notes.extend(km.warnings.iter().cloned());
     Ok(plan)
 }

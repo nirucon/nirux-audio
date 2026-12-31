@@ -19,9 +19,9 @@ use std::sync::Arc;
 
 const SR: f32 = 48000.0;
 
-struct Tmp(PathBuf);
+pub(crate) struct Tmp(pub(crate) PathBuf);
 impl Tmp {
-    fn new(tag: &str) -> Tmp {
+    pub(crate) fn new(tag: &str) -> Tmp {
         static N: AtomicUsize = AtomicUsize::new(0);
         let d = std::env::temp_dir().join(format!(
             "nirusample-drums-{tag}-{}-{}",
@@ -41,16 +41,16 @@ impl Drop for Tmp {
 
 /// The level a file is made of: its code (1..) times 1/1024, so the
 /// output says which file played (24-bit files keep it exactly enough).
-fn level(code: usize) -> f32 {
+pub(crate) fn level(code: usize) -> f32 {
     code as f32 / 1024.0
 }
 
 /// A constant-level hit of `secs`, mono.
-fn hit(code: usize, secs: f32) -> Vec<Vec<f32>> {
+pub(crate) fn hit(code: usize, secs: f32) -> Vec<Vec<f32>> {
     vec![vec![level(code); (secs * SR) as usize]]
 }
 
-fn write(p: &Path, ch: &[Vec<f32>], flac_file: bool) {
+pub(crate) fn write(p: &Path, ch: &[Vec<f32>], flac_file: bool) {
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
     let b = if flac_file {
         flac::encode(48000, 24, ch, 4096, false)
@@ -61,14 +61,14 @@ fn write(p: &Path, ch: &[Vec<f32>], flac_file: bool) {
 }
 
 /// Codes by file name (stem).
-struct Codes(Vec<String>);
+pub(crate) struct Codes(pub(crate) Vec<String>);
 impl Codes {
-    fn add(&mut self, stem: &str) -> usize {
+    pub(crate) fn add(&mut self, stem: &str) -> usize {
         self.0.push(stem.to_string());
         self.0.len()
     }
     /// The file whose level `x` is.
-    fn which(&self, x: f32) -> Option<&str> {
+    pub(crate) fn which(&self, x: f32) -> Option<&str> {
         let k = (x * 1024.0).round() as usize;
         ((x * 1024.0 - k as f32).abs() < 0.02 && k >= 1 && k <= self.0.len())
             .then(|| self.0[k - 1].as_str())
@@ -356,12 +356,12 @@ fn old_pack(root: &Path) -> PathBuf {
     dir
 }
 
-fn load(dir: &Path, piece: &str, map: &str, mode: StreamMode) -> Inst {
+pub(crate) fn load(dir: &Path, piece: &str, map: &str, mode: StreamMode) -> Inst {
     multi::load_piece(dir, piece, map, SR, mode, &mut |_, _| true).unwrap()
 }
 
-struct Rig {
-    e: Engine,
+pub(crate) struct Rig {
+    pub(crate) e: Engine,
     streamer: Arc<Streamer>,
     pool: Option<Arc<niruaudio::stream::Pool>>,
 }
@@ -372,7 +372,7 @@ impl Drop for Rig {
     }
 }
 
-fn rig(i: Inst) -> Rig {
+pub(crate) fn rig(i: Inst) -> Rig {
     let streamer = Streamer::spawn("nirusample-test-stream");
     let i = Arc::new(i);
     let l = Loaded::new(i.clone());
@@ -391,7 +391,7 @@ fn rig(i: Inst) -> Rig {
 
 /// A drum piece's settings: no velocity level (the layers only), no
 /// effects.
-fn values() -> Vec<f32> {
+pub(crate) fn values() -> Vec<f32> {
     let mut v: Vec<f32> = PARAMS.iter().map(|p| p.default).collect();
     v[MODE] = M_MULTI as f32;
     v[SUSTAIN] = 100.0;
@@ -401,7 +401,7 @@ fn values() -> Vec<f32> {
     v
 }
 
-fn on(key: u8, vel127: u8) -> NoteKind {
+pub(crate) fn on(key: u8, vel127: u8) -> NoteKind {
     NoteKind::On {
         key,
         velocity: vel127 as f32 / 127.0,
@@ -409,7 +409,7 @@ fn on(key: u8, vel127: u8) -> NoteKind {
 }
 
 impl Rig {
-    fn render(&mut self, v: &[f32], ev: &[(usize, NoteKind)], n: usize) -> Vec<f32> {
+    pub(crate) fn render(&mut self, v: &[f32], ev: &[(usize, NoteKind)], n: usize) -> Vec<f32> {
         let mut l = vec![0.0; n];
         let mut r = vec![0.0; n];
         let mut at = 0;
@@ -435,7 +435,7 @@ impl Rig {
     }
 
     /// One hit alone: the level it plays at (a little after its start).
-    fn one(&mut self, v: &[f32], key: u8, vel: u8) -> f32 {
+    pub(crate) fn one(&mut self, v: &[f32], key: u8, vel: u8) -> f32 {
         // Nothing else sounding (the round robin history stays).
         self.e.reset();
         let out = self.render(v, &[(0, on(key, vel))], 2048);
@@ -559,10 +559,10 @@ fn a_pack_becomes_pieces_with_their_layers_takes_keys_and_chokes() {
     assert_eq!(
         arts,
         [
-            ("TightClosed", vec![41], 2),
+            ("TightClosed", vec![64], 2),
             ("Closed", vec![42], 5),
             ("Pedal", vec![44], 3),
-            ("HalfOpen", vec![45], 5),
+            ("HalfOpen", vec![66], 5),
             ("Open", vec![46], 5)
         ]
     );
@@ -719,7 +719,8 @@ fn a_minimal_pack_and_an_odd_pack_load_and_old_packs_are_not_drum_packs() {
         "GONG_Temple",
         "TOM_Low",
         "v2 missing",
-        "not in the table",
+        "OTHER SOUNDS",
+        "GONG 1",
         "48000 Hz",
         "warnings",
     ] {

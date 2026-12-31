@@ -37,6 +37,8 @@ pub mod studio;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_drumpack11;
+#[cfg(test)]
 mod tests_drums;
 #[cfg(test)]
 mod tests_multi;

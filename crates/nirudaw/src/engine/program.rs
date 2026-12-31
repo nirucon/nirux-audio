@@ -180,6 +180,11 @@ pub struct PTrack {
     pub input: Option<(usize, usize)>,
     pub armed: bool,
     pub monitor: bool,
+    /// 1.16 drums2: the track whose live MIDI this one plays (its own id,
+    /// or the MIDI track of a KIT TO TRACKS piece track), and whether
+    /// that track takes live MIDI by its arm button.
+    pub live_from: u32,
+    pub live_armed: bool,
     /// Monitoring on AUTO (tape-style punch monitoring applies).
     pub auto_mon: bool,
     pub trim: f32,
@@ -729,10 +734,24 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
         }
         let vca_mute = !t.x.vcas.is_empty() && vca_of(t, |x| x.mute);
         let folder_mute = folders && t.x.parent.is_some() && p.muted_by_folder(t.id);
+        // 1.16 drums2: a piece track of ONE MIDI TRACK follows its MIDI
+        // track's mute and solo too (muting the MIDI track mutes the kit;
+        // soloing it solos the kit).
+        let src = t.x.midi_from.and_then(|s| p.track(s));
+        let src_mute = src.is_some_and(|s| {
+            s.mute
+                || (!s.x.vcas.is_empty() && vca_of(s, |x| x.mute))
+                || (folders && s.x.parent.is_some() && p.muted_by_folder(s.id))
+        });
+        let src_solo = src.is_some_and(|s| soloed(s));
         let audible = !t.mute
             && !vca_mute
             && !folder_mute
-            && (!solo || soloed(t) || (t.kind == TrackKind::Bus && reached.contains(&t.id)));
+            && !src_mute
+            && (!solo
+                || soloed(t)
+                || src_solo
+                || (t.kind == TrackKind::Bus && reached.contains(&t.id)));
         let input = if t.kind == TrackKind::Audio {
             let a = t.input.audio.first().copied().unwrap_or(0) as usize;
             let b = t
@@ -793,6 +812,11 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
             audio,
             input,
             armed,
+            live_from: src.map(|s| s.id).unwrap_or(t.id),
+            live_armed: match src {
+                Some(s) => s.arm && s.kind != TrackKind::Bus,
+                None => armed,
+            },
             monitor: match t.monitor {
                 Monitor::On => true,
                 Monitor::Off => false,

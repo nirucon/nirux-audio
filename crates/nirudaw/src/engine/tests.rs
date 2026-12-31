@@ -3191,3 +3191,155 @@ fn sleeping_plugins_wake_ahead_of_their_clips_one_track_at_a_time() {
     assert!(out.iter().any(|x| x.abs() > 1e-3), "the clips are heard");
     let _ = std::fs::remove_dir_all(d);
 }
+
+/// 1.16.0: KIT TO TRACKS ONE MIDI TRACK. The piece tracks play the MIDI
+/// track's live notes too (pads played into the armed or selected MIDI
+/// track), and muting or soloing the MIDI track mutes or solos them.
+#[test]
+fn piece_tracks_follow_the_midi_tracks_live_notes_mute_and_solo() {
+    let d = tmp("livefrom");
+    let mut p = Project::new("livefrom");
+    p.master.limiter = false;
+    op(
+        &mut p,
+        Op::AddTrack {
+            kind: TrackKind::Instrument,
+            name: "DRUMS MIDI".into(),
+            plugin: None,
+            index: None,
+        },
+    );
+    let src = last_track(&p);
+    op(
+        &mut p,
+        Op::AddTrack {
+            kind: TrackKind::Instrument,
+            name: "KICK".into(),
+            plugin: Some("nirusynth".into()),
+            index: None,
+        },
+    );
+    let piece = last_track(&p);
+    op(
+        &mut p,
+        Op::SetTrack {
+            id: piece,
+            field: TrackField::MidiFrom(Some(src)),
+        },
+    );
+    op(
+        &mut p,
+        Op::AddTrack {
+            kind: TrackKind::Instrument,
+            name: "OTHER".into(),
+            plugin: Some("nirusynth".into()),
+            index: None,
+        },
+    );
+    let other = last_track(&p);
+    // The MIDI track makes no sound itself (KIT TO TRACKS bypasses its
+    // instrument; here it has none).
+    for t in p.tracks.iter_mut() {
+        if t.id == src {
+            Arc::make_mut(t).instrument = None;
+        }
+    }
+    // New instrument tracks may come armed: none is, to start with.
+    for id in [src, piece, other] {
+        op(
+            &mut p,
+            Op::SetTrack {
+                id,
+                field: TrackField::Arm(false),
+            },
+        );
+    }
+    let (mut host, mut rt) = pair(48000.0, None);
+    host.sync(&p, &d);
+    let loud = |o: &[f32]| o.iter().fold(0.0f32, |a, x| a.max(x.abs()));
+    let hit = |rt: &mut Rt, host: &mut Host, to: Option<u32>| {
+        run(rt, host, 40, 480, None);
+        let on = [0x90, 60, 110];
+        match to {
+            Some(t) => host.send(Cmd::MidiTo(t, on)),
+            None => host.send(Cmd::Midi(on)),
+        }
+        let out = run(rt, host, 10, 480, None);
+        match to {
+            Some(t) => host.send(Cmd::MidiTo(t, [0x80, 60, 0])),
+            None => host.send(Cmd::Midi([0x80, 60, 0])),
+        }
+        run(rt, host, 200, 480, None);
+        loud(&out)
+    };
+    // Played into the MIDI track (its input): the piece track sounds.
+    host.send(Cmd::InputTrack(src));
+    assert!(
+        hit(&mut rt, &mut host, None) > 1e-3,
+        "pads into the MIDI track"
+    );
+    // Notes sent to the MIDI track alone (its piano keys) too.
+    assert!(hit(&mut rt, &mut host, Some(src)) > 1e-3);
+    // Armed: the same, whatever track the input follows.
+    let mut q = p.clone();
+    op(
+        &mut q,
+        Op::SetTrack {
+            id: src,
+            field: TrackField::Arm(true),
+        },
+    );
+    host.sync(&q, &d);
+    host.send(Cmd::InputTrack(other));
+    assert!(hit(&mut rt, &mut host, None) > 1e-3, "an armed MIDI track");
+    // The MIDI track muted: its pieces are silent.
+    host.send(Cmd::InputTrack(src));
+    let mut m = p.clone();
+    op(
+        &mut m,
+        Op::SetTrack {
+            id: src,
+            field: TrackField::Mute(true),
+        },
+    );
+    host.sync(&m, &d);
+    assert_eq!(
+        hit(&mut rt, &mut host, None),
+        0.0,
+        "muted with its MIDI track"
+    );
+    // The MIDI track soloed: its pieces play, the other track does not.
+    let mut s = p.clone();
+    op(
+        &mut s,
+        Op::SetTrack {
+            id: src,
+            field: TrackField::Solo(true),
+        },
+    );
+    host.sync(&s, &d);
+    assert!(
+        hit(&mut rt, &mut host, None) > 1e-3,
+        "soloed with its MIDI track"
+    );
+    assert_eq!(
+        hit(&mut rt, &mut host, Some(other)),
+        0.0,
+        "the others are not"
+    );
+    // Without the link the piece track does not hear the MIDI track.
+    let mut u = p.clone();
+    op(
+        &mut u,
+        Op::SetTrack {
+            id: piece,
+            field: TrackField::MidiFrom(None),
+        },
+    );
+    // (A new engine: the other track's soloed-away note still rings.)
+    let (mut host, mut rt) = pair(48000.0, None);
+    host.sync(&u, &d);
+    host.send(Cmd::InputTrack(src));
+    assert_eq!(hit(&mut rt, &mut host, None), 0.0);
+    let _ = std::fs::remove_dir_all(d);
+}

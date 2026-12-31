@@ -3466,11 +3466,15 @@ unsafe fn chain_sleeps(
     }
     if t.kind == TrackKind::Instrument {
         let takes_live = if c.input_by_arm {
-            t.armed
+            t.live_armed
         } else {
-            t.id == c.input_track
+            t.live_from == c.input_track
         };
-        if (takes_live && !c.live.is_empty()) || c.live_to.iter().any(|(id, _)| *id == t.id) {
+        if (takes_live && !c.live.is_empty())
+            || c.live_to
+                .iter()
+                .any(|(id, _)| *id == t.id || *id == t.live_from)
+        {
             return false;
         }
     }
@@ -3589,9 +3593,9 @@ unsafe fn process_track_timed(c: &Ctx, i: usize) {
             }
         }
         let takes_live = if c.input_by_arm {
-            t.armed
+            t.live_armed
         } else {
-            t.id == c.input_track
+            t.live_from == c.input_track
         };
         if takes_live {
             for n in c.live {
@@ -3601,7 +3605,7 @@ unsafe fn process_track_timed(c: &Ctx, i: usize) {
             }
         }
         for (id, n) in c.live_to {
-            if *id == t.id && notes.len() < notes.capacity() {
+            if (*id == t.id || *id == t.live_from) && notes.len() < notes.capacity() {
                 notes.push(*n);
             }
         }
