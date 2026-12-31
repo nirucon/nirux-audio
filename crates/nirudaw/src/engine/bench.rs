@@ -64,6 +64,11 @@ pub struct Opts {
     /// The CPU wake limit held while it runs (us; 0: none), as the
     /// engine does (`cpuwake`).
     pub cpu_wake: u32,
+    /// 1.15.1: the rig scene instead of the mixing project: two guitars
+    /// and a bass through NIRURIG (NAM pedal, NAM amp and IR, generated
+    /// models), eight NIRUSAMPLE drum tracks and `armed` guitar inputs
+    /// through NIRURIG (`rig_project`).
+    pub rig: bool,
 }
 
 impl Default for Opts {
@@ -82,6 +87,7 @@ impl Default for Opts {
             record: true,
             jack: false,
             cpu_wake: crate::cpuwake::DEFAULT_US,
+            rig: false,
         }
     }
 }
@@ -127,6 +133,11 @@ pub struct Phase {
     pub threads: Vec<Threads>,
     /// Page faults on the audio thread (minor, major).
     pub audio_faults: [u64; 2],
+    /// 1.15.1: where the slowest blocks go (built-in driver).
+    pub spikes: Spikes,
+    /// 1.16.0: tracks whose sleeping plugins were woken ahead of their
+    /// sound (`Status::prewakes`).
+    pub prewakes: u64,
 }
 
 /// The whole report.
@@ -367,6 +378,283 @@ pub fn project(dir: &Path, o: &Opts, secs: f64) -> Result<Project, String> {
     Ok(p)
 }
 
+/// 1.15.1: a standard WaveNet NAM model (the published "Standard" size:
+/// 16 and 8 channels, kernel 3, ten dilations per array, 13802
+/// weights) with small random weights: what a real capture costs to
+/// play, never its sound (no capture is shipped or downloaded).
+pub fn standard_nam(seed: u32) -> String {
+    let dil = "[1, 2, 4, 8, 16, 32, 64, 128, 256, 512]";
+    let config = format!(
+        r#"{{"layers": [
+          {{"input_size": 1, "condition_size": 1, "head_size": 8, "channels": 16, "kernel_size": 3,
+            "dilations": {dil}, "activation": "Tanh", "gated": false, "head_bias": false}},
+          {{"input_size": 16, "condition_size": 1, "head_size": 1, "channels": 8, "kernel_size": 3,
+            "dilations": {dil}, "activation": "Tanh", "gated": false, "head_bias": true}}],
+          "head": null, "head_scale": 0.02}}"#
+    );
+    let mut rng = Lcg(seed);
+    let w: Vec<String> = (0..13802)
+        .map(|_| format!("{:.6}", rng.next() * 0.06))
+        .collect();
+    format!(
+        r#"{{"version": "0.5.4", "architecture": "WaveNet", "config": {config}, "weights": [{}], "sample_rate": 48000, "metadata": {{"name": "rtbench generated", "loudness": -20.0}}}}"#,
+        w.join(", ")
+    )
+}
+
+/// One drum hit (generated): a pitched, decaying sine with a noise
+/// burst; `tone` 0 is a kick, higher is brighter and shorter.
+fn hit(rate: u32, freq: f32, decay: f32, noise: f32, seed: u32) -> Vec<f32> {
+    let sr = rate as f32;
+    let n = (sr * 0.6) as usize;
+    let mut rng = Lcg(seed);
+    (0..n)
+        .map(|i| {
+            let t = i as f32 / sr;
+            let s = (std::f32::consts::TAU * freq * (1.0 + 2.0 * (-t * 40.0).exp()) * t).sin();
+            0.6 * (s * (1.0 - noise) + rng.next() * noise) * (-t * decay).exp()
+        })
+        .collect()
+}
+
+/// The NIRURIG state of a guitar like the owner's metal rig: a NAM pedal
+/// (RELIC) into a NAM amp at 4x, a user IR, a boost in the loop and the
+/// room reverb; the files are the generated ones in `media`.
+fn rig_state(params: &str, strings: &[(&str, &Path)]) -> String {
+    let mut s = String::from(
+        "format = \"nirux-audio-state 1\"\nplugin = \"io.github.nirucon.nirurig\"\nversion = \"0.65.0\"\npreset = \"rtbench\"\nmodified = \"1\"\n",
+    );
+    for (k, v) in strings {
+        s.push_str(&format!("string.{k} = \"{}\"\n", v.display()));
+    }
+    s.push_str("\n[params]\n");
+    s.push_str(params);
+    s
+}
+
+const RIG_GUITAR: &str =
+    "p1_type = \"Relic (NAM pedal)\"\np1_on = 1\np1_a = 55\np1_b = 64\np1_c = 50\np1_d = 100\n\
+l1_type = \"Torch (boost)\"\nl1_on = 1\nl1_a = 0\nl1_b = 38\nl1_c = 56\nl1_d = 46\n\
+amp = \"NAM Capture\"\nquality = \"4x\"\ncab = \"User IR\"\ncab_low = 110\n\
+rev_on = 1\nrev_space = \"Room\"\nrev_decay = 900\nrev_mix = 8\nroom = 10\noutput = 0\n";
+const RIG_BASS: &str = "p1_type = \"Grave Fuzz (fuzz)\"\np1_on = 1\np1_a = 55\np1_b = 40\np1_c = 42\np1_d = 80\n\
+amp = \"NAM Capture\"\nchannel = \"III\"\nquality = \"4x\"\ncab = \"Bass 1x15\"\ncab_low = 25\nrev_on = 0\nroom = 8\nwidth = 0\n";
+
+/// 1.15.1: the rig scene (`--rig`), shaped like the owner's recording
+/// project: GIT L and GIT R (audio clips) and BASS each through NIRURIG
+/// with a NAM capture (two guitars: NAM pedal, NAM amp, IR; the bass: a
+/// fuzz, a NAM amp, the bass cab), playing 8 s and resting 8 s, a GIT bus with NIRUVERB, eight drum
+/// tracks playing NIRUSAMPLE (generated hits, a beat in sixteenths) into
+/// a DRUMS bus with NIRUCOMP, and `armed` monitored guitar inputs through
+/// the guitar rig. Generated media only.
+pub fn rig_project(dir: &Path, o: &Opts, secs: f64) -> Result<Project, String> {
+    let media = dir.join("media");
+    std::fs::create_dir_all(&media).map_err(|e| e.to_string())?;
+    let st = stems(o.rate);
+    for (name, x) in &st {
+        write_wav_f32(&media.join(format!("{name}.wav")), o.rate, &[x])?;
+    }
+    let amp = media.join("rig-amp.nam");
+    let pedal = media.join("rig-pedal.nam");
+    let bass_amp = media.join("rig-bass.nam");
+    for (f, seed) in [(&amp, 11), (&pedal, 12), (&bass_amp, 13)] {
+        std::fs::write(f, standard_nam(seed)).map_err(|e| e.to_string())?;
+    }
+    // A cabinet IR: 200 ms of decaying noise.
+    let ir = media.join("rig-cab.wav");
+    let mut rng = Lcg(21);
+    let n = o.rate as usize / 5;
+    let cab: Vec<f32> = (0..n)
+        .map(|i| rng.next() * (-(i as f32) / (o.rate as f32 * 0.02)).exp())
+        .collect();
+    write_wav_f32(&ir, o.rate, &[&cab])?;
+    let guitar = rig_state(
+        RIG_GUITAR,
+        &[("nam", &amp), ("p1_nam", &pedal), ("ir", &ir)],
+    );
+    let bass = rig_state(RIG_BASS, &[("nam", &bass_amp)]);
+    let frames = (CLIP_SECS * o.rate as f64) as u64;
+    let clip_beats = CLIP_SECS * BPM / 60.0;
+    let clips = (secs / CLIP_SECS).ceil() as usize + 1;
+    let mut p = Project::new("rtbench rig");
+    let bus = |p: &mut Project, name: &str, fx: &str| -> Result<u32, String> {
+        op(
+            p,
+            Op::AddTrack {
+                kind: TrackKind::Bus,
+                name: name.into(),
+                plugin: None,
+                index: None,
+            },
+        )?;
+        let id = last_id(p);
+        slot(p, id, fx)?;
+        Ok(id)
+    };
+    let drums = bus(&mut p, "DRUMS", "nirucomp")?;
+    let gits = bus(&mut p, "GIT", "niruverb")?;
+    let set_state = |p: &mut Project, id: u32, k: usize, state: &str| {
+        if let Some(t) = p.tracks.iter_mut().find(|t| t.id == id) {
+            if let Some(s) = std::sync::Arc::make_mut(t).fx.get_mut(k) {
+                s.state = state.to_string();
+            }
+        }
+    };
+    for k in 0..o.armed {
+        op(
+            &mut p,
+            Op::AddTrack {
+                kind: TrackKind::Audio,
+                name: format!("IN {}", k + 1),
+                plugin: None,
+                index: None,
+            },
+        )?;
+        let id = last_id(&p);
+        for f in [
+            TrackField::Input(Input {
+                audio: vec![(k % INPUTS) as u16],
+                name: None,
+            }),
+            TrackField::Arm(true),
+            TrackField::Monitor(Monitor::On),
+            TrackField::Output(Some(gits)),
+        ] {
+            op(&mut p, Op::SetTrack { id, field: f })?;
+        }
+        slot(&mut p, id, "nirurig")?;
+        set_state(&mut p, id, 0, &guitar);
+    }
+    // GIT L, GIT R and BASS: clips through the rig.
+    for (name, stem, state, out) in [
+        ("GIT L", "chords", &guitar, Some(gits)),
+        ("GIT R", "chords", &guitar, Some(gits)),
+        ("BASS", "bass", &bass, None),
+    ] {
+        op(
+            &mut p,
+            Op::AddTrack {
+                kind: TrackKind::Audio,
+                name: name.into(),
+                plugin: None,
+                index: None,
+            },
+        )?;
+        let id = last_id(&p);
+        // Every other clip: the guitars and the bass rest for 8 s (a song
+        // part with drums alone), as in a real song; their rigs fall
+        // asleep there and are checked now and then.
+        for c in (0..clips).step_by(2) {
+            let clip = Clip {
+                color: None,
+                comp: Vec::new(),
+                x: Default::default(),
+                id: 0,
+                start: c as f64 * clip_beats,
+                name: String::new(),
+                mute: false,
+                take: 0,
+                data: ClipData::Audio {
+                    frames,
+                    takes: vec![AudioTake {
+                        file: format!("media/{stem}.wav"),
+                        src: 0,
+                    }],
+                    fade_in: 64,
+                    fade_out: 64,
+                    gain_db: 0.0,
+                    fade_curve: 0,
+                    looped: None,
+                    ext: Default::default(),
+                },
+            };
+            op(&mut p, Op::AddClip { track: id, clip })?;
+        }
+        slot(&mut p, id, "nirurig")?;
+        set_state(&mut p, id, 0, state);
+        if out.is_some() {
+            op(
+                &mut p,
+                Op::SetTrack {
+                    id,
+                    field: TrackField::Output(out),
+                },
+            )?;
+        }
+    }
+    // Eight drum tracks: NIRUSAMPLE on a generated hit, a beat each.
+    let kit: [(&str, f32, f32, f32, &[usize]); 8] = [
+        ("KICK", 55.0, 9.0, 0.05, &[0, 6, 8, 10]),
+        ("SNARE", 190.0, 18.0, 0.6, &[4, 12]),
+        ("HIHAT", 900.0, 60.0, 0.95, &[0, 2, 4, 6, 8, 10, 12, 14]),
+        ("TOM 1", 140.0, 14.0, 0.15, &[13]),
+        ("TOM 2", 100.0, 12.0, 0.15, &[14]),
+        ("CRASH", 600.0, 4.0, 0.9, &[0]),
+        ("RIDE", 700.0, 8.0, 0.85, &[1, 3, 5, 7, 9, 11, 13, 15]),
+        ("PERC", 320.0, 25.0, 0.4, &[3, 11]),
+    ];
+    let bars = (secs * BPM / 60.0 / 4.0).ceil() as usize + 1;
+    for (k, (name, freq, decay, noise, steps)) in kit.iter().enumerate() {
+        let f = media.join(format!("hit-{k}.wav"));
+        write_wav_f32(
+            &f,
+            o.rate,
+            &[&hit(o.rate, *freq, *decay, *noise, 31 + k as u32)],
+        )?;
+        op(
+            &mut p,
+            Op::AddTrack {
+                kind: TrackKind::Instrument,
+                name: (*name).into(),
+                plugin: Some("nirusample".into()),
+                index: None,
+            },
+        )?;
+        let id = last_id(&p);
+        if let Some(t) = p.tracks.iter_mut().find(|t| t.id == id) {
+            if let Some(s) = std::sync::Arc::make_mut(t).instrument.as_mut() {
+                s.state = format!(
+                    "format = \"nirux-audio-state 1\"\nplugin = \"io.github.nirucon.nirusample\"\nversion = \"0.65.0\"\npreset = \"rtbench\"\nmodified = \"1\"\nstring.sample = \"{}\"\n\n[params]\nmode = \"Classic\"\nroot = \"C4\"\n",
+                    f.display()
+                );
+            }
+        }
+        let mut notes = Vec::new();
+        for b in 0..bars {
+            for s in steps.iter() {
+                notes.push(Note(b as f64 * 4.0 + *s as f64 * 0.25, 0.2, 60, 100, 0));
+            }
+        }
+        let clip = Clip {
+            color: None,
+            comp: Vec::new(),
+            x: Default::default(),
+            id: 0,
+            start: 0.0,
+            name: String::new(),
+            mute: false,
+            take: 0,
+            data: ClipData::Midi {
+                len: bars as f64 * 4.0,
+                takes: vec![MidiTake {
+                    notes,
+                    cc: Vec::new(),
+                }],
+                looped: None,
+            },
+        };
+        op(&mut p, Op::AddClip { track: id, clip })?;
+        op(
+            &mut p,
+            Op::SetTrack {
+                id,
+                field: TrackField::Output(Some(drums)),
+            },
+        )?;
+    }
+    Ok(p)
+}
+
 fn slot(p: &mut Project, track: u32, plugin: &str) -> Result<(), String> {
     op(
         p,
@@ -521,8 +809,175 @@ struct Drive {
 /// never allocates while it runs).
 struct Trace {
     wake_ns: Vec<u32>,
+    /// 1.15.1: each block's time in the engine (ns), and each track's
+    /// part of it (`ntr` values a block, from `Status::track_ns`).
+    block_ns: Vec<u32>,
+    parts: Vec<u32>,
+    ntr: usize,
+    /// 1.16.0: the song position at each block's start (frames).
+    pos: Vec<i64>,
 }
 
+/// 1.15.1: what the slowest blocks spend their time on, against the
+/// typical ones: the slowest 1 % of the blocks of a phase and the middle
+/// tenth (p45 to p55), each track's mean share of the block (and the
+/// engine's own time outside the tracks), and how far apart the slow
+/// blocks come (the commonest gaps, in blocks: a cost that comes back
+/// every N blocks shows as N).
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Spikes {
+    pub slow_blocks: usize,
+    /// Mean block time, share of the block: slowest 1 %, middle tenth.
+    pub slow: f64,
+    pub typical: f64,
+    /// (track, slow %, typical %), the largest difference first.
+    pub tracks: Vec<(String, f64, f64)>,
+    /// The engine outside the tracks (mixing, meters, master).
+    pub engine: (f64, f64),
+    /// (gap in blocks, how often), commonest first.
+    pub gaps: Vec<(usize, usize)>,
+    /// 1.16.0 (`--rig`): where the slowest blocks and the blocks over the
+    /// budget fall against the nearest start of the guitar and bass clips
+    /// (blocks after it, negative before): (bin start, blocks), the bins
+    /// of `FROM_START`.
+    pub from_start: Vec<(i64, usize)>,
+    pub over_from_start: Vec<(i64, usize)>,
+    /// (blocks from a clip start, mean block %, max block %) for the
+    /// blocks just before and after the clip starts of the phase.
+    pub around_start: Vec<(i64, f64, f64)>,
+}
+
+/// How many of the blocks `set` start this far from the nearest multiple
+/// of `period` frames (a clip start), in blocks: below -64, -64 to -17,
+/// -16 to -1, 0, 1, 2 to 3, 4 to 7, 8 to 15, 16 to 63, 64 to 255, 256 or
+/// more.
+fn from_start(t: &Trace, set: &[usize], period: i64, frames: i64) -> Vec<(i64, usize)> {
+    if period <= 0 || frames <= 0 {
+        return Vec::new();
+    }
+    let mut v: Vec<(i64, usize)> = FROM_START.iter().map(|b| (*b, 0)).collect();
+    for &i in set {
+        let Some(&p) = t.pos.get(i) else { continue };
+        let mut d = p.rem_euclid(period);
+        if d > period / 2 {
+            d -= period;
+        }
+        let d = d.div_euclid(frames);
+        let k = FROM_START.iter().rposition(|b| d >= *b).unwrap_or(0);
+        v[k].1 += 1;
+    }
+    v
+}
+
+/// The blocks from `AROUND.0` to `AROUND.1` around each clip start:
+/// (offset, mean %, max %).
+fn around_start(
+    t: &Trace,
+    a: usize,
+    b: usize,
+    period: i64,
+    frames: i64,
+    pct: &dyn Fn(f64) -> f64,
+) -> Vec<(i64, f64, f64)> {
+    if period <= 0 || frames <= 0 {
+        return Vec::new();
+    }
+    let mut acc = vec![(0.0f64, 0.0f64, 0usize); (AROUND.1 - AROUND.0 + 1) as usize];
+    for i in a..b.min(t.pos.len()) {
+        let mut d = t.pos[i].rem_euclid(period);
+        if d > period / 2 {
+            d -= period;
+        }
+        let d = d.div_euclid(frames);
+        if (AROUND.0..=AROUND.1).contains(&d) {
+            let e = &mut acc[(d - AROUND.0) as usize];
+            let v = t.block_ns[i] as f64;
+            e.0 += v;
+            e.1 = e.1.max(v);
+            e.2 += 1;
+        }
+    }
+    acc.iter()
+        .enumerate()
+        .filter(|(_, e)| e.2 > 0)
+        .map(|(k, e)| (k as i64 + AROUND.0, pct(e.0 / e.2 as f64), pct(e.1)))
+        .collect()
+}
+
+const AROUND: (i64, i64) = (-20, 10);
+
+/// The bins of `from_start` (each from its value to the next).
+const FROM_START: [i64; 11] = [i64::MIN, -64, -16, 0, 1, 2, 4, 8, 16, 64, 256];
+
+#[allow(clippy::too_many_arguments)]
+fn spikes(
+    t: &Trace,
+    a: usize,
+    b: usize,
+    budget_ns: f64,
+    names: &[String],
+    period: i64,
+    frames: i64,
+) -> Spikes {
+    let b = b.min(t.block_ns.len());
+    if a >= b || t.ntr == 0 {
+        return Spikes::default();
+    }
+    let mut idx: Vec<usize> = (a..b).collect();
+    idx.sort_by_key(|i| t.block_ns[*i]);
+    let n = idx.len();
+    let slow: Vec<usize> = idx[n - (n / 100).max(1)..].to_vec();
+    let typical: Vec<usize> = idx[n * 45 / 100..(n * 55 / 100).max(n * 45 / 100 + 1)].to_vec();
+    let pct = |v: f64| (v / budget_ns * 1000.0).round() / 10.0;
+    let mean = |set: &[usize], f: &dyn Fn(usize) -> f64| {
+        set.iter().map(|i| f(*i)).sum::<f64>() / set.len() as f64
+    };
+    let part = |i: usize, k: usize| t.parts[i * t.ntr + k] as f64;
+    let mut tracks: Vec<(String, f64, f64)> = (0..t.ntr.min(names.len()))
+        .map(|k| {
+            (
+                names[k].clone(),
+                pct(mean(&slow, &|i| part(i, k))),
+                pct(mean(&typical, &|i| part(i, k))),
+            )
+        })
+        .collect();
+    tracks.sort_by(|x, y| (y.1 - y.2).total_cmp(&(x.1 - x.2)));
+    tracks.truncate(6);
+    let outside = |i: usize| {
+        let sum: f64 = (0..t.ntr).map(|k| part(i, k)).sum();
+        (t.block_ns[i] as f64 - sum).max(0.0)
+    };
+    let mut sorted = slow.clone();
+    sorted.sort_unstable();
+    let mut gaps: std::collections::BTreeMap<usize, usize> = Default::default();
+    for w in sorted.windows(2) {
+        *gaps.entry(w[1] - w[0]).or_default() += 1;
+    }
+    let mut gaps: Vec<(usize, usize)> = gaps.into_iter().collect();
+    gaps.sort_by(|x, y| y.1.cmp(&x.1).then(x.0.cmp(&y.0)));
+    gaps.truncate(5);
+    let over: Vec<usize> = (a..b)
+        .filter(|i| t.block_ns[*i] as f64 > budget_ns)
+        .collect();
+    Spikes {
+        from_start: from_start(t, &slow, period, frames),
+        over_from_start: from_start(t, &over, period, frames),
+        around_start: around_start(t, a, b, period, frames, &pct),
+        slow_blocks: slow.len(),
+        slow: pct(mean(&slow, &|i| t.block_ns[i] as f64)),
+        typical: pct(mean(&typical, &|i| t.block_ns[i] as f64)),
+        tracks,
+        engine: (pct(mean(&slow, &outside)), pct(mean(&typical, &outside))),
+        gaps,
+    }
+}
+
+/// SCHED_FIFO at `prio` for this thread, the way PipeWire's module-rt
+/// and rtkit do it: `sched_setscheduler` on the thread with
+/// `SCHED_RESET_ON_FORK` (1.15.1: so the engine sees what it sees under
+/// PipeWire; through `pthread_setschedparam` glibc kept a copy that hid
+/// the 1.15.0 bug).
 fn set_fifo(prio: i32) -> bool {
     if prio <= 0 {
         return false;
@@ -530,13 +985,20 @@ fn set_fifo(prio: i32) -> bool {
     let p = libc::sched_param {
         sched_priority: prio,
     };
-    // SAFETY: plain call on this thread.
-    unsafe { libc::pthread_setschedparam(libc::pthread_self(), libc::SCHED_FIFO, &p) == 0 }
+    // SAFETY: plain call on this thread (pid 0).
+    unsafe { libc::sched_setscheduler(0, libc::SCHED_FIFO | libc::SCHED_RESET_ON_FORK, &p) == 0 }
 }
 
 /// The built-in driver: wakes every block at absolute times, as a sound
 /// server's driver does, and runs the audio path.
-fn driver(mut rt: Rt, o: Opts, d: Arc<Drive>, total: u64) -> (Rt, Trace) {
+fn driver(
+    mut rt: Rt,
+    o: Opts,
+    d: Arc<Drive>,
+    total: u64,
+    status: Arc<Status>,
+    ntr: usize,
+) -> (Rt, Trace) {
     d.rt.store(set_fifo(o.prio), Ordering::SeqCst);
     // SAFETY: gettid has no preconditions.
     d.tid
@@ -552,7 +1014,12 @@ fn driver(mut rt: Rt, o: Opts, d: Arc<Drive>, total: u64) -> (Rt, Trace) {
     let mut hw: niruio::multi::Hw = Default::default();
     let mut trace = Trace {
         wake_ns: Vec::with_capacity(total as usize + 16),
+        block_ns: Vec::with_capacity(total as usize + 16),
+        parts: Vec::with_capacity((total as usize + 16) * ntr),
+        ntr,
+        pos: Vec::with_capacity(total as usize + 16),
     };
+    let mut last = vec![0u64; ntr];
     let mut at = 0usize;
     let mut next = mono_ns() + period;
     while !d.stop.load(Ordering::Relaxed) {
@@ -562,6 +1029,7 @@ fn driver(mut rt: Rt, o: Opts, d: Arc<Drive>, total: u64) -> (Rt, Trace) {
             at = 0;
         }
         let slices: [&[f32]; INPUTS] = std::array::from_fn(|c| &ins[c][at..at + n]);
+        let pos0 = status.pos.load(Ordering::Relaxed);
         at += n;
         let [a, b, c, e] = &mut outs[..] else {
             unreachable!()
@@ -572,6 +1040,18 @@ fn driver(mut rt: Rt, o: Opts, d: Arc<Drive>, total: u64) -> (Rt, Trace) {
             trace
                 .wake_ns
                 .push(woke.saturating_sub(next).min(u32::MAX as u64) as u32);
+            trace
+                .block_ns
+                .push(end.saturating_sub(woke).min(u32::MAX as u64) as u32);
+            trace.pos.push(pos0);
+            for (k, l) in last.iter_mut().enumerate() {
+                let v = status.track_ns[k].load(Ordering::Relaxed);
+                // A phase starts the counts at 0 again.
+                trace
+                    .parts
+                    .push(v.saturating_sub(*l).min(u32::MAX as u64) as u32);
+                *l = v;
+            }
         }
         // The block must be ready by the next wakeup; a late one is an
         // xrun: start again from now, as a server does.
@@ -723,7 +1203,11 @@ pub fn run_at(o: &Opts, dir: &Path) -> Result<Report, String> {
 fn run_in(o: &Opts, dir: &Path) -> Result<Report, String> {
     let t0 = Instant::now();
     let total_secs = o.warm + o.secs + o.idle + 1.0;
-    let p = project(dir, o, total_secs)?;
+    let p = if o.rig {
+        rig_project(dir, o, total_secs)?
+    } else {
+        project(dir, o, total_secs)?
+    };
     let generate_secs = t0.elapsed().as_secs_f64();
     let rate = o.rate as f32;
     let (mut host, mut rt) = pair(rate, None);
@@ -778,10 +1262,11 @@ fn run_in(o: &Opts, dir: &Path) -> Result<Report, String> {
         )?))
     } else {
         let (oc, dc) = (o.clone(), d.clone());
+        let (sc, ntr) = (host.status.clone(), p.tracks.len().min(st.track_ns.len()));
         Dev::Own(
             std::thread::Builder::new()
                 .name("rtbench-audio".into())
-                .spawn(move || driver(rt, oc, dc, total_blocks))
+                .spawn(move || driver(rt, oc, dc, total_blocks, sc, ntr))
                 .map_err(|e| e.to_string())?,
         )
     };
@@ -847,6 +1332,7 @@ fn run_in(o: &Opts, dir: &Path) -> Result<Report, String> {
         let h0 = st.cb.snapshot();
         st.cb.take_max();
         let x0 = xruns(dev);
+        let p0 = st.prewakes.load(Ordering::Relaxed);
         let w0 = d.blocks.load(Ordering::Relaxed) as usize;
         let ta = tasks();
         let t = Instant::now();
@@ -870,6 +1356,8 @@ fn run_in(o: &Opts, dir: &Path) -> Result<Report, String> {
             process_switches: sw,
             threads,
             audio_faults: [fb[0].saturating_sub(fa[0]), fb[1].saturating_sub(fa[1])],
+            spikes: Spikes::default(),
+            prewakes: st.prewakes.load(Ordering::Relaxed) - p0,
         };
         (ph, (w0, d.blocks.load(Ordering::Relaxed) as usize))
     };
@@ -968,11 +1456,20 @@ fn run_in(o: &Opts, dir: &Path) -> Result<Report, String> {
     for l in loaders {
         let _ = l.join();
     }
+    let names: Vec<String> = p.tracks.iter().map(|t| t.name.clone()).collect();
+    // The guitar and bass clips start every other clip (`rig_project`).
+    let period = if o.rig {
+        (2.0 * CLIP_SECS * o.rate as f64) as i64
+    } else {
+        0
+    };
     if let Some(t) = trace {
         for (ph, (a, b)) in [(&mut playing, w_play), (&mut stopped, w_stop)] {
             let s = &t.wake_ns[a.min(t.wake_ns.len())..b.min(t.wake_ns.len())];
             let us = |q: f64| (pct_u32(s, q) / 100.0).round() / 10.0;
             ph.wake_us = [us(0.5), us(0.99), us(1.0)];
+            // The first block of a phase holds the counts of the one before.
+            ph.spikes = spikes(&t, a + 1, b, budget, &names, period, frames as i64);
         }
     }
     drop(wake);
@@ -1013,6 +1510,22 @@ fn run_in(o: &Opts, dir: &Path) -> Result<Report, String> {
 }
 
 /// The report in words (a table per phase).
+/// `from_start`'s bins as text ("0:3 1:0 2..3:1 ...").
+fn bins(v: &[(i64, usize)]) -> String {
+    let mut s = String::new();
+    for (k, (b, c)) in v.iter().enumerate() {
+        let next = v.get(k + 1).map(|x| x.0);
+        let name = match (*b, next) {
+            (i64::MIN, Some(n)) => format!("<{n}"),
+            (b, Some(n)) if n == b + 1 => format!("{b}"),
+            (b, Some(n)) => format!("{b}..{}", n - 1),
+            (b, None) => format!(">={b}"),
+        };
+        s += &format!(" {name}:{c}");
+    }
+    s
+}
+
 pub fn text(r: &Report) -> String {
     let mut s = String::new();
     let pc = |x: f64| format!("{:.1}%", x * 100.0);
@@ -1058,14 +1571,41 @@ pub fn text(r: &Report) -> String {
             ph.wake_us[0], ph.wake_us[1], ph.wake_us[2], ph.audio_faults[0], ph.audio_faults[1]
         );
         s += &format!(
-            "  process {:.1}% of a core, {:.0} switches/s\n",
-            ph.process_cpu, ph.process_switches
+            "  process {:.1}% of a core, {:.0} switches/s; {} tracks woken ahead of their sound\n",
+            ph.process_cpu, ph.process_switches, ph.prewakes
         );
         for t in &ph.threads {
             s += &format!(
                 "    {:<18} {:>2} threads {:>6.1}% {:>7.0}/s\n",
                 t.name, t.threads, t.cpu, t.switches
             );
+        }
+        let sp = &ph.spikes;
+        if sp.slow_blocks > 0 {
+            s += &format!(
+                "  slowest 1 % ({} blocks) {:.1}% against {:.1}% typical; engine outside the tracks {:.1}% against {:.1}%\n",
+                sp.slow_blocks, sp.slow, sp.typical, sp.engine.0, sp.engine.1
+            );
+            s += "   tracks in them (slow/typical %):";
+            for (n, a, b) in &sp.tracks {
+                s += &format!(" {n} {a:.1}/{b:.1}");
+            }
+            s += "\n   gaps between them (blocks x times):";
+            for (g, c) in &sp.gaps {
+                s += &format!(" {g}x{c}");
+            }
+            s += "\n";
+            if !sp.from_start.is_empty() || !sp.over_from_start.is_empty() {
+                s += "   blocks from the nearest clip start (slowest 1 %):";
+                s += &bins(&sp.from_start);
+                s += "\n   blocks from the nearest clip start (over the budget):";
+                s += &bins(&sp.over_from_start);
+                s += "\n   around the clip starts (block: mean/max %):";
+                for (k, m, x) in &sp.around_start {
+                    s += &format!(" {k:+}:{m:.0}/{x:.0}");
+                }
+                s += "\n";
+            }
         }
     }
     s += &format!(
@@ -1105,7 +1645,7 @@ fn prio(p: i32) -> String {
 
 /// `nirudaw rtbench ...`.
 pub fn cli(args: &[String]) -> i32 {
-    const USAGE: &str = "rtbench [--frames N] [--rate HZ] [--secs S] [--warm S] [--idle S] [--tracks N] [--armed N] [--workers N|auto] [--prio N] [--load N] [--cpu-wake US] [--no-record] [--jack] [--json]";
+    const USAGE: &str = "rtbench [--frames N] [--rate HZ] [--secs S] [--warm S] [--idle S] [--tracks N] [--armed N] [--workers N|auto] [--prio N] [--load N] [--cpu-wake US] [--rig] [--no-record] [--jack] [--json]";
     let mut o = Opts::default();
     let mut json = false;
     let mut it = args.iter();
@@ -1130,6 +1670,10 @@ pub fn cli(args: &[String]) -> i32 {
             "--prio" => num().map(|v| o.prio = (v as i32).clamp(0, 99)),
             "--load" => num().map(|v| o.load = v as usize),
             "--cpu-wake" => num().map(|v| o.cpu_wake = v as u32),
+            "--rig" => {
+                o.rig = true;
+                Some(())
+            }
             "--no-record" => {
                 o.record = false;
                 Some(())

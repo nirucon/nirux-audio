@@ -38,6 +38,14 @@ pub trait Slot: Send {
     /// when the plugin sleeps and would skip a silent slice with no notes
     /// or events now (the skip is counted towards its next wake check).
     fn doze(&mut self, playing: bool) -> bool;
+    /// 1.16.0: whether the plugin sleeps (skips silent blocks).
+    fn asleep(&self) -> bool {
+        false
+    }
+    /// 1.16.0: run the next block even if it sleeps (`rt::prewake`: its
+    /// track's clip or notes start soon, and a sleeping plugin's first
+    /// block is cold). Real time: one store.
+    fn warm(&self) {}
     // 1.6.1 route
     /// `process` with a sidechain key (1.6.1): `key` is what the plugin
     /// hears on its key input (None: nothing, it keys from its own
@@ -112,6 +120,14 @@ const SLEEP_CHECK: u32 = 24;
 /// frames): an edit in its editor moves its generation and brings the
 /// check back to `SLEEP_CHECK`.
 const SLEEP_DEEP: u32 = 240;
+/// 1.15.1 perf: each plugin's wake checks come at its own offset
+/// (`SlotImpl::phase`): plugins that fall asleep in the same block (the
+/// transport stops, a song part where the guitars rest) were all checked
+/// in the same later block, every `SLEEP_CHECK` blocks, and three
+/// sleeping NIRURIGs turned a 35 % block into a 65 % one. Consecutive
+/// slots are this many blocks apart.
+const SLEEP_STAGGER: u32 = 7;
+static SLOT_PHASE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 struct SlotImpl<P: Plugin> {
     inst: Instance<P>,
@@ -122,6 +138,10 @@ struct SlotImpl<P: Plugin> {
     /// a CLAP plugin a host lets sleep. Never in an offline render.
     asleep: bool,
     slept: u32,
+    /// 1.15.1: where its wake checks fall (`SLEEP_STAGGER`).
+    phase: u32,
+    /// 1.15.1: the transport played when it was last checked asleep.
+    slept_playing: bool,
     /// The parameters' and texts' generation when it fell asleep.
     slept_gen: u64,
     /// Set by the plugin's `Shared::wake` (a preview starts).
@@ -139,8 +159,17 @@ impl<P: Plugin> SlotImpl<P> {
     }
 
     /// Blocks a sleeping plugin skips before it is checked again.
+    ///
+    /// 1.15.1 perf: an effect (no instrument, no notes out) that fell
+    /// asleep while playing is checked as seldom as a stopped one while
+    /// it keeps playing and nothing was edited: it only makes sound from
+    /// its input, an edit or an automation event, and all three wake it
+    /// anyway. Each check of a cold NIRURIG cost a quarter of a 128-frame
+    /// block, every 24 blocks per sleeping rig.
     fn sleep_limit(&self, playing: bool) -> u32 {
-        if !playing && self.edit_gen() == self.slept_gen {
+        let calm = self.edit_gen() == self.slept_gen;
+        let effect = !self.entry.instrument() && !self.entry.note_output;
+        if calm && (!playing || (effect && self.slept_playing)) {
             SLEEP_DEEP
         } else {
             SLEEP_CHECK
@@ -197,9 +226,17 @@ impl<P: Plugin> SlotImpl<P> {
             )
         };
         self.sounding = status == niruaudio::plugin::Status::Sound;
+        let was = self.asleep;
         self.asleep = !self.sounding;
         if self.asleep {
             self.slept_gen = self.edit_gen();
+            self.slept_playing = transport.playing;
+            if !was {
+                // Its own offset: the first check comes a little early,
+                // and every check after keeps the same distance to the
+                // other plugins' checks.
+                self.slept = self.phase % SLEEP_CHECK;
+            }
         }
     }
 }
@@ -317,6 +354,14 @@ impl<P: Plugin> Slot for SlotImpl<P> {
     }
     fn sounding(&self) -> bool {
         self.sounding
+    }
+    fn asleep(&self) -> bool {
+        self.asleep
+    }
+    fn warm(&self) {
+        // The same flag a preview sets: the next block runs, and the
+        // plugin goes on sleeping if it stays silent.
+        self.wake.store(true, Ordering::Relaxed);
     }
 }
 
@@ -543,6 +588,10 @@ fn make<P: Plugin>(
         asleep: false,
         slept_gen: 0,
         slept: 0,
+        phase: SLOT_PHASE
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_mul(SLEEP_STAGGER),
+        slept_playing: false,
         wake,
         ring: P::sidechain().then(|| KeyRing::new(max_block)),
     })
@@ -799,6 +848,48 @@ impl Drop for EditorHandle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sleeping_plugins_are_checked_in_different_blocks() {
+        // 1.15.1 perf: three plugins that fall asleep in the same block
+        // were checked again in the same block every SLEEP_CHECK blocks
+        // (three NIRURIGs: a block of 35 % became 65 %).
+        let e = find("nirucomp").unwrap();
+        let mut slots: Vec<Box<dyn Slot>> =
+            (0..3).map(|_| e.instantiate("", 48000.0, 128)).collect();
+        let t = Transport {
+            playing: true,
+            ..Transport::default()
+        };
+        let silence = |s: &mut Box<dyn Slot>| {
+            let (mut l, mut r) = ([0.0f32; 128], [0.0f32; 128]);
+            s.process(&mut l, &mut r, &[], t, &[]);
+        };
+        // Silence until every one sleeps (about two seconds).
+        for _ in 0..(4 * 48000 / 128) {
+            for s in slots.iter_mut() {
+                silence(s);
+            }
+        }
+        let mut due_blocks = Vec::new();
+        for b in 0..(3 * SLEEP_DEEP) {
+            let mut due = 0;
+            for s in slots.iter_mut() {
+                if !s.doze(true) {
+                    due += 1;
+                    silence(s);
+                }
+            }
+            if due > 0 {
+                due_blocks.push((b, due));
+            }
+        }
+        assert!(due_blocks.len() >= 6, "{due_blocks:?}");
+        assert!(
+            due_blocks.iter().all(|(_, n)| *n == 1),
+            "checks in the same block: {due_blocks:?}"
+        );
+    }
 
     #[test]
     fn every_plugin_is_there_once() {

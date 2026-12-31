@@ -6,8 +6,9 @@
 //! preset; `stages` what each part of the rig costs.
 //!
 //! `cargo test -p nirurig --release -- --ignored golden --nocapture`
-use super::tests::{riff, Rig};
+use super::tests::{riff, Rig, SR};
 use super::*;
+use niruaudio::plugin::{Context, Transport};
 use niruaudio::preset::parse_preset;
 use std::time::Instant;
 
@@ -245,5 +246,196 @@ fn the_power_amp_twins_change_nothing() {
         for (s, want) in part.iter().zip(&blk) {
             assert_eq!(b.tick(*s).to_bits(), want.to_bits(), "part {i}");
         }
+    }
+}
+
+/// 1.15.1 perf: the spread of NIRURIG's cost from block to block at a
+/// 128-frame device block, with a real-time instance (loader thread and
+/// all) and the owner-style chains: a NAM pedal into a NAM amp into a
+/// user IR with a boost in the loop and the room reverb (guitar), and a
+/// fuzz into a NAM amp on a bass cab (bass). Generated models and IRs
+/// only: `NIRURIG_SPREAD_DIR` holds std-amp.nam, std-pedal.nam,
+/// std-bass.nam and cab-200ms.wav (crates/nirudaw/tools/rtfixtures.py).
+/// Prints p50, p99, p99.9 and max of the block time against the
+/// block's 2.67 ms, and when the slowest blocks came (block index).
+///
+/// `NIRURIG_SPREAD_DIR=/tmp/fx cargo test -p nirurig --release -- --ignored block_spread --nocapture`
+#[test]
+#[ignore]
+fn block_spread() {
+    use niruaudio::plugin::Plugin;
+    let Ok(dir) = std::env::var("NIRURIG_SPREAD_DIR") else {
+        println!("set NIRURIG_SPREAD_DIR (generated fixtures)");
+        return;
+    };
+    let f = |n: &str| format!("{dir}/{n}");
+    let guitar = format!(
+        "{}\np1_type = \"Relic (NAM pedal)\"\np1_on = 1\np1_a = 55\np1_b = 64\np1_c = 50\np1_d = 100\n\
+         l1_type = \"Torch (boost)\"\nl1_on = 1\nl1_a = 0\nl1_b = 38\nl1_c = 56\nl1_d = 46\n\
+         amp = \"NAM Capture\"\nquality = \"4x\"\ncab = \"User IR\"\ncab_low = 110\n\
+         rev_on = 1\nrev_space = \"Room\"\nrev_decay = 900\nrev_mix = 8\nroom = 10\n",
+        FACTORY[0]
+    );
+    let bass = format!(
+        "{}\np1_type = \"Grave Fuzz (fuzz)\"\np1_on = 1\namp = \"NAM Capture\"\nquality = \"4x\"\n\
+         cab = \"Bass 1x15\"\ncab_low = 25\nrev_on = 0\nroom = 8\nwidth = 0\n",
+        FACTORY[0]
+    );
+    let only = std::env::var("NIRURIG_SPREAD_ONLY").unwrap_or_default();
+    type Case<'a> = (&'a str, String, Vec<(usize, String)>);
+    let cases: Vec<Case> = vec![
+        (
+            "guitar: NAM pedal, NAM amp, user IR, boost, room",
+            guitar.clone(),
+            vec![
+                (STR_NAM, f("std-amp.nam")),
+                (slot_nam(0), f("std-pedal.nam")),
+                (STR_IR, f("cab-200ms.wav")),
+            ],
+        ),
+        (
+            "bass: fuzz, NAM amp, Bass 1x15",
+            bass,
+            vec![(STR_NAM, f("std-bass.nam"))],
+        ),
+        (
+            "guitar, built-in amp (Thames) and cab",
+            FACTORY[0].to_string(),
+            vec![],
+        ),
+    ];
+    // Variants of the guitar chain, one part left out each (what moves).
+    let mut cases = cases;
+    if std::env::var("NIRURIG_SPREAD_PARTS").is_ok() {
+        let g = |extra: &str| format!("{guitar}{extra}\n");
+        let gs = |pedal: bool, ir: bool| {
+            let mut v = vec![(STR_NAM, f("std-amp.nam"))];
+            if pedal {
+                v.push((slot_nam(0), f("std-pedal.nam")));
+            }
+            if ir {
+                v.push((STR_IR, f("cab-200ms.wav")));
+            }
+            v
+        };
+        cases.push((
+            "part: no room, no reverb",
+            g("rev_on = 0\nroom = 0"),
+            gs(true, true),
+        ));
+        cases.push((
+            "part: no NAM pedal",
+            g("p1_type = \"Empty\""),
+            gs(false, true),
+        ));
+        cases.push((
+            "part: built-in cab",
+            g("cab = \"British 4x12\""),
+            gs(true, false),
+        ));
+        cases.push(("part: no boost", g("l1_type = \"Empty\""), gs(true, true)));
+        cases.push(("part: quality 2x", g("quality = \"2x\""), gs(true, true)));
+        cases.push((
+            "part: NAM amp only",
+            g("p1_type = \"Empty\"\nl1_type = \"Empty\"\nrev_on = 0\nroom = 0\ncab = \"Off\""),
+            gs(false, false),
+        ));
+    }
+    const B: usize = 128;
+    let budget = B as f64 / SR as f64 * 1e9;
+    let x: Vec<f32> = riff(SR, 1.0)
+        .iter()
+        .cycle()
+        .take((SR * 12.0) as usize)
+        .copied()
+        .collect();
+    for (name, text, strings) in cases {
+        if !only.is_empty() && !name.contains(only.as_str()) {
+            continue;
+        }
+        let shared = niruaudio::plugin::new_shared::<NiruRig>();
+        let mut p = <NiruRig as Plugin>::new(SR, B, shared.clone());
+        let pr = parse_preset(&PARAMS, &text, true);
+        shared.apply(&pr.values, &pr.name, false);
+        for &s in PRESET_STRINGS {
+            shared.set_string(s, pr.string(STRINGS[s]).unwrap_or(""));
+        }
+        for (s, v) in &strings {
+            shared.set_string(*s, v);
+        }
+        let ctx = Context {
+            transport: Transport {
+                playing: true,
+                ..Transport::default()
+            },
+            shared: &shared,
+            sample_rate: SR,
+            notes: &[],
+            block_offset: 0,
+            sidechain: None,
+        };
+        let (mut l, mut r) = (vec![0.0f32; B], vec![0.0f32; B]);
+        // Let the loader thread deliver (paced like a device).
+        let mut next = Instant::now();
+        for _ in 0..(3.0 * SR as f64 / B as f64) as usize {
+            l.fill(0.0);
+            r.fill(0.0);
+            let v = shared.snapshot();
+            p.process(&v, &ctx, &mut l, &mut r);
+            next += std::time::Duration::from_nanos(budget as u64);
+            std::thread::sleep(next.saturating_duration_since(Instant::now()));
+        }
+        let mut t = Vec::new();
+        let mut next = Instant::now();
+        for c in x.chunks_exact(B) {
+            l.copy_from_slice(c);
+            r.copy_from_slice(c);
+            let v = shared.snapshot();
+            let t0 = Instant::now();
+            p.process(&v, &ctx, &mut l, &mut r);
+            t.push(t0.elapsed().as_nanos() as f64 / budget * 100.0);
+            next += std::time::Duration::from_nanos(budget as u64);
+            std::thread::sleep(next.saturating_duration_since(Instant::now()));
+        }
+        let mut s = t.clone();
+        s.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let q = |f: f64| s[((s.len() - 1) as f64 * f) as usize];
+        println!(
+            "SPREAD {name}: p50 {:.1} % p99 {:.1} % p99.9 {:.1} % max {:.1} % of the block (nam {} ir {})",
+            q(0.5),
+            q(0.99),
+            q(0.999),
+            q(1.0),
+            shared.scope[engine::SC_NAM].get(),
+            shared.scope[engine::SC_IR].get()
+        );
+        let mut idx: Vec<usize> = (0..t.len()).collect();
+        idx.sort_by(|a, b| t[*b].partial_cmp(&t[*a]).unwrap());
+        let top: Vec<String> = idx
+            .iter()
+            .take(16)
+            .map(|i| format!("{i}:{:.0}", t[*i]))
+            .collect();
+        println!("SPREAD   slowest blocks (index:%): {}", top.join(" "));
+        // A cost that repeats every k blocks shows as a spread of the
+        // means by index mod k.
+        let mut per = Vec::new();
+        for k in [2usize, 3, 4, 6, 8, 12, 16, 24, 32, 64] {
+            let mut m = vec![(0.0f64, 0usize); k];
+            for (i, v) in t.iter().enumerate().skip(400) {
+                m[i % k].0 += v.min(100.0);
+                m[i % k].1 += 1;
+            }
+            let means: Vec<f64> = m.iter().map(|(s, n)| s / *n as f64).collect();
+            let hi = means.iter().cloned().fold(0.0, f64::max);
+            let lo = means.iter().cloned().fold(f64::MAX, f64::min);
+            per.push(format!("{k}:{:.1}/{:.1}", lo, hi));
+        }
+        println!(
+            "SPREAD   mean by block mod k (k:low/high %): {}",
+            per.join(" ")
+        );
+        let early: Vec<String> = t.iter().take(100).map(|v| format!("{v:.0}")).collect();
+        println!("SPREAD   first 100 blocks: {}", early.join(" "));
     }
 }

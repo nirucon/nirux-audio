@@ -39,8 +39,25 @@ pub const FOLLOW_NONE: u32 = 1;
 pub const FOLLOW_READY: u32 = 2;
 /// The leader plays: the transport follows it.
 pub const FOLLOW_RUNNING: u32 = 3;
+/// 1.16.0 perf: a sleeping plugin on a track whose clip or notes start
+/// within this many blocks, or `PREWAKE_SECS` if that is longer, runs on
+/// the silence before them (`Rt::prewake`), so its first block with
+/// sound is not its cold one.
+pub const PREWAKE_BLOCKS: i64 = 16;
+pub const PREWAKE_SECS: f32 = 0.15;
+/// At most this many tracks start warming in one block, and the next
+/// starts `PREWAKE_GAP_SECS` later: a cold plugin's extra cost lasts
+/// about 20 ms (its caches, and mostly the core's clock, which rises
+/// over that time when the load jumps), so the next one waits for it.
+pub const PREWAKE_NEW: usize = 1;
+pub const PREWAKE_GAP_SECS: f32 = 0.01;
 /// A clock silent this long counts as gone (ns).
 const CLOCK_GONE_NS: u64 = 500_000_000;
+/// 1.15.1: how often the audio thread's class is read while it is not
+/// real time (two system calls each).
+const RT_RECHECK_NS: u64 = 100_000_000;
+/// ... and once it is.
+const RT_KEEP_NS: u64 = 2_000_000_000;
 
 /// The leader's tempo from its last ticks: a straight line through their
 /// times (least squares), which a jitter of a millisecond on each tick
@@ -215,6 +232,9 @@ pub struct Status {
     /// Track slices skipped whole because the chain slept
     /// (`chain_sleeps`), a counter.
     pub chain_skips: AtomicU64,
+    /// 1.16.0: tracks whose sleeping plugins started warming ahead of
+    /// their clip or notes (`Rt::prewake`), a counter.
+    pub prewakes: AtomicU64,
     // 1.6.1 outs
     /// The master's stereo correlation (-1..1; `NO_CORRELATION` while
     /// it is too quiet to tell).
@@ -359,6 +379,7 @@ impl Status {
             dsp_workers: AtomicU32::new(0),
             track_work: AF::default(),
             chain_skips: AtomicU64::new(0),
+            prewakes: AtomicU64::new(0),
             correlation: AF::new(NO_CORRELATION),
             mod_now: (0..crate::modulate::MAX_MODS)
                 .map(|_| AF::default())
@@ -443,6 +464,9 @@ pub struct TrackRt {
     // 1.6.1 outs
     /// The gains into each cue mix last slice (ramped; -1: none yet).
     cue_g: [(f32, f32); crate::cues::MAX_CUES],
+    /// 1.16.0: its sleeping plugins run every block until its clip or
+    /// notes start (`Rt::prewake`).
+    warming: bool,
 }
 
 impl TrackRt {
@@ -473,6 +497,7 @@ impl TrackRt {
             kl: vec![0.0; BLOCK],
             kr: vec![0.0; BLOCK],
             cue_g: [(-1.0, -1.0); crate::cues::MAX_CUES],
+            warming: false,
         })
     }
 }
@@ -933,6 +958,8 @@ pub struct Rt {
     /// The latency each slot reported last (`Back::Latency`).
     slot_lat: Vec<u32>,
     tracks: Vec<Option<Box<TrackRt>>>,
+    /// 1.16.0: frames since a track last started warming (`prewake`).
+    prewake_since: i64,
     cmds: Rx<Cmd>,
     back: Tx<Back>,
     events: Tx<Event>,
@@ -1047,6 +1074,12 @@ pub struct Rt {
     /// Whether this (the calling) thread is real time: 0 not known yet,
     /// 1 no, 2 yes.
     caller_rt: u8,
+    /// 1.15.1: when the audio thread's class is read again (`mono_ns`):
+    /// soon while it is not real time (rtkit or PipeWire raise it after
+    /// the first blocks), rarely once it is.
+    rt_check_ns: u64,
+    /// The audio thread priority the workers were last told (-1: none).
+    rt_followed: i32,
     /// Whether the workers take a slice.
     switch: ParSwitch,
     // 1.6.1 outs
@@ -1144,6 +1177,7 @@ impl Rt {
             slots: (0..MAX_SLOTS).map(|_| None).collect(),
             slot_lat: vec![0; MAX_SLOTS],
             tracks: (0..MAX_TRACKS).map(|_| None).collect(),
+            prewake_since: i64::MAX,
             cmds,
             back,
             events,
@@ -1219,10 +1253,33 @@ impl Rt {
             pool: None,
             pin: None,
             caller_rt: 0,
+            rt_check_ns: 0,
+            rt_followed: -1,
             switch: ParSwitch::default(),
             studio: super::monitor::Studio::new(rate),
             mrows: super::modrt::ModRows::new(),
             capture: None,
+        }
+    }
+
+    /// 1.15.1: read the audio thread's class (two system calls) and let
+    /// the workers follow its priority. While it is not real time this
+    /// runs every `RT_RECHECK_NS` (rtkit or the sound server may raise
+    /// the thread after its first block), once it is every `RT_KEEP_NS`,
+    /// so a changed priority is followed too; never every block. 1.15
+    /// read it once, through glibc's cached copy and without dropping
+    /// `SCHED_RESET_ON_FORK`, and so kept "not real time" on PipeWire's
+    /// FIFO data loop for good (`pool::this_thread_priority`).
+    fn check_rt(&mut self, now: u64) {
+        let prio = super::pool::this_thread_priority();
+        self.caller_rt = if prio > 0 { 2 } else { 1 };
+        self.rt_check_ns = now + if prio > 0 { RT_KEEP_NS } else { RT_RECHECK_NS };
+        self.status.audio_prio.store(prio, Ordering::Relaxed);
+        if prio != self.rt_followed {
+            self.rt_followed = prio;
+            if let Some(p) = self.pool.as_ref() {
+                p.follow(prio);
+            }
         }
     }
 
@@ -1235,6 +1292,8 @@ impl Rt {
         // The next block reads its thread's class again (the workers
         // follow its priority).
         self.caller_rt = 0;
+        self.rt_check_ns = 0;
+        self.rt_followed = -1;
         // 1.5.2 perf-dsp: a live device's audio thread keeps to the fast
         // cores (made here, off the audio thread).
         self.pin = if always {
@@ -1682,15 +1741,8 @@ impl Rt {
         if let Some(m) = self.pin.take() {
             m.apply(); // 1.5.2 perf-dsp: one system call, once
         }
-        if self.caller_rt == 0 {
-            // 1.15 perf: once, the audio thread's class (one system
-            // call); the workers follow its priority.
-            let prio = super::pool::this_thread_priority();
-            self.caller_rt = if prio > 0 { 2 } else { 1 };
-            self.status.audio_prio.store(prio, Ordering::Relaxed);
-            if let Some(p) = self.pool.as_ref() {
-                p.follow(prio);
-            }
+        if t0 >= self.rt_check_ns {
+            self.check_rt(t0);
         }
         if let Some(p) = self.pool.as_ref() {
             self.status
@@ -2141,6 +2193,69 @@ impl Rt {
         }
     }
 
+    /// 1.16.0 perf: wake sleeping plugins a little ahead of their sound.
+    /// A plugin that sleeps through a rest is cold (its state and weights
+    /// left the caches): its first block costs several times a warm one
+    /// (a NIRURIG 31 % of a 128 frame block against 8 %), and a guitar
+    /// and a bass whose clips start in the same block made one block too
+    /// long. Each block, a track that is not live (armed, monitoring, a
+    /// bus) with a sleeping plugin and sound from the timeline within
+    /// `PREWAKE_BLOCKS` blocks (its clips or notes, across the loop end:
+    /// `onset_ahead`) has its sleeping plugins run on the silence before
+    /// it, from the block it starts to its sound. At most `PREWAKE_NEW`
+    /// tracks start in one block and `PREWAKE_GAP_SECS` apart
+    /// (`WakePlan`), so the cold blocks come one at a time and the load
+    /// rises in steps; a seek just looks from the new place. Nothing is
+    /// allocated: a scan of the track's clips and a binary search in its
+    /// notes, only for tracks with a sleeping plugin.
+    fn prewake(
+        &mut self,
+        tracks: &[PTrack],
+        pos: i64,
+        len: usize,
+        on: bool,
+        looping: Option<(i64, i64)>,
+    ) {
+        let horizon = (PREWAKE_BLOCKS * len as i64).max((PREWAKE_SECS * self.rate) as i64);
+        let mut plan = WakePlan::new(self.prewake_since >= (PREWAKE_GAP_SECS * self.rate) as i64);
+        let slots = &self.slots;
+        for t in tracks {
+            let Some(trt) = self.tracks.get_mut(t.rt).and_then(|x| x.as_deref_mut()) else {
+                continue;
+            };
+            let chain = || {
+                t.gens
+                    .iter()
+                    .chain(t.instrument.iter())
+                    .chain(t.fx.iter())
+                    .filter_map(|&i| slots.get(i).and_then(|s| s.as_deref()))
+            };
+            let due = on
+                && t.bus.is_none()
+                && !t.armed
+                && !t.monitor
+                && chain().any(|s| s.asleep())
+                && onset_ahead(pos, len as i64, horizon, looping, |a, b, c| {
+                    track_onset(t, a, b, c)
+                })
+                .is_some();
+            let was = trt.warming;
+            if plan.hold(&mut trt.warming, due) {
+                if !was {
+                    self.status.prewakes.fetch_add(1, Ordering::Relaxed);
+                }
+                for s in chain().filter(|s| s.asleep()) {
+                    s.warm();
+                }
+            }
+        }
+        self.prewake_since = if plan.started > 0 {
+            len as i64
+        } else {
+            self.prewake_since.saturating_add(len as i64)
+        };
+    }
+
     fn run(
         &mut self,
         ins: &[&[f32]],
@@ -2186,6 +2301,8 @@ impl Rt {
             tsig: Some((num, den)),
             bar_start: Some(prog.tempo.bar_start(bar)),
         };
+        let looping = prog.looping.filter(|_| !self.live_mode);
+        self.prewake(&prog.tracks, pos, len, rolling && !self.offline, looping);
         for b in prog.bus_bufs.iter_mut() {
             b[0][..len].fill(0.0);
             b[1][..len].fill(0.0);
@@ -2874,6 +2991,104 @@ fn click_beat(p: &Program, s: i64) -> Option<bool> {
         Some(c1 == 0)
     } else {
         None
+    }
+}
+
+/// 1.16.0: frames from `pos` (a block of `len` frames starts there) to
+/// the first sound the timeline gives a track after this block and
+/// within `horizon` frames, or None. `find(from, to, covering)` is the
+/// track's first onset in `from..to` (`track_onset`); past the loop end
+/// (`looping`, start and end) the search goes on from the loop start,
+/// where a clip that plays through it counts (`covering`), counted from
+/// the block the loop wraps in (the engine wraps at a block's end).
+pub(crate) fn onset_ahead(
+    pos: i64,
+    len: i64,
+    horizon: i64,
+    looping: Option<(i64, i64)>,
+    find: impl Fn(i64, i64, bool) -> Option<i64>,
+) -> Option<i64> {
+    if len <= 0 {
+        return None;
+    }
+    let from = pos + len;
+    let mut to = pos + horizon;
+    let mut wrap = None;
+    if let Some((s, e)) = looping.filter(|(s, e)| e > s && pos < *e) {
+        // Frames until the timeline is back at the loop start.
+        let at = (e - pos + len - 1) / len * len;
+        if at < horizon {
+            wrap = Some((s, at));
+        }
+        to = to.min(pos + at);
+    }
+    if to > from {
+        if let Some(x) = find(from, to, false) {
+            return Some(x - pos);
+        }
+    }
+    let (s, at) = wrap?;
+    find(s, s + horizon - at, true).map(|x| at + (x - s).max(0))
+}
+
+/// 1.16.0: track `t`'s first clip start or note in `from..to`
+/// (`covering`: a clip playing at `from` counts as starting there).
+fn track_onset(t: &PTrack, from: i64, to: i64, covering: bool) -> Option<i64> {
+    let mut best: Option<i64> = None;
+    let mut see = |at: i64| {
+        if at >= from && at < to && best.is_none_or(|b| at < b) {
+            best = Some(at);
+        }
+    };
+    for c in &t.audio {
+        if covering && c.start < from && c.end() > from {
+            see(from);
+        } else {
+            see(c.start);
+        }
+    }
+    if let Some(e) = t.midi.get(t.midi.partition_point(|e| e.0 < from)) {
+        see(e.0);
+    }
+    if let Some(e) = t.gated.get(t.gated.partition_point(|e| e.0 < from)) {
+        see(e.0);
+    }
+    best
+}
+
+/// 1.16.0: one block's pre-wake decisions (`Rt::prewake`).
+pub(crate) struct WakePlan {
+    /// A track may start warming in this block (the gap since the last
+    /// start has passed).
+    may: bool,
+    /// Tracks that started warming this block.
+    pub(crate) started: usize,
+}
+
+impl WakePlan {
+    pub(crate) fn new(may: bool) -> WakePlan {
+        WakePlan { may, started: 0 }
+    }
+
+    /// Whether a track's sleeping plugins run this block. `due`: it has
+    /// one and sound comes within the horizon; `warming` (the track's
+    /// state): it started already, and goes on without counting again.
+    /// A track that is due starts only in a block that may start one and
+    /// while fewer than `PREWAKE_NEW` did in it, else it tries again in a
+    /// later block (or wakes at its sound, as without this).
+    pub(crate) fn hold(&mut self, warming: &mut bool, due: bool) -> bool {
+        if !due {
+            *warming = false;
+            return false;
+        }
+        if !*warming {
+            if !self.may || self.started >= PREWAKE_NEW {
+                return false;
+            }
+            self.started += 1;
+            *warming = true;
+        }
+        true
     }
 }
 

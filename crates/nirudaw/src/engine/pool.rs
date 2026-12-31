@@ -441,14 +441,55 @@ pub fn this_thread_realtime() -> bool {
 }
 
 /// The calling thread's real-time priority (SCHED_FIFO or SCHED_RR;
-/// 0: the normal class). One system call.
+/// 0: the normal class). Two system calls.
+///
+/// 1.15.1: asks the kernel (`sched_getscheduler(0)`, `sched_getparam(0)`:
+/// pid 0 is the calling thread). `pthread_getschedparam` answers from
+/// glibc's copy in the thread descriptor, filled at its first call and
+/// never again: a thread raised from outside afterwards (rtkit, which
+/// PipeWire asks for its data loop) still read as the normal class, so
+/// NIRUDAW 1.15 said "not real time" on a FIFO 83 thread and the workers
+/// never followed it.
+///
+/// The kernel also reports `SCHED_RESET_ON_FORK` in the policy, and
+/// PipeWire's module-rt and rtkit both set it: compared as it came, a
+/// FIFO thread never matched `SCHED_FIFO`. [`rt_priority`] drops it.
 pub fn this_thread_priority() -> i32 {
-    let mut policy = 0;
+    let policy = this_thread_policy();
+    if !is_rt_policy(policy) {
+        return 0;
+    }
     let mut param = libc::sched_param { sched_priority: 0 };
-    // SAFETY: a plain query of the current thread into locals.
-    let r = unsafe { libc::pthread_getschedparam(libc::pthread_self(), &mut policy, &mut param) };
-    if r == 0 && (policy == libc::SCHED_FIFO || policy == libc::SCHED_RR) {
-        param.sched_priority.max(1)
+    // SAFETY: a plain query of the calling thread into a local.
+    if unsafe { libc::sched_getparam(0, &mut param) } != 0 {
+        return 0;
+    }
+    rt_priority(policy, param.sched_priority)
+}
+
+/// The calling thread's scheduling policy as the kernel has it, without
+/// the `SCHED_RESET_ON_FORK` flag (-1: the query failed).
+pub fn this_thread_policy() -> i32 {
+    // SAFETY: a plain query of the calling thread.
+    let p = unsafe { libc::sched_getscheduler(0) };
+    if p < 0 {
+        p
+    } else {
+        p & !libc::SCHED_RESET_ON_FORK
+    }
+}
+
+fn is_rt_policy(policy: i32) -> bool {
+    let p = policy & !libc::SCHED_RESET_ON_FORK;
+    p == libc::SCHED_FIFO || p == libc::SCHED_RR
+}
+
+/// The real-time priority for a policy (the kernel's value, with or
+/// without `SCHED_RESET_ON_FORK`) and its priority: 0 for a class that
+/// is not real time, else at least 1.
+pub fn rt_priority(policy: i32, priority: i32) -> i32 {
+    if policy >= 0 && is_rt_policy(policy) {
+        priority.max(1)
     } else {
         0
     }
@@ -486,6 +527,64 @@ mod tests {
             self.hits[i].fetch_add(1, Ordering::Relaxed);
             self.order.fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    #[test]
+    fn the_reset_on_fork_flag_still_reads_as_real_time() {
+        // PipeWire's data loop: `chrt -p` says SCHED_FIFO|SCHED_RESET_ON_FORK.
+        let fifo = libc::SCHED_FIFO | libc::SCHED_RESET_ON_FORK;
+        assert_eq!(rt_priority(fifo, 88), 88);
+        assert_eq!(
+            rt_priority(libc::SCHED_RR | libc::SCHED_RESET_ON_FORK, 20),
+            20
+        );
+        assert_eq!(rt_priority(libc::SCHED_FIFO, 0), 1);
+        assert_eq!(
+            rt_priority(libc::SCHED_OTHER | libc::SCHED_RESET_ON_FORK, 0),
+            0
+        );
+        assert_eq!(rt_priority(libc::SCHED_BATCH, 0), 0);
+        assert_eq!(rt_priority(-1, 50), 0);
+    }
+
+    #[test]
+    fn a_class_set_from_outside_is_seen_after_an_earlier_read() {
+        // rtkit changes a thread from another process; glibc's
+        // pthread_getschedparam kept its first answer. The kernel's
+        // answer follows. (SCHED_BATCH needs no privilege; real time
+        // would.)
+        let (tx, rx) = std::sync::mpsc::channel::<libc::pid_t>();
+        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+        let h = std::thread::spawn(move || {
+            let mut pol = 0;
+            let mut prm = libc::sched_param { sched_priority: 0 };
+            // SAFETY: a plain query of this thread (fills glibc's copy).
+            unsafe { libc::pthread_getschedparam(libc::pthread_self(), &mut pol, &mut prm) };
+            assert_eq!(this_thread_policy(), libc::SCHED_OTHER);
+            // SAFETY: gettid has no arguments.
+            tx.send(unsafe { libc::gettid() }).unwrap();
+            go_rx.recv().unwrap();
+            // SAFETY: as above.
+            unsafe { libc::pthread_getschedparam(libc::pthread_self(), &mut pol, &mut prm) };
+            (pol, this_thread_policy(), this_thread_priority())
+        });
+        let tid = rx.recv().unwrap();
+        let prm = libc::sched_param { sched_priority: 0 };
+        // SAFETY: moves the test's own thread to the batch class.
+        let r = unsafe {
+            libc::sched_setscheduler(tid, libc::SCHED_BATCH | libc::SCHED_RESET_ON_FORK, &prm)
+        };
+        assert_eq!(r, 0);
+        go_tx.send(()).unwrap();
+        let (glibc, kernel, prio) = h.join().unwrap();
+        assert_eq!(
+            kernel,
+            libc::SCHED_BATCH,
+            "the kernel's class, flag dropped"
+        );
+        assert_eq!(prio, 0);
+        // What 1.15 relied on: glibc still answers the first class.
+        assert_eq!(glibc, libc::SCHED_OTHER);
     }
 
     #[test]

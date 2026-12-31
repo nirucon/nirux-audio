@@ -2364,6 +2364,112 @@ busses) and must run live, resident and peak memory, and the time to
 load the project. `--frames`, `--rate`, `--secs`, `--warm`, `--idle`,
 `--workers`, `--cpu-wake` and `--no-record` set the run.
 
+`--rig` (1.15.1) builds a recording project instead: busses DRUMS
+(NIRUCOMP) and GIT (NIRUVERB), `--armed` inputs through a guitar
+NIRURIG, GIT L and GIT R (a chord stem) through the same rig and BASS
+through a bass rig (a fuzz, a NAM amp, the bass cab), all three playing
+8 s and resting 8 s, and eight NIRUSAMPLE drum tracks with generated hits
+and sixteenth patterns. The NAM captures are generated standard WaveNets
+(13802 weights, random: the cost of a real capture, none of its sound)
+and the user IR is decaying noise. Each phase also reports the slowest
+1 % of blocks against the middle tenth, the tracks in them (mean slow
+against typical), the engine time outside the tracks and the commonest
+gaps between slow blocks: a gap of 25 is the sleep check below.
+The driver sets `SCHED_FIFO|SCHED_RESET_ON_FORK`, as PipeWire does.
+
+### Sleeping plugins and their checks (1.15.1)
+
+A plugin that says it is silent sleeps: it is not called while its
+input is silent, no notes or events reach it and it was not woken. It
+is still called every `SLEEP_CHECK` (24) blocks, or `SLEEP_DEEP` (240)
+when stopped with no edit since it fell asleep, so that an edit that
+makes sound is heard. In 1.15.0 every plugin's counter started at 0
+when it fell asleep, so plugins that fell asleep in the same block
+(the transport stops, a part where the guitars rest) were checked in
+the same block for good. A check of a NIRURIG that slept is cold
+(its weights and state left the caches): a quarter of a 128-frame block
+against 8 % warm. Two guitars and a bass made a block of 113 % every
+25 blocks: 92 misses in 20 s with `--rig`. Each slot now gets its own
+phase (`SLEEP_STAGGER`, 7 blocks apart, from a global counter) that
+seeds the counter when it falls asleep, and an effect (no instrument,
+no note output) that fell asleep while playing uses `SLEEP_DEEP` while
+the transport keeps playing and its edit generation stands still (its
+input, an edit, an automation event or a wake wakes it at once): 4
+misses, the slowest 1 % 66 %. What was left, tracks whose clips start
+in the same block waking together, is the next section.
+
+### Waking ahead of the timeline (1.16.0)
+
+`rtbench --rig` now says where the slow blocks fall against the guitar
+and bass clip starts (bins of blocks before and after, for the slowest
+1 % and for the blocks over the budget) and the mean and worst block
+from 20 blocks before a start to 10 after. On urdr (FIFO 83, the
+balanced power preference) the 1.15.1 engine ran at 47 % before the
+start and 138 to 144 % in its first block at 128 frames, then 114, 114,
+110 and back to the 49 % of all three rigs playing over about eight
+blocks (20 ms). Every miss of the playing phase was in the first blocks
+after a start. That the extra cost lasts 20 ms, and that three rigs
+playing cost no more than three asleep once it has passed, says it is
+only partly the caches: most of it is the core's clock, which drops while
+the load is low and takes about 20 ms to rise when it jumps. Three cold
+rigs in one block is both at once.
+
+`Rt::prewake` runs before the tracks each block. A track that is not
+live (armed, monitoring or a bus) whose chain has a sleeping plugin
+(`Slot::asleep`), and whose timeline brings sound within the horizon
+(`PREWAKE_BLOCKS` blocks or `PREWAKE_SECS`, 150 ms, if longer), starts
+warming: its sleeping plugins are called on the silence before the
+sound (`Slot::warm` sets the flag a preview sets, so the next block
+runs), every block until the sound reaches them. A plugin that stays
+silent goes on counting as asleep, so the sleep savings stay
+everywhere else. `onset_ahead` finds the sound: the first clip start
+(`track_onset`, a scan of the track's clips) or note (a binary search in
+the sorted notes) after this block; when the loop end comes first, the
+search goes on from the loop start (a clip that plays through it counts
+as starting there) from the block the engine wraps in. A seek or a
+jump needs nothing of its own: each block looks from where it is, and a
+track whose sound is no longer near stops warming. Live parts' jumps are
+not foreseen.
+
+The starts are spread (`WakePlan`): at most `PREWAKE_NEW` (1) track
+starts warming in a block, and the next one only `PREWAKE_GAP_SECS`
+(10 ms) later, so each cold block is alone and the load rises in steps
+the clock follows. A track that does not get its turn before its sound
+wakes with it, as before. The audio thread allocates nothing for it:
+`TrackRt::warming`, `Rt::prewake_since` and `Status::prewakes` (the
+starts, a counter rtbench reports per phase). Playing a clip that
+starts within a block of the transport starting, or of a seek, still
+wakes cold: nothing is ahead to see.
+
+`rtbench --rig --armed 1 --secs 20`, two runs each, 1.15.1 against
+1.16.0 taken in turns on a quiet urdr (misses, the worst block):
+
+| Block | 1.15.1 | 1.16.0 |
+| --- | --- | --- |
+| 64 frames | 4 and 6, 131 and 141 % | 0 and 0, 91 and 92 % |
+| 128 frames | 5 and 5, 138 and 144 % | 1 and 0, 103 and 98 % |
+| 256 frames | 19 and 31, 120 and 124 % | 0 and 0, 99 and 97 % |
+
+With it the blocks around a start stay at the level of the rest (45 to
+52 % at 128 frames), and the mean and p99 do not move (47.5 to 48 %,
+52.5 % at 128 frames). The one miss came more than 16 blocks before a
+start; four more runs at 128 frames had none, worst blocks 96 to 97 %.
+What is left in the slowest 1 % are the rests' own sleep checks (gaps
+of 7 blocks: the three rigs' staggered checks), one cold rig at a time.
+
+### The audio thread's class (1.15.1)
+
+`pool::this_thread_priority` asks the kernel (`sched_getscheduler`,
+`sched_getparam`), not glibc: `pthread_getschedparam` keeps the policy
+it read first in the thread descriptor, so a class rtkit or PipeWire's
+module-rt sets later is never seen, and the kernel reports
+`SCHED_FIFO|SCHED_RESET_ON_FORK` for PipeWire's data loop, which 1.15.0
+compared with `SCHED_FIFO` as it was. `Rt::process_io` checks again every
+100 ms until the thread is real time and every 2 s after (one syscall
+pair, on the audio thread, rate-limited by the block clock), and calls
+`Pool::follow` when the priority changed; `set_pool` (a device opened
+again) checks at the next block.
+
 `NIRUDAW_DSP_PRIO` (0 to 99) fixes the workers' priority (1.14 used 9)
 and `--cpu-wake 0` leaves the CPUs alone, which is how the before column
 below was measured.
