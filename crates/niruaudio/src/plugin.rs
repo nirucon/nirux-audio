@@ -207,6 +207,9 @@ pub struct Context<'a> {
 /// One extra stereo output (`Plugin::aux_outputs`).
 pub type AuxBus<'a> = (&'a mut [f32], &'a mut [f32]);
 
+/// The most extra stereo outputs a plugin may have (NIRUDRUMS 2.0 has 19).
+pub const MAX_AUX: usize = 32;
+
 pub trait Plugin: Send + 'static {
     fn info() -> &'static PluginInfo;
     fn params() -> &'static [ParamInfo];
@@ -912,8 +915,9 @@ impl<P: Plugin> Instance<P> {
                 }
             } else {
                 // A fixed array: no allocation on the audio thread.
-                let count = (self.aux.len() / 2).min(16);
-                let mut buses: [AuxBus; 16] = Default::default();
+                let count = (self.aux.len() / 2).min(MAX_AUX);
+                let mut buses: [AuxBus; MAX_AUX] =
+                    std::array::from_fn(|_| (&mut [][..], &mut [][..]));
                 let mut it = self.aux.iter_mut();
                 for bus in buses.iter_mut().take(count) {
                     if let (Some(a), Some(b)) = (it.next(), it.next()) {

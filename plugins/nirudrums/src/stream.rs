@@ -98,6 +98,12 @@ pub fn fill(
         let Some(info) = kit.files.get(sc0.file as usize) else {
             continue;
         };
+        // 2.0: the files of one hit may differ in length (a far mic rings
+        // longer than the close one): each is read to its own end.
+        let b = b.min(info.header.frames);
+        if a >= b {
+            continue;
+        }
         if let Some(f) = files.get(kit.id, sc0.file, &info.path) {
             info.read(f, a, b - a, &wanted[..n], &mut sc.io, |k, fr, v| {
                 win[dest[k] * xlen + skip + fr] = v;

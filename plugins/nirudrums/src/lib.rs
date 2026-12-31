@@ -13,6 +13,7 @@ pub mod humanize;
 pub mod kit;
 pub mod loader;
 pub mod mapping;
+pub mod pack;
 pub mod params;
 pub mod stream;
 pub mod ui;
@@ -22,6 +23,8 @@ pub use niruaudio::stream::{flac, resample, wav};
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_ds;
 
 use engine::Engine;
 use loader::{KitInfo, Loaded, Loader, Mailbox};
@@ -68,8 +71,15 @@ pub const INFO: PluginInfo = PluginInfo {
     lv2_class: "lv2:InstrumentPlugin",
 };
 
-/// Text slots: the kit (a file or a folder).
-pub static STRINGS: &[&str] = &["kit"];
+/// The NIRUDRUMS product version (the plugin binary carries the suite's).
+pub const DRUMS_VERSION: &str = "2.0.0";
+
+/// Text slots: the kit (a file or a folder; 2.0: a NIRU-DS pack relative
+/// to the sample root), the pack's kit map ("BLACK-DOOM", "AUTO KIT"), its
+/// character, the aux outputs the kit plays into ("0,2,12", written by the
+/// plugin) and the kit's drums (`pack::KitSpec` TOML: mixed packs, swaps,
+/// per drum level, tune, pan and curve). Append only.
+pub static STRINGS: &[&str] = &["kit", "kitmap", "character", "outputs_used", "kitspec"];
 
 pub struct NiruDrums {
     engine: Engine,

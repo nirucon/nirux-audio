@@ -1,6 +1,7 @@
 //! The parameter table: fifteen global rows, then six rows for each of the
-//! thirteen pieces (`piece_param`), then eight rows for each of the fifteen
-//! mixer channels (`bus_param`). Append only once released.
+//! thirteen pieces (`piece_param`), then eight rows for each of the
+//! nineteen mixer channels (`bus_param`; 2.0 appended four after the
+//! fifteen of 1.x, so every 1.x index stays). Append only once released.
 use niruaudio::param::{ParamInfo, Unit};
 
 pub const OUTPUT: usize = 0;
@@ -41,10 +42,16 @@ pub const B_SAT: usize = 7;
 pub const B_FIELDS: usize = 8;
 
 pub const PIECES: usize = 13;
-pub const BUSES: usize = 15;
+pub const BUSES: usize = 19;
+/// The mixer channels of NIRUDRUMS 1.x (the first fifteen).
+pub const BUSES_1X: usize = 15;
 pub const PIECE0: usize = GLOBALS;
 pub const BUS0: usize = PIECE0 + PIECES * P_FIELDS;
-pub const COUNT: usize = BUS0 + BUSES * B_FIELDS;
+/// 2.0: rows after the mixer channels.
+pub const TAIL0: usize = BUS0 + BUSES * B_FIELDS;
+/// Mirror the stereo image (the audience's view of the kit).
+pub const AUDIENCE: usize = TAIL0;
+pub const COUNT: usize = TAIL0 + 1;
 
 pub const fn piece_param(p: usize, f: usize) -> usize {
     PIECE0 + p * P_FIELDS + f
@@ -81,7 +88,8 @@ pub const STREAMS: &[&str] = &["Auto", "Always", "Never"];
 macro_rules! table {
     ([$($g:expr),* $(,)?]
      [$( ($pkey:literal, $pname:literal, $pshort:literal) ),* $(,)?]
-     [$( ($bkey:literal, $bname:literal, $bshort:literal, $pan:literal) ),* $(,)?]) => {
+     [$( ($bkey:literal, $bname:literal, $bshort:literal, $pan:literal) ),* $(,)?]
+     [$($t:expr),* $(,)?]) => {
         [ $($g,)* $(
             ParamInfo::float(concat!($pkey, "_level"), concat!($pname, " Level"), concat!($pshort, " Lvl"), -36.0, 12.0, 0.0, Unit::Db)
                 .off_at_min()
@@ -117,7 +125,7 @@ macro_rules! table {
                 .help("More attack (or softer, below 0)"),
             ParamInfo::float(concat!($bkey, "_sat"), concat!($bname, " Saturation"), concat!($bshort, " Sat"), 0.0, 100.0, 0.0, Unit::Percent)
                 .help("Warm tape-like saturation"),
-        )* ]
+        )* $($t,)* ]
     };
 }
 
@@ -189,6 +197,15 @@ pub static PARAMS: [ParamInfo; COUNT] = table!(
         ("ch_room", "Room", "Room", 0.0),
         ("ch_amb", "Ambience", "Amb", 0.0),
         ("ch_perc", "Percussion", "Perc", 20.0),
+        // 2.0: appended (1.x projects keep every index).
+        ("ch_tom5", "Tom 5", "Tom5", 60.0),
+        ("ch_tom6", "Tom 6", "Tom6", 70.0),
+        ("ch_crushed", "Crushed", "Crsh", 0.0),
+        ("ch_far", "Far", "Far", 0.0),
+    ]
+    [
+        ParamInfo::toggle("audience", "Audience view", "Audience", false)
+            .help("Mirror the kit (the audience's view)"),
     ]
 );
 
@@ -215,12 +232,16 @@ pub const BUS_NAMES: [&str; BUSES] = [
     "Room",
     "Ambience",
     "Percussion",
+    "Tom 5",
+    "Tom 6",
+    "Crushed",
+    "Far",
 ];
 
 /// Short channel names for the mixer strips and meters.
 pub const BUS_SHORT: [&str; BUSES] = [
     "KICK", "K.OUT", "SNARE", "SN.BOT", "TOM 1", "TOM 2", "TOM 3", "TOM 4", "HI-HAT", "RIDE",
-    "CYMBAL", "OH", "ROOM", "AMB", "PERC",
+    "CYMBAL", "OH", "ROOM", "AMB", "PERC", "TOM 5", "TOM 6", "CRUSH", "FAR",
 ];
 
 /// The extra stereo outputs (`Plugin::aux_outputs`).

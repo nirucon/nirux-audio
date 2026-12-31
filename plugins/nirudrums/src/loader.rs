@@ -36,6 +36,29 @@ pub fn measure_level(head: &[f32], chans: usize, head_len: usize, rate: f32) -> 
     20.0 * peak.max(1e-6).log10()
 }
 
+/// 2.0: the peak (dB) of a hit's close mic channels in its head, at
+/// their channel gains (mic layers left out).
+pub fn close_level(kit: &KitData, s: &Sample) -> f32 {
+    let n = ((0.03 * s.rate) as usize).min(s.head_len);
+    let mut peak = 0.0f32;
+    for (c, sc) in s.chans.iter().enumerate() {
+        let Some(ch) = kit.channels.get(sc.kit_ch as usize) else {
+            continue;
+        };
+        if ch.kind == ChanKind::Room {
+            continue;
+        }
+        let g = ch.gl.max(ch.gr);
+        let Some(seg) = s.head.get(c * s.head_len..c * s.head_len + n) else {
+            continue;
+        };
+        for v in seg {
+            peak = peak.max(v.abs() * g);
+        }
+    }
+    20.0 * peak.max(1e-6).log10()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Auto,
@@ -191,7 +214,13 @@ pub fn build(
                                 file: f,
                                 file_ch: *fch,
                             });
-                            frames = frames.min(h.frames);
+                            // The longest file: a shorter one is silent
+                            // after its end (`stream::fill`).
+                            frames = if frames == usize::MAX {
+                                h.frames
+                            } else {
+                                frames.max(h.frames)
+                            };
                             rate = h.rate;
                         }
                     }
@@ -344,6 +373,44 @@ pub fn build(
         s.level_db = measure_level(&head, nch, head_len, s.rate);
         s.head = head;
     }
+    // 2.0: each kit drum's loudness (its close mic, the hardest layer of
+    // its first articulation), and MATCH LEVEL to the drum it replaced.
+    if !kit.loudness.is_empty() {
+        let n = kit.loudness.len();
+        let mut seen = vec![false; n];
+        for ins in &kit.instruments {
+            let t = ins.trim as usize;
+            if t >= n || seen[t] {
+                continue;
+            }
+            seen[t] = true;
+            let Some(top) = ins.layers.iter().max_by(|a, b| a.hi.total_cmp(&b.hi)) else {
+                continue;
+            };
+            let mut db = -120.0f32;
+            for &r in &top.rr {
+                let reg = &ins.regions[r as usize];
+                if let Some(s) = kit.samples.get(reg.sample as usize) {
+                    db = db.max(close_level(&kit, s) + 20.0 * reg.gain.max(1e-6).log10());
+                }
+            }
+            kit.loudness[t] = db;
+        }
+        for &(t, want) in &d.match_levels {
+            let t = t as usize;
+            if t >= n || !seen[t] || kit.loudness[t] <= -119.0 {
+                continue;
+            }
+            let off = (want - kit.loudness[t]).clamp(-24.0, 24.0);
+            let g = niruaudio::dsp::db_to_gain(off);
+            for ins in kit.instruments.iter_mut().filter(|i| i.trim as usize == t) {
+                for r in ins.regions.iter_mut() {
+                    r.gain *= g;
+                }
+            }
+            kit.loudness[t] += off;
+        }
+    }
     // Drop hits that could not be read; build the selection tables.
     for (k, ins) in kit.instruments.iter_mut().enumerate() {
         let ok: Vec<bool> = ins
@@ -403,10 +470,15 @@ pub fn load_path(
 pub struct Loaded {
     pub data: Arc<KitData>,
     pub pool: Arc<Pool>,
+    /// 2.0: the kit drums' live level, tune, pan and curve.
+    pub trims: Arc<Trims>,
 }
 
 impl Loaded {
     pub fn new(data: Arc<KitData>) -> Loaded {
+        Loaded::with_trims(data, Arc::new(Trims::default()))
+    }
+    pub fn with_trims(data: Arc<KitData>, trims: Arc<Trims>) -> Loaded {
         let pool = if data.streaming {
             Pool::new(SLOTS, data.max_chans.max(1))
         } else {
@@ -415,6 +487,7 @@ impl Loaded {
         Loaded {
             data,
             pool: Arc::new(pool),
+            trims,
         }
     }
     pub fn ram(&self) -> usize {
@@ -544,6 +617,14 @@ pub struct KitInfo {
     /// Which articulations the kit has (directly).
     pub arts: Vec<bool>,
     pub room_mics: bool,
+    /// 2.0: a NIRU-DS kit: its drums (the spec it was loaded from), each
+    /// drum's loudness after MATCH LEVEL, and the drums that did not load
+    /// (their pack is not on this computer).
+    pub spec: Option<crate::pack::KitSpec>,
+    pub loudness: Vec<f32>,
+    pub missing: String,
+    /// The mixer channels the kit plays into (aux output indices).
+    pub outputs: Vec<usize>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -610,8 +691,47 @@ impl KitInfo {
                 .collect(),
             arts: (0..ART_COUNT).map(|a| k.art_map[a] != NONE).collect(),
             room_mics: k.channels.iter().any(|c| c.kind == ChanKind::Room),
+            spec: None,
+            loudness: k.loudness.clone(),
+            missing: String::new(),
+            outputs: outputs_of(k),
         }
     }
+}
+
+/// The mixer channels a kit plays into, in order (aux output indices:
+/// 0 is Kick, the plugin's second output). The synthetic room counts for
+/// kits that have it.
+pub fn outputs_of(k: &KitData) -> Vec<usize> {
+    let mut used = [false; crate::params::BUSES];
+    for ins in &k.instruments {
+        for r in &ins.regions {
+            if let Some(s) = k.samples.get(r.sample as usize) {
+                for c in &s.chans {
+                    if let Some(ch) = k.channels.get(c.kit_ch as usize) {
+                        if let Some(u) = used.get_mut(ch.bus) {
+                            *u = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if !k.no_synth_room
+        && !k.channels.iter().any(|c| c.kind == ChanKind::Room)
+        && !k.instruments.is_empty()
+    {
+        used[B_ROOM] = true;
+    }
+    (0..used.len()).filter(|&b| used[b]).collect()
+}
+
+/// `outputs_used`: "0,2,12".
+pub fn outputs_text(v: &[usize]) -> String {
+    v.iter()
+        .map(|b| b.to_string())
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 type Registry = Mutex<Vec<(usize, Arc<Mutex<KitInfo>>)>>;
@@ -698,6 +818,9 @@ pub fn spawn(
         let mut seen = u64::MAX;
         let mut loaded = String::new();
         let mut mode = Mode::from_param(shared.get(STREAM));
+        let mut packs = crate::pack::Packs::default();
+        let mut picked = String::new();
+        let mut trims: Arc<Trims> = Arc::new(Trims::default());
         while !q.load(Ordering::Acquire) {
             let g = shared.strings_gen.load(Ordering::Acquire);
             let m = Mode::from_param(shared.get(STREAM));
@@ -705,8 +828,51 @@ pub fn spawn(
             if g != seen || changed_mode {
                 seen = g;
                 mode = m;
-                let path = shared.string(0);
-                if path != loaded || (changed_mode && !path.is_empty()) {
+                let path = shared.string(S_KIT);
+                let kitmap = shared.string(S_KITMAP);
+                let character = shared.string(S_CHARACTER);
+                let spec_text = shared.string(S_KITSPEC);
+                // A pack chosen again (or synced) is read again.
+                let pick = format!("{path}\n{kitmap}\n{character}");
+                if pick != picked {
+                    picked = pick;
+                    packs = crate::pack::Packs::default();
+                }
+                if !spec_text.is_empty() || !kitmap.is_empty() {
+                    // 2.0: a NIRU-DS kit.
+                    let spec = if spec_text.is_empty() {
+                        crate::pack::spec_from_slots(&mut packs, &path, &kitmap, &character)
+                    } else {
+                        Ok(crate::pack::KitSpec::parse(&spec_text))
+                    };
+                    match spec {
+                        Ok(spec) => {
+                            let key = format!("{mode:?}\n{}", spec.load_key());
+                            if key == loaded && !changed_mode {
+                                if let Ok(mut i) = info.lock() {
+                                    let mut spec = spec;
+                                    if let Some(cur) = &i.spec {
+                                        spec.fill_mics(cur);
+                                    }
+                                    set_trims(&trims, &spec);
+                                    i.spec = Some(spec);
+                                }
+                            } else {
+                                loaded = key;
+                                if let Some(t) = load_spec(
+                                    &shared, &spec, mode, &mut packs, &mail, &streamer, &info,
+                                    &slots, &q,
+                                ) {
+                                    trims = t;
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            loaded.clear();
+                            fail(&shared, &info, &slots, &e);
+                        }
+                    }
+                } else if path != loaded || (changed_mode && !path.is_empty()) {
                     loaded = path.clone();
                     load_into(&shared, &path, mode, &mail, &streamer, &info, &slots, &q);
                 }
@@ -728,6 +894,122 @@ pub fn spawn(
     Loader { quit }
 }
 
+/// Text slots (see `lib.rs::STRINGS`).
+pub const S_KIT: usize = 0;
+pub const S_KITMAP: usize = 1;
+pub const S_CHARACTER: usize = 2;
+pub const S_OUTPUTS: usize = 3;
+pub const S_KITSPEC: usize = 4;
+
+fn set_trims(t: &Trims, spec: &crate::pack::KitSpec) {
+    for i in 0..MAX_TRIMS {
+        for (f, v) in spec.trims_of(i).iter().enumerate() {
+            t.set(i, f, *v);
+        }
+    }
+}
+
+fn fail(shared: &Shared, info: &Mutex<KitInfo>, slots: &Slots, e: &str) {
+    shared.scope[slots.state].set(3.0);
+    bump(shared, slots.gen);
+    let mut i = info.lock().unwrap_or_else(|e| e.into_inner());
+    i.error = e.to_string();
+    shared.set_status(&short(e));
+}
+
+/// Load a NIRU-DS kit (2.0); returns its trims table.
+#[allow(clippy::too_many_arguments)]
+fn load_spec(
+    shared: &Arc<Shared>,
+    spec: &crate::pack::KitSpec,
+    mode: Mode,
+    packs: &mut crate::pack::Packs,
+    mail: &Mailbox<Loaded>,
+    streamer: &Streamer,
+    info: &Mutex<KitInfo>,
+    slots: &Slots,
+    quit: &AtomicBool,
+) -> Option<Arc<Trims>> {
+    let sc = &shared.scope;
+    sc[slots.state].set(1.0);
+    sc[slots.progress].set(0.0);
+    bump(shared, slots.gen);
+    shared.set_status(&format!("Loading {}", short(&spec.name)));
+    let gen0 = shared.strings_gen.load(Ordering::Acquire);
+    let (d, made) = match crate::pack::desc(spec, packs, None) {
+        Ok(x) => x,
+        Err(e) => {
+            fail(shared, info, slots, &e);
+            return None;
+        }
+    };
+    let mut last_pct = -1;
+    let mut progress = |f: f32, phase: &str| -> bool {
+        sc[slots.progress].set(f);
+        let pct = (f * 100.0) as i32;
+        if pct / 10 != last_pct / 10 && pct < 100 {
+            last_pct = pct;
+            shared.set_status(&format!("{phase} {pct} %"));
+            bump(shared, slots.gen);
+        }
+        // A change of the drums' trims only does not stop a load.
+        !quit.load(Ordering::Acquire) && {
+            let g = shared.strings_gen.load(Ordering::Acquire);
+            g == gen0 || {
+                let t = shared.string(S_KITSPEC);
+                !t.is_empty() && crate::pack::KitSpec::parse(&t).load_key() == spec.load_key()
+            }
+        }
+    };
+    match build(d, mode, slots.rate, &mut progress) {
+        Ok(mut k) => {
+            let missing = crate::pack::missing_text(&made);
+            if !missing.is_empty() {
+                k.warnings.insert(0, missing.clone());
+            }
+            let k = Arc::new(k);
+            let spec = &made.spec;
+            let trims = Arc::new(Trims::default());
+            set_trims(&trims, spec);
+            let l = Loaded::with_trims(k.clone(), trims.clone());
+            if k.streaming {
+                streamer.register(k.clone(), l.pool.clone());
+            }
+            let ram = l.ram();
+            let mut ki = KitInfo::of(&k, ram);
+            ki.spec = Some(spec.clone());
+            ki.missing = missing.clone();
+            let outs = outputs_text(&ki.outputs);
+            *info.lock().unwrap_or_else(|e| e.into_inner()) = ki;
+            mail.post(Box::new(l));
+            sc[slots.state].set(2.0);
+            sc[slots.progress].set(1.0);
+            shared.set_string(S_OUTPUTS, &outs);
+            bump(shared, slots.gen);
+            shared.set_status(&if missing.is_empty() {
+                format!(
+                    "{} loaded, {} MB{}",
+                    short(&k.name),
+                    (ram + (1 << 19)) >> 20,
+                    if k.streaming { " (streaming)" } else { "" }
+                )
+            } else {
+                format!(
+                    "{} loaded, {} drums missing",
+                    short(&k.name),
+                    made.missing.len()
+                )
+            });
+            Some(trims)
+        }
+        Err(e) if e == "cancelled" => None,
+        Err(e) => {
+            fail(shared, info, slots, &e);
+            None
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn load_into(
     shared: &Arc<Shared>,
@@ -743,8 +1025,11 @@ fn load_into(
     if path.is_empty() {
         let k = crate::builtin::kit_at(slots.rate);
         let l = Loaded::new(k.clone());
-        *info.lock().unwrap_or_else(|e| e.into_inner()) = KitInfo::of(&k, l.ram());
+        let ki = KitInfo::of(&k, l.ram());
+        let outs = outputs_text(&ki.outputs);
+        *info.lock().unwrap_or_else(|e| e.into_inner()) = ki;
         mail.post(Box::new(l));
+        shared.set_string(S_OUTPUTS, &outs);
         sc[slots.state].set(2.0);
         sc[slots.progress].set(1.0);
         bump(shared, slots.gen);
@@ -778,8 +1063,11 @@ fn load_into(
                 streamer.register(k.clone(), l.pool.clone());
             }
             let ram = l.ram();
-            *info.lock().unwrap_or_else(|e| e.into_inner()) = KitInfo::of(&k, ram);
+            let ki = KitInfo::of(&k, ram);
+            let outs = outputs_text(&ki.outputs);
+            *info.lock().unwrap_or_else(|e| e.into_inner()) = ki;
             mail.post(Box::new(l));
+            shared.set_string(S_OUTPUTS, &outs);
             sc[slots.state].set(2.0);
             sc[slots.progress].set(1.0);
             bump(shared, slots.gen);
