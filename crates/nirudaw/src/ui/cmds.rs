@@ -756,6 +756,7 @@ pub fn track_items(t: &crate::model::Track, ctx: &Ctx) -> Vec<Item> {
         .with_quick(t, false)
         .with_groups(ctx.project, ctx.status.groups_off)
         .with_vcas(ctx.project)
+        .with_drums(ctx.project)
         .with_folders(ctx.project, false)
         .with_sizes()
         .with_picked(ctx.project, &ctx.ui.picked())

@@ -2167,7 +2167,16 @@ folder was moved, COLLECT points the kit at the project's own copy again.
 
 A layered drum pack has every drum recorded at several velocities and
 several takes per velocity (files named like `SNARE_FrozenLake_RAW_v3_rr2`,
-the format is NIRU-DS layered drum pack v1, `docs/DRUMPACK.md`).
+the format is NIRU-DS drum pack v1.1, `docs/DRUMPACK.md`). 1.16.0 reads
+every NIRU-DS pack without a sidecar file: one-sample packs, names that
+start with their MIDI note (`47_GreatFrame.wav`), group folders with any
+common name (`Kicks/`, `Hats/`), characters (variants such as RAW, ROOM,
+GATED, MACHINE: a kit switches all its drums to one) and mic layers
+(`RoomOnly/`, `CrushedOnly/`, `FarOnly/`: the room or crushed mic of each
+hit plays with it at the kit map's level). A pack without kit maps gets an
+AUTO KIT: its drums on General MIDI keys, everything else (bells, drones,
+field recordings) on pads after them. `nirudaw pack-check DIR` says what
+a pack holds.
 NIRUSAMPLE plays one drum of it as one sound: a **drum piece**. Pick it on
 NIRUSAMPLE's PACKS page: a layered pack (from the instrument folders, or
 from `~/Music/Drum-machines/NIRU Drum Samples` and `~/Music/Drum-machines`)
@@ -2180,8 +2189,9 @@ opens to its pieces; a double click loads one.
 - Round robins: **RR RANDOM** never plays the same take twice in a row,
   **RR IN TURN** plays them in order (as an SFZ does).
 - The hi-hat is one piece with all its articulations, each on a key
-  (shown on the PLAYING panel: TightClosed 41, Closed 42, HalfClosed 43,
-  Pedal 44, HalfOpen 45, Open 46 by default). A closing hat stops a
+  (shown on the PLAYING panel: Closed 42, Pedal 44, Open 46, and from
+  1.16.0 the others outside the General MIDI toms: TightClosed 64,
+  HalfClosed 65, HalfOpen 66, FootSplash 67, Shank 68; a kit map wins). A closing hat stops a
   ringing open one with a short fade. **CC4 HAT** lets the pedal (CC4)
   pick how open every hit is and closing it stops the ring. The ride
   plays Bow, Bell and Edge by key; aftertouch chokes a cymbal.
@@ -2196,7 +2206,10 @@ SFZ) or a layered pack folder:
   each cymbal, each tom), all in a folder named after the kit. The
   NIRUDRUMS track stays first in the folder as the MIDI track (bypassed,
   renamed `... MIDI`): edit the drums there, in its drum grid, with FEEL;
-  every piece track plays its notes, each only its own keys.
+  every piece track plays its notes, each only its own keys. 1.16.0: pads
+  played into the MIDI track (armed, or the selected input track) reach
+  the piece tracks live too, and muting or soloing the MIDI track mutes
+  or solos the whole kit.
 - **KIT TO TRACKS (SPLIT CLIPS)**: the same tracks, each with its own
   clips (the notes of its keys at the same places), in a folder; the
   NIRUDRUMS track is muted. With FEEL on, each piece track gets its role
@@ -2209,6 +2222,40 @@ and output, so they sound as the kit did. NIRUDRUMS' humanizing,
 variation, room and tuning do not carry over (the message says so). One
 undo step either way. Deleting the MIDI track leaves the piece tracks
 with their own clips only.
+
+### KIT OUTPUTS: a track per drum from one NIRUDRUMS
+
+NIRUDRUMS 2.0 has a stereo output per drum (kick, snare, toms, hi-hat,
+ride, cymbals) and for the room mics. Right click its track and choose
+**KIT OUTPUTS (A TRACK PER DRUM)**: an audio track for every output the
+kit uses, named after it (KICK, SNARE, ROOM ...), in a folder with the
+NIRUDRUMS track first. Each output track plays its drum, right after
+NIRUDRUMS and before the kit track's own effects, so it gets its own
+effects, sends, fader and automation. The kit no longer plays those
+drums on its main output, so nothing is heard twice; the outputs are
+lined up with NIRUDRUMS' latency, so close and room mics stay in phase.
+Muting or soloing the NIRUDRUMS track mutes or solos its outputs. One
+undo step (`Ctrl+Z`). The same NIRUDRUMS in REAPER or another CLAP host
+shows the outputs as extra audio ports.
+
+### BAKE TO AUDIO and UNBAKE
+
+When the drums are right, before the mix, bake them: right click a kit
+output track, a piece track (KIT TO TRACKS), or the kit's folder to bake
+every one in it, and choose:
+
+- **BAKE TO AUDIO (WITH EFFECTS)**: rendered after the track's effects;
+  the effects are bypassed while baked (they are in the audio).
+- **BAKE TO AUDIO (BEFORE EFFECTS)**: rendered before them; the effects
+  go on playing on the audio.
+
+The audio has the notes as they play, with FEEL. A kit output track keeps
+its place, fader, sends and output and gets the audio as a clip; a piece
+track gets an audio track under it with its fader, pan, sends, output
+and folder, and is itself muted and hidden. Nothing is thrown away: the
+MIDI, NIRUDRUMS and NIRUSAMPLE stay in the project, so `Ctrl+Z`, or
+**UNBAKE (PLAY THE INSTRUMENT AGAIN)** at any time later, brings them back
+(on a folder: every baked track in it).
 
 ### NIRUBASS tracks: playing bass from MIDI
 

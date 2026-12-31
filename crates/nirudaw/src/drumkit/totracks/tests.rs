@@ -609,3 +609,56 @@ fn kit_notes_take_their_role_from_the_rows_and_ghosts_stay_soft() {
         assert!(low >= 81, "{style:?}: a backbeat at {low}");
     }
 }
+
+/// 1.16 drums2: BAKE of the whole KIT TO TRACKS folder (ONE MIDI TRACK)
+/// gives the same mix as audio; the MIDI track itself is not baked, and
+/// UNBAKE brings the piece tracks back.
+#[test]
+fn baking_the_piece_tracks_folder_keeps_the_mix() {
+    use crate::drumkit::bake;
+    let d = tmp("bake");
+    let kit = kit_pack(&d).join("KIT.sfz");
+    let (mut p, id) = drums_project(&kit);
+    let n = 5 * 48_000;
+    let render = |q: &Project| crate::engine::host::render(q, &d, 48_000.0, 0, n, 512);
+    let want = render(&p);
+    let plan = plan(p.track(id).unwrap(), &d, None).unwrap();
+    let op = ops(&p, id, &plan, false).unwrap();
+    crate::ops::apply(&mut p, &op).unwrap();
+    let folder = p.track(id).unwrap().x.parent.unwrap();
+    let ids = bake::targets(&p, folder);
+    assert_eq!(
+        ids.len(),
+        plan.pieces.len(),
+        "the pieces, not the MIDI track"
+    );
+    assert!(!ids.contains(&id));
+    let rs: Vec<bake::Render> = ids
+        .iter()
+        .map(|t| {
+            let (file, frames, start) =
+                crate::export::render_bake(&p, &d, *t, true, &mut |_| {}).unwrap();
+            bake::Render {
+                track: *t,
+                file,
+                frames,
+                start,
+            }
+        })
+        .collect();
+    let mut q = p.clone();
+    crate::ops::apply(&mut q, &bake::ops(&p, &rs, true).unwrap()).unwrap();
+    let (db, all) = err_db(&render(&q), &want);
+    eprintln!("baked: {db:.1} dB");
+    assert!(all > 1.0);
+    assert!(db < -50.0, "baked: {db} dB");
+    // The piece tracks are muted and hidden, kept; UNBAKE brings them back.
+    assert!(ids.iter().all(|t| q.track(*t).unwrap().mute));
+    let op = bake::unbake_ops(&q, &bake::unbake_targets(&q, folder)).unwrap();
+    crate::ops::apply(&mut q, &op).unwrap();
+    assert!(ids.iter().all(|t| !q.track(*t).unwrap().mute));
+    assert_eq!(q.tracks.len(), p.tracks.len());
+    let (db, _) = err_db(&render(&q), &want);
+    assert!(db < -60.0, "unbaked: {db} dB");
+    let _ = std::fs::remove_dir_all(d);
+}

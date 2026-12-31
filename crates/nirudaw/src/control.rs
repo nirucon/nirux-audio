@@ -581,7 +581,9 @@ pub fn show_blocks(m: &ToEngine) -> Option<&'static str> {
         | ToEngine::MakeKit { .. }
         | ToEngine::KitFromFolder { .. }
         | ToEngine::KitToTracks { .. }
+        | ToEngine::KitOutputs { .. }
         | ToEngine::MakeInstrument { .. } => "a new track",
+        ToEngine::Bake { .. } | ToEngine::Unbake { .. } => "baking",
         ToEngine::Render { .. } | ToEngine::Unfreeze { .. } | ToEngine::RenderInPlace { .. } => {
             "rendering"
         }
@@ -775,6 +777,9 @@ pub struct Engine {
     port_counts: Vec<u64>,
     /// Renders running (`ToEngine::Render`).
     renders: Vec<mpsc::Receiver<Rendered>>,
+    /// 1.16 drums2: BAKE renders on worker threads.
+    #[allow(clippy::type_complexity)]
+    bakes: Vec<mpsc::Receiver<Result<(Vec<crate::drumkit::bake::Render>, bool), String>>>,
     // 1.11.0 proj
     /// Dropped files being decoded (`ToEngine::ImportFiles`).
     imports: Vec<import_engine::Importing>,
@@ -986,6 +991,7 @@ impl Engine {
             tone: None,
             port_counts: vec![0; niruio::midi::MAX_SLOTS],
             renders: Vec::new(),
+            bakes: Vec::new(),
             imports: Vec::new(),
             quit: false,
             save_on_quit: false,
@@ -5779,6 +5785,9 @@ impl Engine {
             ToEngine::KitToTracks { track, split, map } => {
                 self.kit_to_tracks(track, split, map.as_deref())
             }
+            ToEngine::KitOutputs { track } => self.kit_outputs(track),
+            ToEngine::Bake { tracks, fx } => self.bake(tracks, fx),
+            ToEngine::Unbake { tracks } => self.unbake(&tracks),
             ToEngine::Note {
                 key,
                 vel,
@@ -6874,6 +6883,188 @@ impl Engine {
             text.push_str(n);
         }
         self.message(&text, false);
+    }
+
+    // 1.16 drums2
+    /// KIT OUTPUTS (`drumkit::outputs`): one undo step.
+    fn kit_outputs(&mut self, id: u32) {
+        use crate::drumkit::outputs;
+        self.flush_states();
+        let Some(t) = self.project.track(id).cloned() else {
+            return self.message("Kit outputs: no such track", true);
+        };
+        let op = match outputs::ops(&self.project, id) {
+            Ok(op) => op,
+            Err(e) => return self.message(&format!("Kit outputs: {e}"), true),
+        };
+        let before = self.project.tracks.len();
+        if !self.apply(op, None) {
+            return self.message("Kit outputs: the track changed, nothing was made", true);
+        }
+        self.need_sync = true;
+        let made = outputs::existing(&self.project, id);
+        let names: Vec<String> = made
+            .iter()
+            .filter_map(|(_, tid)| self.project.track(*tid).map(|x| x.name.clone()))
+            .collect();
+        let _ = before;
+        self.message(
+            &format!(
+                "{} outputs of {} on their own tracks: {}. Each plays its drum lined up with the kit;                  the kit no longer plays them itself (Ctrl+Z undoes it all)",
+                names.len(),
+                t.name,
+                names.join(", ")
+            ),
+            false,
+        );
+    }
+
+    /// BAKE TO AUDIO: the tracks rendered on a worker thread, one after
+    /// the other; then one undo step (`baked`).
+    fn bake(&mut self, ids: Vec<u32>, fx: bool) {
+        use crate::drumkit::bake;
+        let mut all: Vec<u32> = Vec::new();
+        for id in &ids {
+            for t in bake::targets(&self.project, *id) {
+                if !all.contains(&t) {
+                    all.push(t);
+                }
+            }
+        }
+        if all.is_empty() {
+            return self.message(
+                "Bake: nothing to bake here (a kit output track or a piece track bakes; select the kit folder to bake all)",
+                true,
+            );
+        }
+        self.flush_states();
+        let (mut p, dir) = (self.project.clone(), self.dir.clone());
+        p.sample_rate = self.audio.rate();
+        let (tx, rx) = mpsc::channel();
+        let (ptx, prx) = mpsc::channel();
+        let n = all.len();
+        let list = all.clone();
+        std::thread::Builder::new()
+            .name("nirudaw-bake".into())
+            .spawn(move || {
+                let mut out = Vec::new();
+                let mut err = None;
+                for (k, id) in list.iter().enumerate() {
+                    let mut last = Instant::now();
+                    let mut progress = |f: f32| {
+                        if last.elapsed() > Duration::from_millis(100) {
+                            last = Instant::now();
+                            let _ = ptx.send(FromEngine::Progress {
+                                what: "Bake".into(),
+                                done: ((k as f32 + f) / n as f32).min(0.999),
+                            });
+                        }
+                    };
+                    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        crate::export::render_bake(&p, &dir, *id, fx, &mut progress)
+                    }))
+                    .unwrap_or_else(|e| Err(render_failed(&*e)));
+                    match r {
+                        Ok((file, frames, start)) => out.push(bake::Render {
+                            track: *id,
+                            file,
+                            frames,
+                            start,
+                        }),
+                        Err(e) => {
+                            err = Some(e);
+                            break;
+                        }
+                    }
+                }
+                let _ = ptx.send(FromEngine::Progress {
+                    what: "Bake".into(),
+                    done: 1.0,
+                });
+                let _ = tx.send(match err {
+                    Some(e) => Err(e),
+                    None => Ok((out, fx)),
+                });
+            })
+            .ok();
+        self.workers.push(prx);
+        self.bakes.push(rx);
+        self.message(&format!("Bake: {n} tracks ..."), false);
+    }
+
+    /// The bakes that are done: one undo step each.
+    fn collect_bakes(&mut self) {
+        let mut done = Vec::new();
+        self.bakes.retain(|rx| match rx.try_recv() {
+            Ok(r) => {
+                done.push(r);
+                false
+            }
+            Err(mpsc::TryRecvError::Empty) => true,
+            Err(mpsc::TryRecvError::Disconnected) => false,
+        });
+        for r in done {
+            match r {
+                Ok((rs, fx)) => {
+                    for x in &rs {
+                        if let Some(l) = &self.mirror.leader {
+                            l.media(&x.file);
+                        }
+                        self.broadcast(&FromEngine::Media {
+                            file: x.file.clone(),
+                        });
+                    }
+                    match crate::drumkit::bake::ops(&self.project, &rs, fx) {
+                        Ok(op) => {
+                            if !self.apply(op, None) {
+                                self.message("Bake: the tracks changed, nothing was baked", true);
+                                continue;
+                            }
+                            self.need_sync = true;
+                            self.message(
+                                &format!(
+                                    "Baked {} tracks to audio ({}). The MIDI and the instruments are kept:                                      UNBAKE or Ctrl+Z brings them back",
+                                    rs.len(),
+                                    if fx { "with their effects" } else { "before their effects" }
+                                ),
+                                false,
+                            );
+                        }
+                        Err(e) => self.message(&format!("Bake: {e}"), true),
+                    }
+                }
+                Err(e) => self.message(&format!("Bake: {e}"), true),
+            }
+        }
+    }
+
+    /// UNBAKE: one undo step.
+    fn unbake(&mut self, ids: &[u32]) {
+        use crate::drumkit::bake;
+        let mut all: Vec<u32> = Vec::new();
+        for id in ids {
+            for t in bake::unbake_targets(&self.project, *id) {
+                if !all.contains(&t) {
+                    all.push(t);
+                }
+            }
+        }
+        match bake::unbake_ops(&self.project, &all) {
+            Ok(op) => {
+                if !self.apply(op, None) {
+                    return self.message("Unbake: the tracks changed", true);
+                }
+                self.need_sync = true;
+                self.message(
+                    &format!(
+                        "Unbaked {} tracks: the instruments play again (Ctrl+Z bakes them again)",
+                        all.len()
+                    ),
+                    false,
+                );
+            }
+            Err(e) => self.message(&format!("Unbake: {e}"), true),
+        }
     }
 
     /// MAKE AN INSTRUMENT from frames `from..to` of clip `id` (worker).
@@ -8462,6 +8653,7 @@ impl Engine {
     }
 
     fn renders_tick(&mut self) {
+        self.collect_bakes();
         let mut done = Vec::new();
         self.renders.retain(|rx| match rx.try_recv() {
             Ok(r) => {

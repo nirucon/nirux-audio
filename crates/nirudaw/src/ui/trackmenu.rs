@@ -126,6 +126,14 @@ pub enum Item {
     /// notes split into their own clips.
     KitToTracks,
     KitToTracksSplit,
+    // 1.16 drums2
+    /// KIT OUTPUTS: an audio track per drum output (`drumkit::outputs`).
+    KitOutputs,
+    /// BAKE TO AUDIO with the effects / before them, UNBAKE
+    /// (`drumkit::bake`; on a folder: every track in it).
+    Bake,
+    BakeDry,
+    Unbake,
     // 1.8.0 strips
     /// STRIP...: the strip presets for the track; SAVE STRIP AS...: the
     /// same panel with the name to keep this channel under.
@@ -319,6 +327,10 @@ impl Item {
             Item::MakeKit => "MAKE KIT FROM TRACKS",
             Item::KitToTracks => "KIT TO TRACKS (ONE MIDI TRACK)",
             Item::KitToTracksSplit => "KIT TO TRACKS (SPLIT CLIPS)",
+            Item::KitOutputs => "KIT OUTPUTS (A TRACK PER DRUM)",
+            Item::Bake => "BAKE TO AUDIO (WITH EFFECTS)",
+            Item::BakeDry => "BAKE TO AUDIO (BEFORE EFFECTS)",
+            Item::Unbake => "UNBAKE (PLAY THE INSTRUMENT AGAIN)",
             Item::Strips => "STRIP...",
             Item::SaveStrip => "SAVE STRIP AS...",
             Item::BassFollow => "BASS FOLLOW...", // 1.12.0 bass-follow
@@ -520,6 +532,17 @@ impl TrackMenu {
             items.push(Item::KitToTracks);
             items.push(Item::KitToTracksSplit);
         }
+        // 1.16 drums2: outputs per drum, bake and unbake.
+        if crate::drumkit::outputs::can(t) {
+            items.push(Item::KitOutputs);
+        }
+        if crate::drumkit::bake::may_bake(t) {
+            items.push(Item::Bake);
+            items.push(Item::BakeDry);
+        }
+        if crate::drumkit::bake::baked(t) || t.x.folder {
+            items.push(Item::Unbake);
+        }
         // 1.12.1 bass: a NIRUBASS track's sounds, the one on it marked.
         if crate::bass::is_bass(t) && t.frozen.is_none() {
             items.push(Item::BassSounds);
@@ -714,6 +737,29 @@ impl TrackMenu {
     // 1.6.1 route
     /// The VCA rows (before SAVE AS TEMPLATE): a new VCA fader for this
     /// track (with its edit group), and follow or leave the VCAs there are.
+    // 1.16 drums2
+    /// KIT OUTPUTS, BAKE and UNBAKE only where they do something (all
+    /// outputs on tracks already, a kit whose sound is on its output or
+    /// piece tracks, a folder with nothing baked).
+    pub fn with_drums(mut self, p: &crate::model::Project) -> TrackMenu {
+        use crate::drumkit::{bake, outputs};
+        let id = self.track;
+        let keep_outs = outputs::ops(p, id).is_ok();
+        let keep_bake = !bake::targets(p, id).is_empty();
+        let keep_unbake = !bake::unbake_targets(p, id).is_empty();
+        let n = self.items.len();
+        self.items.retain(|i| match i {
+            Item::KitOutputs => keep_outs,
+            Item::Bake | Item::BakeDry => keep_bake,
+            Item::Unbake => keep_unbake,
+            _ => true,
+        });
+        if self.items.len() != n {
+            self.fit();
+        }
+        self
+    }
+
     pub fn with_vcas(mut self, p: &crate::model::Project) -> TrackMenu {
         let Some(t) = p.track(self.track) else {
             return self;
@@ -1481,6 +1527,21 @@ pub fn act(
                 map: None,
             }));
             out.push(Action::Say("Putting the kit's pieces on tracks ...".into()));
+        }
+        // 1.16 drums2
+        Pick::Item(Item::KitOutputs) => {
+            out.push(Action::Send(ToEngine::KitOutputs { track: id }));
+            out.push(Action::Say("Making a track per drum output ...".into()));
+        }
+        Pick::Item(Item::Bake | Item::BakeDry) => {
+            out.push(Action::Send(ToEngine::Bake {
+                tracks: vec![id],
+                fx: p == Pick::Item(Item::Bake),
+            }));
+            out.push(Action::Say("Baking to audio ...".into()));
+        }
+        Pick::Item(Item::Unbake) => {
+            out.push(Action::Send(ToEngine::Unbake { tracks: vec![id] }));
         }
         // 1.12.1 bass: the whole channel, one undo step; the clips stay.
         Pick::Item(Item::BassSound(k)) => {

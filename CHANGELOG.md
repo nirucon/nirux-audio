@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+nirux-audio 0.66.0: NIRUDAW 1.16.0, NIRUDRUMS 2.0.0 (drums 2).
+
+- Drum packs: NIRU-DS drum pack v1.1 (`docs/DRUMPACK.md`), one reader for
+  NIRUSAMPLE, NIRUDRUMS and NIRUDAW. Every NIRU pack is read without a
+  sidecar file: one-sample packs, keys in the names, group folders with
+  common names, characters, mic layers (`RoomOnly/`, `CrushedOnly/`,
+  `FarOnly/`, with group subfolders) at the kit map's level against the
+  close hit, a CSV row per mic layer, and an AUTO KIT for packs without
+  kit maps (drums on General MIDI keys, other sounds on pads). The GM core
+  stays GM; other articulations have their own keys from 60 (hi-hat
+  TightClosed 64, HalfClosed 65, HalfOpen 66 instead of 41, 43, 45), and
+  a kit map always wins. `nirudaw pack-check` lists sounds outside the drum
+  table once per group.
+- NIRUDAW KIT TO TRACKS (ONE MIDI TRACK): pads played into the MIDI track
+  reach the piece tracks live, and muting or soloing the MIDI track mutes
+  or solos the kit. A kit referenced by pack name is found under the
+  sample root; a missing pack says to run `nirux samples sync`.
+- NIRUDAW KIT OUTPUTS: one click on a NIRUDRUMS track makes an audio track
+  per drum output it uses, in a folder, each taking its drum straight from
+  the plugin, lined up by latency, with the kit's main output for those
+  drums turned off so nothing plays twice. One undo step.
+- NIRUDAW BAKE TO AUDIO (with or before effects) and UNBAKE: kit output
+  tracks, piece tracks or a whole kit folder rendered to audio with FEEL;
+  the MIDI and the instruments stay, so Ctrl+Z or UNBAKE brings them back.
+
 - File browsing: going back up the folder tree without starting over. The
   shared plugin browser (NIRUSAMPLE, NIRUDRUMS, NIRUTRIGGER and the rest)
   selects the folder you came out of and scrolls it into view when you go

@@ -1132,6 +1132,61 @@ pub struct TrackX {
     /// answers only its own keys). None in projects from before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub midi_from: Option<u32>,
+    // 1.16 drums2
+    /// KIT OUTPUTS: this audio track plays one output of another track's
+    /// instrument (a NIRUDRUMS drum or room output), taken right after
+    /// the instrument. None in projects from before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aux_from: Option<AuxFrom>,
+    /// BAKE: what was baked into this track's audio, so UNBAKE can bring
+    /// it back. None when it was never baked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baked: Option<Baked>,
+}
+
+// 1.16 drums2
+/// A track's source in another track's instrument outputs (`aux_from`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuxFrom {
+    /// The track whose instrument has the output.
+    pub track: u32,
+    /// The output (0: its first extra output, as the plugin lists them).
+    pub out: u8,
+}
+
+/// What BAKE did to a track (`TrackX::baked`), kept for UNBAKE.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Baked {
+    /// The clip ids BAKE added (the rendered audio).
+    pub clips: Vec<u32>,
+    /// Its KIT OUTPUTS source, taken away while baked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aux_from: Option<AuxFrom>,
+    /// Its MIDI source (a ONE MIDI TRACK piece track), taken away.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub midi_from: Option<u32>,
+    /// Its own clips that BAKE muted (MIDI clips of a piece track).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub muted: Vec<u32>,
+    /// Its instrument's bypass before BAKE (it is bypassed while baked).
+    #[serde(default)]
+    pub bypass: bool,
+    /// Whether the insert effects were baked too (post FX): then they are
+    /// bypassed while baked; the slot ids and their bypass before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fx: Vec<(u32, bool)>,
+    /// Whether FEEL was baked in (its timing and dynamics).
+    #[serde(default)]
+    pub feel: bool,
+    /// A piece track (an instrument) is baked to a new audio track: this
+    /// audio track's source track, kept muted and hidden, and its mute
+    /// and hide before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<u32>,
+    #[serde(default)]
+    pub source_mute: bool,
+    #[serde(default)]
+    pub source_hide: u8,
 }
 
 // 1.12.1 bass

@@ -1025,6 +1025,7 @@ impl MixView {
                         .with_strip(self.console.clipboard.is_some())
                         .with_groups(ctx.project, ctx.status.groups_off)
                         .with_vcas(ctx.project)
+                        .with_drums(ctx.project)
                         .with_folders(ctx.project, true)
                         .with_picked(ctx.project, &ctx.ui.picked()),
                 );

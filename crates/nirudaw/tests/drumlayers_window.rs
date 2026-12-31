@@ -374,9 +374,9 @@ fn the_sample_panel_goes_back_up_and_kit_to_tracks_makes_piece_tracks() {
     click_b(&c, root, w, 120, 166, 3);
     pause();
     snap("drumlayers-6-track-menu-xvfb.png");
-    // KIT TO TRACKS (ONE MIDI TRACK): the row after TIME OFFSET (405 px
-    // at 1366x768 with the menu opened there).
-    click(&c, root, w, 200, 405);
+    // KIT TO TRACKS (ONE MIDI TRACK): the row after TIME OFFSET (339 px
+    // at 1366x768: the menu is pushed up to fit the screen).
+    click(&c, root, w, 200, 339);
     std::thread::sleep(Duration::from_millis(900));
     snap("drumlayers-7-piece-tracks-xvfb.png");
     let _ = wh;
@@ -418,4 +418,97 @@ fn the_sample_panel_goes_back_up_and_kit_to_tracks_makes_piece_tracks() {
         "the HAT plays the MIDI track's notes"
     );
     assert!(names.iter().any(|n| n.contains("KICK")), "{names:?}");
+}
+
+/// 1.16 drums2: KIT OUTPUTS from the track menu makes an audio track per
+/// drum output in a folder (one undo step), and a kit output track's menu
+/// offers BAKE TO AUDIO. `NIRUDAW_SHOTS` keeps the pictures.
+#[test]
+fn kit_outputs_from_the_track_menu_make_a_track_per_drum() {
+    let Ok(display) = std::env::var("NIRUDAW_TEST_DISPLAY") else {
+        eprintln!("NIRUDAW_TEST_DISPLAY not set: the window test is skipped");
+        return;
+    };
+    let shots = std::env::var_os("NIRUDAW_SHOTS").map(PathBuf::from);
+    if let Some(d) = &shots {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let (c, screen) = x11rb::connect(Some(&display)).unwrap();
+    let root = c.setup().roots[screen].root;
+    let tmp = std::env::temp_dir().join(format!("nirudaw-kitouts-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    for d in [
+        "run",
+        "home",
+        "config",
+        "data",
+        "xdgconfig",
+        "proj",
+        "music",
+    ] {
+        std::fs::create_dir_all(tmp.join(d)).unwrap();
+    }
+    let kit = pack(&tmp.join("music/Drum-machines/NIRU Drum Samples/NIRU-DS-DEMOKIT"));
+    let sock = tmp.join("run").join("fake.sock");
+    let mut fake =
+        nirudaw::ui::fake::Fake::new(&tmp.join("proj"), nirudaw::ipc::Template::Empty, false);
+    drums(&mut fake.project, &kit);
+    let s2 = sock.clone();
+    let fake = std::thread::spawn(move || fake.run(&s2).unwrap());
+    let t = Instant::now();
+    while !sock.exists() {
+        assert!(t.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let mut ui = Command::new(BIN)
+        .arg("--no-engine-start")
+        .env("DISPLAY", &display)
+        .env("NIRUDAW_SOCKET", &sock)
+        .env("NIRUDAW_MUSIC", tmp.join("music"))
+        .env("XDG_RUNTIME_DIR", tmp.join("run"))
+        .env("NIRUDAW_HOME", tmp.join("home"))
+        .env("NIRUDAW_CONFIG", tmp.join("config"))
+        .env("XDG_DATA_HOME", tmp.join("data"))
+        .env("XDG_CONFIG_HOME", tmp.join("xdgconfig"))
+        .stdin(Stdio::null())
+        .spawn()
+        .unwrap();
+    let w = window(&c, root);
+    let snap = |n: &str| {
+        if let Some(d) = &shots {
+            shot(&c, root, &d.join(n));
+        }
+    };
+    let pause = || std::thread::sleep(Duration::from_millis(400));
+    // The track menu: KIT TO TRACKS at 339 px, SPLIT CLIPS, then KIT
+    // OUTPUTS two rows (22 px) further.
+    click_b(&c, root, w, 120, 166, 3);
+    pause();
+    snap("kitoutputs-1-track-menu-xvfb.png");
+    click(&c, root, w, 200, 383);
+    std::thread::sleep(Duration::from_millis(900));
+    snap("kitoutputs-2-output-tracks-xvfb.png");
+    // The KICK output's menu (the second track row): BAKE TO AUDIO.
+    click_b(&c, root, w, 120, 296, 3);
+    pause();
+    snap("kitoutputs-3-bake-menu-xvfb.png");
+    let _ = ui.kill();
+    let _ = ui.wait();
+    let mut s = std::os::unix::net::UnixStream::connect(&sock).unwrap();
+    nirudaw::ipc::send(&mut s, &nirudaw::ipc::ToEngine::Bye { quit: true }).unwrap();
+    let fake = fake.join().unwrap();
+    let _ = std::fs::remove_dir_all(&tmp);
+    let p = &fake.project;
+    let names: Vec<&str> = p.tracks.iter().map(|t| t.name.as_str()).collect();
+    eprintln!("tracks: {names:?}");
+    let kit = p.tracks.iter().find(|t| t.name == "DRUMS").unwrap();
+    let outs: Vec<_> = p
+        .tracks
+        .iter()
+        .filter(|t| t.x.aux_from.is_some_and(|a| a.track == kit.id))
+        .collect();
+    assert!(outs.len() >= 4, "output tracks were made: {names:?}");
+    assert!(names.contains(&"KICK"), "{names:?}");
+    assert!(outs.iter().all(|t| t.kind == TrackKind::Audio));
+    assert!(kit.x.parent.is_some(), "the kit is in the folder");
 }

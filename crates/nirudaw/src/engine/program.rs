@@ -185,6 +185,9 @@ pub struct PTrack {
     /// that track takes live MIDI by its arm button.
     pub live_from: u32,
     pub live_armed: bool,
+    /// 1.16 drums2: KIT OUTPUTS, (the instrument's slot, its output) this
+    /// audio track plays; it waits for that track (`wait`).
+    pub aux_src: Option<(usize, usize)>,
     /// Monitoring on AUTO (tape-style punch monitoring applies).
     pub auto_mon: bool,
     pub trim: f32,
@@ -608,12 +611,36 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
     if p.tracks.iter().any(|t| !t.x.keys.is_empty()) || crate::modulate::has_followers(p) {
         order = crate::modulate::reorder(p, &order);
     }
+    // 1.16 drums2: a KIT OUTPUTS track right after its instrument track
+    // when it sits above it (it reads the instrument's outputs).
+    for _ in 0..4 {
+        let mut moved = false;
+        for k in 0..order.len() {
+            let Some(a) = p.tracks[order[k]].x.aux_from else {
+                continue;
+            };
+            if let Some(at) = order.iter().position(|&o| p.tracks[o].id == a.track) {
+                if at > k {
+                    let x = order.remove(k);
+                    order.insert(at, x);
+                    moved = true;
+                    break;
+                }
+            }
+        }
+        if !moved {
+            break;
+        }
+    }
     let bus_of = |id: u32| busses.iter().position(|&b| p.tracks[b].id == id);
 
     let mut tracks = Vec::with_capacity(order.len());
     let mut lat: Vec<u32> = Vec::new();
     // 1.6.1 route: each track's chain latency (before its delay line).
     let mut chain_lat: Vec<u32> = Vec::new();
+    // 1.16 drums2: each track's instrument latency (KIT OUTPUTS come out
+    // right after it).
+    let mut inst_lats: Vec<u32> = Vec::new();
     let mut key_before: Vec<Vec<u32>> = Vec::new();
     let mut armed_instruments = 0;
     for &i in &order {
@@ -738,12 +765,16 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
         // track's mute and solo too (muting the MIDI track mutes the kit;
         // soloing it solos the kit).
         let src = t.x.midi_from.and_then(|s| p.track(s));
-        let src_mute = src.is_some_and(|s| {
+        // KIT OUTPUTS: an output track follows its instrument track's
+        // mute and solo the same way.
+        let kit = t.x.aux_from.and_then(|a| p.track(a.track));
+        let muted_src = |s: &Track| {
             s.mute
                 || (!s.x.vcas.is_empty() && vca_of(s, |x| x.mute))
                 || (folders && s.x.parent.is_some() && p.muted_by_folder(s.id))
-        });
-        let src_solo = src.is_some_and(|s| soloed(s));
+        };
+        let src_mute = src.is_some_and(|s| muted_src(s)) || kit.is_some_and(|s| muted_src(s));
+        let src_solo = src.is_some_and(|s| soloed(s)) || kit.is_some_and(|s| soloed(s));
         let audible = !t.mute
             && !vca_mute
             && !folder_mute
@@ -792,6 +823,19 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
             pkeys.push((PKey { fx: at, src, delay }, before));
         }
         latency += added;
+        // 1.16 drums2: a kit output's sound has its instrument's latency
+        // before its own chain (so close and room stay lined up with the
+        // instrument track's other outputs).
+        let mut aux_src = None;
+        if let Some(a) = t.x.aux_from.filter(|_| t.kind == TrackKind::Audio) {
+            if let Some(j) = tracks.iter().position(|x: &PTrack| x.id == a.track) {
+                if let Some(si) = tracks[j].instrument {
+                    aux_src = Some((si, a.out as usize, j));
+                    latency += inst_lats[j];
+                }
+            }
+        }
+        inst_lats.push(if instrument.is_some() { inst_lat } else { 0 });
         chain_lat.push(latency);
         lat.push(if t.kind == TrackKind::Bus { 0 } else { latency });
         tracks.push(PTrack {
@@ -812,6 +856,7 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
             audio,
             input,
             armed,
+            aux_src: aux_src.map(|(si, k, _)| (si, k)),
             live_from: src.map(|s| s.id).unwrap_or(t.id),
             live_armed: match src {
                 Some(s) => s.arm && s.kind != TrackKind::Bus,
@@ -908,6 +953,14 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
             .find(|&j| tracks[j].out == Some(b) || tracks[j].sends.iter().any(|s| s.0 == b))
             .map(|j| j + 1)
             .unwrap_or(0);
+    }
+    // 1.16 drums2: a kit output waits for its instrument track.
+    for i in 0..tracks.len() {
+        if let Some((si, _)) = tracks[i].aux_src {
+            if let Some(j) = (0..i).find(|&j| tracks[j].instrument == Some(si)) {
+                tracks[i].wait = tracks[i].wait.max(j + 1);
+            }
+        }
     }
     // 1.6.1 route: keys. A bus hears its input `most` late (its feeders are
     // lined up to the slowest track): a key from or into a bus is lined up

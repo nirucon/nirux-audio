@@ -1140,6 +1140,81 @@ pub fn render_track_with(
     Ok((format!("media/{name}"), l.len() as u64, start))
 }
 
+// 1.16 drums2
+/// BAKE TO AUDIO (`drumkit::bake`): track `id` alone as it plays, with
+/// FEEL, the notes of the track it plays (ONE MIDI TRACK) or the output of
+/// its instrument track (KIT OUTPUTS), before its fader, pan and sends;
+/// after its effects when `fx`. From the first clip that plays it to the
+/// last, with the tail. Returns the file (relative to the project), its
+/// frames and the beat it starts at.
+pub fn render_bake(
+    p: &Project,
+    dir: &Path,
+    id: u32,
+    fx: bool,
+    progress: &mut dyn FnMut(f32),
+) -> Result<(String, u64, f64), String> {
+    let t = p.track(id).ok_or("no such track")?.clone();
+    let mut q = track_copy(p, id, TrackSound::Dry, &[]);
+    if let Some(x) = q.tracks.iter_mut().find(|x| x.id == id) {
+        let x = Arc::make_mut(x);
+        if fx {
+            x.fx = t.fx.clone();
+            x.automation = t
+                .automation
+                .iter()
+                .filter(|l| !matches!(l.target, Target::Volume | Target::Pan | Target::Send(_)))
+                .cloned()
+                .collect();
+        }
+    }
+    // The clips that make its sound: its own, and those of the track it
+    // plays the notes or the output of (that one never reaches the
+    // master here: only this track is soloed).
+    let tm = TempoMap::new(&q.time, q.sample_rate);
+    let mut from_ids = vec![id];
+    from_ids.extend(t.x.midi_from);
+    from_ids.extend(t.x.aux_from.map(|a| a.track));
+    let mut a = f64::MAX;
+    let mut b = 0.0f64;
+    for fid in from_ids {
+        if let Some(x) = p.track(fid) {
+            for c in x.clips.iter().filter(|c| !c.mute) {
+                a = a.min(c.start);
+                b = b.max(clip_end(c, &tm));
+            }
+        }
+    }
+    if b <= 0.0 || a == f64::MAX {
+        return Err(format!("{} has nothing to bake", t.name));
+    }
+    let start = a.max(0.0);
+    let from = tm.beat_to_sample(start).round().max(0.0) as i64;
+    let frames = (tm.beat_to_sample(b).round() as i64 - from).max(0) as usize;
+    if frames == 0 {
+        return Err(format!("{} has nothing to bake", t.name));
+    }
+    let (l, r) = render(&q, dir, None, from, frames, Tail::Auto, progress);
+    let media = dir.join("media");
+    std::fs::create_dir_all(&media).map_err(|e| format!("{}: {e}", media.display()))?;
+    let base = format!("bake-{}-{}", safe_name(&t.name), stamp());
+    let mut name = format!("{base}.wav");
+    let mut k = 2;
+    while media.join(&name).exists() {
+        name = format!("{base}-{k}.wav");
+        k += 1;
+    }
+    write_file(
+        &media.join(&name),
+        ExportFormat::Wav32f,
+        q.sample_rate,
+        &l,
+        &r,
+        &crate::mp3::Tags::default(),
+    )?;
+    Ok((format!("media/{name}"), l.len() as u64, start))
+}
+
 /// The tracks that get a stem: (id, name), every unmuted track and bus in
 /// the project's order.
 fn stem_list(p: &Project) -> Vec<(u32, String)> {

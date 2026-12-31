@@ -6,7 +6,7 @@ your desktop theme. Made for dark, heavy music (doom, death, dark ambient,
 death industrial, ritual percussion) and just as much at home on ordinary
 tracks and mixes.
 
-**Status: 0.65.1 (NIRUDAW 1.15.1: the audio thread seen as real time, sleeping plugins checked apart; 1.15.0: recording at 128 frames through plugins, real-time worker threads, CPUs kept awake while sound runs, nirudaw rtbench), forty-one plugins, the NIRUDAW app and the NIRUMASTERLAB, NIRURACK, NIRUDAMB, NIRU 4T DARKNESS, NIRUPULSE, NIRUDRONE and NIRUSVARTSYNTH apps** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
+**Status: 0.66.0 (NIRUDAW 1.16.0 and NIRUDRUMS 2.0: every NIRU drum pack, KIT OUTPUTS, BAKE TO AUDIO, DRUMMER; 1.15.1: the audio thread seen as real time, sleeping plugins checked apart; 1.15.0: recording at 128 frames through plugins, real-time worker threads, CPUs kept awake while sound runs, nirudaw rtbench), forty-one plugins, the NIRUDAW app and the NIRUMASTERLAB, NIRURACK, NIRUDAMB, NIRU 4T DARKNESS, NIRUPULSE, NIRUDRONE and NIRUSVARTSYNTH apps** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
 
 ![NIRUVERB in Niru Noir](docs/screenshots/niruverb.png)
 

@@ -988,6 +988,9 @@ pub struct Rt {
     /// Turns of the loop since play started (0 in every export): the
     /// pass a note's chance is decided for.
     pass: u32,
+    /// 1.16 drums2: slices processed (KIT OUTPUTS read an instrument's
+    /// extra outputs only when it ran in this one).
+    slice: u64,
     live_rec: Option<Box<RecordSet>>,
     live_mode: bool,
     live_next: i64,
@@ -1188,6 +1191,7 @@ impl Rt {
             live_to: Vec::with_capacity(256),
             live_defer: Vec::with_capacity(256),
             input_track: 0,
+            slice: 0,
             pos: 0,
             playing: false,
             rec: None,
@@ -2303,6 +2307,7 @@ impl Rt {
         };
         let looping = prog.looping.filter(|_| !self.live_mode);
         self.prewake(&prog.tracks, pos, len, rolling && !self.offline, looping);
+        self.slice = self.slice.wrapping_add(1);
         for b in prog.bus_bufs.iter_mut() {
             b[0][..len].fill(0.0);
             b[1][..len].fill(0.0);
@@ -2375,6 +2380,7 @@ impl Rt {
             touched: &self.touched,
             status: &self.status,
             input_track: self.input_track,
+            slice: self.slice,
             pos,
             pass: self.pass,
             len,
@@ -3314,6 +3320,8 @@ struct Ctx<'a> {
     touched: &'a [(usize, usize)],
     status: &'a Status,
     input_track: u32,
+    /// 1.16 drums2: this slice's number (`Slot::aux`).
+    slice: u64,
     pos: i64,
     /// The loop pass (chance of notes).
     pass: u32,
@@ -3462,6 +3470,10 @@ unsafe fn chain_sleeps(
         return false;
     }
     if t.kind == TrackKind::Audio && t.input.is_some() && (t.armed || t.monitor) {
+        return false;
+    }
+    // 1.16 drums2: a kit output follows its instrument, which decides.
+    if t.aux_src.is_some() {
         return false;
     }
     if t.kind == TrackKind::Instrument {
@@ -3639,6 +3651,7 @@ unsafe fn process_track_timed(c: &Ctx, i: usize) {
                 }
                 mod_events(c, t, i, events);
                 let t1 = mono_ns();
+                s.aux_slice(c.slice);
                 s.process(l, r, notes, transport, events);
                 slot_time(c, i, t1);
             }
@@ -3676,6 +3689,22 @@ unsafe fn process_track_timed(c: &Ctx, i: usize) {
                     });
                 }
                 None => read_clips(t, pos, l, r, |_| 1.0),
+            }
+        }
+        // 1.16 drums2: KIT OUTPUTS, an output of another track's
+        // instrument (that track ran before this one: `PTrack::wait`).
+        if let Some((si, k)) = t.aux_src {
+            if si < c.nslots {
+                if let Some((a, b)) = (*c.slots.add(si))
+                    .as_deref()
+                    .and_then(|s| s.aux(k, c.slice))
+                {
+                    let n = len.min(a.len()).min(b.len());
+                    for i in 0..n {
+                        l[i] += a[i];
+                        r[i] += b[i];
+                    }
+                }
             }
         }
         // The input only for armed or monitoring tracks: the others

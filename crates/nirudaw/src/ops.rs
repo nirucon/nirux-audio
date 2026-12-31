@@ -78,6 +78,12 @@ pub enum TrackField {
     // 1.16 drumlayers
     /// Play the MIDI clips of another track too (`TrackX::midi_from`).
     MidiFrom(Option<u32>),
+    // 1.16 drums2
+    /// KIT OUTPUTS: play an output of another track's instrument
+    /// (`TrackX::aux_from`).
+    AuxFrom(Option<crate::model::AuxFrom>),
+    /// BAKE's record (`TrackX::baked`).
+    Baked(Option<crate::model::Baked>),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -591,6 +597,10 @@ impl Op {
                 TrackField::Feel(None) => "Leave feel".into(),
                 TrackField::MidiFrom(Some(_)) => "Play MIDI of a track".into(),
                 TrackField::MidiFrom(None) => "Own MIDI only".into(),
+                TrackField::AuxFrom(Some(_)) => "Kit output".into(),
+                TrackField::AuxFrom(None) => "Own input".into(),
+                TrackField::Baked(Some(_)) => "Bake".into(),
+                TrackField::Baked(None) => "Unbake".into(),
                 _ => "Track setting".into(),
             },
             Op::AddSlot { plugin, .. } => format!("Add {}", plugin.to_uppercase()),
@@ -1022,6 +1032,10 @@ fn apply_op(p: &mut Project, op: &Op) -> Result<(), String> {
                 if t.x.midi_from == Some(*id) {
                     Arc::make_mut(t).x.midi_from = None;
                 }
+                // 1.16 drums2: nor its outputs.
+                if t.x.aux_from.is_some_and(|a| a.track == *id) {
+                    Arc::make_mut(t).x.aux_from = None;
+                }
             }
             // 1.6.1 route: no key from it, no member following it.
             for t in p.tracks.iter_mut() {
@@ -1177,6 +1191,16 @@ fn apply_op(p: &mut Project, op: &Op) -> Result<(), String> {
                     return Err("MIDI comes from another instrument track".into());
                 }
             }
+            // 1.16 drums2: an audio track plays an instrument track's output.
+            if let TrackField::AuxFrom(Some(a)) = field {
+                let ok = a.track != *id
+                    && p.track(*id).is_some_and(|t| t.kind == TrackKind::Audio)
+                    && p.track(a.track)
+                        .is_some_and(|f| f.kind == TrackKind::Instrument && f.instrument.is_some());
+                if !ok {
+                    return Err("a kit output is an audio track playing an instrument track".into());
+                }
+            }
             let t = track_mut(p, *id)?;
             match field.clone() {
                 TrackField::Name(v) => {
@@ -1235,6 +1259,8 @@ fn apply_op(p: &mut Project, op: &Op) -> Result<(), String> {
                     })
                 }
                 TrackField::MidiFrom(v) => t.x.midi_from = v,
+                TrackField::AuxFrom(v) => t.x.aux_from = v,
+                TrackField::Baked(v) => t.x.baked = v,
             }
             if matches!(field, TrackField::Output(_)) && has_cycle(p) {
                 return Err("that would make a loop of busses".into());

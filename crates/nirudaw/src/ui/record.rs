@@ -3901,8 +3901,18 @@ impl RecordView {
         if !matches!(t.kind, TrackKind::Bus | TrackKind::Vca) && b[5].w > 0.0 {
             // 1.6.5 io: with the channel's name ("IN 1  GUITAR DI").
             let inp = input_label(&t.input.audio);
+            // 1.16 drums2: a kit output says whose output it plays; a
+            // baked track, that it is baked.
+            let kit =
+                t.x.aux_from
+                    .and_then(|a| ctx.project.track(a.track))
+                    .map(|s| format!("FROM {}", s.name));
             let label = if t.kind == TrackKind::Instrument {
                 "MIDI".to_string()
+            } else if let Some(k) = kit {
+                k
+            } else if t.x.baked.is_some() {
+                "BAKED".to_string()
             } else {
                 inp
             };
@@ -7426,6 +7436,7 @@ impl RecordView {
                 .with_quick(t, false)
                 .with_groups(ctx.project, ctx.status.groups_off)
                 .with_vcas(ctx.project)
+                .with_drums(ctx.project)
                 .with_folders(ctx.project, false)
                 .with_sizes()
                 .with_picked(ctx.project, &ctx.ui.picked()),
@@ -9264,6 +9275,20 @@ impl RecordView {
                     // 1.12.0 auto: saved with the project.
                     super::autolanes::toggle(t, ctx.project, out);
                     out.push(Action::Redraw);
+                } else if t.kind == TrackKind::Audio
+                    && b[5].contains(x, y)
+                    && t.x.aux_from.is_some()
+                {
+                    // 1.16 drums2: a kit output has no input to pick.
+                    let src =
+                        t.x.aux_from
+                            .and_then(|a| ctx.project.track(a.track))
+                            .map(|s| s.name.clone())
+                            .unwrap_or_default();
+                    out.push(Action::Say(format!(
+                        "{} plays an output of {src} (KIT OUTPUTS). Right click: BAKE TO AUDIO when the drums are done",
+                        t.name
+                    )));
                 } else if t.kind == TrackKind::Audio && b[5].contains(x, y) {
                     // 1.6.5 io: the inputs by name, in a menu.
                     self.open_input_menu(t, b[5].x, b[5].bottom(), ctx, out);

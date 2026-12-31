@@ -667,6 +667,25 @@ impl Fake {
                     Err(e) => self.say(&format!("Kit to tracks: {e}"), true),
                 }
             }
+            // 1.16 drums2: KIT OUTPUTS and UNBAKE as the engine does them;
+            // BAKE needs the engine's renderer.
+            ToEngine::KitOutputs { track } => {
+                match crate::drumkit::outputs::ops(&self.project, track) {
+                    Ok(op) => self.handle(who, ToEngine::Op { op }),
+                    Err(e) => self.say(&format!("Kit outputs: {e}"), true),
+                }
+            }
+            ToEngine::Unbake { tracks } => {
+                let all: Vec<u32> = tracks
+                    .iter()
+                    .flat_map(|id| crate::drumkit::bake::unbake_targets(&self.project, *id))
+                    .collect();
+                match crate::drumkit::bake::unbake_ops(&self.project, &all) {
+                    Ok(op) => self.handle(who, ToEngine::Op { op }),
+                    Err(e) => self.say(&format!("Unbake: {e}"), true),
+                }
+            }
+            ToEngine::Bake { .. } => self.say("Bake renders in the engine", true),
             ToEngine::Undo | ToEngine::Redo => {
                 let what = if m == ToEngine::Undo {
                     self.hist.undo(&mut self.project)
