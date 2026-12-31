@@ -4,6 +4,10 @@
 //! first (default: the built-in kit). A groove plays for a few seconds so
 //! the meters and the timing display show something. HOVER ("x,y" in
 //! editor coordinates) rests the mouse there until the help line shows.
+//! 2.0: NIRUDRUMS_SNAP_KITMAP=NAME loads that kit map of the pack KIT
+//! (a NIRU-DS pack; NIRU_SAMPLE_ROOT says where the packs are), and
+//! NIRUDRUMS_SNAP_CLICK="x,y[;x,y]" clicks there first (a drum opens the
+//! swap list).
 use niruaudio::plugin::{new_shared, AuxBus, Context, Note, NoteKind, Plugin, Transport};
 use nirudrums::NiruDrums;
 
@@ -29,7 +33,10 @@ fn main() {
     shared.apply(&p.values, &p.name, false);
     let mut dsp = NiruDrums::new(48000.0, 512, shared.clone());
     if let Some(k) = a.get(4).filter(|k| !k.is_empty() && *k != "-") {
-        shared.set_string(0, k);
+        match std::env::var("NIRUDRUMS_SNAP_KITMAP") {
+            Ok(m) => shared.set_strings(&[(0, k.as_str()), (1, m.as_str())]),
+            Err(_) => shared.set_string(0, k),
+        }
         let t = std::time::Instant::now();
         while shared.scope[nirudrums::engine::SC_STATE].get() < 1.5 || t.elapsed().as_millis() < 200
         {
@@ -102,6 +109,37 @@ fn main() {
         scale,
     );
     ed.preview_theme(theme, scale);
+    ed.tick();
+    // The packs are read in the background: wait for the list.
+    let t = std::time::Instant::now();
+    while !nirudrums::pack::INDEX.poll().1 && t.elapsed().as_secs() < 120 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    if let Ok(clicks) = std::env::var("NIRUDRUMS_SNAP_CLICK") {
+        use niruaudio::gui::editor::MouseEvent;
+        let m = nirudrums::ui::MAIN_R;
+        for c in clicks.split(';') {
+            if let Some((x, y)) = c.split_once(',') {
+                let (x, y): (f32, f32) = (x.parse().unwrap_or(0.0), y.parse().unwrap_or(0.0));
+                let down = MouseEvent::Down {
+                    button: 1,
+                    shift: false,
+                    double: false,
+                };
+                nirudrums::ui::mouse(nirudrums::ui::MAIN, down, x - m.x, y - m.y, m, &shared);
+                nirudrums::ui::mouse(
+                    nirudrums::ui::MAIN,
+                    MouseEvent::Up,
+                    x - m.x,
+                    y - m.y,
+                    m,
+                    &shared,
+                );
+                std::thread::sleep(std::time::Duration::from_millis(300));
+            }
+        }
+        shared.stop_preview();
+    }
     ed.tick();
     if let Some((x, y)) = a.get(5).and_then(|s| s.split_once(',')) {
         let (x, y): (f32, f32) = (x.parse().unwrap_or(0.0), y.parse().unwrap_or(0.0));

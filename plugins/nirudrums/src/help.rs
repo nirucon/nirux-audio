@@ -22,11 +22,17 @@ pub fn display_help(id: u32, x: f32, y: f32, rect: R, shared: &Shared) -> Option
         _ => {
             let v = ui::view(shared);
             if v == ui::KIT_VIEW {
+                if let Some(h) = ui::ds::help(x, y, shared) {
+                    return Some(h);
+                }
                 if let Some(row) = ui::list_row(x, y) {
                     return ui::browser_entry(shared, row).map(|e| match e.kind {
                         EntryKind::Up => "Up one folder".to_string(),
                         EntryKind::Dir => "Open this folder".to_string(),
                         EntryKind::Kit(t) => format!("Load this {} kit", t.to_lowercase()),
+                        EntryKind::PackKit(_) => "Load this kit of the drum pack".to_string(),
+                        EntryKind::MyKit => "Load this kit you saved".to_string(),
+                        EntryKind::Note => "The packs are read in the background".to_string(),
                     });
                 }
             }

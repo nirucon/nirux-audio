@@ -27,10 +27,13 @@ pub struct Desc {
     /// A hit does not choke its own instrument's voices (DrumGizmo,
     /// Hydrogen); SFZ off_by does.
     pub self_choke: bool,
+    /// 2.0 MATCH LEVEL: kit drum (`Instrument::trim`) and the loudness
+    /// (dB) its hardest layer is brought to.
+    pub match_levels: Vec<(u16, f32)>,
 }
 
 impl Desc {
-    fn new(name: &str, format: &'static str, path: &Path) -> Desc {
+    pub fn new(name: &str, format: &'static str, path: &Path) -> Desc {
         let mut kit = KitData::empty(name);
         kit.format = format;
         kit.path = path.to_string_lossy().into_owned();
@@ -40,9 +43,10 @@ impl Desc {
             by_level: Vec::new(),
             chokes: Vec::new(),
             self_choke: false,
+            match_levels: Vec::new(),
         }
     }
-    fn add_sample(&mut self, name: &str, spec: Spec) -> u32 {
+    pub fn add_sample(&mut self, name: &str, spec: Spec) -> u32 {
         self.specs.push((name.to_string(), spec));
         (self.specs.len() - 1) as u32
     }
@@ -488,8 +492,56 @@ pub fn sfz(path: &Path) -> Result<Desc, String> {
         });
         let mut ins = Instrument::new(&iname, art);
         let mut ranges: Vec<(i32, i32)> = Vec::new();
-        for (r, shift) in &regs {
-            let si: u32 = r.get("__sample").and_then(|s| s.parse().ok()).unwrap_or(0);
+        // 2.0: regions on the same velocity range and the same
+        // seq_position are one hit heard from several mics (a close
+        // region and its `RoomOnly/` twin): they play together, the
+        // others as mic channels of the first at their own volume.
+        let stack_of = |r: &SfzRegion| -> Option<(i32, i32, i32)> {
+            (r.num("seq_length").unwrap_or(1.0) > 1.0).then(|| {
+                (
+                    r.num("lovel").unwrap_or(0.0) as i32,
+                    r.num("hivel").unwrap_or(127.0) as i32,
+                    r.num("seq_position").unwrap_or(1.0) as i32,
+                )
+            })
+        };
+        let mut seq_pos: Vec<i32> = Vec::new();
+        let mut stacked_into: Vec<Option<usize>> = vec![None; regs.len()];
+        for i in 0..regs.len() {
+            let Some(k) = stack_of(&regs[i].0) else {
+                continue;
+            };
+            if let Some(j) =
+                (0..i).find(|&j| stacked_into[j].is_none() && stack_of(&regs[j].0) == Some(k))
+            {
+                stacked_into[i] = Some(j);
+            }
+        }
+        let mut stack_extra: Vec<Vec<usize>> = vec![Vec::new(); regs.len()];
+        for (i, s) in stacked_into.iter().enumerate() {
+            if let Some(j) = s {
+                stack_extra[*j].push(i);
+            }
+        }
+        for (ri, (r, shift)) in regs.iter().enumerate() {
+            if stacked_into[ri].is_some() {
+                continue;
+            }
+            let mut si: u32 = r.get("__sample").and_then(|s| s.parse().ok()).unwrap_or(0);
+            if !stack_extra[ri].is_empty() {
+                let vol = r.num("volume").unwrap_or(0.0).clamp(-144.0, 12.0);
+                let mut parts = vec![(si, 0.0f32)];
+                for &e in &stack_extra[ri] {
+                    let es: u32 = regs[e]
+                        .0
+                        .get("__sample")
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or(0);
+                    let ev = regs[e].0.num("volume").unwrap_or(0.0).clamp(-144.0, 12.0);
+                    parts.push((es, ev - vol));
+                }
+                si = stack_sample(&mut d, &parts, art.map(art_piece).unwrap_or(P_PERC));
+            }
             let lovel = r.num("lovel").unwrap_or(0.0).clamp(0.0, 127.0) as i32;
             let hivel = r.num("hivel").unwrap_or(127.0).clamp(0.0, 127.0) as i32;
             let mut reg = Region::new(si);
@@ -508,6 +560,7 @@ pub fn sfz(path: &Path) -> Result<Desc, String> {
             }
             let k = ins.regions.len() as u32;
             ins.regions.push(reg);
+            seq_pos.push(r.num("seq_position").unwrap_or(1.0) as i32);
             let seq = r.num("seq_length").unwrap_or(1.0) > 1.0;
             let at = match ranges.iter().position(|&x| x == (lovel, hivel)) {
                 Some(a) => a,
@@ -530,15 +583,7 @@ pub fn sfz(path: &Path) -> Result<Desc, String> {
         }
         // Sequential round robins in seq_position order.
         for l in ins.layers.iter_mut().filter(|l| l.sequential) {
-            l.rr.sort_by_key(|&k| {
-                let si = ins.regions[k as usize].sample;
-                regs.iter()
-                    .find(|(r, _)| {
-                        r.get("__sample").and_then(|s| s.parse::<u32>().ok()) == Some(si)
-                    })
-                    .and_then(|(r, _)| r.num("seq_position"))
-                    .unwrap_or(1.0) as i32
-            });
+            l.rr.sort_by_key(|&k| seq_pos[k as usize]);
         }
         ins.layers.sort_by(|a, b| a.lo.total_cmp(&b.lo));
         let piece = ins.piece;
@@ -553,7 +598,144 @@ pub fn sfz(path: &Path) -> Result<Desc, String> {
     if d.kit.instruments.is_empty() {
         return Err("no playable regions in the SFZ".into());
     }
+    prune_unused(&mut d);
     Ok(d)
+}
+
+/// 2.0: drop the samples no region plays (the single-file samples of
+/// regions that became mic channels of a stacked hit), so they are never
+/// read.
+pub fn prune_unused(d: &mut Desc) {
+    let mut used = vec![false; d.specs.len()];
+    for ins in &d.kit.instruments {
+        for r in &ins.regions {
+            if let Some(u) = used.get_mut(r.sample as usize) {
+                *u = true;
+            }
+        }
+    }
+    if used.iter().all(|u| *u) {
+        return;
+    }
+    let mut remap = vec![u32::MAX; d.specs.len()];
+    let mut kept = Vec::new();
+    for (i, s) in std::mem::take(&mut d.specs).into_iter().enumerate() {
+        if used[i] {
+            remap[i] = kept.len() as u32;
+            kept.push(s);
+        }
+    }
+    d.specs = kept;
+    for ins in d.kit.instruments.iter_mut() {
+        for r in ins.regions.iter_mut() {
+            r.sample = remap[r.sample as usize];
+        }
+    }
+}
+
+/// 2.0: the mixer channel of a mic layer by its folder or file name
+/// (`RoomOnly`, `CrushedOnly`, `FarOnly`; anything else: Ambience).
+pub fn mic_bus(name: &str) -> usize {
+    let n = name.to_ascii_lowercase();
+    if n.contains("crush") {
+        B_CRUSHED
+    } else if n.contains("far") || n.contains("distant") {
+        B_FAR
+    } else if n.contains("room") {
+        B_ROOM
+    } else {
+        B_AMB
+    }
+}
+
+/// A kit channel (made once per bus, side, level and kind).
+pub fn kit_chan(d: &mut Desc, bus: usize, side: u8, gain: f32, kind: ChanKind) -> u16 {
+    let (gl, gr) = match side {
+        0 => {
+            let (a, b) = pan_gains(0.0);
+            (a * gain, b * gain)
+        }
+        1 => (gain, 0.0),
+        _ => (0.0, gain),
+    };
+    if let Some(i) = d.kit.channels.iter().position(|c| {
+        c.bus == bus && c.kind == kind && (c.gl - gl).abs() < 1e-6 && (c.gr - gr).abs() < 1e-6
+    }) {
+        return i as u16;
+    }
+    let sfx = match side {
+        0 => "",
+        1 => " L",
+        _ => " R",
+    };
+    d.kit.channels.push(KitChannel {
+        name: format!("{}{sfx}", crate::params::BUS_NAMES[bus]),
+        bus,
+        gl,
+        gr,
+        kind,
+        home: 0,
+    });
+    (d.kit.channels.len() - 1) as u16
+}
+
+/// The channels of an audio file (1 when it cannot be read: it is then
+/// skipped by the loader).
+pub fn file_channels(p: &Path) -> usize {
+    crate::wav::header_of(p)
+        .map(|h| h.channels)
+        .unwrap_or(1)
+        .clamp(1, 2)
+}
+
+/// One hit from several files: the first (`parts[0]`, a Direct sample)
+/// at full level on its piece's channel, the others (dB against it) on
+/// their mic channels. A mono file plays in the middle.
+fn stack_sample(d: &mut Desc, parts: &[(u32, f32)], piece: usize) -> u32 {
+    let mut chans: Vec<(PathBuf, u16, u16)> = Vec::new();
+    let mut name = String::new();
+    for (k, &(si, db)) in parts.iter().enumerate() {
+        let (n, path) = match &d.specs[si as usize] {
+            (n, Spec::Direct { path, .. }) => (n.clone(), path.clone()),
+            _ => continue,
+        };
+        if k == 0 {
+            name = n;
+        }
+        let (bus, kind) = if k == 0 {
+            (piece_bus(piece), ChanKind::Direct)
+        } else {
+            let folder = path
+                .parent()
+                .and_then(|p| p.file_name())
+                .map(|f| f.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            // `RoomOnly/KICK/x.wav`: the mic folder is one up.
+            let up = path
+                .parent()
+                .and_then(|p| p.parent())
+                .and_then(|p| p.file_name())
+                .map(|f| f.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let f = if folder.to_ascii_lowercase().ends_with("only") {
+                folder
+            } else {
+                up
+            };
+            (mic_bus(&f), ChanKind::Room)
+        };
+        let g = niruaudio::dsp::db_to_gain(db);
+        if file_channels(&path) == 1 {
+            let c = kit_chan(d, bus, 0, g, kind);
+            chans.push((path.clone(), 0, c));
+        } else {
+            for side in 0..2u8 {
+                let c = kit_chan(d, bus, side + 1, g, kind);
+                chans.push((path.clone(), side as u16, c));
+            }
+        }
+    }
+    d.add_sample(&name, Spec::Mics(chans))
 }
 
 // ------------------------------------------------------------- Hydrogen

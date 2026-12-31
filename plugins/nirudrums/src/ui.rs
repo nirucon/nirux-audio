@@ -19,6 +19,8 @@ use niruaudio::shared::{Gesture, Shared};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
+pub mod ds;
+
 pub const MAIN: u32 = 0;
 pub const TABS: u32 = 1;
 pub const METERS: u32 = 2;
@@ -154,7 +156,9 @@ const COL_NAMES: [&str; 6] = ["LEVEL", "TUNE", "DECAY", "OH", "ROOM", "BLEED"];
 const COL_FIELDS: [usize; 6] = [P_LEVEL, P_TUNE, P_DECAY, P_OH, P_ROOM, P_BLEED];
 const TABLE_Y: f32 = 170.0;
 const TABLE_ROW: f32 = 23.0;
-pub const STRIP_W: f32 = 948.0 / 16.0;
+/// 2.0: nineteen channels and the main output.
+pub const STRIPS: usize = BUSES + 1;
+pub const STRIP_W: f32 = 948.0 / STRIPS as f32;
 
 pub fn strip_x(i: usize) -> f32 {
     MAIN_R.x + i as f32 * STRIP_W
@@ -251,11 +255,16 @@ fn mixer_items() -> Vec<Item> {
             label: "MAIN",
         });
     }
-    let x = strip_x(15);
+    let x = strip_x(BUSES);
     v.push(Item::Cell {
         r: R::new(x + 5.0, y + 38.0, STRIP_W - 10.0, 26.0),
         p: DYNAMICS,
         label: "DYN",
+    });
+    v.push(Item::Toggle {
+        r: R::new(x + 5.0, y + 350.0, STRIP_W - 10.0, 18.0),
+        p: AUDIENCE,
+        label: "MIRROR",
     });
     v.push(Item::Cell {
         r: R::new(x + 5.0, y + 68.0, STRIP_W - 10.0, 26.0),
@@ -403,6 +412,12 @@ pub enum EntryKind {
     Up,
     Dir,
     Kit(&'static str),
+    /// 2.0: a kit map of a NIRU-DS pack (`path` is the pack).
+    PackKit(String),
+    /// 2.0: a kit of the user's kit library (`path` is its file).
+    MyKit,
+    /// 2.0: "Reading drum packs..." while the packs are read.
+    Note,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -420,6 +435,8 @@ struct Browse {
     entries: Vec<Entry>,
     kits: Option<Vec<Entry>>,
     gen: u64,
+    /// 2.0: the NIRU-DS kit view (`ds`).
+    ds: ds::State,
 }
 
 static BROWSE: Mutex<Vec<Browse>> = Mutex::new(Vec::new());
@@ -620,8 +637,12 @@ fn list_dir(dir: &Path) -> Vec<Entry> {
 
 fn entries(b: &mut Browse) -> &[Entry] {
     if b.source == 0 {
-        if b.kits.is_none() {
-            b.kits = Some(scan_kits(&kit_dirs()));
+        // 2.0: the packs' kit maps and the user's kits first (the packs
+        // are read in the background: the list grows as they come).
+        if ds::index_changed(b) || b.kits.is_none() {
+            let mut v = ds::kit_entries();
+            v.extend(scan_kits(&kit_dirs()));
+            b.kits = Some(v);
         }
         b.kits.as_deref().unwrap_or(&[])
     } else {
@@ -882,12 +903,20 @@ fn draw_item(c: &mut Canvas, it: &Item, shared: &Shared, pal: &Palette) {
         Item::Button { r, act, label } => {
             let lit = match act {
                 Act::Source(s) => with_browse(shared, |b| b.source == s),
-                Act::Builtin => shared.string(0).is_empty(),
+                Act::Builtin => {
+                    shared.string(0).is_empty() && shared.string(loader::S_KITSPEC).is_empty()
+                }
                 _ => false,
             };
             button(c, r, pal, lit, label)
         }
     }
+}
+
+/// A cell of the 1.x piece table (hidden for a NIRU-DS kit, which shows
+/// its own drums there).
+fn is_piece_cell(it: &Item) -> bool {
+    matches!(it, Item::Cell { p, .. } if (PIECE0..BUS0).contains(p))
 }
 
 fn clip_text(c: &mut Canvas, face: Face, size: f32, max_w: f32, text: &str) -> String {
@@ -940,8 +969,27 @@ pub fn draw(id: u32, c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
                 HUMAN_VIEW => draw_human(c, shared, pal),
                 _ => draw_map(c, shared, pal),
             }
+            let ds_kit = view(shared) == KIT_VIEW && ds::active(shared);
             for it in items(view(shared)) {
+                if ds_kit && is_piece_cell(it) {
+                    continue;
+                }
                 draw_item(c, it, shared, pal);
+            }
+            if view(shared) == KIT_VIEW {
+                ds::draw_dialog(c, shared, pal);
+            }
+            if view(shared) == MIXER_VIEW {
+                for (i, u) in unused_outputs(shared).iter().enumerate() {
+                    if *u {
+                        let x = strip_x(i);
+                        c.rect(
+                            R::new(x + 1.0, MAIN_R.y + 30.0, STRIP_W - 2.0, MAIN_R.h - 36.0),
+                            pal.panel,
+                            0.55,
+                        );
+                    }
+                }
             }
         }
     }
@@ -992,7 +1040,8 @@ fn draw_tabs(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
 #[allow(clippy::needless_range_loop)]
 fn draw_meters(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     c.rrect(rect, 5.0, pal.panel, 1.0);
-    for i in 0..16 {
+    let unused = unused_outputs(shared);
+    for i in 0..STRIPS {
         let x = rect.x + i as f32 * STRIP_W;
         let (name, slot, out) = if i < BUSES {
             (
@@ -1032,19 +1081,48 @@ fn draw_meters(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
         }
         c.text(
             Face::Mono,
-            7.5,
+            7.0,
             x + STRIP_W * 0.5,
             rect.y + 36.0,
             Align::Center,
             pal.label,
             0.9,
-            &format!("OUT {out}"),
+            &out,
         );
+        if unused.get(i).copied().unwrap_or(false) {
+            c.rect(
+                R::new(x + 1.0, rect.y + 1.0, STRIP_W - 2.0, rect.h - 2.0),
+                pal.panel,
+                0.6,
+            );
+        }
     }
+}
+
+/// 2.0: the channels the loaded kit does not play into (`outputs_used`),
+/// drawn dimmed in the mixer and the meters.
+pub fn unused_outputs(shared: &Shared) -> Vec<bool> {
+    let t = shared.string(loader::S_OUTPUTS);
+    if t.is_empty() {
+        return vec![false; STRIPS];
+    }
+    let used: Vec<usize> = t.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+    (0..STRIPS)
+        .map(|i| i < BUSES && !used.contains(&i))
+        .collect()
 }
 
 #[allow(clippy::needless_range_loop)]
 fn draw_kit(c: &mut Canvas, shared: &Shared, pal: &Palette) {
+    if ds::swapping(shared) {
+        ds::draw_swap(c, shared, pal);
+    } else {
+        draw_browser(c, shared, pal);
+    }
+    draw_kit_right(c, shared, pal);
+}
+
+fn draw_browser(c: &mut Canvas, shared: &Shared, pal: &Palette) {
     let sc = &shared.scope;
     // The browser.
     let rows: Vec<Entry> = with_browse(shared, |b| entries(b).to_vec());
@@ -1054,7 +1132,7 @@ fn draw_kit(c: &mut Canvas, shared: &Shared, pal: &Palette) {
     let current = shared.string(0);
     if rows.is_empty() {
         let msg = if source == 0 {
-            "No kits found yet. BROWSE to a kit, or put kits in the kit folder."
+            "No kits found yet. Run nirux samples sync to get the drum packs, BROWSE to a kit, or put kits in the kit folder."
         } else {
             "Empty folder"
         };
@@ -1073,7 +1151,15 @@ fn draw_kit(c: &mut Canvas, shared: &Shared, pal: &Palette) {
     }
     for (k, e) in rows.iter().skip(scroll).take(LIST_ROWS).enumerate() {
         let y = LIST_R.y + 3.0 + k as f32 * ROW_H;
-        let loaded = !current.is_empty() && Path::new(&current) == e.path;
+        let loaded = match e.kind {
+            EntryKind::PackKit(_) | EntryKind::MyKit => ds::is_loaded(shared, e),
+            _ => {
+                !current.is_empty()
+                    && shared.string(loader::S_KITMAP).is_empty()
+                    && shared.string(loader::S_KITSPEC).is_empty()
+                    && Path::new(&current) == e.path
+            }
+        };
         if loaded {
             c.rect(
                 R::new(LIST_R.x + 2.0, y, LIST_R.w - 4.0, ROW_H - 1.0),
@@ -1085,10 +1171,16 @@ fn draw_kit(c: &mut Canvas, shared: &Shared, pal: &Palette) {
             EntryKind::Up => ("..  (up)".to_string(), ""),
             EntryKind::Dir => (format!("{}/", e.name), ""),
             EntryKind::Kit(t) => (e.name.clone(), *t),
+            EntryKind::PackKit(_) => (e.name.clone(), "PACK"),
+            EntryKind::MyKit => (e.name.clone(), "MY KIT"),
+            EntryKind::Note => (e.name.clone(), ""),
         };
         let tw = if tag.is_empty() { 0.0 } else { 72.0 };
         let n = clip_text(c, Face::Sans, 10.0, LIST_R.w - 20.0 - tw, &name);
-        let col = if matches!(e.kind, EntryKind::Kit(_)) {
+        let col = if matches!(
+            e.kind,
+            EntryKind::Kit(_) | EntryKind::PackKit(_) | EntryKind::MyKit
+        ) {
             pal.lcd_on
         } else {
             pal.lcd_on.mix(pal.lcd_bg, 0.3)
@@ -1125,7 +1217,7 @@ fn draw_kit(c: &mut Canvas, shared: &Shared, pal: &Palette) {
         c.rect(R::new(LIST_R.right() - 4.0, y, 2.0, h), pal.lcd_on, 0.5);
     }
     let where_ = if source == 0 {
-        "Kit folder, DrumGizmo and Hydrogen kits".to_string()
+        "Drum packs, your kits, DrumGizmo and Hydrogen kits".to_string()
     } else {
         dir.to_string_lossy().into_owned()
     };
@@ -1171,6 +1263,16 @@ fn draw_kit(c: &mut Canvas, shared: &Shared, pal: &Palette) {
         1.0,
         &txt,
     );
+}
+
+#[allow(clippy::needless_range_loop)]
+fn draw_kit_right(c: &mut Canvas, shared: &Shared, pal: &Palette) {
+    let sc = &shared.scope;
+    let state = sc[SC_STATE].get() as i32;
+    if ds::active(shared) {
+        ds::draw(c, shared, pal);
+        return;
+    }
     // The kit.
     let info = loader::info(shared)
         .map(|i| i.lock().map(|i| i.clone()).unwrap_or_default())
@@ -1213,6 +1315,17 @@ fn draw_kit(c: &mut Canvas, shared: &Shared, pal: &Palette) {
             let t__ = clip_text(c, Face::Sans, 9.0, 600.0, &warn);
             c.text(Face::Sans, 9.0, x, 138.0, Align::Left, pal.warn, 1.0, &t__);
         }
+    } else if info.format == "Built-in" {
+        c.text(
+            Face::Sans,
+            9.0,
+            x,
+            138.0,
+            Align::Left,
+            pal.accent,
+            1.0,
+            "First step: pick a kit on the left (the drum packs come first).",
+        );
     } else if !info.room_mics {
         c.text(
             Face::Sans,
@@ -1320,7 +1433,7 @@ fn wrap(c: &mut Canvas, text: &str, w: f32) -> Vec<String> {
 #[allow(clippy::needless_range_loop)]
 fn draw_mixer(c: &mut Canvas, shared: &Shared, pal: &Palette) {
     let y = MAIN_R.y;
-    for i in 0..16 {
+    for i in 0..STRIPS {
         let x = strip_x(i);
         if i > 0 {
             c.rect(
@@ -1670,7 +1783,10 @@ pub fn look(id: u32, shared: &Shared) -> u64 {
             mix(&mut h, (sc[SC_PROGRESS].get() * 50.0) as u64);
         }
         METERS => {
-            for k in 0..16 {
+            for ch in shared.string(loader::S_OUTPUTS).bytes() {
+                mix(&mut h, ch as u64);
+            }
+            for k in 0..STRIPS {
                 let db = 20.0 * sc[SC_METER + k].get().max(1e-6).log10();
                 mix(
                     &mut h,
@@ -1695,6 +1811,7 @@ pub fn look(id: u32, shared: &Shared) -> u64 {
                     for ch in shared.string(0).bytes() {
                         mix(&mut h, ch as u64);
                     }
+                    ds::look(&mut h, shared);
                 }
                 HUMAN_VIEW => mix(&mut h, sc[SC_RING_POS].get().to_bits() as u64),
                 MAP_VIEW => {
@@ -1755,13 +1872,22 @@ fn act(shared: &Shared, a: Act) {
             shared.scope[SC_SCROLL].set(0.0);
         }
         Act::Rescan => {
+            crate::pack::INDEX.rescan();
             with_browse(shared, |b| {
                 b.kits = None;
                 b.entries.clear();
                 b.gen += 1;
             });
         }
-        Act::Builtin => shared.set_string(0, ""),
+        Act::Builtin => {
+            ds::push_undo(shared);
+            shared.set_strings(&[
+                (loader::S_KIT, ""),
+                (loader::S_KITMAP, ""),
+                (loader::S_CHARACTER, ""),
+                (loader::S_KITSPEC, ""),
+            ]);
+        }
         Act::Places => {
             // The drum machine collection when there is one (the browser
             // starts in the folder used last anyway).
@@ -1812,6 +1938,11 @@ pub fn mouse(id: u32, ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) 
         return false;
     }
     let v = view(shared);
+    if v == KIT_VIEW {
+        if let Some(r) = ds::mouse(ev, x, y, shared) {
+            return r;
+        }
+    }
     match ev {
         MouseEvent::Down {
             button,
@@ -1830,7 +1961,18 @@ pub fn mouse(id: u32, ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) 
                                 b.source = 1;
                                 b.gen += 1;
                             }),
-                            EntryKind::Kit(_) => shared.set_string(0, &e.path.to_string_lossy()),
+                            EntryKind::Kit(_) => {
+                                ds::push_undo(shared);
+                                shared.set_strings(&[
+                                    (loader::S_KIT, &e.path.to_string_lossy()),
+                                    (loader::S_KITMAP, ""),
+                                    (loader::S_CHARACTER, ""),
+                                    (loader::S_KITSPEC, ""),
+                                ]);
+                            }
+                            EntryKind::PackKit(ref k) => ds::pick_pack_kit(shared, &e.path, k),
+                            EntryKind::MyKit => ds::pick_my_kit(shared, &e.path),
+                            EntryKind::Note => {}
                         }
                         if matches!(e.kind, EntryKind::Up | EntryKind::Dir) {
                             shared.scope[SC_SCROLL].set(0.0);
@@ -1842,6 +1984,9 @@ pub fn mouse(id: u32, ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) 
             let Some(it) = hit_item(v, x, y) else {
                 return false;
             };
+            if v == KIT_VIEW && is_piece_cell(it) && ds::active(shared) {
+                return false;
+            }
             match *it {
                 Item::Button { act: a, .. } => {
                     act(shared, a);
@@ -1929,6 +2074,9 @@ pub fn mouse(id: u32, ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) 
             let Some(it) = hit_item(v, x, y) else {
                 return false;
             };
+            if v == KIT_VIEW && is_piece_cell(it) && ds::active(shared) {
+                return false;
+            }
             let Some(p) = it.param() else { return false };
             let info = &PARAMS[p];
             let step = if info.is_stepped() {

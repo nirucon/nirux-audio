@@ -84,6 +84,11 @@ pub const B_OH: usize = 11;
 pub const B_ROOM: usize = 12;
 pub const B_AMB: usize = 13;
 pub const B_PERC: usize = 14;
+/// 2.0: appended channels.
+pub const B_TOM5: usize = 15;
+pub const B_TOM6: usize = 16;
+pub const B_CRUSHED: usize = 17;
+pub const B_FAR: usize = 18;
 
 pub fn art_piece(a: u8) -> usize {
     match a {
@@ -668,6 +673,9 @@ pub struct Instrument {
     /// Level range of the hits (level selection), dB.
     pub min_db: f32,
     pub max_db: f32,
+    /// 2.0: the kit drum it belongs to (its level, tune, pan and curve in
+    /// `Trims`); NONE: none.
+    pub trim: u16,
 }
 
 impl Instrument {
@@ -683,6 +691,7 @@ impl Instrument {
             off_by: 0,
             min_db: 0.0,
             max_db: 0.0,
+            trim: NONE,
         }
     }
 
@@ -729,6 +738,15 @@ pub struct KitData {
     pub id: u32,
     /// Rate converters to the host rate, by the files' rate.
     pub resamplers: Vec<(u32, std::sync::Arc<crate::resample::Resampler>)>,
+    /// 2.0: the kit plays its own note map whatever MAPPING says (NIRU-DS
+    /// kits: their keys are GM already, plus the extra articulations).
+    pub own_map: bool,
+    /// 2.0: no made-up room send for drums without room mics (NIRU-DS: a
+    /// drum without mic layers has no room signal).
+    pub no_synth_room: bool,
+    /// 2.0: per kit drum (`Instrument::trim`): the loudness (dB peak of the
+    /// close mic, the hardest layer) after MATCH LEVEL.
+    pub loudness: Vec<f32>,
 }
 
 impl KitData {
@@ -754,6 +772,9 @@ impl KitData {
             self_choke: false,
             id: 0,
             resamplers: Vec::new(),
+            own_map: false,
+            no_synth_room: false,
+            loudness: Vec::new(),
         }
     }
 
@@ -984,8 +1005,69 @@ pub fn level_layers(ins: &mut Instrument, samples: &[Sample]) {
         .collect();
 }
 
+/// 2.0: the most drums a kit can have.
+pub const MAX_TRIMS: usize = 64;
+
+/// 2.0: live per drum trims (level dB, tune semitones, pan -1..1, curve
+/// -1..1, then the dB of its Room, Crushed, Far and other mic layers),
+/// written by the loader thread when the kit text changes only in them,
+/// read by the audio thread at every hit.
+pub struct Trims {
+    v: [[niruaudio::shared::AtomicF32; TRIM_FIELDS]; MAX_TRIMS],
+}
+
+pub const TRIM_FIELDS: usize = 8;
+
+/// The trim field of a mic layer's mixer channel.
+#[inline]
+pub fn mic_field(bus: usize) -> usize {
+    match bus {
+        B_ROOM => 4,
+        B_CRUSHED => 5,
+        B_FAR => 6,
+        _ => 7,
+    }
+}
+
+impl Default for Trims {
+    fn default() -> Self {
+        Trims {
+            v: std::array::from_fn(|_| {
+                std::array::from_fn(|_| niruaudio::shared::AtomicF32::new(0.0))
+            }),
+        }
+    }
+}
+
+impl Trims {
+    pub fn set(&self, i: usize, f: usize, v: f32) {
+        if let Some(t) = self.v.get(i).and_then(|t| t.get(f)) {
+            t.set(v);
+        }
+    }
+    /// Field `f` of drum `i`; 0 for NONE.
+    #[inline]
+    pub fn get(&self, i: u16, f: usize) -> f32 {
+        self.v
+            .get(i as usize)
+            .and_then(|t| t.get(f))
+            .map(|a| a.get())
+            .unwrap_or(0.0)
+    }
+}
+
+/// A velocity through a curve: -1 softer (v^2) .. 0 straight .. 1
+/// harder (v^0.5).
+#[inline]
+pub fn curve_vel(v: f32, curve: f32) -> f32 {
+    if curve == 0.0 {
+        return v;
+    }
+    v.clamp(0.0, 1.0).powf(2f32.powf(-curve))
+}
+
 /// Bus count check at compile time.
-const _: () = assert!(BUSES == 15);
+const _: () = assert!(BUSES == 19);
 
 #[cfg(test)]
 mod tests {

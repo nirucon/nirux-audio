@@ -749,9 +749,9 @@ plays the notes you draw in REAPER: snare behind, hats pushing, a slowly
 breathing time feel, accents, fatigue in fast rolls, alternating hands and
 natural flams. A fixed 25 ms look-ahead, which the host compensates, lets
 hits land early as well as late, and Humanize 0 keeps every hit on the
-grid. Fifteen mixer channels (kick in and out, snare top and bottom, four
-toms, hi-hat, ride, cymbals, overheads, room, ambience, percussion) have
-their own stereo outputs, and a REAPER script builds the matching tracks in
+grid. Nineteen mixer channels (kick in and out, snare top and bottom, six
+toms, hi-hat, ride, cymbals, overheads, room, ambience, percussion,
+crushed, far) have their own stereo outputs, and a REAPER script builds the matching tracks in
 one click. Mapping presets cover General MIDI, Superior Drummer and
 EZdrummer, GetGood Drums, Addictive Drums, MT Power Drum Kit and
 DrumGizmo, with hi-hat pedal (CC4) and choke notes. Superior Drummer and
@@ -769,6 +769,33 @@ plays several sounds of its kind in turn, so nothing is left out.
 Besides KITS and BROWSE in the KIT view, PLACES... opens the shared file
 browser to pick a kit file (SFZ, DrumGizmo) or a kit folder (USE THIS
 FOLDER) from your places, favourites or a search.
+
+NIRUDRUMS 2.0 plays the NIRU-DS drum packs (docs/DRUMPACK.md) that
+`nirux samples sync` puts in `~/Music/Drum-machines/NIRU Drum Samples`.
+KITS lists every kit map of every pack first ("MORBID / ABYSS", or a pack
+without maps as its AUTO KIT): one click loads the pack, the kit map and
+its starting character, and a pack with characters (RAW, ROOM, GATED)
+shows them as buttons. The pack's mic layers (RoomOnly, CrushedOnly,
+FarOnly) play with each hit on the Room, Crushed and Far channels, and the
+drum table shows every drum with its pack, level, tune, pan, velocity
+curve and Room, Crushed and Far levels (drag a value; at the bottom a mic
+layer is off and is not read at all). Click a drum to hear it: the list
+turns into the swap list, the same kind of drum from every pack first, and
+USE swaps it in with the same keys, output and trims. One kit can hold a
+kick of one pack, a snare of another and hats of a third: other rates are
+converted on load, mono plays in the middle, and a drum keeps its own
+pack's layers, round robins, articulations and mic layers (a drum from a
+pack without room mics has no room sound). MATCH LEVEL (on) brings a
+swapped drum to the loudness of the one it replaces. SAVE KIT keeps the
+kit in `~/.local/share/nirux-audio/kits/`, never in a pack; a project
+refers to packs by their name in the sample root, and when a pack is
+missing NIRUDRUMS names the drums that did not load and plays the rest.
+Ctrl+Z undoes a kit change, AUDIENCE mirrors the kit. A pack kit loads only
+the drums, layers and mic layers it plays and streams them from disk with
+short heads in memory, so a pack of several gigabytes never sits in RAM.
+Four channels were added after the fifteen of 1.x (Tom 5, Tom 6, Crushed,
+Far): nineteen outputs in all, and the mixer dims the ones the kit does
+not use. Projects made with 1.x load and sound as before.
 [Notes](plugins/nirudrums/NOTES.md)
 
 ## NIRUSHAPE

@@ -500,6 +500,25 @@ impl Shared {
         }
     }
 
+    /// Set several text slots at once: the loader sees them change
+    /// together (one generation step).
+    pub fn set_strings(&self, vs: &[(usize, &str)]) {
+        let mut s = self.strings.lock().unwrap_or_else(|e| e.into_inner());
+        let mut changed = false;
+        for &(i, v) in vs {
+            if let Some(slot) = s.get_mut(i) {
+                if slot != v {
+                    *slot = v.to_string();
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.strings_gen.fetch_add(1, Ordering::Release);
+            self.generation.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     /// Give the instance `n` saved data words (at creation).
     pub fn init_data(&mut self, n: usize) {
         self.data = (0..n).map(|_| AtomicU32::new(0)).collect();

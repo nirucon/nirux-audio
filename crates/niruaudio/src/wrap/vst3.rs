@@ -774,8 +774,9 @@ impl<P: Plugin> IAudioProcessorTrait for Vst3Plugin<P> {
         }
         crate::plugin::sort_events(&mut audio.notes, |n| n.offset);
         // Extra outputs: the output buses after the main one.
-        let mut aux: [[*mut f32; 2]; 16] = [[std::ptr::null_mut(); 2]; 16];
-        let n_aux = P::aux_outputs().len().min(16);
+        let mut aux: [[*mut f32; 2]; crate::plugin::MAX_AUX] =
+            [[std::ptr::null_mut(); 2]; crate::plugin::MAX_AUX];
+        let n_aux = P::aux_outputs().len().min(crate::plugin::MAX_AUX);
         for (k, slot) in aux.iter_mut().enumerate().take(n_aux) {
             if ((k + 1) as int32) < d.numOutputs && !d.outputs.is_null() {
                 let b = &*d.outputs.add(k + 1);

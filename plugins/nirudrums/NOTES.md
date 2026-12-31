@@ -1,9 +1,11 @@
 # NIRUDRUMS notes
 
-NIRUDRUMS plays sampled acoustic drums from MIDI. It reads open kit
-formats (DrumGizmo, SFZ, Hydrogen, plain WAV or FLAC folders), streams big kits
-from disk, puts a drummer model between the MIDI part and the samples,
-and sends fifteen mixer channels to their own stereo outputs. Without a
+NIRUDRUMS plays sampled acoustic drums from MIDI. It reads the NIRU-DS
+drum packs (2.0, docs/DRUMPACK.md v1.1) and open kit formats (DrumGizmo,
+SFZ, Hydrogen, plain WAV or FLAC folders), streams big kits from disk,
+puts a drummer model between the MIDI part and the samples, and sends
+nineteen mixer channels to their own stereo outputs. NIRUDRUMS 2.0.0
+(`DRUMS_VERSION`; the plugin binary carries the suite's version). Without a
 kit it plays its own synthesised starter kit. CLAP and VST3 only (an
 instrument that loads files, like NIRUSAMPLE and NIRUBEAT). Editor: 980 x
 560 logical pixels.
@@ -16,7 +18,8 @@ tied to Toontrack's license. NIRUDRUMS does not read them and never will.
 | File | Contents |
 | --- | --- |
 | `src/lib.rs` | The plugin: INFO, the `Plugin` impl, threads, latency |
-| `src/params.rs` | The parameter table: 15 globals, 6 per piece (13), 8 per mixer channel (15) |
+| `src/params.rs` | The parameter table: 15 globals, 6 per piece (13), 8 per mixer channel (19: the 15 of 1.x, then Tom 5, Tom 6, Crushed, Far), then Audience view. Append only |
+| `src/pack.rs` | 2.0: NIRU-DS kits: the kit text (`KitSpec`), kits from kit maps and characters, swaps, MATCH LEVEL, the kit library, the loader description with mic layers, the pack index |
 | `src/kit.rs` | The kit model: articulations, pieces, mic routing by name, samples, layers, the choice of a hit |
 | `src/formats.rs` | DrumGizmo, SFZ, Hydrogen and WAV folder parsers (text and names only) |
 | `src/xml.rs` | A small XML reader |
@@ -30,7 +33,10 @@ tied to Toontrack's license. NIRUDRUMS does not read them and never will.
 | `src/humanize.rs` | The drummer model |
 | `src/engine.rs` | Event queue, voices, chokes, hi-hat pedal, mixer, synthetic room, meters |
 | `src/ui.rs`, `src/help.rs` | The editor views, the kit browser, hover help |
+| `src/ui/ds.rs` | 2.0: the KIT view of a pack kit: the drum table, the swap list, SAVE KIT, characters, the missing-pack dialog, undo |
 | `src/tests.rs` | Plugin tests (fixtures are made in the tests) |
+| `src/tests_ds.rs` | 2.0 tests: generated packs, mic layers, stacked SFZ regions, mixed packs, MATCH LEVEL, swaps, the library, the kit view |
+| `examples/rtbench_kit.rs` | A real-time benchmark of a pack kit (and `nirusample` `examples/rtbench_drumkit.rs` for one NIRUSAMPLE a drum) |
 | `examples/snap_views.rs` | Pictures of each view: `snap_views THEME OUT.png kit/mixer/humanize/mapping [SCALE] [KIT] [X,Y]` |
 | `reaper/` | The REAPER note-name file and the two ReaScripts |
 
@@ -181,6 +187,61 @@ into RAM. A converted chunk reads the input frames the filter needs on
 both sides, so a chunk costs a little more than its share of the file. Underruns (a chunk not read in time) play silence and are
 counted.
 
+## NIRU-DS packs (2.0)
+
+A pack kit is a list of drums, each from a pack (by `drumpack::pack_ref`,
+relative to the sample root, `NIRU_SAMPLE_ROOT` or `~/Music/Drum-machines/NIRU
+Drum Samples`) with its piece id, the keys of its articulations, its
+level, tune, pan, velocity curve, Room, Crushed and Far levels (or off)
+and, after a swap with MATCH LEVEL, the loudness it is brought to
+(`pack::KitSpec`, TOML). It is the text slot `kitspec`. Choosing a kit
+map in the list writes `kit` (the pack), `kitmap` ("ABYSS", "AUTO KIT")
+and `character` and clears `kitspec`; the loader then makes the kit from
+the pack (`drumpack::kit_choices`, `with_character`, the AUTO KIT of a
+pack without maps). A swap or a trim writes `kitspec`.
+
+`pack::desc` makes the loader's description: one instrument per
+articulation of each drum, its layers and round robins from the pack,
+every hit one sample whose channels are the close file and the file of
+each mic layer that is on (`drumpack::mic_file`), on the Room, Crushed
+or Far channel by the mic folder's name (another mic folder goes to
+Ambience). A mic layer that is off is not in the description, so its
+files are never opened. Hits of one drum may differ in length (a far
+mic rings longer); each file is read to its own end. Mono files play in
+the middle, other rates are converted on load (as every kit), a drum
+from a pack without mic layers has no room sound (no synthetic room for
+pack kits). Chokes come from the pack (closing hats, a cymbal's Choke).
+The kit's own keys always play (the Mapping presets are for the other
+formats).
+
+Level, tune, pan, curve and the mic levels are live: the loader thread
+writes them into a table of atomics the audio thread reads at each hit
+(`kit::Trims`), without loading again. A swap, a mic layer turned on or
+off or another kit is loaded on the loader thread while the old kit
+plays, then handed over in one block. MATCH LEVEL measures each drum's
+close mic peak in the first 30 ms of its hardest layer (`loudness`) and
+brings a swapped drum to the loudness of the drum it replaced.
+
+SAVE KIT writes `~/.local/share/nirux-audio/kits/NAME.toml`, never into
+a pack. A kit whose pack is missing loads the rest and names the drums
+that did not load with `drumpack::missing_pack_text` (a dialog in the
+KIT view; NIRUDAW can show the same text).
+
+Pack kits stream in Auto above 96 MB with heads of 0.1 to 0.25 s (a
+128 MB budget). Measured on the synthetic mirror of NIRU-DS-MORBID
+(5888 files of about 0.3 s, 42 drums a kit, 3 mic layers): all mics 1016
+hits, 4064 files, 161 MB in RAM of 372 MB (streaming), RSS +152 MB; close
+only 1016 files, 93 MB (all in RAM), RSS +94 to +121 MB. The real pack's
+hits are about 4 s long: the heads stay at 0.1 s a hit, about 156 MB with
+all mics and about 40 MB close only, and the rest streams. Reading the
+pack the first time takes about 4 s (a cold folder scan), switching
+between its kits 0.2 to 0.6 s on the loader thread.
+
+Before 2.0 the SFZ reader took every region on the same key and velocity
+range as a round robin; regions with the same `seq_position` are now one
+hit heard from several mics (`RoomOnly/` stacked under the close region),
+the others mic channels of the first at their own `volume`.
+
 ## The built-in kit
 
 Synthesised once per process at 48 kHz in four threads (0.18 s here),
@@ -195,10 +256,18 @@ panned by where the piece stands, less body on drums, a floor bounce).
 
 ## Outputs and the mixer
 
-Sixteen stereo outputs: Main (1/2) and fifteen channels: Kick, Kick Out,
+Twenty stereo outputs: Main (1/2) and nineteen channels: Kick, Kick Out,
 Snare, Snare Bottom, Tom 1, Tom 2, Tom 3, Tom 4, Hi-hat, Ride, Cymbals,
 Overheads, Room, Ambience, Percussion (outputs 3/4 to 31/32, in this
-order). Mic channels are routed by name (`kit::route_mics`): kick in or
+order, as in 1.x), then Tom 5, Tom 6, Crushed and Far (33/34 to 39/40,
+2.0). The text slot `outputs_used` lists the channels the loaded kit
+plays into ("0,2,12": 0 is Kick, output 3/4); the mixer and the meter
+row dim the others. A channel with To Main off is only on its own
+output, and the plugin counts sound on any output as sound, so a host
+that puts silent plugins to sleep (NIRUDAW) keeps a stems-only kit
+awake. In REAPER give the track 40 channels; the Build multichannel
+tracks script (2.0) does that and builds the nineteen tracks. Audience
+view mirrors every channel (image and pan) to the listener's side. Mic channels are routed by name (`kit::route_mics`): kick in or
 out (sub, front, reso go to Kick Out), snare top or bottom, toms in order,
 hi-hat, ride, cymbal spots, overheads (L/R found in names like OHL, OH L,
 OH_Left), room and ambience (amb goes to Room unless the kit also has
@@ -438,6 +507,22 @@ Humanize on), on this machine's thread CPU clock while other builds ran:
 The rate converter runs on the loader and streamer threads (see Kits at
 another rate); the audio thread only copies untuned voices.
 
+2.0, a whole pack kit against one NIRUSAMPLE a drum (`examples/rtbench_kit`
+and `nirusample` `examples/rtbench_drumkit`): the MORBID kit of the
+synthetic NIRU-DS-MORBID mirror (42 drums, close, Room, Crushed and Far),
+a two-bar groove at 120 BPM, 128-frame blocks at 48 kHz (2667 us), a
+driver loop at SCHED_FIFO 80 waking at the block deadlines, 20 s after 3
+s of warm-up, on urdr while another build ran:
+
+| | DSP per block p50 / p99 / max | RSS for the kit | Load |
+| --- | --- | --- | --- |
+| One NIRUDRUMS, 19 outputs | 44 / 74 / 108 us (1.6 / 2.8 / 4.0 %) | +211 MB | 4.2 s |
+| 42 NIRUSAMPLE, one a drum | 133 / 192 / 319 us (5.0 / 7.2 / 12.0 %) | +797 MB | 168 s |
+
+No block went over its time in either. Every NIRUSAMPLE reads the pack
+and keeps its own copy of its drum's hits; NIRUDRUMS reads the pack
+once and streams.
+
 Inaudible tails (under -110 dB for four sub-blocks after 0.2 s) end
 early. The editor draws only what changed; a moving frame is about 0.3
 ms. Silence in gives silence out and the plugin sleeps after its tail;
@@ -445,7 +530,15 @@ ms. Silence in gives silence out and the plugin sleeps after its tail;
 
 ## Tests
 
-`cargo test -p nirudrums --release` (44 tests, one more ignored):
+`cargo test -p nirudrums --release` (57 tests, two more ignored; 14 of
+them in `tests_ds.rs` for 2.0: a pack kit map with its room mic and its
+delay, a mic layer off not read, stacked SFZ regions, mixed rates and
+mono, no made-up room, MATCH LEVEL, swaps keeping keys, trims and
+outputs, the library and missing packs, the swap list order, 1.x
+parameter places, audience view, the loader thread with live trims, a
+stems-only kit staying awake, the kit view clicked through, the REAPER
+script's tracks; `real_ds_pack` (ignored) measures a real pack with
+`NIRUDRUMS_DS_PACK=folder`):
 format parsers from fixtures made in the tests (a six-mic DrumGizmo kit
 with a midimap and a hi-hat group, an SFZ with defines, sequential and
 random round robins, release regions and `off_by`, a Hydrogen kit with a

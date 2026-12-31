@@ -39,12 +39,12 @@ static GLOBAL: Counting = Counting;
 
 // ---------------------------------------------------------------- rig
 
-struct Rig {
-    e: Engine,
+pub(crate) struct Rig {
+    pub(crate) e: Engine,
     shared: Arc<Shared>,
-    mail: Arc<Mailbox<Loaded>>,
-    streamer: Arc<Streamer>,
-    v: Vec<f32>,
+    pub(crate) mail: Arc<Mailbox<Loaded>>,
+    pub(crate) streamer: Arc<Streamer>,
+    pub(crate) v: Vec<f32>,
     sr: f32,
     block: usize,
     pos: usize,
@@ -52,14 +52,14 @@ struct Rig {
     sync: bool,
 }
 
-struct Out {
-    l: Vec<f32>,
-    r: Vec<f32>,
-    aux: Vec<[Vec<f32>; 2]>,
+pub(crate) struct Out {
+    pub(crate) l: Vec<f32>,
+    pub(crate) r: Vec<f32>,
+    pub(crate) aux: Vec<[Vec<f32>; 2]>,
 }
 
 impl Out {
-    fn energy(&self, b: Option<usize>) -> f64 {
+    pub(crate) fn energy(&self, b: Option<usize>) -> f64 {
         let (a, c) = match b {
             None => (&self.l, &self.r),
             Some(b) => (&self.aux[b][0], &self.aux[b][1]),
@@ -69,7 +69,7 @@ impl Out {
 }
 
 impl Rig {
-    fn new(sr: f32, kit: Option<KitData>) -> Rig {
+    pub(crate) fn new(sr: f32, kit: Option<KitData>) -> Rig {
         let shared = niruaudio::plugin::new_shared::<NiruDrums>();
         let mail = Arc::new(Mailbox::default());
         let streamer = Streamer::spawn(stream::THREAD);
@@ -94,7 +94,7 @@ impl Rig {
         rig
     }
 
-    fn load(&mut self, k: KitData) {
+    pub(crate) fn load(&mut self, k: KitData) {
         let k = Arc::new(k);
         let l = Loaded::new(k.clone());
         if k.streaming {
@@ -106,7 +106,7 @@ impl Rig {
     }
 
     /// Play `notes` (frame from now, kind) for `frames` frames.
-    fn run(&mut self, notes: &[(usize, NoteKind)], frames: usize) -> Out {
+    pub(crate) fn run(&mut self, notes: &[(usize, NoteKind)], frames: usize) -> Out {
         let mut out = Out {
             l: vec![0.0; frames],
             r: vec![0.0; frames],
@@ -152,7 +152,8 @@ impl Rig {
                 sidechain: None,
             };
             let mut it = bufs.iter_mut();
-            let mut buses: [niruaudio::plugin::AuxBus; 16] = Default::default();
+            let mut buses: [niruaudio::plugin::AuxBus; niruaudio::plugin::MAX_AUX] =
+                Default::default();
             for b in buses.iter_mut().take(BUSES) {
                 if let Some([a, c]) = it.next() {
                     *b = (&mut a[..n], &mut c[..n]);
@@ -178,7 +179,7 @@ impl Rig {
     }
 }
 
-fn on(key: u8, vel: f32) -> NoteKind {
+pub(crate) fn on(key: u8, vel: f32) -> NoteKind {
     NoteKind::On { key, velocity: vel }
 }
 
@@ -188,7 +189,7 @@ fn first_sound(x: &[f32]) -> Option<usize> {
 
 // ------------------------------------------------------------ fixtures
 
-fn tmp(name: &str) -> PathBuf {
+pub(crate) fn tmp(name: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("nirudrums-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
@@ -196,7 +197,7 @@ fn tmp(name: &str) -> PathBuf {
 }
 
 /// A decaying tone with a click: frequency, level, seconds.
-fn hit(rate: u32, f: f32, amp: f32, secs: f32, seed: u32) -> Vec<f32> {
+pub(crate) fn hit(rate: u32, f: f32, amp: f32, secs: f32, seed: u32) -> Vec<f32> {
     let n = (secs * rate as f32) as usize;
     let mut s = seed.max(1);
     (0..n)
@@ -212,7 +213,7 @@ fn hit(rate: u32, f: f32, amp: f32, secs: f32, seed: u32) -> Vec<f32> {
         .collect()
 }
 
-fn put(path: &Path, rate: u32, bits: u16, float: bool, chans: &[Vec<f32>]) {
+pub(crate) fn put(path: &Path, rate: u32, bits: u16, float: bool, chans: &[Vec<f32>]) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, wav::write(rate, bits, float, chans)).unwrap();
 }
@@ -1141,7 +1142,7 @@ fn process_does_not_allocate() {
             sidechain: None,
         };
         let mut it = bufs.iter_mut();
-        let mut buses: [niruaudio::plugin::AuxBus; 16] = Default::default();
+        let mut buses: [niruaudio::plugin::AuxBus; niruaudio::plugin::MAX_AUX] = Default::default();
         for b in buses.iter_mut().take(BUSES) {
             if let Some([a, c]) = it.next() {
                 *b = (&mut a[..], &mut c[..]);
@@ -1282,7 +1283,7 @@ fn plugin_instance_reports_latency_and_restarts_on_change() {
     v[LOOKAHEAD] = 0.0;
     assert!(p.needs_restart(&v));
     assert_eq!(NiruDrums::aux_outputs().len(), BUSES);
-    assert!(NiruDrums::aux_outputs().len() <= 16);
+    assert!(NiruDrums::aux_outputs().len() <= niruaudio::plugin::MAX_AUX);
 }
 
 #[test]
