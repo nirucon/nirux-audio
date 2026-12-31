@@ -297,7 +297,7 @@ impl KitSpec {
     pub fn from_map(d: &DrumPack, km: &dp::KitMap) -> KitSpec {
         let pack = dp::pack_ref(&d.dir);
         let mut k = KitSpec {
-            name: format!("{} {}", short_pack(&d.name), km.name),
+            name: kit_label(&d.name, &km.name),
             pieces: Vec::new(),
         };
         let mut rows: Vec<&dp::KitRow> = km.rows.iter().collect();
@@ -351,6 +351,20 @@ impl KitSpec {
 
 fn short_pack(name: &str) -> String {
     name.strip_prefix("NIRU-DS-").unwrap_or(name).to_string()
+}
+
+/// How a pack's kit map is listed and named: "MORBID / ABYSS", or just
+/// "MORBID" for the kit map named after its pack; a map in a subfolder
+/// by its own name ("RIDES/MIDI" is "MIDI").
+pub fn kit_label(pack_name: &str, kit: &str) -> String {
+    let p = short_pack(pack_name);
+    let k = kit.rsplit(['/', '\\']).next().unwrap_or(kit);
+    let k = short_pack(k);
+    if dp::norm(&k) == dp::norm(&p) {
+        p
+    } else {
+        format!("{p} / {k}")
+    }
 }
 
 /// The kit maps a pack offers (kit maps merged with their twins, or the
@@ -1016,4 +1030,136 @@ pub fn missing_text(made: &Made) -> String {
         s.push_str(&dp::missing_pack_text(p));
     }
     s
+}
+
+// ------------------------------------------------------------ the index
+
+/// What the editor lists of a pack: its kit maps and its drums (read on
+/// a thread of its own: a big pack takes seconds the first time).
+#[derive(Clone, Debug, Default)]
+pub struct PackIndex {
+    pub dir: PathBuf,
+    pub name: String,
+    pub kits: Vec<String>,
+    pub characters: Vec<String>,
+    /// (piece id, label, role, a file to audition).
+    pub pieces: Vec<(String, String, String, Option<PathBuf>)>,
+}
+
+impl PackIndex {
+    pub fn of(d: &DrumPack) -> PackIndex {
+        PackIndex {
+            dir: d.dir.clone(),
+            name: short_pack(&d.name),
+            kits: kit_names(d),
+            characters: dp::characters(d),
+            pieces: d
+                .pieces
+                .iter()
+                .map(|p| {
+                    (
+                        p.id.clone(),
+                        p.label.clone(),
+                        p.role.clone(),
+                        audition_file(d, &p.id),
+                    )
+                })
+                .collect(),
+        }
+    }
+}
+
+/// The packs in the sample root, read in the background. `poll` gives
+/// what is read so far and whether it is done; `rescan` starts again.
+pub struct Index {
+    state: std::sync::Mutex<(Vec<PackIndex>, bool, u64)>,
+}
+
+pub static INDEX: Index = Index {
+    state: std::sync::Mutex::new((Vec::new(), false, 0)),
+};
+
+impl Index {
+    fn lock(&self) -> std::sync::MutexGuard<'_, (Vec<PackIndex>, bool, u64)> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The packs read so far (starting the reader the first time), done,
+    /// and a number that moves when the list changes.
+    pub fn poll(&self) -> (Vec<PackIndex>, bool, u64) {
+        let start = {
+            let s = self.lock();
+            s.2 == 0
+        };
+        if start {
+            self.rescan();
+        }
+        self.lock().clone()
+    }
+
+    pub fn rescan(&self) {
+        let gen = {
+            let mut s = self.lock();
+            s.0.clear();
+            s.1 = false;
+            s.2 += 1;
+            s.2
+        };
+        let _ = std::thread::Builder::new()
+            .name("nirudrums-packs".into())
+            .spawn(move || {
+                let dirs = packs_in_root();
+                for dir in dirs {
+                    let Ok(d) = dp::read(&dir) else { continue };
+                    let ix = PackIndex::of(&d);
+                    let mut s = INDEX.lock();
+                    if s.2 != gen {
+                        return;
+                    }
+                    s.0.push(ix);
+                }
+                let mut s = INDEX.lock();
+                if s.2 == gen {
+                    s.1 = true;
+                }
+            });
+    }
+
+    /// The pack (by folder) when it is read.
+    pub fn pack(&self, dir: &Path) -> Option<PackIndex> {
+        self.lock().0.iter().find(|p| p.dir == dir).cloned()
+    }
+}
+
+/// A row of the swap list: pack folder, piece id, "PACK  Label", the same
+/// kind of drum, a file to audition.
+pub type SwapRow = (PathBuf, String, String, bool, Option<PathBuf>);
+
+/// The swap list for a drum of `role` from the index: the same role
+/// first. (pack folder, piece id, "PACK  Label", same role, audition).
+pub fn swap_list(
+    packs: &[PackIndex],
+    role: &str,
+) -> Vec<(PathBuf, String, String, bool, Option<PathBuf>)> {
+    let mut same = Vec::new();
+    let mut other = Vec::new();
+    for p in packs {
+        for (id, label, r, au) in &p.pieces {
+            let s = r.eq_ignore_ascii_case(role);
+            let row = (
+                p.dir.clone(),
+                id.clone(),
+                format!("{}  {label}", p.name),
+                s,
+                au.clone(),
+            );
+            if s {
+                same.push(row);
+            } else {
+                other.push(row);
+            }
+        }
+    }
+    same.extend(other);
+    same
 }

@@ -145,6 +145,13 @@ impl Plugin for NiruDrums {
             &builtin::kit_at(sr),
             engine.kit.as_ref().map(|k| k.ram()).unwrap_or(0),
         )));
+        if shared.string(loader::S_OUTPUTS).is_empty() {
+            let outs = info
+                .lock()
+                .map(|i| loader::outputs_text(&i.outputs))
+                .unwrap_or_default();
+            shared.set_string(loader::S_OUTPUTS, &outs);
+        }
         loader::register(&shared, info.clone());
         shared.scope[engine::SC_STATE].set(2.0);
         shared.scope[engine::SC_PROGRESS].set(1.0);
@@ -204,6 +211,9 @@ impl Plugin for NiruDrums {
     }
     fn display_mouse(id: u32, ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) -> bool {
         ui::mouse(id, ev, x, y, rect, shared)
+    }
+    fn display_key(ev: &niruaudio::gui::keys::KeyEvent, shared: &Shared) -> bool {
+        ui::ds::key(ev, shared)
     }
     fn display_help(id: u32, x: f32, y: f32, rect: R, shared: &Shared) -> Option<String> {
         help::display_help(id, x, y, rect, shared)
