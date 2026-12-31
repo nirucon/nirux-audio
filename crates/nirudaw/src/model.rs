@@ -1331,6 +1331,10 @@ pub struct DrumView {
     /// an open hi-hat, an accent after a fill.
     #[serde(default, skip_serializing_if = "is_zero_u8")]
     pub rules_off: u8,
+    /// DRUMMER: LIMB CHECK turned off for this track (`Shift+B`). On for
+    /// new tracks and in projects from before (the field is missing).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub limb_off: bool,
 }
 
 /// Row names by key: JSON writes the keys as strings ("36"), which serde

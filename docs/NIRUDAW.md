@@ -2157,15 +2157,23 @@ kit or pack.
   a pack's demo MIDI (its `MIDI` and `Demos` folders) is listed first,
   then the project folder and `~/Music/MIDI`. It goes at the clip's
   start, or at the bar of the selected hits.
-- **FIT TO KIT**: after switching kit or pack, moves every hit to the
-  key of its drum in the new kit (four toms spread over two, a third crash
-  plays the second, a half open hat plays open). Hits whose drum the kit
-  lacks stay where they are, and the status line says how many.
+- **FIT TO KIT** happens by itself: when the NIRUDRUMS pack, kit map
+  or character of a track DRUMMER writes to changes, or the piece of one
+  of its KIT TO TRACKS piece tracks, every hit moves to the same role on
+  the new kit (four toms spread over two, a third crash plays the second,
+  a half open hat plays open), in the same undo step as the kit change,
+  and the status line says "Moved 12 hits to the new kit (Ctrl+Z
+  undoes)". When the roles the part uses keep their keys, nothing is
+  touched. Hits whose drum the new kit lacks keep their notes, and the
+  status line names them ("no china in this kit: 4 hits kept on key
+  52"). FIT TO KIT in the menu does the same by hand, for a kit changed
+  some other way (row names, an older project).
 - **CLEAN UP PADS** (after recording from pads): a double trigger (the
   same pad twice within 35 ms) keeps the harder hit, and the hits move
   toward the grid by the quantize strength (the Q strip's STRENGTH). The
   velocities stay as played. It works on the selected hits, or all.
-- **LIMB CHECK** (`Shift+B`, on at the start) marks with a soft orange
+- **LIMB CHECK** (`Shift+B`; on for new drum tracks, kept per track in
+  the project, and on in projects from before) marks with a soft orange
   line and dot where two hands and two feet could not play the part: three
   or more hands at once, an open hi-hat while the foot closes it, a foot
   splash while a hand hits the hat, strokes faster than two hands or two

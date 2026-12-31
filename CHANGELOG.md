@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.66.0 (2026-12-31)
 
 nirux-audio 0.66.0: NIRUDAW 1.16.0, NIRUDRUMS 2.0.0 (drums 2).
 
@@ -49,12 +49,17 @@ nirux-audio 0.66.0: NIRUDAW 1.16.0, NIRUDRUMS 2.0.0 (drums 2).
   starter grooves (blast beat, d-beat, doom half time, funeral doom, black
   metal tremolo, death gallop, ambient ritual), four fills with the crash
   on the 1 after, SWAP FILL, VARY (busier, sparser, longer, shorter), saved
-  phrases, pack demo MIDI by role, FIT TO KIT after a kit or pack switch,
+  phrases, pack demo MIDI by role, FIT TO KIT by itself when a DRUMMER
+  track's pack, kit map or character (or a piece track's piece) changes,
+  in one undo step with the kit change (nothing is touched when the used
+  roles keep their keys; roles the new kit lacks keep their notes and are
+  named), and from the menu by hand,
   CLEAN UP PADS (double triggers out, quantize by strength, dynamics
   kept). Kit rows are grouped by limb (cymbals, drums, feet), ghost notes
   are drawn hollow, and a HAT CC4 lane sits under the hits. LIMB CHECK
   (`Shift+B`) marks what two hands and two feet cannot play, and never
-  blocks. CRASH CLOSES THE HI-HAT and ACCENT AFTER A FILL can each be
+  blocks; it is kept per track in the project, on for new tracks and in
+  older projects. CRASH CLOSES THE HI-HAT and ACCENT AFTER A FILL can each be
   turned off. Every edit is one undo step.
 - NIRUDAW KIT OUTPUTS: one click on a NIRUDRUMS track makes an audio track
   per drum output it uses, in a folder, each taking its drum straight from

@@ -15,6 +15,7 @@
 //! (saved phrases and their variations), `rules` (a crash closes the
 //! hi-hat, an accent after a fill) and `pads` (cleaning up hits played on
 //! pads).
+pub mod autofit;
 pub mod grooves;
 pub mod import;
 pub mod limbs;
@@ -1115,6 +1116,17 @@ pub fn to_notes(hits: &[Hit], kit: &KitKeys, from_toms: u8) -> (Vec<Note>, usize
 /// on keys `from` does not know stay as they are. Returns the notes and
 /// how many hits had no drum in the new kit (left on their keys).
 pub fn retarget(notes: &[Note], from: &KitKeys, to: &KitKeys) -> (Vec<Note>, usize) {
+    let (out, missing) = retarget_report(notes, from, to);
+    (out, missing.iter().map(|m| m.2).sum())
+}
+
+/// FIT TO KIT with what the new kit lacks: the notes, and per drum the
+/// new kit has no key for (slot, the key its hits stay on, how many).
+pub fn retarget_report(
+    notes: &[Note],
+    from: &KitKeys,
+    to: &KitKeys,
+) -> (Vec<Note>, Vec<(Slot, u8, usize)>) {
     let toms = from.count(Drum::Tom).max(
         notes
             .iter()
@@ -1125,7 +1137,7 @@ pub fn retarget(notes: &[Note], from: &KitKeys, to: &KitKeys) -> (Vec<Note>, usi
             .unwrap_or(0),
     );
     let mut out = Vec::with_capacity(notes.len());
-    let mut missing = 0;
+    let mut missing: Vec<(Slot, u8, usize)> = Vec::new();
     for n in notes {
         let s = from
             .slot(n.2)
@@ -1151,7 +1163,10 @@ pub fn retarget(notes: &[Note], from: &KitKeys, to: &KitKeys) -> (Vec<Note>, usi
                 out.push(m2);
             }
             None => {
-                missing += 1;
+                match missing.iter_mut().find(|m| m.0 == s && m.1 == n.2) {
+                    Some(m) => m.2 += 1,
+                    None => missing.push((s, n.2, 1)),
+                }
                 out.push(*n);
             }
         }

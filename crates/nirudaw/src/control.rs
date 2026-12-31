@@ -1698,6 +1698,20 @@ impl Engine {
     /// Apply an Op (undo step, broadcast, the engine follows). Errors go
     /// back to `from` (or everyone).
     pub fn apply(&mut self, op: Op, from: Option<u64>) -> bool {
+        // 1.16 drums2: a kit change moves a DRUMMER part to the new kit
+        // in the same undo step (FIT TO KIT by itself).
+        let mut fit_text = None;
+        let op = if self.link_skip {
+            op
+        } else {
+            match crate::drummer::autofit::hook(&self.project, &op, &self.dir) {
+                Some(f) => {
+                    fit_text = Some(f.text());
+                    f.op
+                }
+                None => op,
+            }
+        };
         let Some(op) = self.link_hook(op, from) else {
             return false;
         };
@@ -1784,6 +1798,9 @@ impl Engine {
                         | Op::TakesToTracks { .. }
                 ) {
                     self.send_input_track();
+                }
+                if let Some(t) = fit_text.filter(|t| !t.is_empty()) {
+                    self.message(&t, false);
                 }
                 true
             }
@@ -1969,6 +1986,18 @@ impl Engine {
 
     fn flush_states(&mut self) {
         for (id, st) in self.host.changed_states() {
+            // 1.16 drums2: a kit change that moves a DRUMMER part is an
+            // undo step with the moved hits, also here.
+            let op = Op::SetSlotState {
+                id,
+                state: st.clone(),
+            };
+            if !self.link_skip
+                && crate::drummer::autofit::hook(&self.project, &op, &self.dir).is_some()
+            {
+                self.apply(op, None);
+                continue;
+            }
             if let Some(s) = self.project.slot_mut(id) {
                 s.state = st;
             }

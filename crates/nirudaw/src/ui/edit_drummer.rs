@@ -48,8 +48,6 @@ pub struct DrummerUi {
     kit: RefCell<Option<(u64, KitKeys)>>,
     /// LIMB CHECK's marks for the shown take (by a hash of its notes).
     flags: RefCell<Option<(u64, Vec<limbs::Flag>)>>,
-    /// LIMB CHECK off (on at the start).
-    pub limb_off: bool,
 }
 
 fn hash_of(f: impl FnOnce(&mut std::collections::hash_map::DefaultHasher)) -> u64 {
@@ -159,7 +157,7 @@ impl EditView {
     /// LIMB CHECK's marks for the shown take (none when it is off or the
     /// track is no drum track).
     pub(in crate::ui) fn limb_flags(&self, ctx: &Ctx) -> Vec<limbs::Flag> {
-        if self.dr.limb_off || !self.geo.hits || self.kit {
+        if !self.geo.hits || self.kit || self.track(ctx).is_some_and(|t| t.drum.limb_off) {
             return Vec::new();
         }
         let (Some(c), Some(kit)) = (self.clip(ctx), self.drummer_kit(ctx)) else {
@@ -249,7 +247,7 @@ impl EditView {
             Row::item("CLEAN UP PADS", d(DrumAct::CleanPads)),
             Row::Sep,
             Row::item("LIMB CHECK", d(DrumAct::LimbCheck))
-                .ticked(!self.dr.limb_off)
+                .ticked(!t.is_some_and(|t| t.drum.limb_off))
                 .key("Shift+B"),
             Row::item(
                 "CRASH CLOSES THE HI-HAT",
@@ -650,8 +648,18 @@ impl EditView {
                 )));
             }
             DrumAct::LimbCheck => {
-                self.dr.limb_off = !self.dr.limb_off;
-                out.push(Action::Say(if self.dr.limb_off {
+                // Kept per track in the project, as the drum grid's other
+                // settings are (on for new tracks and old projects).
+                let drum = DrumView {
+                    limb_off: !t.drum.limb_off,
+                    ..t.drum.clone()
+                };
+                let off = drum.limb_off;
+                out.push(Action::Op(Op::SetTrack {
+                    id: t.id,
+                    field: TrackField::Drum(drum),
+                }));
+                out.push(Action::Say(if off {
                     "LIMB CHECK off".into()
                 } else {
                     "LIMB CHECK on: orange marks show what two hands and two feet cannot play (only a hint)".into()

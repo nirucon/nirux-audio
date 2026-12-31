@@ -2820,3 +2820,31 @@ armed track (a follow-up).
   the NIRUDRUMS track through the engine (`host::render`) within -60 dB
   in both ways. `the_audio_thread_never_allocates` has a drum piece track
   fed through `midi_from` with CC4 on.
+
+## 36. DRUMMER: FIT TO KIT by itself and LIMB CHECK per track (1.16)
+
+Owner decisions for 1.16.0:
+
+- LIMB CHECK is a view setting of the drum track, saved in the project
+  as `DrumView::limb_off` (written only when it is off). New tracks and
+  projects from before have it on; `Shift+B` toggles it for the shown
+  track with `SetTrack(Drum)`, like the drum grid's other settings.
+- FIT TO KIT runs by itself (`drummer::autofit::hook`). The engine runs
+  the hook on every `SetSlotState` and `SetPreset` (in `Engine::apply`
+  and in `flush_states`, so a kit change read before a sync is caught
+  too). The slot is the instrument of a track whose part DRUMMER wrote
+  (`DrumView::roles` not empty), or of a piece track whose `midi_from`
+  track is one. When `kit_of` gives another kit after the change, every
+  MIDI take of the part track is retargeted from `written_kit` to the
+  new kit (`retarget_report`). With hits moved, the op becomes one Batch:
+  the state change, a `SetClip` per changed clip and the new roles, so a
+  single `Ctrl+Z` brings back both the kit and the part. With no hit
+  moved nothing but the state change is applied. Roles the new kit has
+  no key for keep their notes, and the status line names them: "Moved 12
+  hits to the new kit (Ctrl+Z undoes); no china in this kit: 4 hits kept
+  on key 52". Mirror followers (`link_skip`) take the leader's Batch as
+  it is. FIT TO KIT in the DRUMMER menu stays for kits that change some
+  other way (row names, an older project without roles).
+- Tests: `drummer/tests.rs` (the flag through JSON and a project, the
+  fit with its undo step, the missing role, the no-change cases) and
+  `ui/edit_drummer_tests.rs` (`Shift+B` kept with the track).

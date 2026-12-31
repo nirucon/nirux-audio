@@ -180,6 +180,17 @@ fn limb_check_marks_three_hands_and_shift_b_turns_it_off() {
     assert!(v.limb_flags(&fx.ctx()).is_empty());
     // It never changes the notes.
     assert_eq!(notes(&fx).len(), 5);
+    // 1.16 drums2: kept with the track in the project, so a new view (or
+    // the project opened again) has it off too; Shift+B turns it on.
+    assert!(fx.p.track(DRUMS).unwrap().drum.limb_off);
+    let mut v2 = view(&fx);
+    assert!(v2.limb_flags(&fx.ctx()).is_empty());
+    let out = key(&mut v2, &mut fx, kshift(text("B")));
+    assert!(said(&out).contains("LIMB CHECK on"), "{}", said(&out));
+    assert!(!fx.p.track(DRUMS).unwrap().drum.limb_off);
+    assert_eq!(v2.limb_flags(&fx.ctx()).len(), 1);
+    let out = key(&mut v2, &mut fx, kshift(text("B")));
+    assert!(said(&out).contains("LIMB CHECK off"), "{}", said(&out));
     // Drawn with a ghost note and the marks, nothing panics.
     let mut v = view(&fx);
     let mut pm = tiny_skia::Pixmap::new(1366, 700).unwrap();

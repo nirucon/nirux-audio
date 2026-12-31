@@ -671,3 +671,192 @@ fn a_nirudrums_kit_spec_gives_the_keys_of_its_drums() {
     assert_eq!(k.key(HAT), Some(42));
     assert_eq!(k.key(Slot::new(Drum::Hihat, Art::Open, 0)), Some(46));
 }
+
+/// 1.16 drums2: LIMB CHECK is a setting of the drum track, saved with the
+/// project: on for new tracks and for projects from before.
+#[test]
+fn limb_check_off_is_kept_per_track_in_the_project() {
+    let dv = DrumView {
+        limb_off: true,
+        ..Default::default()
+    };
+    let s = serde_json::to_string(&dv).unwrap();
+    assert!(s.contains("limb_off"), "{s}");
+    let back: DrumView = serde_json::from_str(&s).unwrap();
+    assert_eq!(back, dv);
+    // On (the default) is not written, and a project from before reads on.
+    let on = serde_json::to_string(&DrumView::default()).unwrap();
+    assert!(!on.contains("limb_off"), "{on}");
+    let old: DrumView = serde_json::from_str("{\"mode\":\"auto\"}").unwrap();
+    assert!(!old.limb_off);
+    // Through a whole project: one track off, the other on.
+    let mut p = Project::new("limbs");
+    let a = add(&mut p, "KIT A", Some("nirudrums"));
+    let b = add(&mut p, "KIT B", Some("nirudrums"));
+    op(
+        &mut p,
+        Op::SetTrack {
+            id: a,
+            field: TrackField::Drum(dv.clone()),
+        },
+    );
+    let text = serde_json::to_string(&p).unwrap();
+    let back: Project = serde_json::from_str(&text).unwrap();
+    assert!(back.track(a).unwrap().drum.limb_off);
+    assert!(!back.track(b).unwrap().drum.limb_off);
+}
+
+/// A NIRUDRUMS track with a DRUMMER part on General MIDI keys (kick,
+/// snare, closed hat, china), its roles kept.
+fn written_part() -> (Project, u32, u32) {
+    let mut p = Project::new("autofit");
+    let id = add(&mut p, "KIT", Some("nirudrums"));
+    let notes = vec![
+        Note(0.0, 0.25, 36, 110, 0),
+        Note(1.0, 0.25, 38, 100, 0),
+        Note(2.0, 0.25, 36, 110, 0),
+        Note(3.0, 0.25, 38, 100, 0),
+        Note(0.0, 0.25, 42, 80, 0),
+        Note(0.5, 0.25, 42, 60, 0),
+        Note(3.5, 0.25, 52, 120, 0),
+    ];
+    let t = track_mut(&mut p, id);
+    t.drum.roles = KitKeys::gm().roles();
+    t.clips.push(Arc::new(crate::model::Clip {
+        color: None,
+        comp: Vec::new(),
+        x: Default::default(),
+        id: 9001,
+        start: 0.0,
+        name: "beat".into(),
+        mute: false,
+        take: 0,
+        data: crate::model::ClipData::Midi {
+            looped: None,
+            len: 4.0,
+            takes: vec![crate::model::MidiTake {
+                notes,
+                cc: Vec::new(),
+            }],
+        },
+    }));
+    let slot = t.instrument.as_ref().unwrap().id;
+    (p, id, slot)
+}
+
+fn part_notes(p: &Project, id: u32) -> Vec<Note> {
+    p.track(id).unwrap().clips[0].midi().unwrap().notes.clone()
+}
+
+/// The state of the NIRUDRUMS slot with a NIRUDRUMS 2.0 kit spec.
+fn with_spec(p: &Project, id: u32, spec: &str) -> String {
+    let s = p.track(id).unwrap().instrument.as_ref().unwrap();
+    crate::drumkit::set_string(&s.state, "kitspec", spec)
+}
+
+const SPEC_MOVED: &str = "name = \"Moved\"\n\n[[piece]]\npack = \"A\"\npiece = \"KICK_Stone\"\nrole = \"kick\"\nkeys = [\"=36\"]\n\n\
+    [[piece]]\npack = \"B\"\npiece = \"SNARE_Iron\"\nrole = \"snare\"\nkeys = [\"=70\"]\n\n\
+    [[piece]]\npack = \"B\"\npiece = \"HAT_Dark\"\nrole = \"hihat\"\nkeys = [\"Closed=42\", \"Open=46\", \"Pedal=44\"]\n";
+
+const SPEC_SAME: &str = "name = \"Same\"\n\n[[piece]]\npack = \"A\"\npiece = \"KICK_Stone\"\nrole = \"kick\"\nkeys = [\"=36\"]\n\n\
+    [[piece]]\npack = \"B\"\npiece = \"SNARE_Iron\"\nrole = \"snare\"\nkeys = [\"=38\"]\n\n\
+    [[piece]]\npack = \"B\"\npiece = \"HAT_Dark\"\nrole = \"hihat\"\nkeys = [\"Closed=42\", \"Open=46\", \"Pedal=44\"]\n\n\
+    [[piece]]\npack = \"B\"\npiece = \"CHINA_Rust\"\nrole = \"cymbals\"\nkeys = [\"China=52\"]\n";
+
+const NOWHERE: &str = "/nonexistent";
+
+/// 1.16 drums2: a new NIRUDRUMS kit moves the DRUMMER part to the same
+/// roles on the new kit, in one undo step with the kit change; the
+/// roles it lacks keep their notes and are named.
+#[test]
+fn a_kit_change_fits_the_part_in_one_undo_step() {
+    let (mut p, id, slot) = written_part();
+    let before = part_notes(&p, id);
+    let state0 = p
+        .track(id)
+        .unwrap()
+        .instrument
+        .as_ref()
+        .unwrap()
+        .state
+        .clone();
+    let change = Op::SetSlotState {
+        id: slot,
+        state: with_spec(&p, id, SPEC_MOVED),
+    };
+    let fit = autofit::hook(&p, &change, std::path::Path::new(NOWHERE))
+        .expect("the part follows the kit");
+    assert_eq!(fit.moved, 2, "the two snares: {fit:?}");
+    let text = fit.text();
+    assert!(
+        text.starts_with("Moved 2 hits to the new kit (Ctrl+Z undoes)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("no china in this kit: 1 hit kept on key 52"),
+        "{text}"
+    );
+    let mut h = crate::ops::History::default();
+    h.apply(&mut p, &fit.op).unwrap();
+    let after = part_notes(&p, id);
+    assert_eq!(after.len(), before.len());
+    let count = |ns: &[Note], k: u8| ns.iter().filter(|n| n.2 == k).count();
+    assert_eq!(count(&after, 70), 2, "snares on the new snare key");
+    assert_eq!(count(&after, 38), 0);
+    assert_eq!(count(&after, 36), 2, "kicks stay");
+    assert_eq!(count(&after, 42), 2, "hats stay");
+    assert_eq!(count(&after, 52), 1, "the china keeps its note");
+    // Timing and velocity never change.
+    let tv = |ns: &[Note]| {
+        let mut v: Vec<(u64, u64, u8)> = ns
+            .iter()
+            .map(|n| (n.0.to_bits(), n.1.to_bits(), n.3))
+            .collect();
+        v.sort();
+        v
+    };
+    assert_eq!(tv(&before), tv(&after));
+    assert_eq!(
+        p.track(id).unwrap().drum.roles.get(&70).map(|s| s.as_str()),
+        Some("snare.0.hit")
+    );
+    // One undo step brings back both the kit and the part.
+    assert!(h.undo(&mut p).is_some());
+    assert_eq!(tv(&part_notes(&p, id)), tv(&before));
+    let keys = |ns: &[Note]| {
+        let mut v: Vec<(u64, u8)> = ns.iter().map(|n| (n.0.to_bits(), n.2)).collect();
+        v.sort();
+        v
+    };
+    assert_eq!(keys(&part_notes(&p, id)), keys(&before));
+    assert_eq!(
+        p.track(id).unwrap().instrument.as_ref().unwrap().state,
+        state0
+    );
+    assert!(!h.can_undo(), "one step only");
+}
+
+/// The same keys for the roles the part uses: nothing is touched.
+#[test]
+fn a_kit_change_with_the_same_keys_touches_nothing() {
+    let (p, id, slot) = written_part();
+    let change = Op::SetSlotState {
+        id: slot,
+        state: with_spec(&p, id, SPEC_SAME),
+    };
+    assert!(autofit::hook(&p, &change, std::path::Path::new(NOWHERE)).is_none());
+    // A part DRUMMER never wrote (no roles) is left alone too.
+    let (mut p, id, slot) = written_part();
+    track_mut(&mut p, id).drum.roles.clear();
+    let change = Op::SetSlotState {
+        id: slot,
+        state: with_spec(&p, id, SPEC_MOVED),
+    };
+    assert!(autofit::hook(&p, &change, std::path::Path::new(NOWHERE)).is_none());
+    // Other ops are no kit changes.
+    let mute = Op::SetTrack {
+        id,
+        field: TrackField::Mute(true),
+    };
+    assert!(autofit::hook(&p, &mute, std::path::Path::new(NOWHERE)).is_none());
+}
