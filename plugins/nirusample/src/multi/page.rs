@@ -1,8 +1,12 @@
 //! The PACKS page (choose an instrument pack, its articulation, how it
 //! sustains, and each sample's loop) and the PLAY display in MULTI mode.
+use super::drumpack::{self, DrumPack};
 use super::home::{self, Entry};
 use super::inst::{Inst, L_AUTO, L_FILE, L_NONE, L_OFF, L_USER};
-use super::{find, Status, View, SLOT_LOOPS, SLOT_PACK, SLOT_PACK_ABS, V_LOADED, V_LOADING};
+use super::{
+    find, Status, View, SLOT_LOOPS, SLOT_PACK, SLOT_PACK_ABS, SLOT_PIECE, SLOT_PIECE_MAP, V_LOADED,
+    V_LOADING,
+};
 use crate::params::*;
 use niruaudio::gui::canvas::{Align, Canvas, Face, R};
 use niruaudio::gui::editor::{self as kit, MouseEvent};
@@ -24,11 +28,45 @@ pub struct PageState {
     /// Dragging a loop marker: 0 start, 1 end.
     pub drag: Option<u8>,
     pub gen: u64,
+    /// A drum pack opened in the list (its pieces under it), read once,
+    /// and the piece chosen in it.
+    pub open: Option<(usize, Arc<DrumPack>)>,
+    pub piece: Option<usize>,
+}
+
+/// A row of the list: a pack, or a piece of the opened drum pack.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum RowRef {
+    Pack(usize),
+    Piece(usize),
+}
+
+fn rows_of(ps: &PageState) -> Vec<RowRef> {
+    let mut v = Vec::new();
+    for i in 0..ps.entries.len() {
+        v.push(RowRef::Pack(i));
+        if let Some((o, d)) = &ps.open {
+            if *o == i {
+                v.extend((0..d.pieces.len()).map(RowRef::Piece));
+            }
+        }
+    }
+    v
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Act {
     Select(usize),
+    /// A piece of the opened drum pack.
+    Piece(usize),
+    /// Drum pieces: the layer crossfade, the velocity curve, round
+    /// robins in turn, CC4.
+    XfadeDown,
+    XfadeUp,
+    CurveDown,
+    CurveUp,
+    RrMode,
+    Cc4,
     Load,
     Rescan,
     Other,
@@ -48,7 +86,7 @@ enum It {
     Panel(R, &'static str),
     Button(R, String, bool, Act),
     Text(f32, f32, Align, f32, String),
-    Row(R, usize),
+    Row(R, RowRef),
     Loop(R),
 }
 
@@ -127,7 +165,8 @@ fn items(st: &Status, ps: &PageState, view: &View, shared: &Shared, rect: R) -> 
             "Put pack folders in the home, or choose one".into(),
         ));
     }
-    for (k, i) in (ps.scroll..ps.entries.len()).take(rows).enumerate() {
+    let all = rows_of(ps);
+    for (k, i) in (ps.scroll..all.len()).take(rows).enumerate() {
         out.push(It::Row(
             R::new(
                 left.x + 6.0,
@@ -135,7 +174,7 @@ fn items(st: &Status, ps: &PageState, view: &View, shared: &Shared, rect: R) -> 
                 left.w - 12.0,
                 ROW_H - 2.0,
             ),
-            i,
+            all[i],
         ));
     }
     let by = left.bottom() - 34.0;
@@ -178,7 +217,27 @@ fn items(st: &Status, ps: &PageState, view: &View, shared: &Shared, rect: R) -> 
             out.push(It::Text(det.x + 10.0, y, Align::Left, 7.5, d));
             y += 14.0;
         }
-        let arts = if e.arts.is_empty() {
+        let arts = if let Some((_, d)) = ps.open.as_ref().filter(|o| e.drum && ps.sel == Some(o.0))
+        {
+            let kits: Vec<&str> = d.kits.iter().map(|k| k.name.as_str()).collect();
+            match ps.piece.and_then(|j| d.pieces.get(j)) {
+                Some(p) => format!(
+                    "PIECE {}  {} LAYERS  {} RR  {}",
+                    p.label,
+                    p.layers(),
+                    p.takes(),
+                    p.key_text()
+                ),
+                None if kits.is_empty() => format!("DRUM PACK  {} PIECES", d.pieces.len()),
+                None => format!(
+                    "DRUM PACK  {} PIECES  KIT MAPS {}",
+                    d.pieces.len(),
+                    kits.join(", ")
+                ),
+            }
+        } else if e.drum {
+            "DRUM PACK: OPEN IT TO SEE ITS PIECES".to_string()
+        } else if e.arts.is_empty() {
             "ONE ARTICULATION".to_string()
         } else {
             format!("ARTICULATIONS  {}", e.arts.join(", "))
@@ -200,7 +259,7 @@ fn items(st: &Status, ps: &PageState, view: &View, shared: &Shared, rect: R) -> 
         out.push(It::Button(
             R::new(det.right() - 100.0, det.y + 16.0, 90.0, 26.0),
             "LOAD".into(),
-            view.dir == e.dir && view.state == V_LOADED,
+            view.dir == e.dir && view.state == V_LOADED && (!e.drum || view.drum),
             Act::Load,
         ));
     } else {
@@ -237,7 +296,107 @@ fn items(st: &Status, ps: &PageState, view: &View, shared: &Shared, rect: R) -> 
         _ => "NO PACK LOADED".into(),
     };
     out.push(It::Text(pl.x + 10.0, pl.y + 22.0, Align::Left, 8.0, head));
-    if view.state == V_LOADED {
+    let drum = st
+        .inst()
+        .and_then(|i| i.drum.as_ref().map(|d| d.desc.clone()));
+    if let (true, Some(d)) = (view.state == V_LOADED, drum.as_ref()) {
+        let keys: Vec<String> = d
+            .arts
+            .iter()
+            .map(|(n, k, _, _)| {
+                if k.is_empty() {
+                    format!("{} EVERY KEY", n.to_uppercase())
+                } else {
+                    format!(
+                        "{} {}",
+                        n.to_uppercase(),
+                        k.iter()
+                            .map(|x| note_name(*x as f32) + &format!("/{x}"))
+                            .collect::<Vec<_>>()
+                            .join("+")
+                    )
+                }
+            })
+            .collect();
+        // The articulations and their keys, two lines at most.
+        let mut line = String::new();
+        let mut y = pl.y + 38.0;
+        for k in keys {
+            if line.len() + k.len() > 70 && !line.is_empty() {
+                out.push(It::Text(
+                    pl.x + 10.0,
+                    y,
+                    Align::Left,
+                    7.5,
+                    std::mem::take(&mut line),
+                ));
+                y += 13.0;
+            }
+            if !line.is_empty() {
+                line.push_str("   ");
+            }
+            line.push_str(&k);
+        }
+        if !line.is_empty() {
+            out.push(It::Text(pl.x + 10.0, y, Align::Left, 7.5, line));
+        }
+        let by = pl.bottom() - 32.0;
+        let xf = shared.get(LAYER_XF);
+        let cu = shared.get(VEL_CURVE);
+        out.push(It::Button(
+            R::new(pl.x + 10.0, by, 28.0, 24.0),
+            "-".into(),
+            false,
+            Act::XfadeDown,
+        ));
+        out.push(It::Text(
+            pl.x + 76.0,
+            by + 8.0,
+            Align::Center,
+            7.5,
+            format!("X-FADE {xf:.0}"),
+        ));
+        out.push(It::Button(
+            R::new(pl.x + 114.0, by, 28.0, 24.0),
+            "+".into(),
+            false,
+            Act::XfadeUp,
+        ));
+        out.push(It::Button(
+            R::new(pl.x + 152.0, by, 28.0, 24.0),
+            "-".into(),
+            false,
+            Act::CurveDown,
+        ));
+        out.push(It::Text(
+            pl.x + 218.0,
+            by + 8.0,
+            Align::Center,
+            7.5,
+            format!("CURVE {cu:+.0}"),
+        ));
+        out.push(It::Button(
+            R::new(pl.x + 256.0, by, 28.0, 24.0),
+            "+".into(),
+            false,
+            Act::CurveUp,
+        ));
+        let cyc = shared.get(RR_MODE) >= 0.5;
+        out.push(It::Button(
+            R::new(pl.right() - 196.0, by, 100.0, 24.0),
+            if cyc { "RR IN TURN" } else { "RR RANDOM" }.into(),
+            cyc,
+            Act::RrMode,
+        ));
+        if d.arts.iter().any(|a| a.2.is_some()) {
+            out.push(It::Button(
+                R::new(pl.right() - 90.0, by, 80.0, 24.0),
+                "CC4 HAT".into(),
+                shared.get(HAT_CC4) >= 0.5,
+                Act::Cc4,
+            ));
+        }
+    } else if view.state == V_LOADED {
         let cur = shared.get(ARTICULATION).max(0.0) as usize;
         let wheel = shared.get(WHEEL_XF) >= 0.5 && !view.has_modwheel && view.arts.len() >= 2;
         let bw = (pl.w - 20.0 - 3.0 * 6.0) / 4.0;
@@ -287,6 +446,55 @@ fn items(st: &Status, ps: &PageState, view: &View, shared: &Shared, rect: R) -> 
     }
     // The loop of one sample.
     let lp = R::new(rx, pl.bottom() + 8.0, rw, rect.bottom() - pl.bottom() - 8.0);
+    if let Some(d) = drum.as_ref() {
+        out.push(It::Panel(lp, "LAYERS"));
+        let inst = st.inst();
+        let mut y = lp.y + 24.0;
+        for (ai, (n, keys, _, _)) in d.arts.iter().enumerate().take(9) {
+            let key = keys.first().copied().unwrap_or(60);
+            let mut ranges: Vec<(u8, u8, u8)> = Vec::new();
+            if let Some(i) = inst.as_ref() {
+                if let Some(a) = i.arts.first() {
+                    let (f0, c0) = a.keys[key as usize];
+                    for &z in &a.list[f0 as usize..(f0 as usize + c0 as usize)] {
+                        let z = &i.zones[z as usize];
+                        if !ranges.iter().any(|r| r.0 == z.lovel) {
+                            ranges.push((z.lovel, z.hivel, z.seq_len));
+                        }
+                    }
+                }
+            }
+            ranges.sort_unstable();
+            let _ = ai;
+            let txt = format!(
+                "{:<14} {} LAYERS  {}   RR {}",
+                n.to_uppercase(),
+                ranges.len(),
+                ranges
+                    .iter()
+                    .map(|r| format!("{}-{}", r.0, r.1))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                ranges
+                    .iter()
+                    .map(|r| r.2.to_string())
+                    .collect::<Vec<_>>()
+                    .join("/")
+            );
+            out.push(It::Text(lp.x + 10.0, y, Align::Left, 7.5, txt));
+            y += 14.0;
+        }
+        if d.arts.len() > 1 {
+            out.push(It::Text(
+                lp.x + 10.0,
+                lp.bottom() - 16.0,
+                Align::Left,
+                7.0,
+                "CLOSING HATS CHOKE OPEN ONES. CC4 ON: THE PEDAL PICKS HOW OPEN A HIT IS.".into(),
+            ));
+        }
+        return out;
+    }
     out.push(It::Panel(lp, "LOOP"));
     if let Some(inst) = st.inst() {
         let list = loop_samples(&inst, shared);
@@ -389,6 +597,14 @@ fn ensure_scan(ps: &mut PageState) {
     if !ps.scanned {
         ps.scanned = true;
         ps.entries = home::scan(&home::roots());
+        // Layered drum packs from the drum folders (not listed twice).
+        for e in home::scan_drums(&home::drum_roots()) {
+            if !ps.entries.iter().any(|x| x.dir == e.dir) {
+                ps.entries.push(e);
+            }
+        }
+        ps.open = None;
+        ps.piece = None;
         if ps.sel.is_none() && !ps.entries.is_empty() {
             ps.sel = Some(0);
         }
@@ -403,7 +619,16 @@ pub fn look(shared: &Shared) -> u64 {
     h = h
         .wrapping_mul(31)
         .wrapping_add(shared.strings_gen.load(Ordering::Acquire));
-    for p in [ARTICULATION, WHEEL_XF, SUSTAIN_MODE, MODE] {
+    for p in [
+        ARTICULATION,
+        WHEEL_XF,
+        SUSTAIN_MODE,
+        MODE,
+        LAYER_XF,
+        VEL_CURVE,
+        RR_MODE,
+        HAT_CC4,
+    ] {
         h = h.wrapping_mul(31).wrapping_add(shared.get(p) as u64);
     }
     h
@@ -517,7 +742,56 @@ pub fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
             It::Text(x, y, al, size, t) => {
                 c.text(Face::Sans, *size, *x, *y, *al, pal.text, 0.9, t);
             }
-            It::Row(r, i) => {
+            It::Row(r, RowRef::Piece(j)) => {
+                let Some((_, d)) = ps.open.as_ref() else {
+                    continue;
+                };
+                let Some(p) = d.pieces.get(*j) else { continue };
+                let sel = ps.piece == Some(*j);
+                let playing = view.state == V_LOADED
+                    && view.drum
+                    && view.dir == d.dir
+                    && view.piece.eq_ignore_ascii_case(&p.id);
+                if sel {
+                    c.rrect(*r, 3.0, pal.accent, 0.18);
+                } else if ps.hover == Some(Act::Piece(*j)) {
+                    c.rrect(*r, 3.0, pal.accent, 0.08);
+                }
+                if playing {
+                    kit::lamp(c, r.x + 20.0, r.cy(), 2.4, pal, true);
+                }
+                c.text(
+                    Face::Sans,
+                    8.0,
+                    r.x + 30.0,
+                    r.y + 5.0,
+                    Align::Left,
+                    pal.text,
+                    0.95,
+                    &p.label,
+                );
+                let info = if p.arts.len() > 1 {
+                    format!(
+                        "{} ARTIC.  {}x{}",
+                        p.arts.len(),
+                        p.layers(),
+                        p.takes().max(1)
+                    )
+                } else {
+                    format!("{} LAYERS  {} RR", p.layers(), p.takes().max(1))
+                };
+                c.text(
+                    Face::Sans,
+                    7.0,
+                    r.right() - 6.0,
+                    r.y + 6.0,
+                    Align::Right,
+                    pal.label,
+                    1.0,
+                    &info,
+                );
+            }
+            It::Row(r, RowRef::Pack(i)) => {
                 let e = &ps.entries[*i];
                 let sel = ps.sel == Some(*i);
                 let playing = view.dir == e.dir && view.state == V_LOADED;
@@ -539,7 +813,10 @@ pub fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
                     1.0,
                     &e.name,
                 );
-                let info = if e.arts.len() > 1 {
+                let info = if e.drum {
+                    let open = ps.open.as_ref().is_some_and(|o| o.0 == *i);
+                    format!("{} DRUMS  {}", if open { "-" } else { "+" }, mb(e.bytes))
+                } else if e.arts.len() > 1 {
                     format!("{} ARTIC.  {}", e.arts.len(), mb(e.bytes))
                 } else {
                     mb(e.bytes)
@@ -571,7 +848,8 @@ fn hit(list: &[It], x: f32, y: f32) -> Option<Act> {
     for it in list.iter().rev() {
         match it {
             It::Button(r, _, _, a) if r.contains(x, y) => return Some(*a),
-            It::Row(r, i) if r.contains(x, y) => return Some(Act::Select(*i)),
+            It::Row(r, RowRef::Pack(i)) if r.contains(x, y) => return Some(Act::Select(*i)),
+            It::Row(r, RowRef::Piece(j)) if r.contains(x, y) => return Some(Act::Piece(*j)),
             It::Loop(r) if r.contains(x, y) => return Some(Act::Wave),
             _ => {}
         }
@@ -589,11 +867,39 @@ fn loop_rect(list: &[It]) -> Option<R> {
 /// Choose the pack in `dir` (from the list): it loads and brings its own
 /// settings (release, glide, mono, sustain).
 pub fn choose(shared: &Shared, st: &Status, dir: &std::path::Path) {
+    choose_piece(shared, st, dir, "");
+}
+
+/// Choose piece `piece` of the layered drum pack in `dir` (empty: the
+/// folder as an instrument pack). The piece's settings come with it.
+pub fn choose_piece(shared: &Shared, st: &Status, dir: &std::path::Path, piece: &str) {
     let (p, a) = home::slots_for(dir, &home::home());
     st.apply.store(true, Ordering::Release);
     shared.set_string(SLOT_LOOPS, "");
+    shared.set_string(SLOT_PIECE_MAP, "");
+    shared.set_string(SLOT_PIECE, piece);
     shared.set_string(SLOT_PACK_ABS, &a);
     shared.set_string(SLOT_PACK, &p);
+}
+
+/// Show the drum pack in `dir` opened on the PACKS page with piece
+/// `piece` selected (as two clicks would; pictures and tests).
+pub fn show_piece(st: &Status, dir: &std::path::Path, piece: &str) -> bool {
+    let Ok(mut ps) = st.page.lock() else {
+        return false;
+    };
+    ensure_scan(&mut ps);
+    let Some(i) = ps.entries.iter().position(|e| e.dir == dir) else {
+        return false;
+    };
+    let Ok(d) = drumpack::read(dir) else {
+        return false;
+    };
+    let j = d.pieces.iter().position(|p| p.id == piece);
+    ps.sel = Some(i);
+    ps.open = Some((i, Arc::new(d)));
+    ps.piece = j;
+    j.is_some()
 }
 
 fn save_loops(shared: &Shared, inst: &Inst) {
@@ -631,7 +937,7 @@ pub fn mouse(ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) -> bool {
         MouseEvent::Wheel { dy, .. } => {
             let mut ps = st.page.lock().unwrap_or_else(|e| e.into_inner());
             if ax < rect.x + 372.0 {
-                let n = ps.entries.len();
+                let n = rows_of(&ps).len();
                 ps.scroll = if dy > 0.0 {
                     ps.scroll.saturating_sub(3)
                 } else {
@@ -652,18 +958,68 @@ pub fn mouse(ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) -> bool {
             match act {
                 Act::Select(i) => {
                     ps.sel = Some(i);
-                    if double {
+                    let drum = ps.entries.get(i).is_some_and(|e| e.drum);
+                    if drum {
+                        // Open or close its pieces.
+                        if ps.open.as_ref().is_some_and(|o| o.0 == i) {
+                            ps.open = None;
+                        } else if let Some(e) = ps.entries.get(i) {
+                            if let Ok(d) = drumpack::read(&e.dir) {
+                                ps.open = Some((i, Arc::new(d)));
+                                ps.piece = None;
+                            }
+                        }
+                    } else if double {
                         if let Some(e) = ps.entries.get(i) {
                             let d = e.dir.clone();
                             choose(shared, &st, &d);
                         }
                     }
                 }
+                Act::Piece(j) => {
+                    ps.piece = Some(j);
+                    if let Some((i, d)) = ps.open.clone() {
+                        ps.sel = Some(i);
+                        if double {
+                            if let Some(p) = d.pieces.get(j) {
+                                choose_piece(shared, &st, &d.dir, &p.id);
+                            }
+                        }
+                    }
+                }
                 Act::Load => {
+                    let piece = ps
+                        .open
+                        .as_ref()
+                        .filter(|o| Some(o.0) == ps.sel)
+                        .and_then(|(_, d)| ps.piece.and_then(|j| d.pieces.get(j)))
+                        .map(|p| p.id.clone());
                     if let Some(e) = ps.sel.and_then(|i| ps.entries.get(i)) {
                         let d = e.dir.clone();
-                        choose(shared, &st, &d);
+                        match (e.drum, piece) {
+                            (true, Some(p)) => choose_piece(shared, &st, &d, &p),
+                            (true, None) => {}
+                            (false, _) => choose(shared, &st, &d),
+                        }
                     }
+                }
+                Act::XfadeDown | Act::XfadeUp => {
+                    let d = if act == Act::XfadeUp { 2.0 } else { -2.0 };
+                    let v = (shared.get(LAYER_XF) + d).clamp(0.0, 24.0);
+                    shared.edit(LAYER_XF, v, Gesture::Single);
+                }
+                Act::CurveDown | Act::CurveUp => {
+                    let d = if act == Act::CurveUp { 10.0 } else { -10.0 };
+                    let v = (shared.get(VEL_CURVE) + d).clamp(-100.0, 100.0);
+                    shared.edit(VEL_CURVE, v, Gesture::Single);
+                }
+                Act::RrMode => {
+                    let on = shared.get(RR_MODE) >= 0.5;
+                    shared.edit(RR_MODE, if on { 0.0 } else { 1.0 }, Gesture::Single);
+                }
+                Act::Cc4 => {
+                    let on = shared.get(HAT_CC4) >= 0.5;
+                    shared.edit(HAT_CC4, if on { 0.0 } else { 1.0 }, Gesture::Single);
                 }
                 Act::Rescan => {
                     ps.scanned = false;
@@ -776,7 +1132,18 @@ pub fn help(x: f32, y: f32, rect: R, shared: &Shared) -> Option<String> {
     let ps = st.page.lock().unwrap_or_else(|e| e.into_inner());
     let list = items(&st, &ps, &view, shared, rect);
     let t = match hit(&list, rect.x + x, rect.y + y)? {
-        Act::Select(_) => "A pack: double-click to load it",
+        Act::Select(_) => "A pack: double-click to load it (a drum pack opens its pieces)",
+        Act::Piece(_) => {
+            "A drum piece: all its layers and round robins as one sound (double-click to load)"
+        }
+        Act::XfadeDown | Act::XfadeUp => {
+            "Velocity steps two neighbouring layers fade over (0: none)"
+        }
+        Act::CurveDown | Act::CurveUp => {
+            "Velocity curve: + reaches the loud layers sooner, - later"
+        }
+        Act::RrMode => "Round robins at random (never the same take twice) or in turn",
+        Act::Cc4 => "The hi-hat pedal (CC4) picks how open each hit is (0 open, 127 closed)",
         Act::Load => "Play this pack (MULTI mode)",
         Act::Rescan => "Look for packs again",
         Act::Other => "Choose a pack folder anywhere (it is listed from now on)",
@@ -839,6 +1206,14 @@ pub fn draw_play(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     } else {
         "LOOP"
     };
+    let drum = st
+        .inst()
+        .and_then(|i| i.drum.as_ref().map(|d| d.desc.clone()));
+    let right = match drum.as_ref() {
+        Some(d) if d.arts.len() > 1 => format!("DRUM PIECE  {} ARTICULATIONS", d.arts.len()),
+        Some(_) => "DRUM PIECE  EVERY KEY".to_string(),
+        None => format!("{art}   SUSTAIN {sus}"),
+    };
     c.text(
         Face::Sans,
         8.0,
@@ -847,7 +1222,7 @@ pub fn draw_play(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
         Align::Right,
         on,
         0.9,
-        &format!("{art}   SUSTAIN {sus}"),
+        &right,
     );
     let sub = if v.source.is_empty() {
         v.description.clone()
@@ -901,6 +1276,26 @@ pub fn draw_play(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
                 on,
                 0.9,
             );
+        }
+        if let Some(d) = drum.as_ref() {
+            if let Some((n, _, _, _)) = d.arts.iter().find(|a| a.1.first() == Some(&(k as u8))) {
+                let short: String = n.chars().filter(|c| c.is_ascii_uppercase()).collect();
+                let short = if short.is_empty() {
+                    n.chars().take(2).collect()
+                } else {
+                    short
+                };
+                c.text(
+                    Face::Sans,
+                    6.5,
+                    x + 1.0,
+                    kb.y + 3.0,
+                    Align::Left,
+                    pal.lcd_bg,
+                    1.0,
+                    &short,
+                );
+            }
         }
         if k % 12 == 0 {
             c.text(

@@ -714,6 +714,37 @@ pub enum ToEngine {
     MakeKit {
         tracks: Vec<u32>,
     },
+    // 1.16 drumlayers
+    /// KIT TO TRACKS: NIRUDRUMS track `track` becomes one NIRUSAMPLE
+    /// track per drum piece (`drumkit::totracks`): playing its MIDI
+    /// (`split` false) or with the notes split into their own clips;
+    /// `map`: a layered pack's kit map (CSV or SFZ) to take the pieces
+    /// from. One undo step.
+    KitToTracks {
+        track: u32,
+        #[serde(default)]
+        split: bool,
+        #[serde(default)]
+        map: Option<PathBuf>,
+    },
+    // 1.16 drums2
+    /// KIT OUTPUTS: an audio track per output of track `track`'s
+    /// instrument that its kit uses (`drumkit::outputs`). One undo step.
+    KitOutputs {
+        track: u32,
+    },
+    /// BAKE TO AUDIO: `tracks` (kit outputs, piece tracks) rendered with
+    /// FEEL, after their effects when `fx`, on a worker thread; then one
+    /// undo step for all (`drumkit::bake`).
+    Bake {
+        tracks: Vec<u32>,
+        #[serde(default)]
+        fx: bool,
+    },
+    /// UNBAKE: baked `tracks` play their instrument again. One undo step.
+    Unbake {
+        tracks: Vec<u32>,
+    },
     /// NEW KIT FROM FOLDER: a NIRUDRUMS track playing the drum samples in
     /// `path` (copied into the project when small), at `index` (None:
     /// after the last track before the busses): one undo step.
@@ -810,6 +841,12 @@ pub enum ToEngine {
     ClickPreview {
         sound: crate::model::ClickSound,
         accent: bool,
+    },
+    // 1.16 feel
+    /// A/B (key F): hear the band without FEEL (b) or with it. Never
+    /// saved, never in a render.
+    FeelAb {
+        b: bool,
     },
     /// The CPU popover shows: send the CPU details twice a second.
     PerfDetail {

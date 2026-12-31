@@ -295,6 +295,9 @@ pub enum Action {
     RenameTrack(u32),
     /// Draw again (a view's own state changed).
     Redraw,
+    // 1.16 feel
+    /// Open the FEEL chooser (on this track's row).
+    Feel(Option<u32>),
 }
 
 #[derive(Clone, Debug, PartialEq)]

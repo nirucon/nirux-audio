@@ -2395,9 +2395,67 @@ seeds the counter when it falls asleep, and an effect (no instrument,
 no note output) that fell asleep while playing uses `SLEEP_DEEP` while
 the transport keeps playing and its edit generation stands still (its
 input, an edit, an automation event or a wake wakes it at once): 4
-misses, the slowest 1 % 66 %. What is left: tracks whose clips start
-in the same block wake together, cold; a wake ahead of a clip from the
-timeline would take that too.
+misses, the slowest 1 % 66 %. What was left, tracks whose clips start
+in the same block waking together, is the next section.
+
+### Waking ahead of the timeline (1.16.0)
+
+`rtbench --rig` now says where the slow blocks fall against the guitar
+and bass clip starts (bins of blocks before and after, for the slowest
+1 % and for the blocks over the budget) and the mean and worst block
+from 20 blocks before a start to 10 after. On urdr (FIFO 83, the
+balanced power preference) the 1.15.1 engine ran at 47 % before the
+start and 138 to 144 % in its first block at 128 frames, then 114, 114,
+110 and back to the 49 % of all three rigs playing over about eight
+blocks (20 ms). Every miss of the playing phase was in the first blocks
+after a start. That the extra cost lasts 20 ms, and that three rigs
+playing cost no more than three asleep once it has passed, says it is
+only partly the caches: most of it is the core's clock, which drops while
+the load is low and takes about 20 ms to rise when it jumps. Three cold
+rigs in one block is both at once.
+
+`Rt::prewake` runs before the tracks each block. A track that is not
+live (armed, monitoring or a bus) whose chain has a sleeping plugin
+(`Slot::asleep`), and whose timeline brings sound within the horizon
+(`PREWAKE_BLOCKS` blocks or `PREWAKE_SECS`, 150 ms, if longer), starts
+warming: its sleeping plugins are called on the silence before the
+sound (`Slot::warm` sets the flag a preview sets, so the next block
+runs), every block until the sound reaches them. A plugin that stays
+silent goes on counting as asleep, so the sleep savings stay
+everywhere else. `onset_ahead` finds the sound: the first clip start
+(`track_onset`, a scan of the track's clips) or note (a binary search in
+the sorted notes) after this block; when the loop end comes first, the
+search goes on from the loop start (a clip that plays through it counts
+as starting there) from the block the engine wraps in. A seek or a
+jump needs nothing of its own: each block looks from where it is, and a
+track whose sound is no longer near stops warming. Live parts' jumps are
+not foreseen.
+
+The starts are spread (`WakePlan`): at most `PREWAKE_NEW` (1) track
+starts warming in a block, and the next one only `PREWAKE_GAP_SECS`
+(10 ms) later, so each cold block is alone and the load rises in steps
+the clock follows. A track that does not get its turn before its sound
+wakes with it, as before. The audio thread allocates nothing for it:
+`TrackRt::warming`, `Rt::prewake_since` and `Status::prewakes` (the
+starts, a counter rtbench reports per phase). Playing a clip that
+starts within a block of the transport starting, or of a seek, still
+wakes cold: nothing is ahead to see.
+
+`rtbench --rig --armed 1 --secs 20`, two runs each, 1.15.1 against
+1.16.0 taken in turns on a quiet urdr (misses, the worst block):
+
+| Block | 1.15.1 | 1.16.0 |
+| --- | --- | --- |
+| 64 frames | 4 and 6, 131 and 141 % | 0 and 0, 91 and 92 % |
+| 128 frames | 5 and 5, 138 and 144 % | 1 and 0, 103 and 98 % |
+| 256 frames | 19 and 31, 120 and 124 % | 0 and 0, 99 and 97 % |
+
+With it the blocks around a start stay at the level of the rest (45 to
+52 % at 128 frames), and the mean and p99 do not move (47.5 to 48 %,
+52.5 % at 128 frames). The one miss came more than 16 blocks before a
+start; four more runs at 128 frames had none, worst blocks 96 to 97 %.
+What is left in the slowest 1 % are the rests' own sleep checks (gaps
+of 7 blocks: the three rigs' staggered checks), one cold rig at a time.
 
 ### The audio thread's class (1.15.1)
 
@@ -2528,3 +2586,265 @@ FTZ and DAZ are on in the audio thread and every worker
 (`DenormalGuard`), the prefetch thread reads from disk ahead of the
 audio thread, recording goes through a lock-free ring to writer threads,
 and recorded audio is moved by the measured round trip (section 4).
+
+## 34. FEEL: the band's performance feel (1.16)
+
+FEEL makes programmed MIDI sound played by a band: velocities, timing and
+lengths move the way a drummer, a bassist and a keys player move them. It
+is for music that should live (doom, funeral doom, black, death, ambient
+and ritual), not for tight, straight music. It never moves a stored note.
+
+### Model
+
+- `Project::feel` (`feel::Feel`, boxed, None in older projects): `on`,
+  `style` (`feel::STYLES`), `amount` (0..1, each style has its default),
+  `energy` (0..1, 0.5 neutral), `part_energy` (part id, value: Energy
+  follows the arrangement), `energy_points` (a curve that wins over the
+  parts), `seed`, `more` (accent, push, drift, length, keys spread, top
+  voice), `breathe` (tempo breathing, off by default), `locked`.
+- `TrackX::feel` (`feel::TrackFeel`): the role (`Role`: kick, snare,
+  hi-hat, ride, toms, cymbals, a whole kit by GM key, bass, keys, pad),
+  the track's amount (0..1.5) and on. A track without it is not in the
+  band.
+- `ClipX::feel_off` (FEEL leaves the clip alone: baked, or turned off for
+  it) and `ClipX::pre_feel` (the whole clip as it was before BAKE).
+- `NOTE_PIN` (bit 15 of a note's channel word): FEEL plays the note as
+  written. Older versions ignore the bit.
+- Every field is a serde default and skipped when empty, so a project
+  without FEEL saves byte for byte as before and the format string stays
+  `nirudaw-project 1` (the repository's convention: additive fields, no
+  new format). Older NIRUDAW versions open a project with FEEL and play it
+  as written.
+- Ops: `SetFeel` (a drag merges into one undo step), `SetTrack` with
+  `TrackField::Feel`, `BakeFeel`, `RestoreFeel`, `DiscardPreFeel`,
+  `ClipFeel`. LOCK FEEL refuses `SetFeel` changes to the sound and
+  `TrackField::Feel` until it is unlocked. `ToEngine::FeelAb` is the A/B
+  (not an Op, never saved).
+
+### Where it is applied
+
+`feel::project_map(&Project)` is a pure function: for every MIDI clip of
+every track in the band it returns the take as it plays (loops and comps
+written out) with the feel applied, in beats, and the breathing curve.
+`engine::program::compile` calls it once and compiles that take
+(`clip_midi_take`) instead of the stored one. So:
+
+- the audio thread does nothing new: the events are in the program like
+  any others (the only addition is `Program::click_warp`, read only when
+  breathing is on), and nothing allocates there (the no-allocation test
+  plays a band with breathing and the click on);
+- every instrument gets the same notes: NIRUSAMPLE, NIRUBASS, any other
+  plugin, MIDI out; layered instruments stay in phase;
+- live input and monitoring never pass through it;
+- an export is the same compile as playback (`render` makes a fresh
+  host, so A/B never reaches an export);
+- the cost is on the control thread at each compile, proportional to the
+  notes of the band.
+
+`Resolve::feel_b` (the host's `feel_b`, set by `ToEngine::FeelAb`) makes
+the compile skip FEEL: the B of A/B.
+
+### Early notes, loops and locates
+
+Notes may move earlier than written. A note keeps its end after its own
+written place (`len` grows by the move), so a start, a locate or a loop
+pass that begins at the written place finds it held and the engine's
+chase plays it at once (the existing chase of held notes). With a loop on,
+no note moves into the loop from outside it or out past its end
+(`LOOP_GUARD`, 1/960 beat). Notes stay inside their clip (a clip's first
+note cannot rush before the clip starts).
+
+### The models
+
+All randomness is hashed from the seed, the track and the note's place
+(beat in 1/3840 and key), so editing one note does not reshuffle the
+others, and the same seed gives the same take on any machine. NEW TAKE
+changes the seed.
+
+- **Accents by place**: the downbeat 1.0, the middle count 0.78, other
+  counts 0.6, the "and" 0.4, triplets 0.3, 16ths 0.2, scaled by the
+  style's accent, Energy and density. The hi-hat is lighter on the
+  backbeat (2 and 4), the ride a little, the snare's backbeat a little
+  stronger.
+- **Band stream**: two-octave smooth (C1) value noise at the style's rate
+  that every track of the band shares, so the band leans together; each
+  track adds its own smooth drift and a small per-note part.
+- **Density**: the rate of the role's notes (per second, through the
+  tempo map) gives `fast` (4 to 12 notes a second): fast notes are lower
+  (`fast_drop`) and their range narrower; slow notes get the full range.
+- **Fatigue**: per role stream, exertion grows with fast notes (5 to 14 a
+  second) and decays (6 s while playing, 2 s in a break of 0.45 s or
+  more): velocity sinks up to 12 % and timing wobbles up to 2.5 times.
+- **Limbs**: in runs faster than 7 a second, every second hit is the weak
+  limb (the left foot in double kick, the other hand in rolls and
+  blasts): softer, a little late, more wobble. A pause of 0.3 s starts
+  again on the strong limb.
+- **Ghosts and fills**: snare and tom notes under velocity 50 stay ghosts
+  (little change, never above 49). Runs of three or more notes within half
+  a beat rise across the run on toms (fills), and on the snare when it is
+  four or more fast notes. Cymbals speak at part starts and every fourth
+  bar line.
+- **Timing as a fraction**: the per-note part is a fraction of the local
+  note step (clamped to 1/24 to 1/4 beat) and never more than 0.45 of the
+  step, so notes never swap places; everything is within 0.08 beats.
+- **Bass**: locks to a kick at the same place (within 1/32 beat) by the
+  style's `lock` (death tight 1.0, funeral doom 0.3), lays back by `lay`,
+  and its lengths lean legato in doom and shorter in tight styles, with
+  variation, never into the next note when it was not legato before.
+- **Keys**: notes starting within 0.03 beats are a chord: one timing for
+  the hand, rolled upwards by the style's spread, the top voice louder,
+  inner voices softer; with two hands (notes below G3 and above C4) the
+  left hand is softer and a little later; lengths vary; slow rubato over
+  four beats. Pads vary less (timing 0.3, spread 0.5, length 0.4).
+- **Energy** scales velocity (0.86 to 1.14), accents and rush (black and
+  death rush at high Energy, doom drags).
+- **Played-in MIDI**: when most notes are off the 1/32 grid, the track's
+  amount is halved (it already has a feel).
+- **Tempo breathing** (off by default): a slow band-wide curve (eight
+  beat knots) added to every track of the band; `Program::click_warp`
+  holds it in samples and the click counts where the band's beat is
+  (`rt::click_warped`, continuous, so a count is never doubled or lost).
+  Audio clips do not move, which is why LOCK FEEL is offered when audio is
+  in the project.
+
+### Bake and restore
+
+`feel::bake` replaces each clip with the take FEEL plays (one take, no
+loop, no comp, FEEL off for it) and keeps the whole clip as it was in
+`pre_feel`. A baked clip's notes from before still give the band its
+context (density, fatigue, the kicks the bass locks to), so baking one
+clip changes nothing else: bake equals playback sample for sample, events
+and velocities (`feel_tests::bake_plays_exactly...`, the engine test
+renders bit for bit). Undo works as for any Op; RESTORE PRE-FEEL works
+later from the saved project; DISCARD PRE-FEEL forgets the kept notes.
+
+### UI
+
+- Top bar: the FEEL chip after CLICK (OFF, the style's first word, B while
+  A/B is on B). A click opens the chooser, a right click is A/B while FEEL
+  plays. `Ctrl+Alt+Shift+F` opens it too.
+- `ui::feelui::FeelPanel`: every instrument track with its suggested role
+  (`feel::suggest_role`: the track name, the NIRUSAMPLE sample or pack
+  (NIRU-DS and NIRU-INST names), the folder, NIRUDRUMS as a kit, NIRUBASS
+  as bass, synths as pads), all unticked the first time. While FEEL is off
+  nothing is sent until START FEEL (one undo step); while it runs every
+  change is an Op at once.
+- Record: the header chip ("HH 70%", faint when off) opens the chooser
+  on that track. Track menu: FEEL..., BAKE FEEL INTO CLIPS. Clip menu:
+  BAKE FEEL INTO CLIP, FEEL OFF/ON FOR CLIP, RESTORE PRE-FEEL, DISCARD
+  PRE-FEEL. Note menu and `Shift+P`: PIN (FEEL).
+- Edit: shadows of where FEEL plays the notes (their strength is the
+  velocity) under the notes as written (`feelui::ghost`, worked out once
+  per change of the project); a pinned note has a small mark.
+- `F` while FEEL is on and the transport runs is A/B; otherwise `F` does
+  what it did before (the instrument window, FOLLOW in Edit).
+
+Owner decisions for 1.16: `F` stays the A/B key; one global ENERGY (with
+the part values and the curve) for v1, no per-role energy; played-in MIDI
+keeps half the amount (`live_factor`). Kit tracks give each note the role
+of its drum grid row's name (`feel::kit_key_role`, a layered kit's own
+keys), else its GM key.
+
+## 35. Layered drum pieces and KIT TO TRACKS (1.16)
+
+Owner requirement: a layered drum pack (several velocity layers and round
+robins per drum, several articulations per hi-hat or ride) must play as
+one channel per drum, not one per hit, and every future pack must work,
+not only the first one. The format is versioned: NIRU-DS layered drum
+pack v1 (`docs/DRUMPACK.md`), checked by `nirudaw pack-check DIR`.
+
+### Where it lives
+
+NIRUSAMPLE plays a drum piece (`plugins/nirusample/src/multi/drumpack.rs`,
+NOTES.md "Drum pieces"); NIRUDRUMS stays the whole-kit drummer. A piece is
+a MULTI instrument with one combined art and a `Drum` beside it, so the
+streaming, the resampling, the loader thread, the project slots and the
+no-allocation path are MULTI's. Picking a piece loads only its files.
+
+- Names: `GROUP_Name[_Variant][_Art]_vN_rrN`, read from the end, with a
+  keyword table for groups and articulations; unknown groups load as
+  plain layered pieces. Pieces up to four folders deep, kit maps (CSV of
+  any header with a key and a name column, SFZ) in the top folder and its
+  folders (an add-on folder with its own maps is a valid shape).
+- `pack.toml` (`[drums]`, `[piece.ID]`) overrides names, roles, layer
+  ranges, crossfade, velocity, round robin order, keys and chokes. Ranges:
+  pack.toml, then a kit SFZ's `lovel`/`hivel`, then an even split.
+- Playing: velocity curve, layer by range with an optional equal power
+  crossfade, round robin random without repeat (xorshift, repeatable) or
+  in turn per key, `v^(2 * Velocity)` as NIRUDRUMS' `amp_veltrack`, 4
+  voices per articulation (6 for cymbals), chokes (closing hat
+  articulations, SFZ `group`/`off_by`, CC4 closing, aftertouch).
+
+### KIT TO TRACKS
+
+`drumkit::totracks`. `plan` follows every key the NIRUDRUMS track's clips
+play through its Mapping (`nirudrums::mapping::resolve`) to the kit's
+instrument and its SFZ key, groups the keys by the piece their files name
+(all hi-hats are one piece, they choke each other), and gives each piece
+an `sfz:FILE:src>dst` spec (the SFZ's regions exactly, on the played
+keys), a Velocity of `amp_veltrack * Dynamics / 60`, round robins in turn,
+and a fader and balance from the NIRUDRUMS gains: the mono Direct channel
+(`pan_gains(region pan)`, -3 dB each side in the middle), the piece level,
+the mixer channel's fader, mute, solo, to-main and pan, the output, and
+the track's own fader and pan (`fader_pan`: the near side at the fader,
+the far side by the balance, exact for NIRUDAW's stereo balance). A pack
+folder kit uses the pack's pieces with an `Art=key` map, a kit map file
+its rows.
+
+`ops` is one `Op::Batch`. ONE MIDI TRACK: the piece tracks after the
+source with `TrackX::midi_from = Some(source)`, the source's instrument
+bypassed and renamed `... MIDI`, its drum grid rows named after the
+pieces (for FEEL), all in a folder. SPLIT CLIPS: each piece track gets
+copies of the source's MIDI clips with only its keys (CC lanes only on
+the hi-hat), FEEL roles from the pieces with the source's amount, the
+source muted and out of the band.
+
+`midi_from` (`TrackField::MidiFrom`, None in older projects) is compiled
+in `engine::program::compile`: the source's unmuted MIDI clips are added
+to the track's events with the source's FEEL takes and TIME OFFSET, so
+FEEL, chance and ratchets play the same on every piece. It is one level
+(a source cannot itself play another track's MIDI), never the track
+itself, and RemoveTrack clears it. Live input still reaches only the
+armed track (a follow-up).
+
+### Tests
+
+- NIRUSAMPLE `tests_drums.rs`: generated packs shaped like the owner's
+  first one, a minimal one, an odd one (FLAC, unknown groups, pack.toml),
+  an add-on folder with its own CSV (`MIDI,Ride`) and SFZ; names, ranges,
+  kit maps, layers and crossfade, round robin, chokes, CC4, aftertouch,
+  SFZ pieces, a streamed piece that never allocates.
+- NIRUDAW `drumkit/totracks/tests.rs`: the plan (pieces, keys, levels,
+  pans, roles), one undo step in both ways, `midi_from` rules, FEEL roles
+  from rows and ghosts in the soft layers, and the tracks rendered against
+  the NIRUDRUMS track through the engine (`host::render`) within -60 dB
+  in both ways. `the_audio_thread_never_allocates` has a drum piece track
+  fed through `midi_from` with CC4 on.
+
+## 36. DRUMMER: FIT TO KIT by itself and LIMB CHECK per track (1.16)
+
+Owner decisions for 1.16.0:
+
+- LIMB CHECK is a view setting of the drum track, saved in the project
+  as `DrumView::limb_off` (written only when it is off). New tracks and
+  projects from before have it on; `Shift+B` toggles it for the shown
+  track with `SetTrack(Drum)`, like the drum grid's other settings.
+- FIT TO KIT runs by itself (`drummer::autofit::hook`). The engine runs
+  the hook on every `SetSlotState` and `SetPreset` (in `Engine::apply`
+  and in `flush_states`, so a kit change read before a sync is caught
+  too). The slot is the instrument of a track whose part DRUMMER wrote
+  (`DrumView::roles` not empty), or of a piece track whose `midi_from`
+  track is one. When `kit_of` gives another kit after the change, every
+  MIDI take of the part track is retargeted from `written_kit` to the
+  new kit (`retarget_report`). With hits moved, the op becomes one Batch:
+  the state change, a `SetClip` per changed clip and the new roles, so a
+  single `Ctrl+Z` brings back both the kit and the part. With no hit
+  moved nothing but the state change is applied. Roles the new kit has
+  no key for keep their notes, and the status line names them: "Moved 12
+  hits to the new kit (Ctrl+Z undoes); no china in this kit: 4 hits kept
+  on key 52". Mirror followers (`link_skip`) take the leader's Batch as
+  it is. FIT TO KIT in the DRUMMER menu stays for kits that change some
+  other way (row names, an older project without roles).
+- Tests: `drummer/tests.rs` (the flag through JSON and a project, the
+  fit with its undo step, the missing role, the no-change cases) and
+  `ui/edit_drummer_tests.rs` (`Shift+B` kept with the track).

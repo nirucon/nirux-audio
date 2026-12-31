@@ -584,8 +584,9 @@ unsafe extern "C" fn plugin_process<P: Plugin>(
     }
     read_notes(pr.in_events, &mut audio.notes);
     // Extra outputs: the host's buses after the main one.
-    let mut aux: [[*mut f32; 2]; 16] = [[std::ptr::null_mut(); 2]; 16];
-    let n_aux = P::aux_outputs().len().min(16);
+    let mut aux: [[*mut f32; 2]; crate::plugin::MAX_AUX] =
+        [[std::ptr::null_mut(); 2]; crate::plugin::MAX_AUX];
+    let n_aux = P::aux_outputs().len().min(crate::plugin::MAX_AUX);
     for (k, slot) in aux.iter_mut().enumerate().take(n_aux) {
         if (k + 1) < pr.audio_outputs_count as usize && !pr.audio_outputs.is_null() {
             let b = &*pr.audio_outputs.add(k + 1);

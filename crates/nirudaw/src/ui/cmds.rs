@@ -261,6 +261,8 @@ fn layout() -> Vec<(&'static str, Vec<T>)> {
                     vec![
                         K("draw", "DRAW MODE"),
                         K("drum_hits", "DRUM HITS OR NOTES"),
+                        K("drummer", "DRUMMER (GROOVES, FILLS, PHRASES)"),
+                        K("limb_check", "DRUMMER: LIMB CHECK ON OR OFF"),
                         K("audition", "HEAR NOTES"),
                         K("step_input", "STEP INPUT"),
                         K("step_rest", "STEP INPUT: A REST"),
@@ -307,6 +309,7 @@ fn layout() -> Vec<(&'static str, Vec<T>)> {
                 K("hide_track", "HIDE THE SELECTED TRACK"),
                 K("show_all", "SHOW EVERY TRACK"),
                 K("tracks_panel", "TRACKS..."),
+                K("feel", "FEEL..."),
                 Sep,
                 K("mute", "MUTE"),
                 K("solo", "SOLO"),
@@ -534,6 +537,8 @@ fn sel_track<'a>(ctx: &'a Ctx) -> Option<&'a crate::model::Track> {
 /// The Edit view's actions that need notes (a MIDI clip there).
 const NOTES_ONLY: &[&str] = &[
     "drum_hits",
+    "drummer",
+    "limb_check",
     "next_note",
     "quantize",
     "quantize_strip",
@@ -755,6 +760,7 @@ pub fn track_items(t: &crate::model::Track, ctx: &Ctx) -> Vec<Item> {
         .with_quick(t, false)
         .with_groups(ctx.project, ctx.status.groups_off)
         .with_vcas(ctx.project)
+        .with_drums(ctx.project)
         .with_folders(ctx.project, false)
         .with_sizes()
         .with_picked(ctx.project, &ctx.ui.picked())

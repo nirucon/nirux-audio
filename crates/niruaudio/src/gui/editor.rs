@@ -2546,6 +2546,9 @@ impl Editor {
             key: format!("{}.{slot}", self.info.slug),
             current: crate::preset::resolve_path(&self.shared.string(slot), None),
             start: None,
+            own_last: self
+                .shared
+                .browse_dir(&format!("{}.{slot}", self.info.slug)),
         };
         self.open_target(t);
     }
@@ -2564,6 +2567,9 @@ impl Editor {
             key: format!("{}.folder", self.info.slug),
             current: String::new(),
             start: Some(start.to_path_buf()),
+            own_last: self
+                .shared
+                .browse_dir(&format!("{}.folder", self.info.slug)),
         };
         self.open_target(t);
     }
@@ -2594,7 +2600,10 @@ impl Editor {
             ),
             current: crate::preset::resolve_path(&self.shared.string(req.slot), None),
             start: Some(req.start),
+            own_last: None,
         };
+        let mut t = t;
+        t.own_last = self.shared.browse_dir(&t.key);
         self.open_target(t);
     }
 
@@ -2608,6 +2617,7 @@ impl Editor {
             if let (Some(f), Some(d)) = (self.files.as_mut(), b.dir()) {
                 if matches!(b.hist.loc, crate::filebrowse::Loc::Dir(_)) {
                     f.store.set_last_folder(&b.target.key, &d);
+                    self.shared.set_browse_dir(&b.target.key, &d);
                 }
             }
             self.shared.stop_preview();

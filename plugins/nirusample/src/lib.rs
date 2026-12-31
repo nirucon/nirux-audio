@@ -37,6 +37,10 @@ pub mod studio;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_drumpack11;
+#[cfg(test)]
+mod tests_drums;
+#[cfg(test)]
 mod tests_multi;
 #[cfg(test)]
 mod tests_studio;
@@ -123,6 +127,11 @@ pub const STRINGS: &[&str] = &[
     "pack",
     "pack_abs",
     "loops",
+    // Drum pieces: the piece of a layered drum pack (`KICK_BlackEarth`,
+    // `HAT`, or `sfz:FROST.sfz:42,44`), and the keys its articulations
+    // play (`Closed=42,Open=46`; empty: the pack's own).
+    "piece",
+    "piece_map",
 ];
 
 pub const WIDTH_PX: f32 = 980.0;

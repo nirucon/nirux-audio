@@ -72,6 +72,18 @@ pub enum TrackField {
     // 1.12.1 bass
     /// The bass sound on the track and what it placed (`TrackX::bass_sound`).
     BassSound(Option<crate::model::BassMark>),
+    // 1.16 feel
+    /// In the FEEL band (role, amount, on) or not.
+    Feel(Option<crate::feel::TrackFeel>),
+    // 1.16 drumlayers
+    /// Play the MIDI clips of another track too (`TrackX::midi_from`).
+    MidiFrom(Option<u32>),
+    // 1.16 drums2
+    /// KIT OUTPUTS: play an output of another track's instrument
+    /// (`TrackX::aux_from`).
+    AuxFrom(Option<crate::model::AuxFrom>),
+    /// BAKE's record (`TrackX::baked`).
+    Baked(Option<crate::model::Baked>),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -445,6 +457,29 @@ pub enum Op {
         #[serde(default)]
         states: Vec<(u32, String)>,
     },
+    // 1.16 feel
+    /// The project's FEEL (style, Amount, Energy, More, seed, lock); a
+    /// knob's drag merges into one step.
+    SetFeel {
+        feel: Option<crate::feel::Feel>,
+    },
+    /// BAKE FEEL: the feel written into these clips as real notes.
+    BakeFeel {
+        clips: Vec<u32>,
+    },
+    /// RESTORE PRE-FEEL: the clips as they were before BAKE.
+    RestoreFeel {
+        clips: Vec<u32>,
+    },
+    /// DISCARD PRE-FEEL: forget the notes kept for RESTORE.
+    DiscardPreFeel {
+        clips: Vec<u32>,
+    },
+    /// FEEL off (or on again) for these clips without baking.
+    ClipFeel {
+        clips: Vec<u32>,
+        off: bool,
+    },
     /// Several Ops as one undo step.
     Batch {
         ops: Vec<Op>,
@@ -485,6 +520,8 @@ impl Op {
                     TrackField::Gain(_) => "gain",
                     // 1.7.0 timing: a wheel's steps make one undo step.
                     TrackField::TimeOffset(_) => "offset",
+                    // 1.16 feel: the chip's amount drag.
+                    TrackField::Feel(Some(_)) => "feel",
                     _ => return None,
                 }
             )),
@@ -500,6 +537,8 @@ impl Op {
             Op::SetLane { track, lane } => Some(format!("lane:{track}:{:?}", lane.target)),
             Op::SetMod { m } => Some(format!("mod:{}", m.id)),
             Op::SetAmount { index, .. } => Some(format!("amount:{index}")),
+            // 1.16 feel: a knob's drag is one step.
+            Op::SetFeel { .. } => Some("feel".into()),
             Op::SetClickLevel { .. } => Some("click:level".into()),
             Op::Retime { step: true, .. } => Some("time:step".into()),
             // An edit with its linked parts' copies merges like the edit.
@@ -554,6 +593,14 @@ impl Op {
                 TrackField::TimeOffset(v) => format!("Time offset {v:+.1} ms"),
                 TrackField::BassSound(Some(m)) => format!("Bass sound {}", m.name),
                 TrackField::BassSound(None) => "Bass sound off".into(),
+                TrackField::Feel(Some(_)) => "Track feel".into(),
+                TrackField::Feel(None) => "Leave feel".into(),
+                TrackField::MidiFrom(Some(_)) => "Play MIDI of a track".into(),
+                TrackField::MidiFrom(None) => "Own MIDI only".into(),
+                TrackField::AuxFrom(Some(_)) => "Kit output".into(),
+                TrackField::AuxFrom(None) => "Own input".into(),
+                TrackField::Baked(Some(_)) => "Bake".into(),
+                TrackField::Baked(None) => "Unbake".into(),
                 _ => "Track setting".into(),
             },
             Op::AddSlot { plugin, .. } => format!("Add {}", plugin.to_uppercase()),
@@ -607,6 +654,15 @@ impl Op {
             } => "Master preset".into(),
             Op::SetMaster { .. } => "Master".into(),
             Op::SetAmount { .. } => "AMOUNT".into(),
+            Op::SetFeel { feel } => match feel {
+                Some(f) if f.on => "FEEL".into(),
+                _ => "FEEL off".into(),
+            },
+            Op::BakeFeel { .. } => "Bake feel".into(),
+            Op::RestoreFeel { .. } => "Restore pre-feel".into(),
+            Op::DiscardPreFeel { .. } => "Discard pre-feel".into(),
+            Op::ClipFeel { off: true, .. } => "Feel off for clip".into(),
+            Op::ClipFeel { .. } => "Feel on for clip".into(),
             Op::SetName { .. } => "Rename project".into(),
             Op::SetNotes { .. } => "Project notes".into(),
             Op::InsertTime { .. } => "Insert bars".into(),
@@ -892,6 +948,16 @@ fn duplicate_track(p: &mut Project, i: usize, clips: bool, states: &[(u32, Strin
 }
 
 pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
+    // 1.16 feel: LOCK FEEL keeps the band as it is.
+    if let Op::SetTrack {
+        field: TrackField::Feel(_),
+        ..
+    } = op
+    {
+        if p.feel.as_ref().is_some_and(|f| f.locked) {
+            return Err("FEEL is locked (unlock it first)".into());
+        }
+    }
     apply_op(p, op)?;
     // 1.6.2 folders: every folder's tracks follow it.
     crate::folders::normalize(p);
@@ -959,6 +1025,16 @@ fn apply_op(p: &mut Project, op: &Op) -> Result<(), String> {
             for t in p.tracks.iter_mut() {
                 if t.x.parent == Some(*id) {
                     Arc::make_mut(t).x.parent = None;
+                }
+            }
+            // 1.16 drumlayers: nobody plays its MIDI any more.
+            for t in p.tracks.iter_mut() {
+                if t.x.midi_from == Some(*id) {
+                    Arc::make_mut(t).x.midi_from = None;
+                }
+                // 1.16 drums2: nor its outputs.
+                if t.x.aux_from.is_some_and(|a| a.track == *id) {
+                    Arc::make_mut(t).x.aux_from = None;
                 }
             }
             // 1.6.1 route: no key from it, no member following it.
@@ -1105,6 +1181,26 @@ fn apply_op(p: &mut Project, op: &Op) -> Result<(), String> {
                     return Err("the track is record safe (its track menu unlocks it)".into());
                 }
             }
+            // 1.16 drumlayers: another track that has clips of its own.
+            if let TrackField::MidiFrom(Some(from)) = field {
+                let ok = *from != *id
+                    && p.track(*from).is_some_and(|f| {
+                        matches!(f.kind, TrackKind::Instrument) && f.x.midi_from.is_none()
+                    });
+                if !ok {
+                    return Err("MIDI comes from another instrument track".into());
+                }
+            }
+            // 1.16 drums2: an audio track plays an instrument track's output.
+            if let TrackField::AuxFrom(Some(a)) = field {
+                let ok = a.track != *id
+                    && p.track(*id).is_some_and(|t| t.kind == TrackKind::Audio)
+                    && p.track(a.track)
+                        .is_some_and(|f| f.kind == TrackKind::Instrument && f.instrument.is_some());
+                if !ok {
+                    return Err("a kit output is an audio track playing an instrument track".into());
+                }
+            }
             let t = track_mut(p, *id)?;
             match field.clone() {
                 TrackField::Name(v) => {
@@ -1156,6 +1252,15 @@ fn apply_op(p: &mut Project, op: &Op) -> Result<(), String> {
                 TrackField::AutoOpen(v) => t.x.auto_open = v,
                 TrackField::AutoH(v) => t.x.auto_h = v.min(400),
                 TrackField::BassSound(m) => t.x.bass_sound = m,
+                TrackField::Feel(f) => {
+                    t.x.feel = f.map(|mut f| {
+                        f.amount = f.amount.clamp(0.0, 1.5);
+                        f
+                    })
+                }
+                TrackField::MidiFrom(v) => t.x.midi_from = v,
+                TrackField::AuxFrom(v) => t.x.aux_from = v,
+                TrackField::Baked(v) => t.x.baked = v,
             }
             if matches!(field, TrackField::Output(_)) && has_cycle(p) {
                 return Err("that would make a loop of busses".into());
@@ -1655,6 +1760,40 @@ fn apply_op(p: &mut Project, op: &Op) -> Result<(), String> {
             c.amount = amount.clamp(0.0, 1.0);
             for (id, st) in states {
                 p.slot_mut(*id).ok_or("no such plugin")?.state = st.clone();
+            }
+        }
+        // 1.16 feel
+        Op::SetFeel { feel } => {
+            if let (Some(old), Some(new)) = (p.feel.as_ref(), feel.as_ref()) {
+                if old.locked && new.locked && !old.same_sound(new) {
+                    return Err("FEEL is locked (unlock it first)".into());
+                }
+            }
+            p.feel = feel.clone().map(|mut f| {
+                f.amount = f.amount.clamp(0.0, 1.0);
+                f.energy = f.energy.clamp(0.0, 1.0);
+                Box::new(f)
+            });
+        }
+        Op::BakeFeel { clips } => {
+            crate::feel::bake(p, clips)?;
+        }
+        Op::RestoreFeel { clips } => {
+            crate::feel::restore(p, clips)?;
+        }
+        Op::DiscardPreFeel { clips } => {
+            crate::feel::discard(p, clips);
+        }
+        Op::ClipFeel { clips, off } => {
+            for t in p.tracks.iter_mut() {
+                if !t.clips.iter().any(|c| clips.contains(&c.id) && c.is_midi()) {
+                    continue;
+                }
+                for c in std::sync::Arc::make_mut(t).clips.iter_mut() {
+                    if clips.contains(&c.id) && c.is_midi() {
+                        Arc::make_mut(c).x.feel_off = *off;
+                    }
+                }
             }
         }
         Op::SetName { name } => p.name = name.clone(),

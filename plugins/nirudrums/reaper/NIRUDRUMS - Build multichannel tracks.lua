@@ -1,22 +1,23 @@
 -- @description NIRUDRUMS: build multichannel tracks
 -- @about
 --   Select the track with NIRUDRUMS and run this script. It gives the
---   track 32 channels (NIRUDRUMS has 16 stereo outputs), turns off the
+--   track 40 channels (NIRUDRUMS 2.0 has 20 stereo outputs), turns off the
 --   plugin's "To Main" switches so nothing is heard twice, and builds a
 --   folder "NIRUDRUMS Outputs" right below it with one track per mixer
---   channel (Kick, Kick Out, Snare, ... Percussion), each receiving its
+--   channel (Kick, Kick Out, Snare, ... Percussion, Tom 5, Tom 6, Crushed,
+--   Far), each receiving its
 --   channel pair. The instrument track itself no longer sends to the
 --   master (unless it is a folder with tracks of its own, which still
 --   need it): the folder is the drum bus. The new folder goes below the
 --   track, or below its own folder, at the track's level. Undo with
 --   Ctrl+Z.
--- @version 1.1
+-- @version 2.0
 -- @author NIRUX AUDIO
 
 local OUTPUTS = {
   "Kick", "Kick Out", "Snare", "Snare Bottom", "Tom 1", "Tom 2", "Tom 3",
   "Tom 4", "Hi-hat", "Ride", "Cymbals", "Overheads", "Room", "Ambience",
-  "Percussion",
+  "Percussion", "Tom 5", "Tom 6", "Crushed", "Far",
 }
 
 local function find_fx(track)
@@ -77,7 +78,7 @@ local function main()
     return
   end
   local ok = reaper.ShowMessageBox(
-    "Build 15 output tracks in a folder below this track?\n\n" ..
+    "Build " .. #OUTPUTS .. " output tracks in a folder below this track?\n\n" ..
     "NIRUDRUMS' channels will play only on their own outputs " ..
     "(To Main off), and the folder becomes the drum bus.",
     "NIRUDRUMS", 1)
@@ -88,7 +89,7 @@ local function main()
   reaper.Undo_BeginBlock()
   reaper.PreventUIRefresh(1)
 
-  reaper.SetMediaTrackInfo_Value(track, "I_NCHAN", 32)
+  reaper.SetMediaTrackInfo_Value(track, "I_NCHAN", 2 + 2 * #OUTPUTS)
   stems_only(track, fx)
 
   -- Where the new folder goes: right after the track, or after the last

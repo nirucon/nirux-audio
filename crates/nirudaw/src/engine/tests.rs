@@ -828,6 +828,95 @@ fn never_allocates(workers: usize) {
             },
         );
     }
+    // 1.16 drumlayers: a drum piece track (NIRUSAMPLE playing hi-hat
+    // keys of an SFZ kit: layers, round robins, chokes, the pedal on)
+    // fed by S's MIDI (KIT TO TRACKS).
+    {
+        let kit = d.join("hatkit");
+        let mut sfz = String::from("<group> loop_mode=one_shot amp_veltrack=30\n");
+        for (key, art) in [(48u8, "Closed"), (60, "Open")] {
+            for v in 1..=2 {
+                for rr in 1..=2 {
+                    let name = format!("HAT_{art}_v{v}_rr{rr}.wav");
+                    let s: Vec<f32> = (0..9600)
+                        .map(|i| 0.1 * ((i as f32) * 0.05 * (v + rr) as f32).sin())
+                        .collect();
+                    std::fs::create_dir_all(kit.join("HAT")).unwrap();
+                    crate::engine::media::write_wav_f32(
+                        &kit.join("HAT").join(&name),
+                        48_000,
+                        &[&s],
+                    )
+                    .unwrap();
+                    let (lo, hi) = if v == 1 { (1, 63) } else { (64, 127) };
+                    sfz.push_str(&format!(
+                        "<region> key={key} lovel={lo} hivel={hi} seq_length=2 seq_position={rr} group=1 off_by=1 sample=HAT/{name}\n"
+                    ));
+                }
+            }
+        }
+        std::fs::write(kit.join("HATS.sfz"), sfz).unwrap();
+        let s_id = p.tracks.iter().find(|t| t.name == "S").unwrap().id;
+        op(
+            &mut p,
+            Op::AddTrack {
+                kind: TrackKind::Instrument,
+                name: "HAT".into(),
+                plugin: Some("nirusample".into()),
+                index: None,
+            },
+        );
+        let t = last_track(&p);
+        let pc = crate::drumkit::totracks::PieceTrack {
+            label: "HAT".into(),
+            dir: kit.clone(),
+            piece: "sfz:HATS.sfz:48,60".into(),
+            map: String::new(),
+            keys: vec![48, 60],
+            velocity: 30.0,
+            cycle: false,
+            cc4: true,
+            volume_db: 0.0,
+            pan: 0.0,
+            mute: false,
+            role: None,
+        };
+        let slot = p.track(t).unwrap().instrument.as_ref().unwrap().id;
+        op(
+            &mut p,
+            Op::SetSlotState {
+                id: slot,
+                state: crate::drumkit::totracks::piece_state(&pc).unwrap(),
+            },
+        );
+        op(
+            &mut p,
+            Op::SetTrack {
+                id: t,
+                field: TrackField::MidiFrom(Some(s_id)),
+            },
+        );
+    }
+    // 1.16 feel: S and D play in the FEEL band with tempo breathing and
+    // the click on (the click follows the breathing).
+    for (n, role) in [
+        ("S", crate::feel::Role::Keys),
+        ("D", crate::feel::Role::Pad),
+    ] {
+        let id = p.tracks.iter().find(|t| t.name == n).unwrap().id;
+        op(
+            &mut p,
+            Op::SetTrack {
+                id,
+                field: TrackField::Feel(Some(crate::feel::TrackFeel::new(role))),
+            },
+        );
+    }
+    let mut feel = crate::feel::Feel::default().with_style(crate::feel::Style::FuneralDoom);
+    feel.on = true;
+    feel.breathe = true;
+    op(&mut p, Op::SetFeel { feel: Some(feel) });
+    p.click.on = true;
     let bus = p
         .tracks
         .iter()
@@ -2887,5 +2976,370 @@ fn live_midi_reaches_nirurig_on_an_armed_audio_track() {
     assert_eq!(seen(&host, rig2), 0.0, "a track not played live does not");
     let last = host.slots[&rig].shared.scope[nirurig::live::sc(nirurig::live::L_LAST_CC)].get();
     assert_eq!(last, 28.0, "CC 27 was the last");
+    let _ = std::fs::remove_dir_all(d);
+}
+
+// 1.16.0 perf: waking sleeping plugins ahead of their sound.
+
+/// `track_onset` on a list of clips (start, end).
+fn clips_onset(clips: &[(i64, i64)], from: i64, to: i64, covering: bool) -> Option<i64> {
+    clips
+        .iter()
+        .map(|&(s, e)| {
+            if covering && s < from && e > from {
+                from
+            } else {
+                s
+            }
+        })
+        .filter(|at| *at >= from && *at < to)
+        .min()
+}
+
+#[test]
+fn a_clip_start_is_seen_a_horizon_ahead() {
+    use super::rt::onset_ahead;
+    let clips = [(10_000, 20_000)];
+    let f = |a, b, c| clips_onset(&clips, a, b, c);
+    // 128 frame blocks, 16 blocks ahead (2048 frames).
+    assert_eq!(onset_ahead(10_000 - 2048, 128, 2048, None, f), None);
+    assert_eq!(onset_ahead(10_000 - 2047, 128, 2048, None, f), Some(2047));
+    assert_eq!(onset_ahead(10_000 - 128, 128, 2048, None, f), Some(128));
+    // A clip that starts in this block plays now: nothing to warm.
+    assert_eq!(onset_ahead(10_000 - 100, 128, 2048, None, f), None);
+    assert_eq!(onset_ahead(12_000, 128, 2048, None, f), None);
+}
+
+#[test]
+fn the_loop_start_is_seen_before_the_loop_wraps() {
+    use super::rt::onset_ahead;
+    // A loop of 0..48000; a clip from 0 to 4800, and one from 40 000 on
+    // that plays through the loop end.
+    let lp = Some((0, 48_000));
+    let clips = [(0, 4800)];
+    let f = |a, b, c| clips_onset(&clips, a, b, c);
+    // The block at 47 900 wraps (it ends past 48 000): the loop start
+    // comes one block later.
+    assert_eq!(onset_ahead(47_900, 128, 2048, lp, f), Some(128));
+    // Ten blocks before the end: the wrap in 10 blocks, so 10 * 128.
+    assert_eq!(onset_ahead(48_000 - 1280, 128, 2048, lp, f), Some(1280));
+    // Too far from the end yet.
+    assert_eq!(onset_ahead(48_000 - 4096, 128, 2048, lp, f), None);
+    // A clip that covers the loop start counts as starting there.
+    let clips = [(-1000, 1000)];
+    let f = |a, b, c| clips_onset(&clips, a, b, c);
+    assert_eq!(onset_ahead(48_000 - 256, 128, 2048, lp, f), Some(256));
+    // A clip past the loop end never plays: not seen.
+    let clips = [(48_100, 60_000)];
+    let f = |a, b, c| clips_onset(&clips, a, b, c);
+    assert_eq!(onset_ahead(48_000 - 512, 128, 2048, lp, f), None);
+    // Without the loop it is.
+    assert_eq!(onset_ahead(48_000 - 512, 128, 2048, None, f), Some(612));
+}
+
+#[test]
+fn a_seek_looks_from_the_new_place() {
+    use super::rt::{onset_ahead, WakePlan};
+    let clips = [(10_000, 20_000), (100_000, 110_000)];
+    let f = |a, b, c| clips_onset(&clips, a, b, c);
+    let mut warming = false;
+    let mut plan = WakePlan::new(true);
+    let due = onset_ahead(9_000, 128, 2048, None, f).is_some();
+    assert!(plan.hold(&mut warming, due) && warming);
+    // Moved to 50 000: nothing comes, it stops warming.
+    let mut plan = WakePlan::new(true);
+    let due = onset_ahead(50_000, 128, 2048, None, f).is_some();
+    assert!(!plan.hold(&mut warming, due) && !warming);
+    // Moved to just before the second clip: it warms again.
+    let mut plan = WakePlan::new(true);
+    let due = onset_ahead(99_000, 128, 2048, None, f).is_some();
+    assert!(plan.hold(&mut warming, due) && warming);
+}
+
+#[test]
+fn tracks_that_start_together_warm_apart() {
+    use super::rt::{onset_ahead, WakePlan, PREWAKE_NEW};
+    // Five tracks whose clips start in the same block, 128 frame blocks,
+    // a horizon of 40 blocks and starts at least 3 blocks apart (as
+    // `Rt::prewake` keeps them).
+    let start = 100 * 128;
+    let clips = [(start, start + 48_000)];
+    let f = |a, b, c| clips_onset(&clips, a, b, c);
+    let (horizon, gap) = (40 * 128, 3 * 128);
+    let mut warming = [false; 5];
+    let mut first = [None; 5];
+    let mut since = i64::MAX;
+    for b in 0..100i64 {
+        let pos = b * 128;
+        let mut plan = WakePlan::new(since >= gap);
+        let mut started = 0;
+        for (k, w) in warming.iter_mut().enumerate() {
+            let was = *w;
+            let due = onset_ahead(pos, 128, horizon, None, f).is_some();
+            if plan.hold(w, due) && !was {
+                started += 1;
+                first[k] = Some(b);
+            }
+        }
+        assert!(started <= PREWAKE_NEW, "block {b}: {started} started");
+        since = if plan.started > 0 {
+            128
+        } else {
+            since.saturating_add(128)
+        };
+    }
+    // Each started before the clip, three blocks after the one before,
+    // and kept on until it.
+    let at: Vec<i64> = first.iter().map(|x| x.expect("never warmed")).collect();
+    assert_eq!(at, vec![61, 64, 67, 70, 73]);
+    assert!(warming.iter().all(|w| *w));
+    // A track that is due while the gap runs waits; one that is not due
+    // never warms.
+    let mut plan = WakePlan::new(false);
+    let mut w = false;
+    assert!(!plan.hold(&mut w, true) && !w);
+    let mut plan = WakePlan::new(true);
+    assert!(!plan.hold(&mut w, false) && !w);
+}
+
+#[test]
+fn sleeping_plugins_wake_ahead_of_their_clips_one_track_at_a_time() {
+    use std::sync::atomic::Ordering;
+    let d = tmp("prewake");
+    let mut p = plain_project(&d);
+    // Three tracks with a compressor and the same clip at 6 s (12 beats
+    // at 120), and an armed, monitoring one that never pre-wakes.
+    p.tracks.retain(|t| t.kind != TrackKind::Audio);
+    let mut ids = Vec::new();
+    for name in ["A", "B", "C", "IN"] {
+        op(
+            &mut p,
+            Op::AddTrack {
+                kind: TrackKind::Audio,
+                name: name.into(),
+                plugin: None,
+                index: None,
+            },
+        );
+        let t = last_track(&p);
+        op(
+            &mut p,
+            Op::AddSlot {
+                track: t,
+                plugin: "nirucomp".into(),
+                instrument: false,
+                index: None,
+                state: String::new(),
+            },
+        );
+        op(
+            &mut p,
+            Op::AddClip {
+                track: t,
+                clip: audio_clip("media/n.wav", 12.0, 48_000),
+            },
+        );
+        ids.push(t);
+    }
+    let live = ids[3];
+    for f in [
+        TrackField::Input(Input {
+            audio: vec![0],
+            name: None,
+        }),
+        TrackField::Arm(true),
+        TrackField::Monitor(Monitor::On),
+    ] {
+        op(&mut p, Op::SetTrack { id: live, field: f });
+    }
+    let (mut host, mut rt) = pair(48000.0, None);
+    host.sync(&p, &d);
+    host.send(Cmd::Play);
+    let n = 128;
+    // The first block whose horizon (150 ms: 56.25 blocks) reaches the
+    // clip.
+    let horizon = (super::rt::PREWAKE_SECS * 48_000.0) as i64;
+    let warm_from = (6 * 48_000 - horizon) / n as i64 + 1;
+    let silence = vec![0.0f32; n];
+    // Up to the block before the horizon: the compressors sleep, none
+    // was woken ahead.
+    run(&mut rt, &mut host, warm_from as usize, n, Some(&silence));
+    assert_eq!(rt.status.prewakes.load(Ordering::Relaxed), 0);
+    // One track at a time from there, `PREWAKE_GAP_SECS` (10 ms, 4
+    // blocks) apart, and the audio thread allocates nothing for it.
+    let (mut l, mut r, mut c, mut e) = (vec![0.0; n], vec![0.0; n], vec![0.0; n], vec![0.0; n]);
+    let mut allocs = 0;
+    let mut block = |rt: &mut Rt| {
+        let before = crate::alloc_count::this_thread();
+        rt.process(&[&silence, &silence], [&mut l, &mut r, &mut c, &mut e]);
+        allocs += crate::alloc_count::this_thread() - before;
+    };
+    for k in 1..=3u64 {
+        block(&mut rt);
+        assert_eq!(rt.status.prewakes.load(Ordering::Relaxed), k);
+        if k < 3 {
+            for _ in 0..3 {
+                block(&mut rt);
+            }
+            assert_eq!(rt.status.prewakes.load(Ordering::Relaxed), k);
+        }
+    }
+    assert_eq!(allocs, 0, "the audio thread allocated {allocs} times");
+    // Through the clip: no more, the live track never.
+    let out = run(&mut rt, &mut host, 400, n, Some(&silence));
+    assert_eq!(rt.status.prewakes.load(Ordering::Relaxed), 3);
+    assert!(out.iter().any(|x| x.abs() > 1e-3), "the clips are heard");
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// 1.16.0: KIT TO TRACKS ONE MIDI TRACK. The piece tracks play the MIDI
+/// track's live notes too (pads played into the armed or selected MIDI
+/// track), and muting or soloing the MIDI track mutes or solos them.
+#[test]
+fn piece_tracks_follow_the_midi_tracks_live_notes_mute_and_solo() {
+    let d = tmp("livefrom");
+    let mut p = Project::new("livefrom");
+    p.master.limiter = false;
+    op(
+        &mut p,
+        Op::AddTrack {
+            kind: TrackKind::Instrument,
+            name: "DRUMS MIDI".into(),
+            plugin: None,
+            index: None,
+        },
+    );
+    let src = last_track(&p);
+    op(
+        &mut p,
+        Op::AddTrack {
+            kind: TrackKind::Instrument,
+            name: "KICK".into(),
+            plugin: Some("nirusynth".into()),
+            index: None,
+        },
+    );
+    let piece = last_track(&p);
+    op(
+        &mut p,
+        Op::SetTrack {
+            id: piece,
+            field: TrackField::MidiFrom(Some(src)),
+        },
+    );
+    op(
+        &mut p,
+        Op::AddTrack {
+            kind: TrackKind::Instrument,
+            name: "OTHER".into(),
+            plugin: Some("nirusynth".into()),
+            index: None,
+        },
+    );
+    let other = last_track(&p);
+    // The MIDI track makes no sound itself (KIT TO TRACKS bypasses its
+    // instrument; here it has none).
+    for t in p.tracks.iter_mut() {
+        if t.id == src {
+            Arc::make_mut(t).instrument = None;
+        }
+    }
+    // New instrument tracks may come armed: none is, to start with.
+    for id in [src, piece, other] {
+        op(
+            &mut p,
+            Op::SetTrack {
+                id,
+                field: TrackField::Arm(false),
+            },
+        );
+    }
+    let (mut host, mut rt) = pair(48000.0, None);
+    host.sync(&p, &d);
+    let loud = |o: &[f32]| o.iter().fold(0.0f32, |a, x| a.max(x.abs()));
+    let hit = |rt: &mut Rt, host: &mut Host, to: Option<u32>| {
+        run(rt, host, 40, 480, None);
+        let on = [0x90, 60, 110];
+        match to {
+            Some(t) => host.send(Cmd::MidiTo(t, on)),
+            None => host.send(Cmd::Midi(on)),
+        }
+        let out = run(rt, host, 10, 480, None);
+        match to {
+            Some(t) => host.send(Cmd::MidiTo(t, [0x80, 60, 0])),
+            None => host.send(Cmd::Midi([0x80, 60, 0])),
+        }
+        run(rt, host, 200, 480, None);
+        loud(&out)
+    };
+    // Played into the MIDI track (its input): the piece track sounds.
+    host.send(Cmd::InputTrack(src));
+    assert!(
+        hit(&mut rt, &mut host, None) > 1e-3,
+        "pads into the MIDI track"
+    );
+    // Notes sent to the MIDI track alone (its piano keys) too.
+    assert!(hit(&mut rt, &mut host, Some(src)) > 1e-3);
+    // Armed: the same, whatever track the input follows.
+    let mut q = p.clone();
+    op(
+        &mut q,
+        Op::SetTrack {
+            id: src,
+            field: TrackField::Arm(true),
+        },
+    );
+    host.sync(&q, &d);
+    host.send(Cmd::InputTrack(other));
+    assert!(hit(&mut rt, &mut host, None) > 1e-3, "an armed MIDI track");
+    // The MIDI track muted: its pieces are silent.
+    host.send(Cmd::InputTrack(src));
+    let mut m = p.clone();
+    op(
+        &mut m,
+        Op::SetTrack {
+            id: src,
+            field: TrackField::Mute(true),
+        },
+    );
+    host.sync(&m, &d);
+    assert_eq!(
+        hit(&mut rt, &mut host, None),
+        0.0,
+        "muted with its MIDI track"
+    );
+    // The MIDI track soloed: its pieces play, the other track does not.
+    let mut s = p.clone();
+    op(
+        &mut s,
+        Op::SetTrack {
+            id: src,
+            field: TrackField::Solo(true),
+        },
+    );
+    host.sync(&s, &d);
+    assert!(
+        hit(&mut rt, &mut host, None) > 1e-3,
+        "soloed with its MIDI track"
+    );
+    assert_eq!(
+        hit(&mut rt, &mut host, Some(other)),
+        0.0,
+        "the others are not"
+    );
+    // Without the link the piece track does not hear the MIDI track.
+    let mut u = p.clone();
+    op(
+        &mut u,
+        Op::SetTrack {
+            id: piece,
+            field: TrackField::MidiFrom(None),
+        },
+    );
+    // (A new engine: the other track's soloed-away note still rings.)
+    let (mut host, mut rt) = pair(48000.0, None);
+    host.sync(&u, &d);
+    host.send(Cmd::InputTrack(src));
+    assert_eq!(hit(&mut rt, &mut host, None), 0.0);
     let _ = std::fs::remove_dir_all(d);
 }

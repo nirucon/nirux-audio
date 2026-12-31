@@ -717,6 +717,7 @@ impl Engine {
         };
         let kit = loaded.data.clone();
         let pool = loaded.pool.clone();
+        let trims = loaded.trims.clone();
         let ins_i = match play {
             Play::Instrument(i, _) => Some(i),
             Play::Target(t) => {
@@ -740,6 +741,15 @@ impl Engine {
         };
         let art = ins.art.unwrap_or(CLAP);
         let piece = ins.piece;
+        // 2.0: the drum's own level, tune, pan and velocity curve.
+        let t = ins.trim;
+        let (t_db, t_tune, t_pan, t_curve) = (
+            trims.get(t, 0),
+            trims.get(t, 1),
+            trims.get(t, 2),
+            trims.get(t, 3),
+        );
+        let vel = curve_vel(vel, t_curve);
         // Chokes this hit causes.
         if ins.group != 0 {
             let g = ins.group;
@@ -799,9 +809,10 @@ impl Engine {
         if plevel <= -36.0 + 1e-3 {
             return;
         }
-        let amp = db_to_gain(db + jit_db + plevel) * reg.gain;
+        let amp = db_to_gain(db + jit_db + plevel + t_db) * reg.gain;
         let tune = values[piece_param(piece, P_TUNE)]
             + reg.tune
+            + t_tune
             + vscale * var * 0.07 * (2.0 * rand_u(&mut rs) - 1.0);
         let inc = smp.rate as f64 / self.sr as f64 * 2f64.powf(tune as f64 / 12.0);
         let start = reg.offset as f64 + (vscale * var * rand_u(&mut rs) * 0.0008 * smp.rate) as f64;
@@ -809,7 +820,9 @@ impl Engine {
         let oh = values[piece_param(piece, P_OH)] / 100.0;
         let room = values[piece_param(piece, P_ROOM)] / 100.0;
         let bleed = values[piece_param(piece, P_BLEED)] / 100.0;
-        let synth_room = !kit.channels.iter().any(|c| c.kind == ChanKind::Room);
+        let synth_room =
+            !kit.no_synth_room && !kit.channels.iter().any(|c| c.kind == ChanKind::Room);
+        let rpan = (reg.pan + t_pan).clamp(-1.0, 1.0);
         let mut vc = Voice {
             active: true,
             ins: ii as u16,
@@ -839,16 +852,37 @@ impl Engine {
                     }
                 }
                 ChanKind::Overhead => oh,
-                ChanKind::Room => room,
+                ChanKind::Room => {
+                    if t == NONE {
+                        room
+                    } else {
+                        // A NIRU-DS mic layer at the drum's own level.
+                        room * db_to_gain(trims.get(t, mic_field(ch.bus)))
+                    }
+                }
             };
             let (mut gl, mut gr) = (ch.gl, ch.gr);
-            if reg.pan != 0.0 {
+            // A drum's own pan moves its close mic only (mic layers keep
+            // their room image).
+            let p = if ch.kind == ChanKind::Room && t_pan != 0.0 {
+                reg.pan
+            } else {
+                rpan
+            };
+            if p != 0.0 {
                 if (gl - gr).abs() < 1e-6 {
-                    (gl, gr) = pan_gains(reg.pan);
-                } else if reg.pan > 0.0 {
-                    gl *= 1.0 - reg.pan;
+                    let (a, b) = pan_gains(p);
+                    // NIRU-DS channels carry their mic level in the gain.
+                    let g = if kit.no_synth_room {
+                        gl / pan_gains(0.0).0.max(1e-9)
+                    } else {
+                        1.0
+                    };
+                    (gl, gr) = (a * g, b * g);
+                } else if p > 0.0 {
+                    gl *= 1.0 - p;
                 } else {
-                    gr *= 1.0 + reg.pan;
+                    gr *= 1.0 + p;
                 }
             }
             vc.gl[c] = gl * k;
@@ -1146,6 +1180,7 @@ impl Engine {
             self.strips[B_ROOM].awake = self.strips[B_ROOM].awake.max(n as u32 + 1);
         }
         let solo = (0..BUSES).any(|b| values[bus_param(b, B_SOLO)] >= 0.5);
+        let mirror = values[AUDIENCE] >= 0.5;
         let out_g = db_to_gain(values[OUTPUT]);
         let step = 1.0 / (0.01 * self.sr);
         let prime = !self.primed;
@@ -1166,7 +1201,10 @@ impl Engine {
             if values[bus_param(b, B_MUTE)] >= 0.5 || (solo && values[bus_param(b, B_SOLO)] < 0.5) {
                 g = 0.0;
             }
-            let pan = values[bus_param(b, B_PAN)] / 100.0;
+            let mut pan = values[bus_param(b, B_PAN)] / 100.0;
+            if mirror {
+                pan = -pan;
+            }
             let th = (pan + 1.0) * std::f32::consts::FRAC_PI_4;
             let (tl, tr) = (
                 g * th.cos() * std::f32::consts::SQRT_2,
@@ -1229,6 +1267,10 @@ impl Engine {
                     let y = (*x * d).tanh() * inv;
                     *x += sat.min(1.0) * (y - *x);
                 }
+            }
+            // Audience view: the bus's own stereo image mirrored too.
+            if mirror {
+                bl.swap_with_slice(br);
             }
             // Fader and pan, smoothed.
             let main = values[bus_param(b, B_MAIN)] >= 0.5;

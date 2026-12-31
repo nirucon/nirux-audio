@@ -332,7 +332,7 @@ pub enum Play {
 }
 
 pub fn resolve(map: usize, key: u8, kit: &KitData) -> Option<Play> {
-    if map >= KIT_MAP {
+    if map >= KIT_MAP || kit.own_map {
         let i = kit.key_map[key as usize & 127];
         if i != NONE {
             return Some(Play::Instrument(i as usize, false));

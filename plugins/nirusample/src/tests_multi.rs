@@ -15,10 +15,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering as O};
 use std::sync::Arc;
 
-static ALLOCS: AtomicUsize = AtomicUsize::new(0);
+pub(crate) static ALLOCS: AtomicUsize = AtomicUsize::new(0);
 struct Counting;
 thread_local! {
-    static COUNT: Cell<bool> = const { Cell::new(false) };
+    pub(crate) static COUNT: Cell<bool> = const { Cell::new(false) };
 }
 unsafe impl std::alloc::GlobalAlloc for Counting {
     unsafe fn alloc(&self, l: std::alloc::Layout) -> *mut u8 {

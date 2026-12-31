@@ -38,6 +38,14 @@ pub trait Slot: Send {
     /// when the plugin sleeps and would skip a silent slice with no notes
     /// or events now (the skip is counted towards its next wake check).
     fn doze(&mut self, playing: bool) -> bool;
+    /// 1.16.0: whether the plugin sleeps (skips silent blocks).
+    fn asleep(&self) -> bool {
+        false
+    }
+    /// 1.16.0: run the next block even if it sleeps (`rt::prewake`: its
+    /// track's clip or notes start soon, and a sleeping plugin's first
+    /// block is cold). Real time: one store.
+    fn warm(&self) {}
     // 1.6.1 route
     /// `process` with a sidechain key (1.6.1): `key` is what the plugin
     /// hears on its key input (None: nothing, it keys from its own
@@ -69,7 +77,25 @@ pub trait Slot: Send {
     fn hw_ctl(&self) -> Option<Arc<crate::hwinsert::HwCtl>> {
         None
     }
+    // 1.16 drums2
+    /// The extra outputs it has (`Plugin::aux_outputs`).
+    fn aux_count(&self) -> usize {
+        0
+    }
+    /// The slice the next `process` is (`Slot::aux`).
+    fn aux_slice(&mut self, slice: u64) {
+        let _ = slice;
+    }
+    /// Extra output `k` of its last `process`, when that was slice
+    /// `slice` (it slept or was not called: None, silence). Real time.
+    fn aux(&self, k: usize, slice: u64) -> Option<(&[f32], &[f32])> {
+        let _ = (k, slice);
+        None
+    }
 }
+
+/// 1.16 drums2: the most extra outputs NIRUDAW takes from a plugin.
+pub const MAX_AUX: usize = 32;
 
 // 1.6.1 route
 /// The most a key or a keyed track's sound is delayed to line them up.
@@ -141,6 +167,12 @@ struct SlotImpl<P: Plugin> {
     // 1.6.1 route
     /// Plugins with a key input: the delay lines that line a key up.
     ring: Option<Box<KeyRing>>,
+    // 1.16 drums2
+    /// Its extra outputs (left, right of each, `max_block` frames), and
+    /// the slice they hold (`Slot::aux`): the next one and the written.
+    auxb: Vec<[Vec<f32>; 2]>,
+    aux_next: u64,
+    aux_done: u64,
 }
 
 impl<P: Plugin> SlotImpl<P> {
@@ -203,14 +235,26 @@ impl<P: Plugin> SlotImpl<P> {
         self.wake.store(false, Ordering::Relaxed);
         let (pl, pr) = (l.as_mut_ptr(), r.as_mut_ptr());
         let mut ev = events.iter().copied();
+        // 1.16 drums2: the extra outputs into `auxb` (no allocation).
+        let mut aux_p = [[std::ptr::null_mut::<f32>(); 2]; MAX_AUX];
+        let na = self.auxb.len().min(MAX_AUX);
+        let aux_ok = self.auxb.iter().all(|b| b[0].len() >= n);
+        if aux_ok {
+            for (k, b) in self.auxb.iter_mut().enumerate().take(na) {
+                let [a, c] = b;
+                aux_p[k] = [a.as_mut_ptr(), c.as_mut_ptr()];
+            }
+        }
+        let aux_out: &[[*mut f32; 2]] = if aux_ok { &aux_p[..na] } else { &[] };
         // SAFETY: input and output alias the same two buffers of `n`
-        // frames, which `process_full` allows (it copies the input first).
+        // frames, which `process_full` allows (it copies the input first);
+        // each extra output is its own buffer of at least `n` frames.
         let status = unsafe {
             self.inst.process_full(
                 &[pl as *const f32, pr as *const f32],
                 &[pl, pr],
                 notes,
-                &[],
+                aux_out,
                 sc,
                 n,
                 transport,
@@ -218,6 +262,9 @@ impl<P: Plugin> SlotImpl<P> {
             )
         };
         self.sounding = status == niruaudio::plugin::Status::Sound;
+        if aux_ok && na > 0 {
+            self.aux_done = self.aux_next;
+        }
         let was = self.asleep;
         self.asleep = !self.sounding;
         if self.asleep {
@@ -319,6 +366,16 @@ impl<P: Plugin> Slot for SlotImpl<P> {
     fn out_notes(&self) -> &[Note] {
         &self.inst.out_notes
     }
+    fn aux_count(&self) -> usize {
+        self.auxb.len()
+    }
+    fn aux_slice(&mut self, slice: u64) {
+        self.aux_next = slice;
+    }
+    fn aux(&self, k: usize, slice: u64) -> Option<(&[f32], &[f32])> {
+        let b = self.auxb.get(k)?;
+        (slice != 0 && self.aux_done == slice).then(|| (b[0].as_slice(), b[1].as_slice()))
+    }
     fn reset(&mut self) {
         self.asleep = false;
         self.inst.reset();
@@ -347,6 +404,14 @@ impl<P: Plugin> Slot for SlotImpl<P> {
     fn sounding(&self) -> bool {
         self.sounding
     }
+    fn asleep(&self) -> bool {
+        self.asleep
+    }
+    fn warm(&self) {
+        // The same flag a preview sets: the next block runs, and the
+        // plugin goes on sleeping if it stays silent.
+        self.wake.store(true, Ordering::Relaxed);
+    }
 }
 
 /// A plugin NIRUDAW knows.
@@ -372,6 +437,9 @@ pub struct Entry {
     pub clap_id: &'static str,
     /// Names of MIDI keys (a drum machine's voices), for the piano roll.
     pub note_names: &'static [(u8, &'static str)],
+    /// 1.16 drums2: its extra stereo outputs (NIRUDRUMS: a drum or room
+    /// each), for KIT OUTPUTS.
+    pub aux_outputs: &'static [&'static str],
     /// The hardware knobs K1 to K8 (CC 70 to 77) and what they move.
     pub hw_knobs: &'static [niruaudio::hw::HwKnob],
     /// The factory presets (preset texts).
@@ -578,6 +646,11 @@ fn make<P: Plugin>(
         slept_playing: false,
         wake,
         ring: P::sidechain().then(|| KeyRing::new(max_block)),
+        auxb: (0..P::aux_outputs().len().min(MAX_AUX))
+            .map(|_| [vec![0.0; max_block.max(1)], vec![0.0; max_block.max(1)]])
+            .collect(),
+        aux_next: 0,
+        aux_done: 0,
     })
 }
 
@@ -618,6 +691,7 @@ fn entry<P: Plugin>() -> Entry {
         description: P::info().description,
         clap_id: P::info().clap_id,
         note_names: P::note_names(),
+        aux_outputs: P::aux_outputs(),
         hw_knobs: P::hw_knobs(),
         factory: P::factory_presets(),
         preset_strings: || {
@@ -758,6 +832,7 @@ pub fn hw_entry() -> &'static Entry {
         live_midi: false,
         sidechain: false,
         params: &[],
+        aux_outputs: &[],
         description: "Your own outboard or pedals: out of the interface and back in, \
                       lined up by PING",
         clap_id: "",

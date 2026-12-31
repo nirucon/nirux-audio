@@ -39,6 +39,7 @@ mod edit_warp_tests; // 1.10.0 quant
 mod edmix_tests; // 1.6.3 edmix
 #[doc(hidden)]
 pub mod fake;
+pub mod feelui; // 1.16 feel
 pub mod folders_ui; // 1.6.2 folders
 pub mod glide;
 pub mod handles;

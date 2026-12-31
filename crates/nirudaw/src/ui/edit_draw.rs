@@ -329,6 +329,9 @@ impl EditView {
             Hw::Hits => ("HITS".into(), self.geo.hits),
             Hw::Used => ("USED ROWS".into(), self.drum_used_rows(ctx)),
             Hw::Kit => ("ALL DRUMS".into(), self.kit),
+            // 1.16 drummer
+            Hw::Drummer => ("DRUMMER  B".into(), self.note_menu.is_some()),
+            Hw::HatLane => ("HAT CC4".into(), self.hat_lane_on(ctx)),
             Hw::VelLane => ("VELOCITY".into(), self.drum_vel),
             Hw::HitVel => (
                 format!("VEL {}", self.hit_vel),
@@ -953,6 +956,24 @@ impl EditView {
                 }
             }
         }
+        // 1.16 feel: where FEEL plays the notes, as shadows (their
+        // strength is the velocity) under the notes as written.
+        if let Some(g) = super::feelui::ghost(ctx.project, clip.id) {
+            let col = pal.text;
+            for n in &g.notes {
+                if n.2 < bottom || n.2 > top {
+                    continue;
+                }
+                let r = self.note_rect(clip.start, n);
+                if r.right() < roll.x || r.x > roll.right() {
+                    continue;
+                }
+                let a = 0.10 + 0.30 * (n.3 as f32 / 127.0);
+                let gr = R::new(r.x, r.y + 2.0, r.w, (r.h - 4.0).max(1.0));
+                fill(c, gr, roll, col, a);
+                fill(c, R::new(gr.x, gr.y, 1.0, gr.h), roll, col, 0.85);
+            }
+        }
         // Notes.
         let Some(t) = clip.midi() else {
             return;
@@ -996,6 +1017,16 @@ impl EditView {
                 _ => None,
             };
             self.draw_note(c, r, roll, n, sel[i], tcol, border, pal, label, text);
+            // 1.16 feel: a pinned note (FEEL plays it as written).
+            if n.pinned() && r.w >= 5.0 && r.h >= 5.0 {
+                fill(
+                    c,
+                    R::new(r.x + 1.0, r.y + 1.0, 3.0, 3.0),
+                    roll,
+                    pal.warn,
+                    1.0,
+                );
+            }
         }
         if let Some(Drag::Band {
             x0,
@@ -1255,6 +1286,9 @@ impl EditView {
                     Some(k) => format!("POLY AT {}", key_name(k)),
                     None => "POLY AT (PICK A NOTE)".into(),
                 }
+            } else if g.hits && cc == 4 {
+                // 1.16 drummer
+                "HI-HAT OPEN (CC4)".into()
             } else {
                 lane_name(cc, knobs)
             };

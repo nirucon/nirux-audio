@@ -1035,5 +1035,11 @@ pub fn folder_ops(
     Ok(Op::Batch { ops })
 }
 
+// 1.16 drumlayers
+pub mod totracks;
+// 1.16 drums2
+pub mod bake;
+pub mod outputs;
+
 #[cfg(test)]
 mod tests;

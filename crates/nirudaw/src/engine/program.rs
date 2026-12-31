@@ -180,6 +180,14 @@ pub struct PTrack {
     pub input: Option<(usize, usize)>,
     pub armed: bool,
     pub monitor: bool,
+    /// 1.16 drums2: the track whose live MIDI this one plays (its own id,
+    /// or the MIDI track of a KIT TO TRACKS piece track), and whether
+    /// that track takes live MIDI by its arm button.
+    pub live_from: u32,
+    pub live_armed: bool,
+    /// 1.16 drums2: KIT OUTPUTS, (the instrument's slot, its output) this
+    /// audio track plays; it waits for that track (`wait`).
+    pub aux_src: Option<(usize, usize)>,
     /// Monitoring on AUTO (tape-style punch monitoring applies).
     pub auto_mon: bool,
     pub trim: f32,
@@ -354,6 +362,10 @@ pub struct Program {
     /// The hardware inserts that play (engine slots): their sends go to
     /// the device after each slice.
     pub hw: Vec<usize>,
+    // 1.16 feel
+    /// Tempo breathing: how many samples late the click counts at each
+    /// place (None: no breathing).
+    pub click_warp: Option<PLane>,
 }
 
 /// A cue mix in the program (`Program::cues`).
@@ -425,6 +437,12 @@ pub trait Resolve {
     fn only(&self) -> Option<u32> {
         None
     }
+    // 1.16 feel
+    /// A/B: FEEL is heard bypassed (B) while this is set (never in a
+    /// render, which makes its own host).
+    fn feel_b(&self) -> bool {
+        false
+    }
 }
 
 fn lane_points(l: &Lane, tm: &TempoMap) -> Vec<(i64, f32)> {
@@ -435,18 +453,31 @@ fn lane_points(l: &Lane, tm: &TempoMap) -> Vec<(i64, f32)> {
 }
 
 /// The MIDI of a clip in samples.
+#[cfg(test)]
 pub(crate) fn clip_midi(
     c: &Clip,
     tm: &TempoMap,
     out: &mut Vec<(i64, [u8; 3])>,
     gated: &mut Vec<(i64, [u8; 3], u32)>,
 ) {
+    clip_midi_take(c, tm, None, out, gated)
+}
+
+/// `clip_midi` with the take FEEL plays in place of the clip's own
+/// (1.16 feel: loops and comps already written out).
+pub(crate) fn clip_midi_take(
+    c: &Clip,
+    tm: &TempoMap,
+    feel: Option<&MidiTake>,
+    out: &mut Vec<(i64, [u8; 3])>,
+    gated: &mut Vec<(i64, [u8; 3], u32)>,
+) {
     // A looped clip plays its repeats (written out here, off the audio
     // thread).
-    let looped = (c.loop_len().is_some() || !c.comp.is_empty())
+    let looped = (feel.is_none() && (c.loop_len().is_some() || !c.comp.is_empty()))
         .then(|| c.played_midi())
         .flatten();
-    let Some(take) = looped.as_ref().or(c.midi()) else {
+    let Some(take) = feel.or(looped.as_ref()).or(c.midi()) else {
         return;
     };
     let len = match &c.data {
@@ -506,6 +537,12 @@ pub(crate) fn clip_midi(
 /// Compile `p` for the engine.
 pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Program {
     let tm = TempoMap::new(&p.time, rate as u32);
+    // 1.16 feel: the band's takes, worked out here, off the audio thread.
+    let feel = if r.feel_b() {
+        None
+    } else {
+        crate::feel::project_map(p)
+    };
     let solo = p.tracks.iter().any(|t| t.solo);
     // 1.6.1 route: a soloed VCA solos its members, a muted one mutes them.
     let vca_of = |t: &Track, f: fn(&Track) -> bool| {
@@ -574,12 +611,36 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
     if p.tracks.iter().any(|t| !t.x.keys.is_empty()) || crate::modulate::has_followers(p) {
         order = crate::modulate::reorder(p, &order);
     }
+    // 1.16 drums2: a KIT OUTPUTS track right after its instrument track
+    // when it sits above it (it reads the instrument's outputs).
+    for _ in 0..4 {
+        let mut moved = false;
+        for k in 0..order.len() {
+            let Some(a) = p.tracks[order[k]].x.aux_from else {
+                continue;
+            };
+            if let Some(at) = order.iter().position(|&o| p.tracks[o].id == a.track) {
+                if at > k {
+                    let x = order.remove(k);
+                    order.insert(at, x);
+                    moved = true;
+                    break;
+                }
+            }
+        }
+        if !moved {
+            break;
+        }
+    }
     let bus_of = |id: u32| busses.iter().position(|&b| p.tracks[b].id == id);
 
     let mut tracks = Vec::with_capacity(order.len());
     let mut lat: Vec<u32> = Vec::new();
     // 1.6.1 route: each track's chain latency (before its delay line).
     let mut chain_lat: Vec<u32> = Vec::new();
+    // 1.16 drums2: each track's instrument latency (KIT OUTPUTS come out
+    // right after it).
+    let mut inst_lats: Vec<u32> = Vec::new();
     let mut key_before: Vec<Vec<u32>> = Vec::new();
     let mut armed_instruments = 0;
     for &i in &order {
@@ -618,8 +679,39 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
         let mut audio = Vec::new();
         for c in t.clips.iter().filter(|c| !c.mute) {
             match &c.data {
-                ClipData::Midi { .. } => clip_midi(c, &tm, &mut midi, &mut gated),
+                ClipData::Midi { .. } => clip_midi_take(
+                    c,
+                    &tm,
+                    feel.as_ref().and_then(|f| f.clips.get(&c.id)),
+                    &mut midi,
+                    &mut gated,
+                ),
                 ClipData::Audio { .. } => audio_pclips(c, &tm, &mut |f| r.media(f), &mut audio),
+            }
+        }
+        // 1.16 drumlayers: the MIDI of the track it plays (KIT TO
+        // TRACKS), with that track's FEEL and TIME OFFSET; this track's
+        // own offset comes on top below.
+        if let Some(src) = t.x.midi_from.and_then(|s| p.track(s)) {
+            let at = midi.len();
+            let gat = gated.len();
+            for c in src.clips.iter().filter(|c| !c.mute && c.is_midi()) {
+                clip_midi_take(
+                    c,
+                    &tm,
+                    feel.as_ref().and_then(|f| f.clips.get(&c.id)),
+                    &mut midi,
+                    &mut gated,
+                );
+            }
+            let so = crate::model::time_offset_samples(src.x.time_offset_ms, rate);
+            if so != 0 {
+                for e in midi[at..].iter_mut() {
+                    e.0 += so;
+                }
+                for e in gated[gat..].iter_mut() {
+                    e.0 += so;
+                }
             }
         }
         track_xfades(t, p, &tm, &mut audio);
@@ -669,10 +761,28 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
         }
         let vca_mute = !t.x.vcas.is_empty() && vca_of(t, |x| x.mute);
         let folder_mute = folders && t.x.parent.is_some() && p.muted_by_folder(t.id);
+        // 1.16 drums2: a piece track of ONE MIDI TRACK follows its MIDI
+        // track's mute and solo too (muting the MIDI track mutes the kit;
+        // soloing it solos the kit).
+        let src = t.x.midi_from.and_then(|s| p.track(s));
+        // KIT OUTPUTS: an output track follows its instrument track's
+        // mute and solo the same way.
+        let kit = t.x.aux_from.and_then(|a| p.track(a.track));
+        let muted_src = |s: &Track| {
+            s.mute
+                || (!s.x.vcas.is_empty() && vca_of(s, |x| x.mute))
+                || (folders && s.x.parent.is_some() && p.muted_by_folder(s.id))
+        };
+        let src_mute = src.is_some_and(|s| muted_src(s)) || kit.is_some_and(|s| muted_src(s));
+        let src_solo = src.is_some_and(|s| soloed(s)) || kit.is_some_and(|s| soloed(s));
         let audible = !t.mute
             && !vca_mute
             && !folder_mute
-            && (!solo || soloed(t) || (t.kind == TrackKind::Bus && reached.contains(&t.id)));
+            && !src_mute
+            && (!solo
+                || soloed(t)
+                || src_solo
+                || (t.kind == TrackKind::Bus && reached.contains(&t.id)));
         let input = if t.kind == TrackKind::Audio {
             let a = t.input.audio.first().copied().unwrap_or(0) as usize;
             let b = t
@@ -713,6 +823,19 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
             pkeys.push((PKey { fx: at, src, delay }, before));
         }
         latency += added;
+        // 1.16 drums2: a kit output's sound has its instrument's latency
+        // before its own chain (so close and room stay lined up with the
+        // instrument track's other outputs).
+        let mut aux_src = None;
+        if let Some(a) = t.x.aux_from.filter(|_| t.kind == TrackKind::Audio) {
+            if let Some(j) = tracks.iter().position(|x: &PTrack| x.id == a.track) {
+                if let Some(si) = tracks[j].instrument {
+                    aux_src = Some((si, a.out as usize, j));
+                    latency += inst_lats[j];
+                }
+            }
+        }
+        inst_lats.push(if instrument.is_some() { inst_lat } else { 0 });
         chain_lat.push(latency);
         lat.push(if t.kind == TrackKind::Bus { 0 } else { latency });
         tracks.push(PTrack {
@@ -733,6 +856,12 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
             audio,
             input,
             armed,
+            aux_src: aux_src.map(|(si, k, _)| (si, k)),
+            live_from: src.map(|s| s.id).unwrap_or(t.id),
+            live_armed: match src {
+                Some(s) => s.arm && s.kind != TrackKind::Bus,
+                None => armed,
+            },
             monitor: match t.monitor {
                 Monitor::On => true,
                 Monitor::Off => false,
@@ -825,6 +954,14 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
             .map(|j| j + 1)
             .unwrap_or(0);
     }
+    // 1.16 drums2: a kit output waits for its instrument track.
+    for i in 0..tracks.len() {
+        if let Some((si, _)) = tracks[i].aux_src {
+            if let Some(j) = (0..i).find(|&j| tracks[j].instrument == Some(si)) {
+                tracks[i].wait = tracks[i].wait.max(j + 1);
+            }
+        }
+    }
     // 1.6.1 route: keys. A bus hears its input `most` late (its feeders are
     // lined up to the slowest track): a key from or into a bus is lined up
     // with that; a key from a bus into a track can only be delayed, never
@@ -902,6 +1039,12 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
     let cues = cue_program(p);
     let voice = super::voice::compile(p, &tm, rate);
     let buf = || [vec![0.0f32; BLOCK], vec![0.0f32; BLOCK]];
+    // 1.16 feel: the click follows the band's tempo breathing.
+    let click_warp = feel.as_ref().filter(|f| !f.warp.is_empty()).map(|f| PLane {
+        target: PTarget::Volume,
+        points: crate::feel::warp_samples(f, &tm),
+        db: false,
+    });
     Program {
         morph,
         voice,
@@ -938,6 +1081,7 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
         cues,
         mods,
         hw: hw_slots(p, r),
+        click_warp,
     }
 }
 

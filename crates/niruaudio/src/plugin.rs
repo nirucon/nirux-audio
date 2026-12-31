@@ -207,6 +207,9 @@ pub struct Context<'a> {
 /// One extra stereo output (`Plugin::aux_outputs`).
 pub type AuxBus<'a> = (&'a mut [f32], &'a mut [f32]);
 
+/// The most extra stereo outputs a plugin may have (NIRUDRUMS 2.0 has 19).
+pub const MAX_AUX: usize = 32;
+
 pub trait Plugin: Send + 'static {
     fn info() -> &'static PluginInfo;
     fn params() -> &'static [ParamInfo];
@@ -803,6 +806,8 @@ impl<P: Plugin> Instance<P> {
         let mut start = 0;
         let mut in_peak = [0.0f32; 2];
         let mut out_peak = [0.0f32; 2];
+        // The loudest extra output (multi-out plugins).
+        let mut aux_peak = 0.0f32;
         let mut in_sq = [0.0f32; 2];
         let mut out_sq = [0.0f32; 2];
         while start < n {
@@ -912,8 +917,9 @@ impl<P: Plugin> Instance<P> {
                 }
             } else {
                 // A fixed array: no allocation on the audio thread.
-                let count = (self.aux.len() / 2).min(16);
-                let mut buses: [AuxBus; 16] = Default::default();
+                let count = (self.aux.len() / 2).min(MAX_AUX);
+                let mut buses: [AuxBus; MAX_AUX] =
+                    std::array::from_fn(|_| (&mut [][..], &mut [][..]));
                 let mut it = self.aux.iter_mut();
                 for bus in buses.iter_mut().take(count) {
                     if let (Some(a), Some(b)) = (it.next(), it.next()) {
@@ -921,6 +927,13 @@ impl<P: Plugin> Instance<P> {
                     }
                 }
                 plugin.process_aux(&self.values, &ctx, l, r, &mut buses[..count]);
+                // A multi-out plugin may sound only on its extra outputs
+                // (stems with the main mix off): that is sound too.
+                for b in buses[..count].iter() {
+                    for x in b.0.iter().chain(b.1.iter()) {
+                        aux_peak = aux_peak.max(x.abs());
+                    }
+                }
                 for (k, ptrs) in aux_out.iter().enumerate().take(count) {
                     for (c, p) in ptrs.iter().enumerate() {
                         if !p.is_null() {
@@ -1024,7 +1037,11 @@ impl<P: Plugin> Instance<P> {
         if plugin.needs_restart(&self.values) {
             shared.restart.store(true, Ordering::Release);
         }
-        let loud = in_peak[0].max(in_peak[1]).max(out_peak[0]).max(out_peak[1]);
+        let loud = in_peak[0]
+            .max(in_peak[1])
+            .max(out_peak[0])
+            .max(out_peak[1])
+            .max(if aux_peak.is_finite() { aux_peak } else { 1.0 });
         if loud > 1e-6 || !notes.is_empty() || !self.out_notes.is_empty() {
             m.activity.fetch_add(1, Ordering::Relaxed);
             self.silent_for = 0;

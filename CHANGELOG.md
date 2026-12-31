@@ -1,5 +1,156 @@
 # Changelog
 
+## 0.66.0 (2026-12-31)
+
+nirux-audio 0.66.0: NIRUDAW 1.16.0, NIRUDRUMS 2.0.0 (drums 2).
+
+- Drum packs: NIRU-DS drum pack v1.1 (`docs/DRUMPACK.md`), one reader for
+  NIRUSAMPLE, NIRUDRUMS and NIRUDAW. Every NIRU pack is read without a
+  sidecar file: one-sample packs, keys in the names, group folders with
+  common names, characters, mic layers (`RoomOnly/`, `CrushedOnly/`,
+  `FarOnly/`, with group subfolders) at the kit map's level against the
+  close hit, a CSV row per mic layer, and an AUTO KIT for packs without
+  kit maps (drums on General MIDI keys, other sounds on pads). The GM core
+  stays GM; other articulations have their own keys from 60 (hi-hat
+  TightClosed 64, HalfClosed 65, HalfOpen 66 instead of 41, 43, 45), and
+  a kit map always wins. `nirudaw pack-check` lists sounds outside the drum
+  table once per group.
+- NIRUDRUMS 2.0.0: plays the NIRU-DS drum packs. KITS lists every pack's
+  kit maps first; one click loads pack, kit map and character. The pack's
+  mic layers (RoomOnly, CrushedOnly, FarOnly) play on the Room, Crushed
+  and Far channels, and a mic layer that is off is not loaded. Each drum
+  has its own level, tune, pan, velocity curve and Room, Crushed and Far
+  levels, all live. Click a drum to hear it and swap it for one from any
+  pack (the same kind first); a kit can mix packs at any sample rate, mono
+  or stereo, and each drum keeps its own pack's layers, round robins,
+  articulations and mic layers. MATCH LEVEL brings a swapped drum to the
+  loudness of the one it replaces. SAVE KIT keeps kits in
+  `~/.local/share/nirux-audio/kits`. Projects refer to packs by name in the
+  sample root; a missing pack names the drums that did not load and the
+  rest plays. Ctrl+Z undoes kit changes, and AUDIENCE mirrors the kit.
+  Pack kits load only what they play and stream with short heads. Four
+  outputs were added after the fifteen of 1.x (Tom 5, Tom 6, Crushed, Far:
+  20 stereo outputs), the mixer dims the channels the kit does not use,
+  and the REAPER script builds 19 tracks. SFZ kits: regions stacked on the
+  same key, velocity and sequence position now play together as mic
+  layers instead of round robins. A kit playing only on its own outputs
+  no longer falls asleep in NIRUDAW. 1.x projects load and sound as
+  before. nirux-audio: plugins can have up to 32 extra outputs (was 16).
+- NIRUDAW KIT TO TRACKS (ONE MIDI TRACK): pads played into the MIDI track
+  reach the piece tracks live, and muting or soloing the MIDI track mutes
+  or solos the kit. A kit referenced by pack name is found under the
+  sample root; a missing pack says to run `nirux samples sync`. A
+  NIRUDRUMS 2.0 kit of several packs becomes piece tracks from each pack
+  with the kit's levels, pans, mic layers and MATCH LEVEL.
+- NIRUDAW: DRUMMER in the drum editor (`B`). Grooves, fills, phrases and
+  any .mid written by role (kick, snare, hi-hat open, second crash) on the
+  keys of the kit the track plays: piece tracks, a NIRUDRUMS kit (of one
+  pack or several), NIRUDRUMS itself, row names or General MIDI. Seven
+  starter grooves (blast beat, d-beat, doom half time, funeral doom, black
+  metal tremolo, death gallop, ambient ritual), four fills with the crash
+  on the 1 after, SWAP FILL, VARY (busier, sparser, longer, shorter), saved
+  phrases, pack demo MIDI by role, FIT TO KIT by itself when a DRUMMER
+  track's pack, kit map or character (or a piece track's piece) changes,
+  in one undo step with the kit change (nothing is touched when the used
+  roles keep their keys; roles the new kit lacks keep their notes and are
+  named), and from the menu by hand,
+  CLEAN UP PADS (double triggers out, quantize by strength, dynamics
+  kept). Kit rows are grouped by limb (cymbals, drums, feet), ghost notes
+  are drawn hollow, and a HAT CC4 lane sits under the hits. LIMB CHECK
+  (`Shift+B`) marks what two hands and two feet cannot play, and never
+  blocks; it is kept per track in the project, on for new tracks and in
+  older projects. CRASH CLOSES THE HI-HAT and ACCENT AFTER A FILL can each be
+  turned off. Every edit is one undo step.
+- NIRUDAW KIT OUTPUTS: one click on a NIRUDRUMS track makes an audio track
+  per drum output it uses, in a folder, each taking its drum straight from
+  the plugin, lined up by latency, with the kit's main output for those
+  drums turned off so nothing plays twice. One undo step.
+- NIRUDAW BAKE TO AUDIO (with or before effects) and UNBAKE: kit output
+  tracks, piece tracks or a whole kit folder rendered to audio with FEEL;
+  the MIDI and the instruments stay, so Ctrl+Z or UNBAKE brings them back.
+
+- File browsing: going back up the folder tree without starting over. The
+  shared plugin browser (NIRUSAMPLE, NIRUDRUMS, NIRUTRIGGER and the rest)
+  selects the folder you came out of and scrolls it into view when you go
+  up (Backspace, Left, the up arrow or a path crumb), and each plugin
+  instance now reopens where it was, besides the last folder kept for new
+  instances. NIRUDAW's sample panel gets the same: a `..` row, Backspace or
+  Left up, Enter or Right open, clickable crumbs (`DRUMS > NIRU Drum
+  Samples > ... > RIDES`), the last folder per tab and across restarts.
+
+- NIRUSAMPLE: drum pieces from layered drum packs (NIRU-DS layered drum
+  pack v1, `docs/DRUMPACK.md`). One channel per drum: picking a piece on the
+  PACKS page loads all its velocity layers and round robins as one sound.
+  Velocity picks the layer (the pack's ranges, a kit SFZ's or an even
+  split) with an optional crossfade and a velocity curve; round robins at
+  random without repeating the last take, or in turn. The hi-hat is one
+  piece with its articulations on keys (TightClosed 41, Closed 42,
+  HalfClosed 43, Pedal 44, HalfOpen 45, Open 46 by default), closing
+  articulations choke the open ones with a short fade, and CC4 HAT lets the
+  pedal pick the openness. The ride plays Bow, Bell and Edge by key;
+  aftertouch chokes cymbals. Any pack that follows the naming works: a
+  keyword table for groups and articulations, unknown groups as plain
+  pieces, pieces nested in folders (add-on folders too), CSV and SFZ kit
+  maps found in the pack, `pack.toml` overrides. Old one-sample packs,
+  single samples, MULTI instruments and the synths are unchanged.
+- NIRUDAW: KIT TO TRACKS on a NIRUDRUMS track's menu: one NIRUSAMPLE track
+  per drum piece, in a folder named after the kit. ONE MIDI TRACK keeps the
+  NIRUDRUMS track as the MIDI track (bypassed) that every piece track plays
+  (each its own keys); SPLIT CLIPS gives each piece its own clips and mutes
+  the kit. From an SFZ kit the tracks play the kit's own samples, layers,
+  round robins and chokes with its levels and pans, and render as the kit
+  did. One undo step. FEEL roles follow the pieces.
+- NIRUDAW: `nirudaw pack-check DIR` lists a layered drum pack's pieces,
+  layers, round robins, articulations and kit maps and warns about gaps,
+  mixed rates or channels and names it cannot read.
+- NIRUDAW FEEL: notes on a kit track take the role of their drum grid row's
+  name (a layered kit's own keys), else their GM key; ghosts stay in the
+  soft layers of a layered piece.
+- NIRUDAW: FEEL, a band's performance feel on MIDI tracks, off by
+  default. The FEEL chip in the top bar opens a chooser with every MIDI
+  track and a suggested role (kick, snare, hi-hat, ride, toms, cymbals, a
+  whole kit, bass, keys, pad), all unticked; tick the band, pick a style
+  (DOOM, FUNERAL DOOM, BLACK RAW, BLACK ATMOSPHERIC, DEATH OLD SCHOOL,
+  DEATH TIGHT, AMBIENT / RITUAL, ROCK 8, ROCK 16) and START FEEL. Drums:
+  accents by the place in the bar, a band stream the tracks share, dynamics
+  that follow note density, fatigue in long blasts and double kick that
+  recovers in breaks, the weaker foot and hand in fast runs, a lighter hat
+  on the backbeat, soft ghosts, rising fills, crashes at part starts,
+  timing as a share of the note step. Bass locks to the kick or lays back,
+  with its own lengths. Keys roll chords, bring out the top voice, play
+  the left hand softer and later, vary lengths and breathe (pads less).
+  AMOUNT, ENERGY (per part or as a curve), MORE (accent, push, drift,
+  length, keys spread, top voice), NEW TAKE, optional tempo breathing that
+  the click follows, LOCK FEEL, A/B on `F` while it plays.
+- NIRUDAW: FEEL never moves a stored note. It is worked out on the
+  control thread and compiled in place of the clip's notes, so every
+  instrument and MIDI out gets the same notes, live input and monitoring
+  are never changed, the audio thread does no new work and an export plays
+  what playback plays. The same seed always gives the same take.
+- NIRUDAW: BAKE FEEL writes the feel into clips as real notes that play
+  sample for sample as FEEL played them; `Ctrl+Z` undoes it and RESTORE
+  PRE-FEEL brings the clip back later (kept in the project until DISCARD
+  PRE-FEEL). PIN (FEEL) (`Shift+P`) keeps notes as written; FEEL OFF FOR
+  CLIP; the Edit view shows shadows of where FEEL plays each note; track
+  headers show a FEEL chip ("HH 70%").
+- NIRUDAW: projects without FEEL load and save exactly as before (the
+  format stays `nirudaw-project 1`; the new fields are optional).
+
+- NIRUDAW: sleeping plugins wake ahead of their clips. A plugin that
+  sleeps through a rest is cold when its track's clip starts, and the
+  core's clock has dropped with the load: on urdr two guitars and a bass
+  through NIRURIG whose clips start together made the first blocks
+  138 to 144 % of a 128-frame block, for about 20 ms. The engine now
+  looks 150 ms ahead on the timeline (clips and notes, across the loop
+  end) and runs a sleeping plugin on the silence before its sound, one
+  track at a time and 10 ms apart, so the load rises in steps. Armed,
+  monitored and bus tracks are left as they are, and plugins sleep as
+  before everywhere else. `nirudaw rtbench --rig --armed 1` in 20 s of
+  playing (two runs): dropouts 4 and 6 to none at 64 frames, 5 and 5 to
+  1 and 0 at 128, 19 and 31 to none at 256. rtbench reports where the
+  slow blocks fall against the clip starts and how many tracks were
+  woken ahead.
+
 ## 0.65.1 (2026-12-30)
 
 - NIRUDAW 1.15.1: the audio thread is seen as real time. NIRUDAW read

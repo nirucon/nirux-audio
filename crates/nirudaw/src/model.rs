@@ -48,6 +48,18 @@ impl Note {
             self.4 &= !NOTE_MUTED;
         }
     }
+    // 1.16 feel
+    /// Pinned: FEEL plays it exactly as written.
+    pub fn pinned(&self) -> bool {
+        self.4 & NOTE_PIN != 0
+    }
+    pub fn set_pinned(&mut self, on: bool) {
+        if on {
+            self.4 |= NOTE_PIN;
+        } else {
+            self.4 &= !NOTE_PIN;
+        }
+    }
     /// Set the channel, keeping the flags.
     pub fn set_ch(&mut self, ch: u8) {
         self.4 = (self.4 & !15) | u16::from(ch & 15);
@@ -90,6 +102,9 @@ pub const NOTE_MUTED: u16 = 0x80;
 pub const NOTE_RATCHET: u16 = 0x70;
 /// The chance bits (percent of passes skipped) in a note's channel word.
 pub const NOTE_SKIP: u16 = 0x7f00;
+// 1.16 feel
+/// PIN (FEEL): the note plays exactly as written, FEEL leaves it alone.
+pub const NOTE_PIN: u16 = 0x8000;
 
 /// Whether a note with `chance` percent plays on `pass` (a turn of the
 /// loop; 0 from each start and in every export). Decided from a hash of
@@ -572,6 +587,14 @@ pub struct ClipX {
     pub comps: Vec<NamedComp>,
     #[serde(default, skip_serializing_if = "is_zero_usize")]
     pub active: usize,
+    // 1.16 feel
+    /// FEEL leaves this clip alone (it was baked, or turned off for it).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub feel_off: bool,
+    /// The clip as it was before BAKE FEEL (RESTORE PRE-FEEL brings it
+    /// back) until DISCARD PRE-FEEL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pre_feel: Option<Box<Clip>>,
 }
 
 // 1.11.0 proj
@@ -1099,6 +1122,71 @@ pub struct TrackX {
     /// never the user's own effects or sends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bass_sound: Option<BassMark>,
+    // 1.16 feel
+    /// In the FEEL band: its role and amount (None: not in it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feel: Option<crate::feel::TrackFeel>,
+    // 1.16 drumlayers
+    /// The track whose MIDI clips this one plays too (KIT TO TRACKS: a
+    /// drum piece track playing the kit's MIDI track; its instrument
+    /// answers only its own keys). None in projects from before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub midi_from: Option<u32>,
+    // 1.16 drums2
+    /// KIT OUTPUTS: this audio track plays one output of another track's
+    /// instrument (a NIRUDRUMS drum or room output), taken right after
+    /// the instrument. None in projects from before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aux_from: Option<AuxFrom>,
+    /// BAKE: what was baked into this track's audio, so UNBAKE can bring
+    /// it back. None when it was never baked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baked: Option<Baked>,
+}
+
+// 1.16 drums2
+/// A track's source in another track's instrument outputs (`aux_from`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuxFrom {
+    /// The track whose instrument has the output.
+    pub track: u32,
+    /// The output (0: its first extra output, as the plugin lists them).
+    pub out: u8,
+}
+
+/// What BAKE did to a track (`TrackX::baked`), kept for UNBAKE.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Baked {
+    /// The clip ids BAKE added (the rendered audio).
+    pub clips: Vec<u32>,
+    /// Its KIT OUTPUTS source, taken away while baked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aux_from: Option<AuxFrom>,
+    /// Its MIDI source (a ONE MIDI TRACK piece track), taken away.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub midi_from: Option<u32>,
+    /// Its own clips that BAKE muted (MIDI clips of a piece track).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub muted: Vec<u32>,
+    /// Its instrument's bypass before BAKE (it is bypassed while baked).
+    #[serde(default)]
+    pub bypass: bool,
+    /// Whether the insert effects were baked too (post FX): then they are
+    /// bypassed while baked; the slot ids and their bypass before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fx: Vec<(u32, bool)>,
+    /// Whether FEEL was baked in (its timing and dynamics).
+    #[serde(default)]
+    pub feel: bool,
+    /// A piece track (an instrument) is baked to a new audio track: this
+    /// audio track's source track, kept muted and hidden, and its mute
+    /// and hide before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<u32>,
+    #[serde(default)]
+    pub source_mute: bool,
+    #[serde(default)]
+    pub source_hide: u8,
 }
 
 // 1.12.1 bass
@@ -1228,6 +1316,25 @@ pub struct DrumView {
         deserialize_with = "key_names"
     )]
     pub names: std::collections::BTreeMap<u8, String>,
+    // 1.16 drummer
+    /// DRUMMER: the drum each key played when DRUMMER last wrote or
+    /// fitted the track (key: `drummer::Slot` text, "snare.0.hit"), so a
+    /// groove follows its drums to another kit (FIT TO KIT). Empty in
+    /// projects from before (General MIDI is assumed then).
+    #[serde(
+        default,
+        skip_serializing_if = "std::collections::BTreeMap::is_empty",
+        deserialize_with = "key_names"
+    )]
+    pub roles: std::collections::BTreeMap<u8, String>,
+    /// DRUMMER's rules turned off (`drummer::RULE_*` bits): a crash closes
+    /// an open hi-hat, an accent after a fill.
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub rules_off: u8,
+    /// DRUMMER: LIMB CHECK turned off for this track (`Shift+B`). On for
+    /// new tracks and in projects from before (the field is missing).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub limb_off: bool,
 }
 
 /// Row names by key: JSON writes the keys as strings ("36"), which serde
@@ -1889,6 +1996,10 @@ pub struct Project {
     /// any clip of the project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub noise: Option<Box<crate::denoise::Profile>>,
+    // 1.16 feel
+    /// FEEL, the band's performance feel (None: never used; off).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feel: Option<Box<crate::feel::Feel>>,
 }
 
 impl Project {
@@ -1926,6 +2037,7 @@ impl Project {
             mods: Vec::new(),
             views: Vec::new(),
             noise: None,
+            feel: None,
         }
     }
 

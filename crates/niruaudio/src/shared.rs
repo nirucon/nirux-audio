@@ -103,6 +103,10 @@ pub struct Shared {
     pub strings_gen: AtomicU64,
     /// Data the plugin shows in its displays (`Plugin::scope_len` slots).
     pub scope: Box<[AtomicF32]>,
+    /// The file browser's last folder per field in this instance (kept
+    /// while the plugin lives, whether its window is open or not): the
+    /// browser opens there again.
+    pub browse_dirs: Mutex<Vec<(String, std::path::PathBuf)>>,
     /// A plugin's request to type text into a slot: (prompt, slot).
     text_request: Mutex<Option<(String, usize)>>,
     /// Hearing a file before loading it (`crate::preview`).
@@ -215,6 +219,24 @@ pub struct PresetMark {
 }
 
 impl Shared {
+    /// The file browser's last folder for field `key` in this instance.
+    pub fn browse_dir(&self, key: &str) -> Option<std::path::PathBuf> {
+        self.browse_dirs
+            .lock()
+            .ok()?
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|x| x.1.clone())
+    }
+
+    /// Remember the browser's folder for field `key` in this instance.
+    pub fn set_browse_dir(&self, key: &str, dir: &std::path::Path) {
+        if let Ok(mut v) = self.browse_dirs.lock() {
+            v.retain(|(k, _)| k != key);
+            v.push((key.to_string(), dir.to_path_buf()));
+        }
+    }
+
     pub fn new(params: &'static [ParamInfo]) -> Self {
         Self::with_extras(params, 0, 0)
     }
@@ -225,6 +247,7 @@ impl Shared {
             strings: Mutex::new(vec![String::new(); strings]),
             strings_gen: AtomicU64::new(0),
             scope: (0..scope).map(|_| AtomicF32::new(0.0)).collect(),
+            browse_dirs: Mutex::new(Vec::new()),
             status: Mutex::new(String::new()),
             status_gen: AtomicU64::new(0),
             hw: Default::default(),
@@ -474,6 +497,25 @@ impl Shared {
                 self.strings_gen.fetch_add(1, Ordering::Release);
                 self.generation.fetch_add(1, Ordering::Relaxed);
             }
+        }
+    }
+
+    /// Set several text slots at once: the loader sees them change
+    /// together (one generation step).
+    pub fn set_strings(&self, vs: &[(usize, &str)]) {
+        let mut s = self.strings.lock().unwrap_or_else(|e| e.into_inner());
+        let mut changed = false;
+        for &(i, v) in vs {
+            if let Some(slot) = s.get_mut(i) {
+                if slot != v {
+                    *slot = v.to_string();
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.strings_gen.fetch_add(1, Ordering::Release);
+            self.generation.fetch_add(1, Ordering::Relaxed);
         }
     }
 

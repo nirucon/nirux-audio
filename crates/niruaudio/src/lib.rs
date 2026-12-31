@@ -13,6 +13,7 @@ pub mod browser;
 pub mod cost;
 #[cfg(feature = "snap")]
 pub mod devtools;
+pub mod drumpack;
 pub mod dsp;
 #[cfg(feature = "engines")]
 pub mod engines;

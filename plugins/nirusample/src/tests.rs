@@ -1113,9 +1113,21 @@ fn the_editor_fits_and_uses_every_parameter() {
     let missing: Vec<&str> = used
         .iter()
         .enumerate()
-        // MULTI's articulation, wheel and sustain are set on the PACKS
-        // page (its display draws them with the pack's own names).
-        .filter(|(i, u)| !**u && ![ARTICULATION, WHEEL_XF, SUSTAIN_MODE].contains(i))
+        // MULTI's articulation, wheel and sustain, and the drum pieces'
+        // layer crossfade, curve, round robin and CC4, are set on the
+        // PACKS page (its display draws them with the pack's own names).
+        .filter(|(i, u)| {
+            !**u && ![
+                ARTICULATION,
+                WHEEL_XF,
+                SUSTAIN_MODE,
+                LAYER_XF,
+                VEL_CURVE,
+                RR_MODE,
+                HAT_CC4,
+            ]
+            .contains(i)
+        })
         .map(|(i, _)| PARAMS[i].key)
         .collect();
     assert!(missing.is_empty(), "{missing:?}");

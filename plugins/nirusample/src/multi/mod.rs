@@ -9,6 +9,7 @@
 //! mailbox; a streamer thread fills the stream pool. What the editor
 //! shows of it is in a `View` (registered per instance).
 pub mod autoloop;
+pub mod drumpack;
 pub mod home;
 pub mod inst;
 pub mod pack;
@@ -29,6 +30,9 @@ pub const SLOT_PACK: usize = 8;
 pub const SLOT_PACK_ABS: usize = 9;
 /// Loops set by hand or turned off (see `Inst::apply_loops`).
 pub const SLOT_LOOPS: usize = 10;
+/// Drum pieces (`drumpack`): the piece and its key map.
+pub const SLOT_PIECE: usize = 11;
+pub const SLOT_PIECE_MAP: usize = 12;
 
 /// The streamer of an instance.
 pub type Streamer = niruaudio::stream::Streamer<Inst>;
@@ -93,6 +97,9 @@ pub struct View {
     pub rate: u32,
     pub warnings: Vec<String>,
     pub gen: u64,
+    /// A drum piece (`drumpack`) and its id.
+    pub drum: bool,
+    pub piece: String,
 }
 
 /// An instance's view and the requests the editor makes of the loader.
@@ -172,6 +179,12 @@ fn view_of(inst: &Inst) -> View {
         stereo: inst.chans > 1,
         rate: inst.rate as u32,
         warnings: inst.warnings.clone(),
+        drum: inst.drum.is_some(),
+        piece: inst
+            .drum
+            .as_ref()
+            .map(|d| d.desc.id.clone())
+            .unwrap_or_default(),
         ..Default::default()
     };
     if let Some(a) = inst.arts.first() {
@@ -190,7 +203,24 @@ pub fn load_dir(
     mode: StreamMode,
     progress: &mut dyn FnMut(f32, &str) -> bool,
 ) -> Result<Inst, String> {
-    let d = pack::read(dir)?;
+    load_piece(dir, "", "", host, mode, progress)
+}
+
+/// `load_dir` for a drum piece of a layered drum pack (`piece` empty: the
+/// folder as an instrument pack).
+pub fn load_piece(
+    dir: &std::path::Path,
+    piece: &str,
+    map: &str,
+    host: f32,
+    mode: StreamMode,
+    progress: &mut dyn FnMut(f32, &str) -> bool,
+) -> Result<Inst, String> {
+    let d = if piece.trim().is_empty() {
+        pack::read(dir)?
+    } else {
+        drumpack::load_piece(dir, piece.trim(), map)?
+    };
     inst::build(d, host, mode, progress)
 }
 
@@ -218,6 +248,21 @@ fn short(p: &str) -> String {
 fn apply_settings(shared: &Shared, inst: &Inst) {
     shared.edit(MODE, M_MULTI as f32, Gesture::Single);
     shared.edit(ARTICULATION, 0.0, Gesture::Single);
+    if let Some(d) = inst.drum.as_ref() {
+        // A drum piece: one-shots at their own level, polyphonic, the
+        // pack's velocity amount, crossfade and round robin order.
+        shared.edit(VELOCITY, d.desc.velocity.unwrap_or(25.0), Gesture::Single);
+        shared.edit(LAYER_XF, d.desc.crossfade as f32, Gesture::Single);
+        shared.edit(
+            RR_MODE,
+            if d.desc.cycle { 1.0 } else { 0.0 },
+            Gesture::Single,
+        );
+        shared.edit(SUSTAIN, 100.0, Gesture::Single);
+        shared.edit(VOICE_MODE, 0.0, Gesture::Single);
+        shared.edit(VOICES, 2.0, Gesture::Single);
+        return;
+    }
     let fz = inst.sustain == pack::SustainMode::Freeze;
     shared.edit(SUSTAIN_MODE, if fz { 1.0 } else { 0.0 }, Gesture::Single);
     if let Some(r) = inst.release_ms {
@@ -246,7 +291,7 @@ pub fn spawn(
     let done_w = done.clone();
     let run = move || {
         let mut seen = u64::MAX;
-        let mut loaded: Option<PathBuf> = None;
+        let mut loaded: Option<(PathBuf, String, String)> = None;
         let mut retry: Option<Instant> = None;
         let mut rest = niruaudio::idle::Backoff::new(Duration::from_millis(20));
         while !q.load(Ordering::Acquire) {
@@ -273,9 +318,13 @@ pub fn spawn(
                             // new to the project): the pack brings its
                             // settings, and its folder is listed from now on.
                             let picked = std::path::Path::new(&p).is_absolute() && p != a;
+                            let piece = shared.string(SLOT_PIECE);
+                            let pmap = shared.string(SLOT_PIECE_MAP);
                             if picked {
                                 status.apply.store(true, Ordering::Release);
-                                if !dir.starts_with(&home) {
+                                // Drum packs are listed from the drum
+                                // folders (`home::drum_roots`).
+                                if !dir.starts_with(&home) && piece.trim().is_empty() {
                                     let _ = home::add_folder(&dir);
                                 }
                                 shared.set_string(SLOT_LOOPS, "");
@@ -288,9 +337,10 @@ pub fn spawn(
                                 shared.set_string(SLOT_PACK_ABS, &ra);
                                 seen = shared.strings_gen.load(Ordering::Acquire);
                             }
-                            if loaded.as_ref() != Some(&dir) {
-                                let ok = load(&shared, &dir, host, &mail, &streamer, &status, &q);
-                                loaded = ok.then_some(dir);
+                            let want = (dir.clone(), piece, pmap);
+                            if loaded.as_ref() != Some(&want) {
+                                let ok = load(&shared, &want, host, &mail, &streamer, &status, &q);
+                                loaded = ok.then_some(want);
                             } else if let Some(i) = status.inst() {
                                 // Loops changed (the editor, an undo).
                                 i.apply_loops(&shared.string(SLOT_LOOPS));
@@ -340,14 +390,19 @@ pub fn spawn(
 
 fn load(
     shared: &Shared,
-    dir: &std::path::Path,
+    want: &(PathBuf, String, String),
     host: f32,
     mail: &Mailbox<Loaded>,
     streamer: &Streamer,
     status: &Status,
     quit: &AtomicBool,
 ) -> bool {
-    let name = short(&dir.to_string_lossy());
+    let dir: &std::path::Path = &want.0;
+    let name = if want.1.trim().is_empty() {
+        short(&dir.to_string_lossy())
+    } else {
+        format!("{} {}", short(&dir.to_string_lossy()), want.1.trim())
+    };
     status.set(|v| {
         *v = View {
             state: V_LOADING,
@@ -384,7 +439,7 @@ fn load(
                 .as_deref()
                     == Some(dir))
     };
-    match load_dir(dir, host, StreamMode::Auto, &mut progress) {
+    match load_piece(dir, &want.1, &want.2, host, StreamMode::Auto, &mut progress) {
         Ok(inst) => {
             inst.apply_loops(&shared.string(SLOT_LOOPS));
             let inst = Arc::new(inst);

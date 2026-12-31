@@ -632,8 +632,16 @@ the sound.
 `NIRUDAW_MUSIC`), DRUMS (`~/Music/Drum-machines`) and LIBRARY (the
 NIRUSAMPLE library). Folders first, then the sounds (WAV, FLAC, AIFF, MP3,
 OGG). Click a sound to hear it (it plays through the master, also while
-the song stands still; click again or `Escape` to stop); `Up`, `Down`,
-`Enter` and `Backspace` walk the list.
+the song stands still; click again or `Escape` to stop); `Up` and `Down`
+walk the list.
+
+Going back up the folder tree: the `..` row at the top, `Backspace` or
+`Left` go up one folder, and the folder you came out of is selected and
+scrolled into view. `Enter` or `Right` open the selected folder. The path
+under the tabs is a row of crumbs (for example `DRUMS > NIRU Drum Samples
+> NIRU-DS-BLACKWINTER > RIDES`); click any of them to go straight there.
+Long names are cut short with `..`. Each tab remembers its last folder,
+and the panel opens where you were the next time NIRUDAW starts.
 
 Drag a sound out of the panel:
 
@@ -2093,6 +2101,90 @@ between notes and hits; the choice is saved with the track.
   tracks is one undo step. Hits can be selected in the shown track's
   rows.
 
+### DRUMMER: drum parts by role
+
+DRUMMER (1.16) writes drum parts the way a drummer thinks: kick, snare,
+hi-hat closed or open, the second crash, the floor tom, not note numbers.
+It finds the keys of the kit the track plays, so the same groove lands on
+the right drums of any kit, and a part follows its drums when you switch
+kit or pack.
+
+- **The first step**: open a drum clip (HITS) and press `B`, or click
+  **DRUMMER  B** in the header (the first button after HITS). The menu's
+  title says where the kit's keys come from: THE PIECE TRACKS (ONE MIDI
+  TRACK with NIRUSAMPLE piece tracks), THE DRUM PACK (a NIRUDRUMS pack
+  kit, its kit map and character), THE ROW NAMES, or GENERAL MIDI.
+- **Rows by limb**: a kit's rows are in three groups, with a line and a
+  small name between them: CYMBALS (crashes, china, splash, hi-hat, ride)
+  at the top, DRUMS (snare and its articulations, toms high to low,
+  percussion) in the middle, and FEET (hi-hat pedal and kick) at the
+  bottom. The rows have the kit's own names. A whole kit shows its main
+  rows: the rare ways to play (chokes, flams, tight or half closed hat,
+  foot splash, edges, a second key of the same drum) show when they have
+  hits or a name, or when you choose every row (USED ROWS off). After
+  DRUMMER writes, USED ROWS shows the rows with hits. NIRUDRUMS without
+  a pack uses its own keys for those articulations (21 to 34). Pad
+  machines (NIRUPULSE, NIRUBEAT), slices and one-sample tracks keep their
+  own order.
+- **Ghost notes**: a hit softer than velocity 50 is drawn small and
+  hollow, so ghost notes stand apart from the backbeat.
+- **HAT CC4** (in the header) shows the hi-hat openness lane (CC4) under
+  the velocity lane; it shows by itself when the clip has CC4 already.
+  Draw in it as in any controller lane.
+- **GROOVE**: starter grooves for the styles NIRUDAW is made for: BLAST
+  BEAT, D-BEAT, DOOM HALF TIME, FUNERAL DOOM, BLACK METAL TREMOLO, DEATH
+  GALLOP and AMBIENT RITUAL. A groove fills the bars of the selected hits,
+  or the whole clip when nothing is selected; the hits there are replaced.
+  The status line says the tempo it is made for (the tempo is never
+  changed).
+- **FILL AT THE PLAYHEAD BAR**: TOMS DOWN, SNARE ROLL, FLAMS AND FLOOR
+  and DOOM TOMS at the end of the bar with the playhead (the clip's last
+  bar when the playhead is outside it). With ACCENT AFTER A FILL on, the
+  1 after it gets a crash and the kick, and the hi-hat or ride hit there
+  goes (the hand is on the crash). **SWAP FILL** puts the next fill in
+  place of the one there.
+- **VARY**: BUSIER (ghost notes on the snare, hats between, a second
+  kick now and then), SPARSER (the soft hits off the beat go, the 1, the
+  backbeat and the crashes stay), LONGER (twice as long, the second time a
+  little louder at the end) and SHORTER (the first half). It works on the
+  bars of the selected hits, or the whole clip.
+- **SAVE PHRASE** keeps the selected hits by role as PHRASE 1, PHRASE 2
+  and so on (in `drum-phrases.json` in NIRUDAW's settings folder, so they
+  are there in every project). **PUT PHRASE AT THE PLAYHEAD** puts one
+  back at the bar with the playhead, on whatever kit the track plays.
+- **IMPORT .MID BY ROLE**: any Standard MIDI File, read as General MIDI
+  drums (channel 10 when the file has it) and written on the kit's keys:
+  a pack's demo MIDI (its `MIDI` and `Demos` folders) is listed first,
+  then the project folder and `~/Music/MIDI`. It goes at the clip's
+  start, or at the bar of the selected hits.
+- **FIT TO KIT** happens by itself: when the NIRUDRUMS pack, kit map
+  or character of a track DRUMMER writes to changes, or the piece of one
+  of its KIT TO TRACKS piece tracks, every hit moves to the same role on
+  the new kit (four toms spread over two, a third crash plays the second,
+  a half open hat plays open), in the same undo step as the kit change,
+  and the status line says "Moved 12 hits to the new kit (Ctrl+Z
+  undoes)". When the roles the part uses keep their keys, nothing is
+  touched. Hits whose drum the new kit lacks keep their notes, and the
+  status line names them ("no china in this kit: 4 hits kept on key
+  52"). FIT TO KIT in the menu does the same by hand, for a kit changed
+  some other way (row names, an older project).
+- **CLEAN UP PADS** (after recording from pads): a double trigger (the
+  same pad twice within 35 ms) keeps the harder hit, and the hits move
+  toward the grid by the quantize strength (the Q strip's STRENGTH). The
+  velocities stay as played. It works on the selected hits, or all.
+- **LIMB CHECK** (`Shift+B`; on for new drum tracks, kept per track in
+  the project, and on in projects from before) marks with a soft orange
+  line and dot where two hands and two feet could not play the part: three
+  or more hands at once, an open hi-hat while the foot closes it, a foot
+  splash while a hand hits the hat, strokes faster than two hands or two
+  feet go, a double kick while the hi-hat foot plays. Double kick and blast
+  beats are fine. It only marks; it never changes or blocks anything.
+- **Rules**, each with a tick in the menu and kept per track:
+  CRASH CLOSES THE HI-HAT (a crash after an open hat gets a pedal hit, so
+  the open hat stops) and ACCENT AFTER A FILL.
+- Every DRUMMER edit is one undo step (`Ctrl+Z`), and the status line
+  says what was written.
+
 ### Drum kits from tracks and folders
 
 Drums programmed as one NIRUSAMPLE per drum (a KICK, a SNARE and a HAT
@@ -2138,9 +2230,8 @@ tracks are left as they are. In one undo step:
 
 Each drum lands on NIRUDRUMS' own mixer channel (KICK, SNARE, TOM 1 to 4,
 HI-HAT, RIDE, CYMBALS, PERC), whose faders are in its window. NIRUDAW does
-not route an instrument's extra outputs to separate tracks yet: keep the
-separate NIRUSAMPLE tracks (unmute them, mute the kit) when a drum needs
-its own effects.
+not route an instrument's extra outputs to separate tracks; KIT TO
+TRACKS (below) puts every drum on a track of its own instead.
 
 **NEW KIT FROM FOLDER**: in the sample panel (`B`), NEW KIT for the
 folder shown, or a right click on a folder. The folder becomes a
@@ -2155,6 +2246,101 @@ step.
 Kit folders count as used audio while a track plays them (DISK does not
 offer them for cleanup, ARCHIVE takes them along), and after the project
 folder was moved, COLLECT points the kit at the project's own copy again.
+
+### Layered drum packs and KIT TO TRACKS
+
+A layered drum pack has every drum recorded at several velocities and
+several takes per velocity (files named like `SNARE_FrozenLake_RAW_v3_rr2`,
+the format is NIRU-DS drum pack v1.1, `docs/DRUMPACK.md`). 1.16.0 reads
+every NIRU-DS pack without a sidecar file: one-sample packs, names that
+start with their MIDI note (`47_GreatFrame.wav`), group folders with any
+common name (`Kicks/`, `Hats/`), characters (variants such as RAW, ROOM,
+GATED, MACHINE: a kit switches all its drums to one) and mic layers
+(`RoomOnly/`, `CrushedOnly/`, `FarOnly/`: the room or crushed mic of each
+hit plays with it at the kit map's level). A pack without kit maps gets an
+AUTO KIT: its drums on General MIDI keys, everything else (bells, drones,
+field recordings) on pads after them. `nirudaw pack-check DIR` says what
+a pack holds.
+NIRUSAMPLE plays one drum of it as one sound: a **drum piece**. Pick it on
+NIRUSAMPLE's PACKS page: a layered pack (from the instrument folders, or
+from `~/Music/Drum-machines/NIRU Drum Samples` and `~/Music/Drum-machines`)
+opens to its pieces; a double click loads one.
+
+- The velocity picks the layer (the pack's ranges, a kit SFZ's, or an
+  even split). **X-FADE** fades two neighbouring layers into each other
+  near their boundary; **CURVE** reaches the loud layers sooner (+) or
+  later (-). Velocity sets the level within a layer as the pack says.
+- Round robins: **RR RANDOM** never plays the same take twice in a row,
+  **RR IN TURN** plays them in order (as an SFZ does).
+- The hi-hat is one piece with all its articulations, each on a key
+  (shown on the PLAYING panel: Closed 42, Pedal 44, Open 46, and from
+  1.16.0 the others outside the General MIDI toms: TightClosed 64,
+  HalfClosed 65, HalfOpen 66, FootSplash 67, Shank 68; a kit map wins). A closing hat stops a
+  ringing open one with a short fade. **CC4 HAT** lets the pedal (CC4)
+  pick how open every hit is and closing it stops the ring. The ride
+  plays Bow, Bell and Edge by key; aftertouch chokes a cymbal.
+
+**KIT TO TRACKS** puts a drum kit's pieces on tracks of their own, so each
+drum gets its own effects, sends, fader and automation. Right click a
+NIRUDRUMS track that plays an SFZ kit (a layered pack's `FROST.sfz`, any
+SFZ) or a layered pack folder:
+
+- **KIT TO TRACKS (ONE MIDI TRACK)**: one NIRUSAMPLE track per piece the
+  clips play (the kick, each snare, the hi-hat with all its keys, the ride,
+  each cymbal, each tom), all in a folder named after the kit. The
+  NIRUDRUMS track stays first in the folder as the MIDI track (bypassed,
+  renamed `... MIDI`): edit the drums there, in its drum grid, with FEEL;
+  every piece track plays its notes, each only its own keys. 1.16.0: pads
+  played into the MIDI track (armed, or the selected input track) reach
+  the piece tracks live too, and muting or soloing the MIDI track mutes
+  or solos the whole kit.
+- **KIT TO TRACKS (SPLIT CLIPS)**: the same tracks, each with its own
+  clips (the notes of its keys at the same places), in a folder; the
+  NIRUDRUMS track is muted. With FEEL on, each piece track gets its role
+  (kick, snare, hi-hat ...) with the kit's amount.
+
+From an SFZ kit the tracks play exactly the kit's samples, layers, round
+robins and chokes, on the keys NIRUDRUMS played them (its Mapping), and
+their faders and pans carry NIRUDRUMS' piece levels, channel faders, pans
+and output, so they sound as the kit did. NIRUDRUMS' humanizing,
+variation, room and tuning do not carry over (the message says so). One
+undo step either way. Deleting the MIDI track leaves the piece tracks
+with their own clips only.
+
+### KIT OUTPUTS: a track per drum from one NIRUDRUMS
+
+NIRUDRUMS 2.0 has a stereo output per drum (kick, snare, six toms,
+hi-hat, ride, cymbals) and for the overhead, room, crushed and far mics:
+19 besides the main mix. Right click its track and choose
+**KIT OUTPUTS (A TRACK PER DRUM)**: an audio track for every output the
+kit uses, named after it (KICK, SNARE, ROOM ...), in a folder with the
+NIRUDRUMS track first. Each output track plays its drum, right after
+NIRUDRUMS and before the kit track's own effects, so it gets its own
+effects, sends, fader and automation. The kit no longer plays those
+drums on its main output, so nothing is heard twice; the outputs are
+lined up with NIRUDRUMS' latency, so close and room mics stay in phase.
+Muting or soloing the NIRUDRUMS track mutes or solos its outputs. One
+undo step (`Ctrl+Z`). The same NIRUDRUMS in REAPER or another CLAP host
+shows the outputs as extra audio ports.
+
+### BAKE TO AUDIO and UNBAKE
+
+When the drums are right, before the mix, bake them: right click a kit
+output track, a piece track (KIT TO TRACKS), or the kit's folder to bake
+every one in it, and choose:
+
+- **BAKE TO AUDIO (WITH EFFECTS)**: rendered after the track's effects;
+  the effects are bypassed while baked (they are in the audio).
+- **BAKE TO AUDIO (BEFORE EFFECTS)**: rendered before them; the effects
+  go on playing on the audio.
+
+The audio has the notes as they play, with FEEL. A kit output track keeps
+its place, fader, sends and output and gets the audio as a clip; a piece
+track gets an audio track under it with its fader, pan, sends, output
+and folder, and is itself muted and hidden. Nothing is thrown away: the
+MIDI, NIRUDRUMS and NIRUSAMPLE stay in the project, so `Ctrl+Z`, or
+**UNBAKE (PLAY THE INSTRUMENT AGAIN)** at any time later, brings them back
+(on a folder: every baked track in it).
 
 ### NIRUBASS tracks: playing bass from MIDI
 
@@ -3221,6 +3407,102 @@ BREAK, END, DROP, HOOK, PART and the numbers one to eight; REFRAIN says
 called "part" and its number. Settings > TIME > Click: VOICE CUES on or
 off and its level (0, -6, -12 or +6 dB against the click). It is on in
 new and old projects; it only speaks when the click does.
+
+## Feel
+
+FEEL makes programmed drums, bass and keys sound played: a drummer's
+accents and drift, a tired foot at the end of a long double kick part,
+ghost notes that stay soft, a bassist on the kick or laid back, a pianist's
+rolled chords. It is meant for music that should live (doom, funeral doom,
+black, death, ambient and ritual), not for tight, straight music. Your
+notes never move: FEEL changes what is played, and BAKE writes it into the
+clips when you are happy.
+
+FEEL is off until you start it.
+
+1. Click **FEEL** in the top bar (after CLICK), or `Ctrl+Alt+Shift+F`. The
+   chooser lists every MIDI track with the role FEEL suggests (from the
+   track's name, its NIRUSAMPLE sample or pack, NIRUDRUMS as a whole kit,
+   NIRUBASS as bass, synths as pads). None is ticked.
+2. Tick the tracks that play in the band. Click a role to change it
+   (KICK, SNARE, HI-HAT, RIDE, TOMS, CYMBALS, DRUM KIT, BASS, KEYS, PAD /
+   SYNTH; a right click goes back). Drag a track's amount (100 % is the
+   band's).
+3. Pick a **STYLE**: DOOM, FUNERAL DOOM, BLACK RAW, BLACK ATMOSPHERIC,
+   DEATH OLD SCHOOL, DEATH TIGHT, AMBIENT / RITUAL (ROCK 8 and ROCK 16 as
+   extras). Each style sets its own AMOUNT (DEATH TIGHT is light).
+4. Press **START FEEL** (or Enter). From now on every change in the
+   chooser is heard at once and is an undo step.
+
+Play and listen. **`F`** while it plays switches A/B: B is the band as
+written, A with FEEL (the chip shows B; a right click on the chip does the
+same). A/B is only what you hear: an export always has FEEL when it is on.
+
+The controls:
+
+- **AMOUNT**: how much feel. **ENERGY**: softer and laid back (low) to
+  harder and pushing (high). Energy can follow the arrangement: each part
+  can have its own (the project's `part_energy`), or a curve over the song.
+- **NEW TAKE**: the same feel, played another time (a new seed). The
+  same take always plays the same, in every playback and export, so you
+  can record guitars against it.
+- **MORE**: ACCENT, PUSH / LAY BACK, DRIFT (how much the band leans
+  together), LENGTH, KEYS SPREAD (how chords are rolled) and TOP VOICE.
+- **TEMPO BREATHING** (in MORE, off by default): the whole band breathes
+  a little in tempo, and the click follows it. Audio you recorded does not
+  move, so with audio in the project the chooser offers **LOCK FEEL**:
+  locked, nothing that changes the sound can change until you unlock it.
+
+What FEEL does, by role:
+
+- drums: accents by the place in the bar (the downbeat, the backbeat, the
+  offbeats); fast notes lower and more even, slow notes with a wide range;
+  fatigue over long blasts and double kick (the velocity sinks and the
+  timing wobbles, and it comes back after a break); the left foot and the
+  other hand a little weaker in fast runs; the hi-hat lighter on the
+  backbeat; ghost notes stay soft; fills rise; crashes speak at the start
+  of a part; timing moves by a share of the note step, never by fixed
+  milliseconds; the whole band leans together;
+- bass: on the kick where they play together, or laid back in the doom
+  styles, with its own feel for note lengths;
+- keys: chords rolled a little, the top voice brought out, the left hand
+  softer and a little later, lengths that vary, a slow rubato; pads and
+  synths vary less.
+
+Fine-tuning:
+
+- The Edit view shows **shadows** where FEEL plays each note (stronger is
+  louder) under the notes as you wrote them. Edit the notes; the shadows
+  follow.
+- **PIN (FEEL)** in the note menu or `Shift+P` keeps the selected notes
+  exactly as written (a small mark on the note).
+- In a clip's menu: **FEEL OFF FOR CLIP** (and on again), **BAKE FEEL
+  INTO CLIP**. The track menu has **FEEL...** and **BAKE FEEL INTO
+  CLIPS**; the chooser has **BAKE INTO CLIPS** for the whole band.
+- BAKE writes real notes that play exactly as FEEL played them and turns
+  FEEL off for those clips. `Ctrl+Z` undoes it. The clip from before is
+  kept in the project: **RESTORE PRE-FEEL** brings it back later, even
+  after saving, until you choose **DISCARD PRE-FEEL**.
+- Each track in the band has a chip in its header ("HH 70%"); a click
+  opens the chooser on that track. STOP FEEL turns FEEL off and keeps
+  everything for the next time.
+
+FEEL works on the notes NIRUDAW sends, before the instrument: NIRUSAMPLE,
+NIRUBASS, every other instrument and MIDI out get the same notes, so
+layered instruments stay together. Notes an instrument makes itself (an
+arpeggiator, a sequencer inside a plugin) and live playing and monitoring
+are never changed. MIDI that was played in (off the grid) gets half the
+amount, as it has its own feel already.
+
+On a whole kit track (NIRUDRUMS, or the MIDI track of KIT TO TRACKS) each
+note gets the role of its drum: by its row's name in the drum grid (a
+layered kit's own keys, `SNARE ...` on 70, `HAT HALFCLOSED` on 55), else by
+its General MIDI key. Ghost notes stay soft, so on a piece with five
+velocity layers they stay in the two soft layers, and the hi-hat's
+articulation keys keep the hi-hat's role.
+
+Settled for this version: `F` is the A/B key; one ENERGY for the whole
+band (by part or as a curve); played-in MIDI gets half the amount.
 
 ## Mixing and automation
 
@@ -4535,6 +4817,13 @@ plugins are checked about every 2.5 s instead of every quarter second
 until something changes (a note, input, a knob in their window): a
 stopped project costs about half the engine CPU it did in 1.2.
 
+Playing, a plugin that sleeps through a rest is woken a moment (about
+150 ms) before its track's next clip or note, also across the loop end,
+one track at a time: a guitar, a bass and keys that come in together
+after a rest no longer make a dropout. Armed and monitoring tracks are
+left as they are (their input keeps them awake), and sleeping saves as
+much as before everywhere else.
+
 Measured before the worker threads (1.1.0, one thread):
 
 | Project | DSP load (average, peak) | Engine CPU | Memory |
@@ -4765,6 +5054,7 @@ The defaults:
 | `Alt+K` | jump to the next clip mark | | `Alt+Shift+K` | the previous clip mark |
 | `C`, `Shift+C` | click, count-in (0, 1, 2 bars) | | `Ctrl+Alt+C` | pre-roll |
 | `I` | input monitoring (auto, on, off) | | `L` | loop |
+| `Ctrl+Alt+Shift+F` | FEEL (the chooser) | | `F` (FEEL on, playing) | FEEL A/B |
 | `Enter`, `F2` | edit the selected clip | | `Insert` | new MIDI clip |
 | `M`, `Alt+S` | mute, solo the selected track | | `N`, `Ctrl+T` | new track |
 | `Ctrl+B` | new bus | | `S`, `J` | split (at the mouse over a clip), join MIDI clips |

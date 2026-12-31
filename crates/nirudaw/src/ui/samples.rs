@@ -36,10 +36,45 @@ pub struct Samples {
     /// A file being dragged out: (path, x, y).
     pub dragging: Option<(PathBuf, f32, f32)>,
     down: Option<(usize, f32, f32)>,
+    // 1.16 browse
+    /// The folder to select once the list is read (the one we came up
+    /// out of).
+    select_after: Option<PathBuf>,
+    /// The path's crumbs as last drawn: (where, folder).
+    crumbs: Vec<(R, PathBuf)>,
+    /// Rows that fit (as last drawn).
+    fit: usize,
+    /// The last folders, kept for the next start (in memory in tests).
+    store: niruaudio::filebrowse::Store,
+}
+
+/// The key the last folder of root tab `i` is kept under.
+fn last_key(i: usize) -> String {
+    format!("nirudaw.samples.{i}")
+}
+
+/// The browser's folder memory: on disk, in memory for tests (or when
+/// NIRUDAW_MUSIC points elsewhere).
+fn store() -> niruaudio::filebrowse::Store {
+    if cfg!(test) || std::env::var_os("NIRUDAW_MUSIC").is_some() {
+        niruaudio::filebrowse::Store::load(None)
+    } else {
+        niruaudio::filebrowse::Store::load(Some(&niruaudio::gui::theme::config_home()))
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's own music folder (each test runs on its thread).
+    static TEST_MUSIC: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 
 /// The music folder (NIRUDAW_MUSIC for tests).
 fn music() -> PathBuf {
+    #[cfg(test)]
+    if let Some(d) = TEST_MUSIC.with(|m| m.borrow().clone()) {
+        return d;
+    }
     if let Some(d) = std::env::var_os("NIRUDAW_MUSIC") {
         return PathBuf::from(d);
     }
@@ -65,7 +100,12 @@ impl Default for Samples {
 
 impl Samples {
     pub fn new() -> Samples {
-        Samples {
+        Samples::with_store(store())
+    }
+
+    /// With this folder memory: the panel opens where it was last.
+    fn with_store(store: niruaudio::filebrowse::Store) -> Samples {
+        let mut s = Samples {
             open: false,
             root: 0,
             dir: music(),
@@ -76,7 +116,80 @@ impl Samples {
             sel: None,
             dragging: None,
             down: None,
+            select_after: None,
+            crumbs: Vec::new(),
+            fit: 20,
+            store,
+        };
+        // 1.16 browse: where the panel was last time.
+        if let Some(d) = s
+            .store
+            .last_folder("nirudaw.samples")
+            .filter(|d| d.is_dir())
+        {
+            let rs = roots();
+            if let Some(i) = (0..rs.len())
+                .filter(|&i| d.starts_with(&rs[i].1))
+                .max_by_key(|&i| rs[i].1.components().count())
+            {
+                s.root = i;
+                s.dir = d;
+            }
         }
+        s
+    }
+
+    // 1.16 browse
+    /// Show folder `d` (remembered for the tab and the next start).
+    fn set_dir(&mut self, d: PathBuf) {
+        self.store.set_last_folder(&last_key(self.root), &d);
+        self.store.set_last_folder("nirudaw.samples", &d);
+        self.dir = d;
+        self.hover = None;
+    }
+
+    /// Whether the folder shown is below its tab's root (it can go up).
+    fn can_up(&self) -> bool {
+        let root = &roots()[self.root].1;
+        self.dir != *root && self.dir.starts_with(root)
+    }
+
+    /// Up one folder, the folder we came out of selected and in view.
+    pub fn up(&mut self) -> bool {
+        if !self.can_up() {
+            return false;
+        }
+        let Some(p) = self.dir.parent().map(Path::to_path_buf) else {
+            return false;
+        };
+        let from = self.dir.clone();
+        self.set_dir(p);
+        self.select_after = Some(from);
+        true
+    }
+
+    /// Go to `d` (a crumb): when it is above the folder shown, the
+    /// folder on the way down is selected.
+    fn go_to(&mut self, d: PathBuf) {
+        let from = self.dir.clone();
+        let child = from
+            .strip_prefix(&d)
+            .ok()
+            .and_then(|r| r.components().next())
+            .map(|c| d.join(c));
+        self.set_dir(d);
+        self.select_after = child;
+    }
+
+    /// The folder shown (tests and the e2e).
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// The selected row's name.
+    pub fn selected_name(&self) -> Option<String> {
+        self.sel
+            .and_then(|i| self.rows().get(i).map(|e| e.name.clone()))
     }
 
     /// The panel and the rest of `r`.
@@ -98,6 +211,21 @@ impl Samples {
         self.listed = Some(self.dir.clone());
         self.scroll = 0;
         self.sel = None;
+        // 1.16 browse: the folder we came up out of, selected and in view.
+        if let Some(f) = self.select_after.take() {
+            if let Some(i) = self
+                .rows()
+                .iter()
+                .position(|e| e.path == f && e.name != "..")
+            {
+                self.sel = Some(i);
+                let fit = self.fit.max(1);
+                if i >= fit {
+                    self.scroll = i + 1 - fit / 2 - 1;
+                    self.scroll = self.scroll.min(i);
+                }
+            }
+        }
     }
 
     fn rows(&self) -> Vec<Ent> {
@@ -143,17 +271,12 @@ impl Samples {
         for (i, tr) in Self::tabs(r).iter().enumerate() {
             w::button(c, *tr, pal, roots()[i].0, false, self.root == i);
         }
-        let rel = self
-            .dir
-            .strip_prefix(&roots()[self.root].1)
-            .ok()
-            .map(|p| p.display().to_string())
-            .unwrap_or_default();
         let kit = self.has_sounds();
         if kit {
             w::button(c, Self::kit_r(r), pal, "NEW KIT", false, false);
         }
-        w::text_in(
+        // 1.16 browse: the path as crumbs, each a way back up.
+        self.draw_crumbs(
             c,
             R::new(
                 r.x + 8.0,
@@ -161,17 +284,13 @@ impl Samples {
                 r.w - 16.0 - if kit { 76.0 } else { 0.0 },
                 18.0,
             ),
-            Face::Sans,
-            9.0,
-            Align::Left,
-            pal.label,
-            1.0,
-            &format!("{} / {}", roots()[self.root].0, rel),
+            ctx,
         );
         let lr = Self::list_r(r);
         c.rrect(lr, 3.0, pal.inset, 1.0);
         let rows = self.rows();
         let fit = (lr.h / ROW).floor() as usize;
+        self.fit = fit.max(1);
         if rows.is_empty() {
             w::text_in(
                 c,
@@ -230,6 +349,119 @@ impl Samples {
         }
     }
 
+    // 1.16 browse
+    /// The crumbs of the folder shown: the tab's name, then each folder
+    /// below it; the first ones go when the rest does not fit.
+    fn crumb_list(&self) -> Vec<(String, PathBuf)> {
+        let (name, root) = roots()[self.root].clone();
+        let mut v = vec![(name.to_string(), root.clone())];
+        if let Ok(rest) = self.dir.strip_prefix(&root) {
+            let mut p = root;
+            for comp in rest.components() {
+                p.push(comp);
+                v.push((comp.as_os_str().to_string_lossy().into_owned(), p.clone()));
+            }
+        }
+        v
+    }
+
+    fn draw_crumbs(&mut self, c: &mut Canvas, at: R, ctx: &Ctx) {
+        let pal = ctx.pal;
+        self.crumbs.clear();
+        let list = self.crumb_list();
+        let sep = " > ";
+        let sw = c.text_width(Face::Sans, 9.0, sep, 0.0);
+        let mut widths: Vec<f32> = list
+            .iter()
+            .map(|(n, _)| c.text_width(Face::Sans, 9.0, n, 0.0).min(at.w * 0.5))
+            .collect();
+        let n = list.len();
+        let sum = |w: &[f32], from: usize| -> f32 {
+            w[0] + w[from..].iter().map(|x| x + sw).sum::<f32>()
+                + if from > 1 { c_dots() + sw } else { 0.0 }
+        };
+        // Too long: the folders between the tab and the one shown get
+        // narrower (cut with ".."), then the first ones go ("..").
+        if n > 2 && sum(&widths, 1) > at.w {
+            let room = at.w - widths[0] - widths[n - 1] - sw * (n - 1) as f32;
+            let each = (room / (n - 2) as f32).max(30.0);
+            for w in &mut widths[1..n - 1] {
+                *w = w.min(each);
+            }
+        }
+        let mut from = 1;
+        while from + 1 < n && sum(&widths, from) > at.w {
+            from += 1;
+        }
+        let mut x = at.x;
+        let last = list.len() - 1;
+        let put = |c: &mut Canvas, k: usize, crumbs: &mut Vec<(R, PathBuf)>, x: &mut f32| {
+            let (n, p) = &list[k];
+            let wd = widths[k];
+            let rr = R::new(*x - 2.0, at.y, wd + 4.0, at.h);
+            let here = k == last;
+            let shown = fit_to(c, n, wd);
+            c.text(
+                Face::Sans,
+                9.0,
+                *x,
+                at.y + 4.0,
+                Align::Left,
+                if here { pal.text } else { pal.label },
+                1.0,
+                &shown,
+            );
+            if !here {
+                crumbs.push((rr, p.clone()));
+            }
+            *x += wd;
+        };
+        put(c, 0, &mut self.crumbs, &mut x);
+        if from > 1 {
+            c.text(
+                Face::Sans,
+                9.0,
+                x,
+                at.y + 4.0,
+                Align::Left,
+                pal.label,
+                1.0,
+                sep,
+            );
+            x += sw;
+            c.text(
+                Face::Sans,
+                9.0,
+                x,
+                at.y + 4.0,
+                Align::Left,
+                pal.label,
+                1.0,
+                "..",
+            );
+            x += c_dots();
+        }
+        for k in from..list.len() {
+            c.text(
+                Face::Sans,
+                9.0,
+                x,
+                at.y + 4.0,
+                Align::Left,
+                pal.label,
+                0.7,
+                sep,
+            );
+            x += sw;
+            put(c, k, &mut self.crumbs, &mut x);
+        }
+    }
+
+    /// The crumbs' places as last drawn (tests and the e2e).
+    pub fn crumb_rects(&self) -> Vec<(R, PathBuf)> {
+        self.crumbs.clone()
+    }
+
     /// The ghost of a dragged file (drawn over the view).
     pub fn draw_ghost(&self, c: &mut Canvas, ctx: &Ctx, hint: &str) {
         let Some((p, x, y)) = &self.dragging else {
@@ -276,8 +508,24 @@ impl Samples {
             MouseEv::Down { button, .. } => {
                 for (i, tr) in Self::tabs(r).iter().enumerate() {
                     if tr.contains(m.x, m.y) {
+                        // 1.16 browse: each tab opens where it was.
                         self.root = i;
-                        self.dir = roots()[i].1.clone();
+                        let root = roots()[i].1.clone();
+                        let d = self
+                            .store
+                            .last_folder(&last_key(i))
+                            .filter(|d| d.is_dir() && d.starts_with(&root))
+                            .unwrap_or(root);
+                        self.set_dir(d);
+                        out.push(Action::Redraw);
+                        return true;
+                    }
+                }
+                if button == 1 {
+                    if let Some((_, p)) =
+                        self.crumbs.iter().find(|c| c.0.contains(m.x, m.y)).cloned()
+                    {
+                        self.go_to(p);
                         out.push(Action::Redraw);
                         return true;
                     }
@@ -303,9 +551,10 @@ impl Samples {
                     return true;
                 };
                 let e = self.rows()[i].clone();
-                if e.dir {
-                    self.dir = e.path;
-                    self.hover = None;
+                if e.dir && e.name == ".." {
+                    self.up();
+                } else if e.dir {
+                    self.set_dir(e.path);
                 } else {
                     self.sel = Some(i);
                     self.down = Some((i, m.x, m.y));
@@ -375,8 +624,9 @@ impl Samples {
         out.push(Action::Redraw);
     }
 
-    /// Up and Down move through the files (each one heard), Enter opens
-    /// a folder, Backspace goes up, Escape stops hearing.
+    /// Up and Down move through the files (each one heard), Enter or
+    /// Right opens a folder, Backspace or Left goes up (the folder we came
+    /// out of selected), Escape stops hearing.
     pub fn key(&mut self, k: &KeyEvent, out: &mut Vec<Action>) -> bool {
         let rows = self.rows();
         match k.key {
@@ -402,18 +652,19 @@ impl Samples {
                 out.push(Action::Redraw);
                 true
             }
-            Some(Key::Enter) => {
-                if let Some(e) = self.sel.and_then(|i| rows.get(i)) {
-                    if e.dir {
-                        self.dir = e.path.clone();
-                        out.push(Action::Redraw);
+            Some(Key::Enter) | Some(Key::Right) => {
+                if let Some(e) = self.sel.and_then(|i| rows.get(i)).cloned() {
+                    if e.dir && e.name == ".." {
+                        self.up();
+                    } else if e.dir {
+                        self.set_dir(e.path);
                     }
+                    out.push(Action::Redraw);
                 }
                 true
             }
-            Some(Key::Backspace) => {
-                if let Some(e) = rows.first().filter(|e| e.name == "..") {
-                    self.dir = e.path.clone();
+            Some(Key::Backspace) | Some(Key::Left) => {
+                if self.up() {
                     out.push(Action::Redraw);
                 }
                 true
@@ -425,6 +676,23 @@ impl Samples {
             _ => false,
         }
     }
+}
+
+/// The width of "..".
+fn c_dots() -> f32 {
+    10.0
+}
+
+/// `text` cut to `w` (".." at the end).
+fn fit_to(c: &mut Canvas, text: &str, w: f32) -> String {
+    if c.text_width(Face::Sans, 9.0, text, 0.0) <= w + 0.5 {
+        return text.to_string();
+    }
+    let mut t: String = text.to_string();
+    while !t.is_empty() && c.text_width(Face::Sans, 9.0, &format!("{t}.."), 0.0) > w {
+        t.pop();
+    }
+    format!("{t}..")
 }
 
 /// A folder's sub-folders and sounds, folders first, by name.
@@ -558,5 +826,137 @@ mod tests {
         assert!(!s.has_sounds());
         assert_eq!(kit(&click(&mut s, k.cx(), k.cy(), 1)), None);
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    // 1.16 browse
+    /// Back up the tree: Backspace or Left goes up with the folder we came
+    /// out of selected and in view, Right or Enter opens, a crumb goes
+    /// straight back, and the panel opens again where it was; a picture
+    /// with `NIRUDAW_SHOTS=<dir>`.
+    #[test]
+    fn the_panel_goes_up_the_tree_and_remembers_where_it_was() {
+        use crate::ipc::Status;
+        use crate::model::Project;
+        use niruaudio::gui::canvas::Fonts;
+        use niruaudio::gui::theme::{builtin, Palette};
+        let m = std::env::temp_dir().join(format!("nirudaw-samples-up-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&m);
+        TEST_MUSIC.with(|t| *t.borrow_mut() = Some(m.clone()));
+        let packs = m.join("Drum-machines/NIRU Drum Samples");
+        let rides = packs.join("NIRU-DS-WINTER/RIDES");
+        std::fs::create_dir_all(rides.join("Wash20")).unwrap();
+        std::fs::write(rides.join("Wash20/RIDE_Wash20_v1_rr1.wav"), b"x").unwrap();
+        std::fs::write(rides.join("MIDI.csv"), b"MIDI,Ride").unwrap();
+        for i in 0..40 {
+            std::fs::create_dir_all(packs.join(format!("NIRU-DS-A{i:02}"))).unwrap();
+        }
+        let key = |s: &mut Samples, k: Key| {
+            let mut out = Vec::new();
+            s.key(
+                &KeyEvent {
+                    key: Some(k),
+                    ..Default::default()
+                },
+                &mut out,
+            );
+            s.refresh();
+        };
+        let mut s = Samples::new();
+        s.open = true;
+        s.root = 1;
+        s.set_dir(rides.join("Wash20"));
+        s.refresh();
+        // Left: up to RIDES, Wash20 selected.
+        key(&mut s, Key::Left);
+        assert_eq!(s.dir(), rides.as_path());
+        assert_eq!(s.selected_name().as_deref(), Some("Wash20"));
+        // Backspace: the pack, RIDES selected.
+        key(&mut s, Key::Backspace);
+        assert_eq!(s.selected_name().as_deref(), Some("RIDES"));
+        // Up again: NIRU-DS-WINTER after 40 others, selected and in view.
+        key(&mut s, Key::Backspace);
+        assert_eq!(s.dir(), packs.as_path());
+        assert_eq!(s.selected_name().as_deref(), Some("NIRU-DS-WINTER"));
+        let sel = s.sel.unwrap();
+        assert!(
+            sel >= s.scroll && sel < s.scroll + s.fit,
+            "{sel} {}",
+            s.scroll
+        );
+        // Right opens it, Enter opens RIDES (the ".." row first).
+        key(&mut s, Key::Right);
+        assert_eq!(s.dir(), packs.join("NIRU-DS-WINTER").as_path());
+        key(&mut s, Key::Down);
+        key(&mut s, Key::Enter);
+        assert_eq!(s.dir(), rides.as_path());
+        key(&mut s, Key::Down);
+        key(&mut s, Key::Enter);
+        assert_eq!(s.dir(), rides.join("Wash20").as_path());
+        // The crumbs, as drawn: DRUMS > NIRU Drum Samples > ... > Wash20.
+        let r = R::new(1096.0, 41.0, W, 600.0);
+        let p = Project::new("K");
+        let tm = crate::tempo::TempoMap::new(&p.time, p.sample_rate);
+        let st = Status::default();
+        let pal = Palette::from_theme(&builtin("niru-noir").expect("noir").theme());
+        let ui = UiState::default();
+        let rec = Default::default();
+        let setlist = Default::default();
+        let ctx = Ctx {
+            project: &p,
+            dir: &m,
+            tm: &tm,
+            status: &st,
+            pal: &pal,
+            ui: &ui,
+            version: 1,
+            rec: &rec,
+            editors: &[],
+            setlist: &setlist,
+        };
+        let mut pm = tiny_skia::Pixmap::new(1366, 700).unwrap();
+        let mut fonts = Fonts::new();
+        {
+            let mut c = Canvas::new(&mut pm, 1.0, &mut fonts);
+            c.rect(R::new(0.0, 0.0, 1366.0, 700.0), pal.chassis, 1.0);
+            s.draw(&mut c, r, &ctx);
+        }
+        if let Some(out) = std::env::var_os("NIRUDAW_SHOTS") {
+            let out = PathBuf::from(out);
+            std::fs::create_dir_all(&out).unwrap();
+            pm.save_png(out.join("sample-panel-crumbs.png")).unwrap();
+        }
+        let crumbs = s.crumb_rects();
+        let to = |p: &Path| crumbs.iter().find(|c| c.1 == p).map(|c| c.0);
+        let at = to(&packs).expect("a crumb for NIRU Drum Samples");
+        assert!(at.y >= r.y && at.right() <= r.right(), "{at:?}");
+        assert!(to(&rides).is_some(), "{crumbs:?}");
+        // A click on NIRU Drum Samples: there, the pack on the way selected.
+        let mut out = Vec::new();
+        s.mouse(
+            &Mouse {
+                ev: MouseEv::Down {
+                    button: 1,
+                    double: false,
+                },
+                x: at.cx(),
+                y: at.cy(),
+                mods: Default::default(),
+            },
+            r,
+            &mut out,
+        );
+        s.refresh();
+        assert_eq!(s.dir(), packs.as_path());
+        assert_eq!(s.selected_name().as_deref(), Some("NIRU-DS-WINTER"));
+        // The tab (and the next panel) opens where it was.
+        s.set_dir(rides.clone());
+        let mut n = Samples::with_store(std::mem::replace(
+            &mut s.store,
+            niruaudio::filebrowse::Store::load(None),
+        ));
+        assert_eq!((n.root, n.dir()), (1, rides.as_path()));
+        let d = n.store.last_folder(&last_key(1));
+        assert_eq!(d.as_deref(), Some(rides.as_path()));
+        let _ = std::fs::remove_dir_all(&m);
     }
 }

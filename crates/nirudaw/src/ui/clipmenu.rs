@@ -163,6 +163,10 @@ pub enum ClipAct {
     Glue,
     Delete,
     Mute(bool),
+    // 1.16 feel
+    /// BAKE FEEL (0), RESTORE PRE-FEEL (1), DISCARD PRE-FEEL (2), FEEL
+    /// OFF FOR CLIP (3), FEEL ON FOR CLIP (4).
+    Feel(u8),
     FadeIn(Fade),
     FadeOut(Fade),
     Curve(u8),
@@ -715,6 +719,24 @@ fn clip_rows(clip: &Clip, ctx: &Ctx, here: Option<f64>) -> Vec<Row<ClipAct>> {
             ClipAct::Mute(!clip.mute),
         ),
     ];
+    // 1.16 feel: a MIDI clip of a track in the FEEL band.
+    let in_band = ctx
+        .project
+        .find_clip(clip.id)
+        .is_some_and(|(t, _)| t.x.feel.is_some());
+    if clip.is_midi() && (in_band || clip.x.pre_feel.is_some()) {
+        let on = ctx.project.feel.as_ref().is_some_and(|f| f.on);
+        if !clip.x.feel_off {
+            v.push(Row::when("BAKE FEEL INTO CLIP", on, ClipAct::Feel(0)));
+            v.push(Row::item("FEEL OFF FOR CLIP", ClipAct::Feel(3)));
+        } else if clip.x.pre_feel.is_none() {
+            v.push(Row::item("FEEL ON FOR CLIP", ClipAct::Feel(4)));
+        }
+        if clip.x.pre_feel.is_some() {
+            v.push(Row::item("RESTORE PRE-FEEL", ClipAct::Feel(1)));
+            v.push(Row::item("DISCARD PRE-FEEL", ClipAct::Feel(2)));
+        }
+    }
     if let Some((_, fi, fo, gain, curve)) = audio_fades(clip) {
         v.push(Row::sub(
             "FADES",
@@ -1106,6 +1128,37 @@ pub fn act(a: &ClipAct, clip: u32, ctx: &Ctx, out: &mut Vec<Action>) -> Local {
         ClipAct::Delete => {
             out.push(Action::Op(Op::RemoveClips { ids }));
             out.push(Action::SelectClips(Vec::new()));
+        }
+        // 1.16 feel
+        ClipAct::Feel(k) => {
+            let ids: Vec<u32> = ids
+                .iter()
+                .copied()
+                .filter(|id| p.find_clip(*id).is_some_and(|(_, c)| c.is_midi()))
+                .collect();
+            out.push(Action::Op(match k {
+                0 => Op::BakeFeel { clips: ids },
+                1 => Op::RestoreFeel { clips: ids },
+                2 => Op::DiscardPreFeel { clips: ids },
+                3 => Op::ClipFeel {
+                    clips: ids,
+                    off: true,
+                },
+                _ => Op::ClipFeel {
+                    clips: ids,
+                    off: false,
+                },
+            }));
+            out.push(Action::Say(
+                match k {
+                    0 => "FEEL baked into the clip (Ctrl+Z undoes it)",
+                    1 => "the clip as it was before FEEL",
+                    2 => "the notes from before FEEL are gone",
+                    3 => "FEEL off for the clip",
+                    _ => "FEEL on for the clip",
+                }
+                .into(),
+            ));
         }
         ClipAct::Mute(m) => each(&ids, ctx, out, |c| {
             let ch = c.mute != *m;
