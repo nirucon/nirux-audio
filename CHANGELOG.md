@@ -42,6 +42,20 @@ nirux-audio 0.66.0: NIRUDAW 1.16.0, NIRUDRUMS 2.0.0 (drums 2).
   sample root; a missing pack says to run `nirux samples sync`. A
   NIRUDRUMS 2.0 kit of several packs becomes piece tracks from each pack
   with the kit's levels, pans, mic layers and MATCH LEVEL.
+- NIRUDAW: DRUMMER in the drum editor (`B`). Grooves, fills, phrases and
+  any .mid written by role (kick, snare, hi-hat open, second crash) on the
+  keys of the kit the track plays: piece tracks, a NIRUDRUMS kit (of one
+  pack or several), NIRUDRUMS itself, row names or General MIDI. Seven
+  starter grooves (blast beat, d-beat, doom half time, funeral doom, black
+  metal tremolo, death gallop, ambient ritual), four fills with the crash
+  on the 1 after, SWAP FILL, VARY (busier, sparser, longer, shorter), saved
+  phrases, pack demo MIDI by role, FIT TO KIT after a kit or pack switch,
+  CLEAN UP PADS (double triggers out, quantize by strength, dynamics
+  kept). Kit rows are grouped by limb (cymbals, drums, feet), ghost notes
+  are drawn hollow, and a HAT CC4 lane sits under the hits. LIMB CHECK
+  (`Shift+B`) marks what two hands and two feet cannot play, and never
+  blocks. CRASH CLOSES THE HI-HAT and ACCENT AFTER A FILL can each be
+  turned off. Every edit is one undo step.
 - NIRUDAW KIT OUTPUTS: one click on a NIRUDRUMS track makes an audio track
   per drum output it uses, in a folder, each taking its drum straight from
   the plugin, lined up by latency, with the kit's main output for those
