@@ -88,8 +88,12 @@ pub struct Target {
     pub library: Option<PathBuf>,
     /// A web page to get files from: (label, URL).
     pub link: Option<(String, String)>,
-    /// The last folder is remembered under this name.
+    /// The last folder is remembered under this name (for every
+    /// instance, on disk; new instances start there).
     pub key: String,
+    /// The last folder this instance browsed for the field (wins over the
+    /// shared one, so two instances each continue where they were).
+    pub own_last: Option<PathBuf>,
     /// The slot's file or folder now.
     pub current: String,
     /// Where to start without a last folder.
@@ -273,9 +277,11 @@ impl Browser {
                 .map(Path::to_path_buf)
         };
         let last = files.store.last_folder(&target.key).filter(|d| d.is_dir());
-        let start = cur_dir
-            .clone()
-            .filter(|_| last.is_none())
+        // This instance's own folder first, then (for a new one) the
+        // folder of what it has loaded, then the last folder of any.
+        let own = target.own_last.clone().filter(|d| d.is_dir());
+        let start = own
+            .or_else(|| cur_dir.clone().filter(|_| last.is_none()))
             .or(last)
             .or_else(|| target.start.clone().filter(|d| d.is_dir()))
             .or_else(|| target.library.clone())
@@ -2427,6 +2433,7 @@ mod tests {
             key: "test.0".into(),
             current: String::new(),
             start: Some(start.to_path_buf()),
+            own_last: None,
         }
     }
 
@@ -2698,6 +2705,7 @@ mod tests {
             key: "nirubeat.folder".into(),
             current: String::new(),
             start: Some(kits.clone()),
+            own_last: None,
         };
         let mut b = browser(t.clone(), &mut files);
         assert_eq!(b.names(), ["Kit A"]);
@@ -2728,6 +2736,66 @@ mod tests {
         files.store.set_last_folder(&t.key, &kits.join("Kit A"));
         let b = browser(t, &mut files);
         assert_eq!(b.dir(), Some(kits.join("Kit A")));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Going back up the tree: Left and Backspace go up with the folder
+    /// we came from selected and in view, Right and Enter open, a crumb
+    /// goes straight to its folder; an instance opens where it was even
+    /// when another instance browsed elsewhere since.
+    #[test]
+    fn up_the_tree_by_keys_and_crumbs_and_each_instance_remembers() {
+        let d = tmp("tree");
+        let deep = d.join("NIRU Drum Samples/NIRU-DS-WINTER/RIDES/Wash20");
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(deep.join("RIDE_Wash20_v1_rr1.wav"), b"x").unwrap();
+        for i in 0..40 {
+            std::fs::create_dir_all(d.join(format!("NIRU Drum Samples/NIRU-DS-A{i:02}"))).unwrap();
+        }
+        let mut files = Files::memory(Vec::new());
+        let mut t = target(&d, &deep);
+        let mut b = browser(t.clone(), &mut files);
+        assert_eq!(b.dir(), Some(deep.clone()));
+        // Left: up, RIDES shows with Wash20 selected.
+        b.nav(Nav::Left, false, &mut files);
+        b.settle(&mut files);
+        assert_eq!(b.dir(), Some(deep.parent().unwrap().to_path_buf()));
+        assert_eq!(b.selected().unwrap().name, "Wash20");
+        // Backspace: up again, the pack selected.
+        b.key(None, false, false, true, false, &mut files);
+        b.settle(&mut files);
+        assert_eq!(b.selected().unwrap().name, "RIDES");
+        // Up once more: NIRU-DS-WINTER selected after 40 others, and in
+        // view.
+        b.up(&mut files);
+        b.settle(&mut files);
+        assert_eq!(b.selected().unwrap().name, "NIRU-DS-WINTER");
+        let s = b.sel.unwrap();
+        assert!(s >= b.scroll && s < b.scroll + b.page(), "in view");
+        // Right opens the selected folder, Enter too.
+        b.nav(Nav::Right, false, &mut files);
+        b.settle(&mut files);
+        assert_eq!(b.names(), ["RIDES"]);
+        b.nav(Nav::Down, false, &mut files);
+        b.key(None, true, false, false, false, &mut files);
+        b.settle(&mut files);
+        assert_eq!(b.names(), ["Wash20"]);
+        // The crumbs: the path's folders, each one a way back.
+        let crumbs: Vec<PathBuf> = crumbs_of(&b.dir().unwrap(), &files.places.home)
+            .into_iter()
+            .map(|x| x.1)
+            .collect();
+        assert!(crumbs.contains(&d.join("NIRU Drum Samples")));
+        assert!(crumbs.contains(&d.join("NIRU Drum Samples/NIRU-DS-WINTER")));
+        // Each instance: its own folder wins over the shared last one.
+        files.store.set_last_folder(&t.key, &d);
+        t.own_last = Some(deep.clone());
+        let b = browser(t.clone(), &mut files);
+        assert_eq!(b.dir(), Some(deep.clone()));
+        // A new instance (none of its own) starts at the shared one.
+        t.own_last = None;
+        let b = browser(t, &mut files);
+        assert_eq!(b.dir(), Some(d.clone()));
         std::fs::remove_dir_all(&d).unwrap();
     }
 

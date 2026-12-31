@@ -1850,9 +1850,13 @@ the project remembers the file's own path, nothing is copied unless you ask.
   to jump there. Ctrl+L lets you type a path (`~/Music/...` or `/media/...`)
   and Enter goes there. Up, Down, Page Up, Page Down, Home and End move;
   typing the first letters of a name jumps to it; the wheel and the
-  scrollbar scroll. Hidden files stay hidden until HIDDEN (or Ctrl+H). The
-  browser opens in the folder you used last in that plugin, with the loaded
-  file selected.
+  scrollbar scroll. Going up (Backspace, the left arrow, the up arrow at
+  the top or a part of the path) selects the folder you came out of and
+  scrolls it into view, so you can go on next door instead of starting
+  over. Hidden files stay hidden until HIDDEN (or Ctrl+H). Each plugin
+  instance opens its browser where it was last time (for each field), and
+  a new instance opens in the folder any instance of that plugin used last,
+  with the loaded file selected.
 - **Finding**: the filter (click it, or type `/` or Ctrl+F) narrows the
   folder as you type, every word must be in the name. Enter (or SEARCH
   SUBFOLDERS) looks through every folder below for names with those words,
