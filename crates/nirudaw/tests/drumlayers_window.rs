@@ -22,6 +22,9 @@ use x11rb::rust_connection::RustConnection;
 
 const BIN: &str = env!("CARGO_BIN_EXE_nirudaw");
 
+/// The window tests share the X display: one at a time.
+static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// The window whose WM_NAME holds `part` (None: not mapped yet).
 fn find_window(c: &RustConnection, root: u32, part: &str) -> Option<u32> {
     let tree = c.query_tree(root).ok()?.reply().ok()?;
@@ -269,6 +272,7 @@ fn drums(p: &mut Project, kit: &Path) {
 
 #[test]
 fn the_sample_panel_goes_back_up_and_kit_to_tracks_makes_piece_tracks() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let Ok(display) = std::env::var("NIRUDAW_TEST_DISPLAY") else {
         eprintln!("NIRUDAW_TEST_DISPLAY not set: the window test is skipped");
         return;
@@ -425,6 +429,7 @@ fn the_sample_panel_goes_back_up_and_kit_to_tracks_makes_piece_tracks() {
 /// offers BAKE TO AUDIO. `NIRUDAW_SHOTS` keeps the pictures.
 #[test]
 fn kit_outputs_from_the_track_menu_make_a_track_per_drum() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let Ok(display) = std::env::var("NIRUDAW_TEST_DISPLAY") else {
         eprintln!("NIRUDAW_TEST_DISPLAY not set: the window test is skipped");
         return;
