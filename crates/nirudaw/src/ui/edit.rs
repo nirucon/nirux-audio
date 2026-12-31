@@ -620,6 +620,9 @@ pub struct EditView {
     pub(super) kit: bool,
     /// Drum mode: rows scrolled down.
     pub(super) drum_scroll: f32,
+    /// Drum mode: the rows shown at the last sync or draw (the vertical
+    /// scroll bar sizes itself by it).
+    pub(super) drum_n: usize,
     /// Drum rows by default: (clip, it had hits when it was first shown).
     pub(super) drum_auto: Option<(u32, bool)>,
     /// Drum mode: the clips a gesture changes (track, clip; id 0: new).
@@ -733,6 +736,7 @@ impl EditView {
             step_clip: None,
             kit: false,
             drum_scroll: 0.0,
+            drum_n: 0,
             drum_auto: None,
             drum_work: Vec::new(),
             drum_pending: None,
@@ -837,6 +841,11 @@ impl EditView {
             }
         }
         self.geo = self.layout(r, ctx);
+        self.drum_n = if self.geo.hits {
+            self.drum_rows(ctx).len()
+        } else {
+            0
+        };
         if ctx.ui.edit_clip != self.fitted {
             self.fitted = ctx.ui.edit_clip;
             self.sel.clear();
@@ -2354,6 +2363,13 @@ impl View for EditView {
                 ),
                 ("Shift+B", "LIMB CHECK on or off (marks only)"),
                 ("Shift+D", "Notes instead of hits"),
+                // 1.16.1 drum scroll
+                (
+                    "Wheel, touchpad, the bar at the right",
+                    "Scroll the rows (drag the bar, click beside it to page)",
+                ),
+                ("PgUp / PgDn", "A page of rows up or down"),
+                ("Up / Down", "A row up or down (with no hits selected)"),
             ];
         }
         vec![
@@ -3451,6 +3467,13 @@ impl EditView {
                         )
                     }
                 }
+                // 1.16.1: Up/Down with no hits selected scroll the drum
+                // rows a row at a time.
+                Key::Up | Key::Down if self.geo.hits && !has_sel => {
+                    let d = if key == Key::Up { -1.0 } else { 1.0 };
+                    self.drum_scroll_by(d, ctx);
+                    true
+                }
                 Key::Up | Key::Down => {
                     if !has_sel {
                         return false;
@@ -3520,6 +3543,12 @@ impl EditView {
                     out.push(Action::Send(ToEngine::Transport {
                         cmd: TransportCmd::Play,
                     }));
+                    true
+                }
+                // 1.16.1: drum mode pages its rows.
+                Key::PageUp | Key::PageDown if self.geo.hits => {
+                    let d = if key == Key::PageUp { -1.0 } else { 1.0 };
+                    self.drum_page(d, ctx);
                     true
                 }
                 Key::PageUp | Key::PageDown => {

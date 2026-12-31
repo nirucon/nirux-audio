@@ -1311,9 +1311,11 @@ fn draw_kit_right(c: &mut Canvas, shared: &Shared, pal: &Palette) {
         info.warnings.first().cloned().unwrap_or_default()
     };
     if !warn.is_empty() {
+        // 2.0.1: 10 px, as the missing-pack note: at 9 px the Sans space
+        // (under 2 px) vanished and words ran together ("packNIRU-DS").
         {
-            let t__ = clip_text(c, Face::Sans, 9.0, 600.0, &warn);
-            c.text(Face::Sans, 9.0, x, 138.0, Align::Left, pal.warn, 1.0, &t__);
+            let t__ = clip_text(c, Face::Sans, 10.0, 600.0, &warn);
+            c.text(Face::Sans, 10.0, x, 137.5, Align::Left, pal.warn, 1.0, &t__);
         }
     } else if info.format == "Built-in" {
         c.text(

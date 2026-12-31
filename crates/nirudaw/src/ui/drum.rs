@@ -34,6 +34,8 @@ const ROW_MAX: f32 = 30.0;
 /// A few rows (up to `FEW`) stand taller (1.6.3 edmix: 48, was 42).
 pub(super) const ROW_MAX_FEW: f32 = 48.0;
 const FEW: usize = 8;
+/// Rows a wheel click (or a smooth scroll of the same size) moves.
+pub(super) const WHEEL_ROWS: f32 = 3.0;
 
 /// One row of the drum grid: a key of a track, written in one clip.
 #[derive(Clone, Debug, PartialEq)]
@@ -1032,11 +1034,36 @@ impl EditView {
         });
     }
 
-    /// Rows scroll with the wheel.
+    /// Rows scroll with the wheel: three rows a click (1.16.1; a big kit
+    /// such as one of 70 drums was slow at one).
     pub(super) fn drum_wheel(&mut self, d: f32, ctx: &Ctx) {
+        self.drum_scroll_by(-d * WHEEL_ROWS, ctx);
+    }
+
+    /// The rows move down by `rows` (up when negative), kept in range.
+    pub(super) fn drum_scroll_by(&mut self, rows: f32, ctx: &Ctx) {
         let n = self.drum_rows(ctx).len();
-        self.drum_scroll -= d;
+        self.drum_n = n;
+        self.drum_scroll += rows;
         self.clamp_drum(n);
+    }
+
+    /// PgUp/PgDn: a page of rows (all but one row of what is shown).
+    pub(super) fn drum_page(&mut self, dir: f32, ctx: &Ctx) {
+        let n = self.drum_rows(ctx).len();
+        let vis = self.geo.roll.h / self.drum_row_h(n);
+        self.drum_scroll_by(dir * (vis - 1.0).max(1.0), ctx);
+    }
+
+    /// The rows shown in the grid now (for the scroll bar).
+    pub(super) fn drum_visible(&self) -> f32 {
+        self.geo.roll.h / self.drum_row_h(self.drum_n)
+    }
+
+    /// The scroll bar set the first row shown.
+    pub(super) fn drum_scroll_to(&mut self, pos: f32) {
+        self.drum_scroll = pos;
+        self.clamp_drum(self.drum_n);
     }
 
     /// Keys of the row name field: Enter keeps the name, Escape drops it.
@@ -1083,6 +1110,7 @@ impl EditView {
         let pal = ctx.pal;
         let rows = self.drum_rows(ctx);
         let n = rows.len();
+        self.drum_n = n;
         self.clamp_drum(n);
         let rh = self.drum_row_h(n);
         let (roll, kr) = (g.roll, g.keys);
