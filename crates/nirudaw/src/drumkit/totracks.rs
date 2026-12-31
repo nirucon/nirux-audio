@@ -88,12 +88,19 @@ pub fn kit_path(t: &Track, project: &Path) -> Option<PathBuf> {
 
 /// Whether KIT TO TRACKS can work on the track (the menu shows it then).
 pub fn can(t: &Track, project: &Path) -> bool {
+    let spec = t
+        .instrument
+        .as_ref()
+        .filter(|s| s.plugin == "nirudrums")
+        .and_then(|s| string_slot(&s.state, "kitspec"))
+        .is_some_and(|k| !k.trim().is_empty());
     t.kind == TrackKind::Instrument
         && t.frozen.is_none()
-        && kit_path(t, project).is_some_and(|k| {
-            k.extension().is_some_and(|e| e.eq_ignore_ascii_case("sfz"))
-                || drumpack::is_kit_pack(&k)
-        })
+        && (spec
+            || kit_path(t, project).is_some_and(|k| {
+                k.extension().is_some_and(|e| e.eq_ignore_ascii_case("sfz"))
+                    || drumpack::is_kit_pack(&k)
+            }))
 }
 
 /// The keys the track's clips play (muted clips and notes left out).
@@ -194,9 +201,17 @@ pub fn plan(t: &Track, project: &Path, map: Option<&Path>) -> Result<Plan, Strin
         .filter(|s| s.plugin == "nirudrums")
         .ok_or("KIT TO TRACKS works on a NIRUDRUMS track")?;
     let values = drums_values(&s.state).ok_or("NIRUDRUMS is not built in")?;
-    let kit = kit_path(t, project).ok_or("the NIRUDRUMS track has no kit")?;
     let used = used_keys(t);
-    let mut plan = if let Some(m) = map {
+    // 1.16 drums2: a NIRUDRUMS 2.0 kit (its drums from any packs, with
+    // their levels, pans and mic layers) is the source of truth.
+    let spec = string_slot(&s.state, "kitspec").filter(|k| !k.trim().is_empty());
+    let kit = match (&spec, map) {
+        (Some(_), None) => PathBuf::new(),
+        _ => kit_path(t, project).ok_or("the NIRUDRUMS track has no kit")?,
+    };
+    let mut plan = if let (Some(text), None) = (&spec, map) {
+        plan_spec(text, &used, project)?
+    } else if let Some(m) = map {
         plan_map(m, &used, &values)?
     } else if kit
         .extension()
@@ -528,6 +543,146 @@ fn pack_plan(
         pieces,
         notes: Vec::new(),
     }
+}
+
+// 1.16 drums2
+/// A NIRUDRUMS 2.0 kit (text slot `kitspec`): each drum from its own pack,
+/// on its keys, with its level, pan, mic layers and MATCH LEVEL.
+fn plan_spec(text: &str, used: &[u8], project: &Path) -> Result<Plan, String> {
+    let spec = nirudrums::pack::KitSpec::parse(text);
+    let mut packs: Vec<(String, std::sync::Arc<drumpack::DrumPack>)> = Vec::new();
+    let mut pieces = Vec::new();
+    let mut notes = Vec::new();
+    let mut missing: Vec<String> = Vec::new();
+    for sp in &spec.pieces {
+        let keys: Vec<u8> = sp
+            .keys
+            .iter()
+            .flat_map(|(_, k)| k.iter().copied())
+            .filter(|k| used.is_empty() || used.contains(k))
+            .collect();
+        if keys.is_empty() {
+            continue;
+        }
+        let d = match packs.iter().find(|(r, _)| *r == sp.pack) {
+            Some((_, d)) => d.clone(),
+            None => {
+                let d = match drumpack::resolve_pack(&sp.pack, Some(project))
+                    .and_then(|dir| drumpack::read(&dir))
+                {
+                    Ok(d) => std::sync::Arc::new(d),
+                    Err(_) => {
+                        missing.push(format!("{} ({})", sp.piece, sp.pack));
+                        continue;
+                    }
+                };
+                packs.push((sp.pack.clone(), d.clone()));
+                d
+            }
+        };
+        let Some(p) = d.pieces.iter().find(|p| p.id == sp.piece) else {
+            missing.push(format!("{} ({})", sp.piece, sp.pack));
+            continue;
+        };
+        let single = p.arts.len() == 1;
+        let map: Vec<(String, Vec<u8>)> = sp
+            .keys
+            .iter()
+            .map(|(a, ks)| {
+                let a = if single { String::new() } else { a.clone() };
+                let ks: Vec<u8> = ks
+                    .iter()
+                    .copied()
+                    .filter(|k| used.is_empty() || used.contains(k))
+                    .collect();
+                (a, ks)
+            })
+            .filter(|(_, ks)| !ks.is_empty())
+            .collect();
+        // Mic layers: as the kit says, else the pack's own level and on.
+        let mics: Vec<(String, Option<f32>)> = p
+            .mics
+            .iter()
+            .map(|pm| {
+                let m = &d.mics[pm.mic];
+                let v = match sp.mic(m) {
+                    Some(v) => v,
+                    None => pm.on.then_some(pm.db),
+                };
+                (m.folder.clone(), v)
+            })
+            .collect();
+        let matched = sp
+            .match_db
+            .and_then(|want| hardest_level(&d, p).map(|own| (want - own).clamp(-24.0, 24.0)))
+            .unwrap_or(0.0);
+        if sp.tune.abs() > 0.01 {
+            notes.push(format!(
+                "{} is tuned {:+.1} in NIRUDRUMS: set TUNE on its track",
+                label_of(&p.id),
+                sp.tune
+            ));
+        }
+        pieces.push(PieceTrack {
+            label: label_of(&p.id),
+            dir: d.dir.clone(),
+            piece: p.id.clone(),
+            map: drumpack::PieceMap { keys: map, mics }.text(),
+            keys,
+            velocity: d
+                .toml
+                .piece(&p.id)
+                .and_then(|t| t.velocity)
+                .or(d.toml.velocity)
+                .or(d.sfz_veltrack)
+                .unwrap_or(25.0),
+            cycle: d
+                .toml
+                .round_robin
+                .as_deref()
+                .is_some_and(|r| r.eq_ignore_ascii_case("cycle")),
+            cc4: false,
+            volume_db: sp.level_db + matched,
+            pan: sp.pan.clamp(-1.0, 1.0),
+            mute: false,
+            role: role_of_group(&sp.role, &p.id).or_else(|| role_of_group(&p.role, &p.id)),
+        });
+    }
+    if !missing.is_empty() {
+        notes.push(format!(
+            "Not on this computer: {}. Run nirux samples sync, then KIT TO TRACKS again",
+            missing.join(", ")
+        ));
+    }
+    let name = if spec.name.trim().is_empty() {
+        "KIT".to_string()
+    } else {
+        spec.name.to_uppercase()
+    };
+    Ok(Plan {
+        kit: name,
+        pieces,
+        notes,
+    })
+}
+
+/// The close peak (dB, first 30 ms) of a piece's hardest layer, as
+/// NIRUDRUMS' MATCH LEVEL measures it.
+fn hardest_level(d: &drumpack::DrumPack, p: &drumpack::Piece) -> Option<f32> {
+    let a = p.arts.first()?;
+    let top = a.files.iter().filter_map(|&f| d.files[f].n.layer).max();
+    let f = a
+        .files
+        .iter()
+        .copied()
+        .find(|&f| d.files[f].n.layer == top && d.files[f].mic.is_none())?;
+    let (ch, rate) = niruaudio::audiofile::decode_limit(&d.files[f].path, 48_000).ok()?;
+    let n = (0.03 * rate as f32) as usize;
+    let peak = ch
+        .iter()
+        .flat_map(|c| c.iter().take(n))
+        .fold(0.0f32, |m, v| m.max(v.abs()));
+    Some(20.0 * peak.max(1e-6).log10())
 }
 
 /// A NIRUDRUMS track playing a layered pack folder: the pieces by the

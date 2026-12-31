@@ -15,10 +15,33 @@ nirux-audio 0.66.0: NIRUDAW 1.16.0, NIRUDRUMS 2.0.0 (drums 2).
   TightClosed 64, HalfClosed 65, HalfOpen 66 instead of 41, 43, 45), and
   a kit map always wins. `nirudaw pack-check` lists sounds outside the drum
   table once per group.
+- NIRUDRUMS 2.0.0: plays the NIRU-DS drum packs. KITS lists every pack's
+  kit maps first; one click loads pack, kit map and character. The pack's
+  mic layers (RoomOnly, CrushedOnly, FarOnly) play on the Room, Crushed
+  and Far channels, and a mic layer that is off is not loaded. Each drum
+  has its own level, tune, pan, velocity curve and Room, Crushed and Far
+  levels, all live. Click a drum to hear it and swap it for one from any
+  pack (the same kind first); a kit can mix packs at any sample rate, mono
+  or stereo, and each drum keeps its own pack's layers, round robins,
+  articulations and mic layers. MATCH LEVEL brings a swapped drum to the
+  loudness of the one it replaces. SAVE KIT keeps kits in
+  `~/.local/share/nirux-audio/kits`. Projects refer to packs by name in the
+  sample root; a missing pack names the drums that did not load and the
+  rest plays. Ctrl+Z undoes kit changes, and AUDIENCE mirrors the kit.
+  Pack kits load only what they play and stream with short heads. Four
+  outputs were added after the fifteen of 1.x (Tom 5, Tom 6, Crushed, Far:
+  20 stereo outputs), the mixer dims the channels the kit does not use,
+  and the REAPER script builds 19 tracks. SFZ kits: regions stacked on the
+  same key, velocity and sequence position now play together as mic
+  layers instead of round robins. A kit playing only on its own outputs
+  no longer falls asleep in NIRUDAW. 1.x projects load and sound as
+  before. nirux-audio: plugins can have up to 32 extra outputs (was 16).
 - NIRUDAW KIT TO TRACKS (ONE MIDI TRACK): pads played into the MIDI track
   reach the piece tracks live, and muting or soloing the MIDI track mutes
   or solos the kit. A kit referenced by pack name is found under the
-  sample root; a missing pack says to run `nirux samples sync`.
+  sample root; a missing pack says to run `nirux samples sync`. A
+  NIRUDRUMS 2.0 kit of several packs becomes piece tracks from each pack
+  with the kit's levels, pans, mic layers and MATCH LEVEL.
 - NIRUDAW KIT OUTPUTS: one click on a NIRUDRUMS track makes an audio track
   per drum output it uses, in a folder, each taking its drum straight from
   the plugin, lined up by latency, with the kit's main output for those

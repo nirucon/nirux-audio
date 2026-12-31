@@ -2225,8 +2225,9 @@ with their own clips only.
 
 ### KIT OUTPUTS: a track per drum from one NIRUDRUMS
 
-NIRUDRUMS 2.0 has a stereo output per drum (kick, snare, toms, hi-hat,
-ride, cymbals) and for the room mics. Right click its track and choose
+NIRUDRUMS 2.0 has a stereo output per drum (kick, snare, six toms,
+hi-hat, ride, cymbals) and for the overhead, room, crushed and far mics:
+19 besides the main mix. Right click its track and choose
 **KIT OUTPUTS (A TRACK PER DRUM)**: an audio track for every output the
 kit uses, named after it (KICK, SNARE, ROOM ...), in a folder with the
 NIRUDRUMS track first. Each output track plays its drum, right after

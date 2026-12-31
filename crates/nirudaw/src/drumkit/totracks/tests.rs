@@ -662,3 +662,59 @@ fn baking_the_piece_tracks_folder_keeps_the_mix() {
     assert!(db < -60.0, "unbaked: {db} dB");
     let _ = std::fs::remove_dir_all(d);
 }
+
+/// 1.16 drums2: a NIRUDRUMS 2.0 kit of two packs (text slot `kitspec`)
+/// gives piece tracks from both, with the kit's levels and pans; a drum
+/// of a pack that is not here is named, the rest are made.
+#[test]
+fn a_mixed_pack_kit_spec_gives_pieces_from_each_pack() {
+    let d = tmp("spec");
+    let a = kit_pack(&d.join("a"));
+    let b = kit_pack(&d.join("b"));
+    let (mut p, id) = drums_project(&a.join("KIT.sfz"));
+    let pa = drumpack::read(&a).unwrap();
+    let pb = drumpack::read(&b).unwrap();
+    let kick = pa.pieces.iter().find(|x| x.id.starts_with("KICK")).unwrap();
+    let snare = pb
+        .pieces
+        .iter()
+        .find(|x| x.id.starts_with("SNARE"))
+        .unwrap();
+    let spec = format!(
+        "name = \"Mixed\"\n\n[[piece]]\npack = \"a/NIRU-DS-TESTKIT\"\npiece = \"{}\"\nrole = \"kick\"\nkeys = [\"=36\"]\nlevel = -3.000\npan = -0.500\n\n\
+         [[piece]]\npack = \"b/NIRU-DS-TESTKIT\"\npiece = \"{}\"\nrole = \"snare\"\nkeys = [\"=38+70\"]\n\n\
+         [[piece]]\npack = \"gone/NIRU-DS-NOWHERE\"\npiece = \"CYM_Lost\"\nrole = \"cymbals\"\nkeys = [\"=49\"]\n",
+        kick.id, snare.id
+    );
+    let slot = p.track(id).unwrap().instrument.clone().unwrap();
+    let state = crate::drumkit::set_string(&slot.state, "kitspec", &spec);
+    crate::ops::apply(&mut p, &Op::SetSlotState { id: slot.id, state }).unwrap();
+    let t = p.track(id).unwrap();
+    assert!(can(t, &d));
+    let pl = plan(t, &d, None).unwrap();
+    assert_eq!(pl.kit, "MIXED");
+    let k = pl.pieces.iter().find(|x| x.piece == kick.id).unwrap();
+    assert!(k.dir.ends_with("a/NIRU-DS-TESTKIT"), "{:?}", k.dir);
+    assert_eq!(k.keys, [36]);
+    let s = pl.pieces.iter().find(|x| x.piece == snare.id).unwrap();
+    assert!(s.dir.ends_with("b/NIRU-DS-TESTKIT"), "{:?}", s.dir);
+    assert!(s.keys.contains(&70));
+    assert_eq!(pl.pieces.len(), 2);
+    // The kit's level shows on the kick track against the snare's.
+    assert!(
+        (k.volume_db - s.volume_db + 3.0).abs() < 0.01,
+        "{} {}",
+        k.volume_db,
+        s.volume_db
+    );
+    assert!(
+        pl.notes
+            .iter()
+            .any(|n| n.contains("CYM_Lost") && n.contains("nirux samples sync")),
+        "{:?}",
+        pl.notes
+    );
+    let op = ops(&p, id, &pl, false).unwrap();
+    crate::ops::apply(&mut p, &op).unwrap();
+    let _ = std::fs::remove_dir_all(d);
+}
