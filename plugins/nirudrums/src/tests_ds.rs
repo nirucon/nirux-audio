@@ -707,7 +707,11 @@ fn the_kit_view_loads_swaps_undoes_and_saves() {
     assert_eq!(e.name, "ALPHA");
     assert_eq!(e.kind, ui::EntryKind::PackKit("ALPHA".into()));
     click(60.0, ui::LIST_R.y + 3.0 + 5.0);
-    assert_eq!(shared.string(loader::S_KIT), "NIRU-DS-ALPHA", "relative to the root");
+    assert_eq!(
+        shared.string(loader::S_KIT),
+        "NIRU-DS-ALPHA",
+        "relative to the root"
+    );
     wait_for(&mut plug, &shared, |p| {
         p.engine().kit.as_ref().unwrap().data.format == pack::FORMAT
     });
@@ -720,13 +724,17 @@ fn the_kit_view_loads_swaps_undoes_and_saves() {
     // The kick: the swap list, its own pack first, then the other kick.
     click(400.0, 176.0 + 9.0);
     assert!(ui::ds::swapping(&shared));
-    click(ui::LIST_R.right() - 20.0, ui::LIST_R.y + 3.0 + 2.0 * ui::ROW_H + 5.0);
-    let beta = |s: &Shared| {
-        spec_now(s).is_some_and(|k| k.pieces[0].pack == "NIRU-DS-BETA")
-    };
+    click(
+        ui::LIST_R.right() - 20.0,
+        ui::LIST_R.y + 3.0 + 2.0 * ui::ROW_H + 5.0,
+    );
+    let beta = |s: &Shared| spec_now(s).is_some_and(|k| k.pieces[0].pack == "NIRU-DS-BETA");
     wait_for(&mut plug, &shared, |_| beta(&shared));
     let k = spec_now(&shared).unwrap();
-    assert!(k.pieces[0].match_db.is_some(), "MATCH LEVEL is on by default");
+    assert!(
+        k.pieces[0].match_db.is_some(),
+        "MATCH LEVEL is on by default"
+    );
     assert_eq!(k.pieces[0].keys, [(String::new(), vec![36])]);
     // Ctrl+Z: the kit map's kick again.
     let z = KeyEvent {
@@ -744,8 +752,22 @@ fn the_kit_view_loads_swaps_undoes_and_saves() {
         double: false,
     };
     ui::mouse(ui::MAIN, down, x - m.x, y - m.y, m, &shared);
-    ui::mouse(ui::MAIN, MouseEvent::Drag, x - m.x, y - 20.0 - m.y, m, &shared);
-    ui::mouse(ui::MAIN, MouseEvent::Up, x - m.x, y - 20.0 - m.y, m, &shared);
+    ui::mouse(
+        ui::MAIN,
+        MouseEvent::Drag,
+        x - m.x,
+        y - 20.0 - m.y,
+        m,
+        &shared,
+    );
+    ui::mouse(
+        ui::MAIN,
+        MouseEvent::Up,
+        x - m.x,
+        y - 20.0 - m.y,
+        m,
+        &shared,
+    );
     let up = |s: &Shared| spec_now(s).is_some_and(|k| k.pieces[1].level_db > 3.0);
     wait_for(&mut plug, &shared, |_| up(&shared));
     // SAVE KIT: in the library, listed first in KITS after the packs.
@@ -757,4 +779,13 @@ fn the_kit_view_loads_swaps_undoes_and_saves() {
     std::env::remove_var("XDG_DATA_HOME");
     drop(plug);
     std::fs::remove_dir_all(&t).unwrap();
+}
+
+#[test]
+fn the_reaper_script_builds_a_track_for_every_output() {
+    let lua = include_str!("../reaper/NIRUDRUMS - Build multichannel tracks.lua");
+    let a = lua.find("local OUTPUTS = {").unwrap();
+    let b = a + lua[a..].find('}').unwrap();
+    let names: Vec<&str> = lua[a..b].split('"').skip(1).step_by(2).collect();
+    assert_eq!(names, BUS_NAMES);
 }
