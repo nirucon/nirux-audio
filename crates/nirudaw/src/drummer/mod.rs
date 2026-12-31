@@ -697,6 +697,9 @@ pub fn kit_of(p: &Project, t: &Track, dir: &Path) -> KitKeys {
     if let Some(k) = from_piece_tracks(p, t) {
         return k;
     }
+    if let Some(k) = from_spec(t) {
+        return k;
+    }
     if let Some(k) = from_pack(t, dir) {
         return k;
     }
@@ -937,6 +940,38 @@ fn from_piece_tracks(p: &Project, t: &Track) -> Option<KitKeys> {
 }
 
 /// A NIRUDRUMS track on a drum pack: its kit map's rows.
+/// A NIRUDRUMS 2.0 kit (text slot `kitspec`, drums from any packs): each
+/// drum's role and articulation keys as the kit says.
+fn from_spec(t: &Track) -> Option<KitKeys> {
+    let s = t.instrument.as_ref().filter(|s| s.plugin == "nirudrums")?;
+    let text = string_of(&s.state, "kitspec").filter(|x| !x.trim().is_empty())?;
+    let spec = nirudrums::pack::KitSpec::parse(&text);
+    let mut items = Vec::new();
+    for sp in &spec.pieces {
+        let label = sp.piece.split('_').skip(1).collect::<Vec<_>>().join(" ");
+        let label = if label.is_empty() {
+            sp.piece.clone()
+        } else {
+            label
+        };
+        for (art, keys) in &sp.keys {
+            let a = if art.is_empty() { "Hit" } else { art.as_str() };
+            let Some((dr, ar)) = piece_slot(&sp.role, a, &sp.piece) else {
+                continue;
+            };
+            let name = if art.is_empty() {
+                label.to_uppercase()
+            } else {
+                format!("{label} {art}").to_uppercase()
+            };
+            for &k in keys {
+                items.push((k, dr, ar, name.clone(), format!("{}/{}", sp.pack, sp.piece)));
+            }
+        }
+    }
+    (!items.is_empty()).then(|| KitKeys::of(&index_kit(&items), KitFrom::Pack))
+}
+
 fn from_pack(t: &Track, dir: &Path) -> Option<KitKeys> {
     use niruaudio::drumpack;
     let s = t.instrument.as_ref().filter(|s| s.plugin == "nirudrums")?;

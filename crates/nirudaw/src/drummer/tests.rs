@@ -651,3 +651,23 @@ fn names_say_the_drum_and_nirudrums_keeps_its_own_keys() {
         vec![48, 45, 43, 41]
     );
 }
+
+/// 1.16 drums2: a NIRUDRUMS 2.0 kit of several packs (`kitspec`) gives
+/// its drums' keys by role, ahead of the pack slots.
+#[test]
+fn a_nirudrums_kit_spec_gives_the_keys_of_its_drums() {
+    let mut p = Project::new("drummer");
+    let id = add(&mut p, "KIT", Some("nirudrums"));
+    let spec = "name = \"Mixed\"\n\n[[piece]]\npack = \"A\"\npiece = \"KICK_Stone\"\nrole = \"kick\"\nkeys = [\"=36\"]\n\n\
+                [[piece]]\npack = \"B\"\npiece = \"SNARE_Iron\"\nrole = \"snare\"\nkeys = [\"=70\"]\n\n\
+                [[piece]]\npack = \"B\"\npiece = \"HAT_Dark\"\nrole = \"hihat\"\nkeys = [\"Closed=42\", \"Open=46\", \"Pedal=44\"]\n";
+    let tr = track_mut(&mut p, id);
+    let s = tr.instrument.as_mut().unwrap();
+    s.state = crate::drumkit::set_string(&s.state, "kitspec", spec);
+    let t = p.track(id).unwrap().clone();
+    let k = kit_of(&p, &t, std::path::Path::new("/nowhere"));
+    assert_eq!(k.key(KICK), Some(36));
+    assert_eq!(k.key(SNARE), Some(70));
+    assert_eq!(k.key(HAT), Some(42));
+    assert_eq!(k.key(Slot::new(Drum::Hihat, Art::Open, 0)), Some(46));
+}
