@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- NIRUDAW: sleeping plugins wake ahead of their clips. A plugin that
+  sleeps through a rest is cold when its track's clip starts, and the
+  core's clock has dropped with the load: on urdr two guitars and a bass
+  through NIRURIG whose clips start together made the first blocks
+  138 to 144 % of a 128-frame block, for about 20 ms. The engine now
+  looks 150 ms ahead on the timeline (clips and notes, across the loop
+  end) and runs a sleeping plugin on the silence before its sound, one
+  track at a time and 10 ms apart, so the load rises in steps. Armed,
+  monitored and bus tracks are left as they are, and plugins sleep as
+  before everywhere else. `nirudaw rtbench --rig --armed 1` in 20 s of
+  playing (two runs): dropouts 4 and 6 to none at 64 frames, 5 and 5 to
+  1 and 0 at 128, 19 and 31 to none at 256. rtbench reports where the
+  slow blocks fall against the clip starts and how many tracks were
+  woken ahead.
+
 ## 0.65.1 (2026-12-30)
 
 - NIRUDAW 1.15.1: the audio thread is seen as real time. NIRUDAW read

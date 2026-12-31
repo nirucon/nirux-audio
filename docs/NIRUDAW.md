@@ -4535,6 +4535,13 @@ plugins are checked about every 2.5 s instead of every quarter second
 until something changes (a note, input, a knob in their window): a
 stopped project costs about half the engine CPU it did in 1.2.
 
+Playing, a plugin that sleeps through a rest is woken a moment (about
+150 ms) before its track's next clip or note, also across the loop end,
+one track at a time: a guitar, a bass and keys that come in together
+after a rest no longer make a dropout. Armed and monitoring tracks are
+left as they are (their input keeps them awake), and sleeping saves as
+much as before everywhere else.
+
 Measured before the worker threads (1.1.0, one thread):
 
 | Project | DSP load (average, peak) | Engine CPU | Memory |

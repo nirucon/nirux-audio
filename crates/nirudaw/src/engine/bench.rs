@@ -135,6 +135,9 @@ pub struct Phase {
     pub audio_faults: [u64; 2],
     /// 1.15.1: where the slowest blocks go (built-in driver).
     pub spikes: Spikes,
+    /// 1.15.2: tracks whose sleeping plugins were woken ahead of their
+    /// sound (`Status::prewakes`).
+    pub prewakes: u64,
 }
 
 /// The whole report.
@@ -811,6 +814,8 @@ struct Trace {
     block_ns: Vec<u32>,
     parts: Vec<u32>,
     ntr: usize,
+    /// 1.15.2: the song position at each block's start (frames).
+    pos: Vec<i64>,
 }
 
 /// 1.15.1: what the slowest blocks spend their time on, against the
@@ -831,9 +836,89 @@ pub struct Spikes {
     pub engine: (f64, f64),
     /// (gap in blocks, how often), commonest first.
     pub gaps: Vec<(usize, usize)>,
+    /// 1.15.2 (`--rig`): where the slowest blocks and the blocks over the
+    /// budget fall against the nearest start of the guitar and bass clips
+    /// (blocks after it, negative before): (bin start, blocks), the bins
+    /// of `FROM_START`.
+    pub from_start: Vec<(i64, usize)>,
+    pub over_from_start: Vec<(i64, usize)>,
+    /// (blocks from a clip start, mean block %, max block %) for the
+    /// blocks just before and after the clip starts of the phase.
+    pub around_start: Vec<(i64, f64, f64)>,
 }
 
-fn spikes(t: &Trace, a: usize, b: usize, budget_ns: f64, names: &[String]) -> Spikes {
+/// How many of the blocks `set` start this far from the nearest multiple
+/// of `period` frames (a clip start), in blocks: below -64, -64 to -17,
+/// -16 to -1, 0, 1, 2 to 3, 4 to 7, 8 to 15, 16 to 63, 64 to 255, 256 or
+/// more.
+fn from_start(t: &Trace, set: &[usize], period: i64, frames: i64) -> Vec<(i64, usize)> {
+    if period <= 0 || frames <= 0 {
+        return Vec::new();
+    }
+    let mut v: Vec<(i64, usize)> = FROM_START.iter().map(|b| (*b, 0)).collect();
+    for &i in set {
+        let Some(&p) = t.pos.get(i) else { continue };
+        let mut d = p.rem_euclid(period);
+        if d > period / 2 {
+            d -= period;
+        }
+        let d = d.div_euclid(frames);
+        let k = FROM_START.iter().rposition(|b| d >= *b).unwrap_or(0);
+        v[k].1 += 1;
+    }
+    v
+}
+
+/// The blocks from `AROUND.0` to `AROUND.1` around each clip start:
+/// (offset, mean %, max %).
+fn around_start(
+    t: &Trace,
+    a: usize,
+    b: usize,
+    period: i64,
+    frames: i64,
+    pct: &dyn Fn(f64) -> f64,
+) -> Vec<(i64, f64, f64)> {
+    if period <= 0 || frames <= 0 {
+        return Vec::new();
+    }
+    let mut acc = vec![(0.0f64, 0.0f64, 0usize); (AROUND.1 - AROUND.0 + 1) as usize];
+    for i in a..b.min(t.pos.len()) {
+        let mut d = t.pos[i].rem_euclid(period);
+        if d > period / 2 {
+            d -= period;
+        }
+        let d = d.div_euclid(frames);
+        if (AROUND.0..=AROUND.1).contains(&d) {
+            let e = &mut acc[(d - AROUND.0) as usize];
+            let v = t.block_ns[i] as f64;
+            e.0 += v;
+            e.1 = e.1.max(v);
+            e.2 += 1;
+        }
+    }
+    acc.iter()
+        .enumerate()
+        .filter(|(_, e)| e.2 > 0)
+        .map(|(k, e)| (k as i64 + AROUND.0, pct(e.0 / e.2 as f64), pct(e.1)))
+        .collect()
+}
+
+const AROUND: (i64, i64) = (-20, 10);
+
+/// The bins of `from_start` (each from its value to the next).
+const FROM_START: [i64; 11] = [i64::MIN, -64, -16, 0, 1, 2, 4, 8, 16, 64, 256];
+
+#[allow(clippy::too_many_arguments)]
+fn spikes(
+    t: &Trace,
+    a: usize,
+    b: usize,
+    budget_ns: f64,
+    names: &[String],
+    period: i64,
+    frames: i64,
+) -> Spikes {
     let b = b.min(t.block_ns.len());
     if a >= b || t.ntr == 0 {
         return Spikes::default();
@@ -872,7 +957,13 @@ fn spikes(t: &Trace, a: usize, b: usize, budget_ns: f64, names: &[String]) -> Sp
     let mut gaps: Vec<(usize, usize)> = gaps.into_iter().collect();
     gaps.sort_by(|x, y| y.1.cmp(&x.1).then(x.0.cmp(&y.0)));
     gaps.truncate(5);
+    let over: Vec<usize> = (a..b)
+        .filter(|i| t.block_ns[*i] as f64 > budget_ns)
+        .collect();
     Spikes {
+        from_start: from_start(t, &slow, period, frames),
+        over_from_start: from_start(t, &over, period, frames),
+        around_start: around_start(t, a, b, period, frames, &pct),
         slow_blocks: slow.len(),
         slow: pct(mean(&slow, &|i| t.block_ns[i] as f64)),
         typical: pct(mean(&typical, &|i| t.block_ns[i] as f64)),
@@ -926,6 +1017,7 @@ fn driver(
         block_ns: Vec::with_capacity(total as usize + 16),
         parts: Vec::with_capacity((total as usize + 16) * ntr),
         ntr,
+        pos: Vec::with_capacity(total as usize + 16),
     };
     let mut last = vec![0u64; ntr];
     let mut at = 0usize;
@@ -937,6 +1029,7 @@ fn driver(
             at = 0;
         }
         let slices: [&[f32]; INPUTS] = std::array::from_fn(|c| &ins[c][at..at + n]);
+        let pos0 = status.pos.load(Ordering::Relaxed);
         at += n;
         let [a, b, c, e] = &mut outs[..] else {
             unreachable!()
@@ -950,6 +1043,7 @@ fn driver(
             trace
                 .block_ns
                 .push(end.saturating_sub(woke).min(u32::MAX as u64) as u32);
+            trace.pos.push(pos0);
             for (k, l) in last.iter_mut().enumerate() {
                 let v = status.track_ns[k].load(Ordering::Relaxed);
                 // A phase starts the counts at 0 again.
@@ -1238,6 +1332,7 @@ fn run_in(o: &Opts, dir: &Path) -> Result<Report, String> {
         let h0 = st.cb.snapshot();
         st.cb.take_max();
         let x0 = xruns(dev);
+        let p0 = st.prewakes.load(Ordering::Relaxed);
         let w0 = d.blocks.load(Ordering::Relaxed) as usize;
         let ta = tasks();
         let t = Instant::now();
@@ -1262,6 +1357,7 @@ fn run_in(o: &Opts, dir: &Path) -> Result<Report, String> {
             threads,
             audio_faults: [fb[0].saturating_sub(fa[0]), fb[1].saturating_sub(fa[1])],
             spikes: Spikes::default(),
+            prewakes: st.prewakes.load(Ordering::Relaxed) - p0,
         };
         (ph, (w0, d.blocks.load(Ordering::Relaxed) as usize))
     };
@@ -1361,13 +1457,19 @@ fn run_in(o: &Opts, dir: &Path) -> Result<Report, String> {
         let _ = l.join();
     }
     let names: Vec<String> = p.tracks.iter().map(|t| t.name.clone()).collect();
+    // The guitar and bass clips start every other clip (`rig_project`).
+    let period = if o.rig {
+        (2.0 * CLIP_SECS * o.rate as f64) as i64
+    } else {
+        0
+    };
     if let Some(t) = trace {
         for (ph, (a, b)) in [(&mut playing, w_play), (&mut stopped, w_stop)] {
             let s = &t.wake_ns[a.min(t.wake_ns.len())..b.min(t.wake_ns.len())];
             let us = |q: f64| (pct_u32(s, q) / 100.0).round() / 10.0;
             ph.wake_us = [us(0.5), us(0.99), us(1.0)];
             // The first block of a phase holds the counts of the one before.
-            ph.spikes = spikes(&t, a + 1, b, budget, &names);
+            ph.spikes = spikes(&t, a + 1, b, budget, &names, period, frames as i64);
         }
     }
     drop(wake);
@@ -1408,6 +1510,22 @@ fn run_in(o: &Opts, dir: &Path) -> Result<Report, String> {
 }
 
 /// The report in words (a table per phase).
+/// `from_start`'s bins as text ("0:3 1:0 2..3:1 ...").
+fn bins(v: &[(i64, usize)]) -> String {
+    let mut s = String::new();
+    for (k, (b, c)) in v.iter().enumerate() {
+        let next = v.get(k + 1).map(|x| x.0);
+        let name = match (*b, next) {
+            (i64::MIN, Some(n)) => format!("<{n}"),
+            (b, Some(n)) if n == b + 1 => format!("{b}"),
+            (b, Some(n)) => format!("{b}..{}", n - 1),
+            (b, None) => format!(">={b}"),
+        };
+        s += &format!(" {name}:{c}");
+    }
+    s
+}
+
 pub fn text(r: &Report) -> String {
     let mut s = String::new();
     let pc = |x: f64| format!("{:.1}%", x * 100.0);
@@ -1453,8 +1571,8 @@ pub fn text(r: &Report) -> String {
             ph.wake_us[0], ph.wake_us[1], ph.wake_us[2], ph.audio_faults[0], ph.audio_faults[1]
         );
         s += &format!(
-            "  process {:.1}% of a core, {:.0} switches/s\n",
-            ph.process_cpu, ph.process_switches
+            "  process {:.1}% of a core, {:.0} switches/s; {} tracks woken ahead of their sound\n",
+            ph.process_cpu, ph.process_switches, ph.prewakes
         );
         for t in &ph.threads {
             s += &format!(
@@ -1477,6 +1595,17 @@ pub fn text(r: &Report) -> String {
                 s += &format!(" {g}x{c}");
             }
             s += "\n";
+            if !sp.from_start.is_empty() || !sp.over_from_start.is_empty() {
+                s += "   blocks from the nearest clip start (slowest 1 %):";
+                s += &bins(&sp.from_start);
+                s += "\n   blocks from the nearest clip start (over the budget):";
+                s += &bins(&sp.over_from_start);
+                s += "\n   around the clip starts (block: mean/max %):";
+                for (k, m, x) in &sp.around_start {
+                    s += &format!(" {k:+}:{m:.0}/{x:.0}");
+                }
+                s += "\n";
+            }
         }
     }
     s += &format!(

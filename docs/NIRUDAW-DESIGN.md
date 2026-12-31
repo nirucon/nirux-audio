@@ -2395,9 +2395,67 @@ seeds the counter when it falls asleep, and an effect (no instrument,
 no note output) that fell asleep while playing uses `SLEEP_DEEP` while
 the transport keeps playing and its edit generation stands still (its
 input, an edit, an automation event or a wake wakes it at once): 4
-misses, the slowest 1 % 66 %. What is left: tracks whose clips start
-in the same block wake together, cold; a wake ahead of a clip from the
-timeline would take that too.
+misses, the slowest 1 % 66 %. What was left, tracks whose clips start
+in the same block waking together, is the next section.
+
+### Waking ahead of the timeline (1.15.2)
+
+`rtbench --rig` now says where the slow blocks fall against the guitar
+and bass clip starts (bins of blocks before and after, for the slowest
+1 % and for the blocks over the budget) and the mean and worst block
+from 20 blocks before a start to 10 after. On urdr (FIFO 83, the
+balanced power preference) the 1.15.1 engine ran at 47 % before the
+start and 138 to 144 % in its first block at 128 frames, then 114, 114,
+110 and back to the 49 % of all three rigs playing over about eight
+blocks (20 ms). Every miss of the playing phase was in the first blocks
+after a start. That the extra cost lasts 20 ms, and that three rigs
+playing cost no more than three asleep once it has passed, says it is
+only partly the caches: most of it is the core's clock, which drops while
+the load is low and takes about 20 ms to rise when it jumps. Three cold
+rigs in one block is both at once.
+
+`Rt::prewake` runs before the tracks each block. A track that is not
+live (armed, monitoring or a bus) whose chain has a sleeping plugin
+(`Slot::asleep`), and whose timeline brings sound within the horizon
+(`PREWAKE_BLOCKS` blocks or `PREWAKE_SECS`, 150 ms, if longer), starts
+warming: its sleeping plugins are called on the silence before the
+sound (`Slot::warm` sets the flag a preview sets, so the next block
+runs), every block until the sound reaches them. A plugin that stays
+silent goes on counting as asleep, so the sleep savings stay
+everywhere else. `onset_ahead` finds the sound: the first clip start
+(`track_onset`, a scan of the track's clips) or note (a binary search in
+the sorted notes) after this block; when the loop end comes first, the
+search goes on from the loop start (a clip that plays through it counts
+as starting there) from the block the engine wraps in. A seek or a
+jump needs nothing of its own: each block looks from where it is, and a
+track whose sound is no longer near stops warming. Live parts' jumps are
+not foreseen.
+
+The starts are spread (`WakePlan`): at most `PREWAKE_NEW` (1) track
+starts warming in a block, and the next one only `PREWAKE_GAP_SECS`
+(10 ms) later, so each cold block is alone and the load rises in steps
+the clock follows. A track that does not get its turn before its sound
+wakes with it, as before. The audio thread allocates nothing for it:
+`TrackRt::warming`, `Rt::prewake_since` and `Status::prewakes` (the
+starts, a counter rtbench reports per phase). Playing a clip that
+starts within a block of the transport starting, or of a seek, still
+wakes cold: nothing is ahead to see.
+
+`rtbench --rig --armed 1 --secs 20`, two runs each, 1.15.1 against
+1.15.2 taken in turns on a quiet urdr (misses, the worst block):
+
+| Block | 1.15.1 | 1.15.2 |
+| --- | --- | --- |
+| 64 frames | 4 and 6, 131 and 141 % | 0 and 0, 91 and 92 % |
+| 128 frames | 5 and 5, 138 and 144 % | 1 and 0, 103 and 98 % |
+| 256 frames | 19 and 31, 120 and 124 % | 0 and 0, 99 and 97 % |
+
+With it the blocks around a start stay at the level of the rest (45 to
+52 % at 128 frames), and the mean and p99 do not move (47.5 to 48 %,
+52.5 % at 128 frames). The one miss came more than 16 blocks before a
+start; four more runs at 128 frames had none, worst blocks 96 to 97 %.
+What is left in the slowest 1 % are the rests' own sleep checks (gaps
+of 7 blocks: the three rigs' staggered checks), one cold rig at a time.
 
 ### The audio thread's class (1.15.1)
 

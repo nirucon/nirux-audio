@@ -38,6 +38,14 @@ pub trait Slot: Send {
     /// when the plugin sleeps and would skip a silent slice with no notes
     /// or events now (the skip is counted towards its next wake check).
     fn doze(&mut self, playing: bool) -> bool;
+    /// 1.15.2: whether the plugin sleeps (skips silent blocks).
+    fn asleep(&self) -> bool {
+        false
+    }
+    /// 1.15.2: run the next block even if it sleeps (`rt::prewake`: its
+    /// track's clip or notes start soon, and a sleeping plugin's first
+    /// block is cold). Real time: one store.
+    fn warm(&self) {}
     // 1.6.1 route
     /// `process` with a sidechain key (1.6.1): `key` is what the plugin
     /// hears on its key input (None: nothing, it keys from its own
@@ -346,6 +354,14 @@ impl<P: Plugin> Slot for SlotImpl<P> {
     }
     fn sounding(&self) -> bool {
         self.sounding
+    }
+    fn asleep(&self) -> bool {
+        self.asleep
+    }
+    fn warm(&self) {
+        // The same flag a preview sets: the next block runs, and the
+        // plugin goes on sleeping if it stays silent.
+        self.wake.store(true, Ordering::Relaxed);
     }
 }
 
