@@ -507,6 +507,22 @@ Humanize on), on this machine's thread CPU clock while other builds ran:
 The rate converter runs on the loader and streamer threads (see Kits at
 another rate); the audio thread only copies untuned voices.
 
+2.0, a whole pack kit against one NIRUSAMPLE a drum (`examples/rtbench_kit`
+and `nirusample` `examples/rtbench_drumkit`): the MORBID kit of the
+synthetic NIRU-DS-MORBID mirror (42 drums, close, Room, Crushed and Far),
+a two-bar groove at 120 BPM, 128-frame blocks at 48 kHz (2667 us), a
+driver loop at SCHED_FIFO 80 waking at the block deadlines, 20 s after 3
+s of warm-up, on urdr while another build ran:
+
+| | DSP per block p50 / p99 / max | RSS for the kit | Load |
+| --- | --- | --- | --- |
+| One NIRUDRUMS, 19 outputs | 44 / 74 / 108 us (1.6 / 2.8 / 4.0 %) | +211 MB | 4.2 s |
+| 42 NIRUSAMPLE, one a drum | 133 / 192 / 319 us (5.0 / 7.2 / 12.0 %) | +797 MB | 168 s |
+
+No block went over its time in either. Every NIRUSAMPLE reads the pack
+and keeps its own copy of its drum's hits; NIRUDRUMS reads the pack
+once and streams.
+
 Inaudible tails (under -110 dB for four sub-blocks after 0.2 s) end
 early. The editor draws only what changed; a moving frame is about 0.3
 ms. Silence in gives silence out and the plugin sleeps after its tail;
