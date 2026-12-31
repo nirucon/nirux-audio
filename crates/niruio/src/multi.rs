@@ -1079,6 +1079,27 @@ impl MultiOutput {
         }
     }
 
+    /// 1.16.1: ask for a block of `frames` now, while it plays (under
+    /// PipeWire's JACK: this client's own quantum, which PipeWire's
+    /// `clock.force-quantum` overrides). Ok(false): this backend cannot
+    /// (ALSA, null, a JACK2 server): open it again with the new size.
+    pub fn set_buffer_frames(&self, frames: u32) -> Result<bool, String> {
+        match &self.inner {
+            MInner::Jack(j) => set_jack_buffer(&j.api, j.client, frames),
+            MInner::Stereo(o) => o.set_buffer_frames(frames),
+        }
+    }
+
+    /// True for JACK under PipeWire (the block can change while it plays).
+    pub fn live_buffer(&self) -> bool {
+        match &self.inner {
+            MInner::Jack(j) => j.api.pipewire && j.api.set_buffer_size.is_some(),
+            MInner::Stereo(o) => {
+                matches!(&o.inner, Inner::Jack(j) if j.api.pipewire && j.api.set_buffer_size.is_some())
+            }
+        }
+    }
+
     /// The block size the backend runs with.
     pub fn buffer_frames(&self) -> u32 {
         match (&self.inner, &self.stats) {

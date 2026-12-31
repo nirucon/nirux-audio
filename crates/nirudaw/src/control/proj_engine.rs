@@ -102,6 +102,14 @@ impl Engine {
             return;
         };
         let buffer = buffer.clamp(devices::BUFFERS[0], 8192);
+        // 1.16.1 buffer: under PipeWire the play buffer changes at once,
+        // through studio mode when it is on.
+        if self.audio.out.as_ref().is_some_and(|o| o.live_buffer()) {
+            self.set_play_buffer(buffer);
+            let raw = self.audio.out.as_ref().map(|o| o.xruns()).unwrap_or(0);
+            self.perf.reset(raw);
+            return;
+        }
         self.open_audio(Some(DeviceChoice {
             id: d.id.clone(),
             rate: None,

@@ -7864,3 +7864,121 @@ fn quit_saves_or_autosaves_and_sigterm_saves() {
         }
     }
 }
+
+/// 1.16.1 buffer, end to end against a real PipeWire (set
+/// NIRUDAW_TEST_PIPEWIRE=/run/user/UID, the desktop's runtime folder; a
+/// build machine's own PipeWire, never a DAW in use): the PLAY buffer
+/// runs while nothing is armed and changes while it runs, the RECORD
+/// buffer while a track is armed, studio mode is asked first and
+/// released at the end (a stand-in niructl records what it was asked).
+#[test]
+fn the_play_and_record_buffers_run_and_studio_mode_is_asked() {
+    let Ok(pw) = std::env::var("NIRUDAW_TEST_PIPEWIRE") else {
+        eprintln!("NIRUDAW_TEST_PIPEWIRE not set: skipped");
+        return;
+    };
+    let fake = std::env::temp_dir().join(format!("nirudaw-buf-bin-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&fake);
+    std::fs::create_dir_all(&fake).unwrap();
+    let log = fake.join("niructl.log");
+    let mode = fake.join("studio");
+    // Studio mode off: every request is refused, NIRUDAW asks PipeWire.
+    // On: "buffer N" back (record = 64, the studio record size here).
+    std::fs::write(&mode, "off").unwrap();
+    let script = format!(
+        "#!/bin/sh\necho \"$*\" >> {log}\nif [ \"$(cat {mode})\" = off ]; then echo 'niructl: studio mode is off' >&2; exit 1; fi\n\
+         case \"$3\" in record) echo 'buffer 64';; release) echo 'buffer 64';; *) echo \"buffer $3\";; esac\n",
+        log = log.display(),
+        mode = mode.display()
+    );
+    let niructl = fake.join("niructl");
+    std::fs::write(&niructl, script).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&niructl, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:/usr/bin:/bin", fake.display());
+    let mut e = Engine::start(
+        "buffers",
+        &[
+            ("NIRUDAW_AUDIO", "jack"),
+            ("PIPEWIRE_RUNTIME_DIR", pw.as_str()),
+            ("DISPLAY", ":nirudaw-test"),
+            ("PATH", path.as_str()),
+        ],
+    );
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "BUF".into(),
+        template: Template::SynthAndAudio,
+    });
+    let (mut p, _) = c.project();
+    let wait_buffer = |c: &mut Conn, want: u32, what: &str| {
+        let t = Instant::now();
+        loop {
+            let st = c.status();
+            if st.buffer == want {
+                return st;
+            }
+            assert!(
+                t.elapsed() < Duration::from_secs(8),
+                "{what}: runs {} not {want} ({:?} {:?})",
+                st.buffer,
+                st.buffer_line,
+                st.buffer_note
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    // The PLAY buffer, changed while it runs (no reopen).
+    c.send(ToEngine::RaiseBuffer { buffer: 256 });
+    let st = wait_buffer(&mut c, 256, "play 256");
+    assert_eq!(st.play_buffer, 256);
+    assert!(st.buffer_line.contains("PLAY 256"), "{}", st.buffer_line);
+    c.send(ToEngine::RaiseBuffer { buffer: 512 });
+    wait_buffer(&mut c, 512, "play 512");
+    // RECORD 128 while a track is armed, back to PLAY when disarmed.
+    c.send(ToEngine::SetRecBuffer { buffer: 128 });
+    let audio = track(&p, "AUDIO");
+    let o = c.op(Op::SetTrack {
+        id: audio,
+        field: TrackField::Arm(true),
+    });
+    follow(&mut p, &o);
+    let st = wait_buffer(&mut c, 128, "armed");
+    assert_eq!(st.rec_buffer, 128);
+    assert!(
+        st.buffer_line.contains("recording size"),
+        "{}",
+        st.buffer_line
+    );
+    let o = c.op(Op::SetTrack {
+        id: audio,
+        field: TrackField::Arm(false),
+    });
+    follow(&mut p, &o);
+    wait_buffer(&mut c, 512, "disarmed");
+    // Studio mode on: it is asked, and its record size (AUTO) runs.
+    std::fs::write(&mode, "on").unwrap();
+    c.send(ToEngine::SetRecBuffer { buffer: 0 });
+    let o = c.op(Op::SetTrack {
+        id: audio,
+        field: TrackField::Arm(true),
+    });
+    follow(&mut p, &o);
+    let st = wait_buffer(&mut c, 64, "studio record size");
+    assert!(st.buffer_line.contains("studio mode"), "{}", st.buffer_line);
+    let asked = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        asked.contains("studio buffer record --by nirudaw --recording"),
+        "{asked}"
+    );
+    // Quitting gives studio mode its own size back.
+    c.send(ToEngine::Quit { save: false });
+    assert!(e.wait_exit(15).is_some(), "the engine quits");
+    let asked = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        asked.contains("studio buffer release --by nirudaw"),
+        "{asked}"
+    );
+    let _ = std::fs::remove_dir_all(&fake);
+}

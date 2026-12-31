@@ -991,6 +991,10 @@ pub enum ToEngine {
     RaiseBuffer {
         buffer: u32,
     },
+    /// 1.16.1 buffer: the device's RECORD buffer (0: AUTO).
+    SetRecBuffer {
+        buffer: u32,
+    },
     /// Several audio files at once (dropped): decoded on a worker
     /// thread, then one undo step (`dropimport::plan`): new tracks below
     /// `track` (None: below the tracks), or one after another.
@@ -1444,6 +1448,19 @@ pub struct Status {
     /// the buffer to raise to (0: no advice).
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub raise_buffer: u32,
+    // 1.16.1 buffer
+    /// What runs and the device's two sizes ("Buffer 256 (5.3 ms), play
+    /// size  ·  PLAY 256  ·  RECORD AUTO (128, studio mode)").
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub buffer_line: String,
+    /// Why it is not what was chosen, or when it changes ("" when it is).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub buffer_note: String,
+    /// The device's PLAY buffer and RECORD buffer (0: AUTO).
+    #[serde(default)]
+    pub play_buffer: u32,
+    #[serde(default)]
+    pub rec_buffer: u32,
     /// Low-latency recording is on, and what it bypasses now ((track id,
     /// slot id)).
     #[serde(default, skip_serializing_if = "is_false")]

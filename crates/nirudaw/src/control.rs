@@ -46,6 +46,8 @@ use std::time::{Duration, Instant};
 pub mod loopback;
 // 1.6.0 assist-tools
 mod assist_engine;
+mod buffer_engine; // 1.16.1 buffer
+pub use buffer_engine::REC_BUFFERS;
 mod hw_engine;
 mod import_engine; // 1.11.0 proj
 mod outs_engine; // 1.6.1 outs // 1.9.0 hw
@@ -290,6 +292,9 @@ struct Audio {
     meas_back: Rx<Box<Measure>>,
     /// "UMC1820 48 kHz 256", or why there is no sound.
     line: String,
+    /// 1.16.1 buffer: the buffer `line` was made with (the status says
+    /// the running one).
+    line_buf: u32,
     device: Option<MultiDevice>,
     profile: Option<Profile>,
     /// A measurement runs: (device output, the cue pair to restore).
@@ -311,6 +316,7 @@ impl Audio {
                 meas_tx,
                 meas_back,
                 line,
+                line_buf: 0,
                 device: None,
                 profile: None,
                 measuring: None,
@@ -659,6 +665,8 @@ pub struct Engine {
     perf: Perf,
     /// 1.15 perf: the CPU wake limit while sound runs.
     cpu_wake: crate::cpuwake::CpuWake,
+    // 1.16.1 buffer
+    buf: buffer_engine::BufCtl,
     pending_states: HashMap<u32, (String, Instant)>,
     last_state_poll: Instant,
     last_full_poll: Instant,
@@ -927,6 +935,7 @@ impl Engine {
             last_cpu_at: Instant::now(),
             perf: Perf::new(),
             cpu_wake: Default::default(),
+            buf: Default::default(),
             pending_states: HashMap::new(),
             last_state_poll: Instant::now(),
             last_full_poll: Instant::now(),
@@ -1165,6 +1174,7 @@ impl Engine {
                     }
                 );
                 self.audio.line = line;
+                self.audio.line_buf = out.buffer_frames();
                 // 1.6.4 devices: the inputs in use, from the INPUT DEVICE
                 // when it gave them.
                 let from = out
@@ -1227,6 +1237,8 @@ impl Engine {
         self.send_trims();
         // 1.6.5 io: named inputs find their channels on this device.
         self.follow_input_names();
+        // 1.16.1 buffer: the chosen size is applied again.
+        self.buffer_reset();
     }
 
     // 1.6.5 io
@@ -2660,6 +2672,11 @@ impl Engine {
         if self.audio.out.is_none() {
             self.message("No audio device: nothing can record", true);
             return;
+        }
+        // 1.16.1 buffer: the take runs at the record buffer from its
+        // first block.
+        if !self.playing() {
+            self.buffer_settle();
         }
         let rate = self.audio.rate();
         let tm = self.tempo();
@@ -5016,9 +5033,21 @@ impl Engine {
             lufs_i: self.lufs_i,
             reduction: s.reduction.get(),
             midi_in: s.midi_in.load(Ordering::Relaxed),
-            device: self.audio.line.clone(),
+            device: if self.audio.line_buf > 0 && buffer > 0 && buffer != self.audio.line_buf {
+                self.audio.line.replacen(
+                    &format!(" kHz {}", self.audio.line_buf),
+                    &format!(" kHz {buffer}"),
+                    1,
+                )
+            } else {
+                self.audio.line.clone()
+            },
             rate,
             buffer,
+            buffer_line: self.buffer_line(buffer, rate),
+            buffer_note: self.buf.note.clone(),
+            play_buffer: self.play_buffer(),
+            rec_buffer: self.rec_buffer(),
             bluetooth: self.audio.profile.as_ref().is_some_and(|p| p.bluetooth),
             mirror: self.mirror.status(),
             learning: self
@@ -6151,6 +6180,13 @@ impl Engine {
                     });
                 });
                 self.workers.push(rx);
+            }
+            ToEngine::SetRecBuffer { buffer } => self.set_rec_buffer(buffer),
+            ToEngine::OpenDevice { choice } if self.live_buffer_choice(&choice) => {
+                // 1.16.1 buffer: the play buffer changes while it runs.
+                if let Some(b) = choice.buffer {
+                    self.set_play_buffer(b);
+                }
             }
             ToEngine::OpenDevice { choice } => {
                 let chosen = choice.buffer;
@@ -9428,6 +9464,7 @@ impl Engine {
 
     fn housekeeping(&mut self) {
         self.vault_tick();
+        self.buffer_tick(); // 1.16.1 buffer
         self.update_ports();
         self.clock_in_tick();
         self.clock_map_tick();
@@ -9605,6 +9642,8 @@ impl Engine {
         }
         self.editors.clear();
         self.clock = None;
+        // 1.16.1 buffer: studio mode gets its own size back.
+        self.buffer_release();
         self.audio.out = None;
         // The project is no longer open here (the vault lifts the lock).
         if let Some(d) = self.vault_dir.take() {

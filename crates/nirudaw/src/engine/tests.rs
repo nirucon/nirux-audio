@@ -3343,3 +3343,57 @@ fn piece_tracks_follow_the_midi_tracks_live_notes_mute_and_solo() {
     assert_eq!(hit(&mut rt, &mut host, None), 0.0);
     let _ = std::fs::remove_dir_all(d);
 }
+
+/// 1.16.1 perf: at small blocks the workers come on well under
+/// `PAR_ON` (a USB interface under PipeWire leaves about 75 % of a
+/// 128-frame block), and one heavy slice turns them on and holds them.
+#[test]
+fn small_blocks_bring_the_workers_in_early() {
+    use super::rt::{par_off, par_on, ParSwitch, PAR_OFF, PAR_ON, PAR_PEAK};
+    assert_eq!(par_on(1024), PAR_ON);
+    assert_eq!(par_off(1024), PAR_OFF);
+    assert!(par_on(128) < 0.35 && par_on(64) < par_on(128));
+    assert!(par_off(128) < par_on(128));
+    let rate = 48000.0;
+    let secs = |s: f32, len: usize| (s * rate / len as f32) as usize;
+    // 128 frames, one thread at 40 % of the block (othala's DRUMS
+    // project): on within about a second; at 1024 frames it stays off.
+    for (len, want) in [(128usize, true), (1024, false)] {
+        let mut sw = ParSwitch::default();
+        for _ in 0..secs(2.0, len) {
+            let (on, probe) = sw.plan(len, rate);
+            sw.learn(if on { 0.3 } else { 0.4 }, len, rate, on, probe);
+        }
+        assert_eq!(sw.par, want, "{len} frames");
+    }
+    // A light project with one heavy slice at 128: on, and kept on for
+    // a while although the mean is low.
+    let len = 128;
+    let mut sw = ParSwitch::default();
+    for _ in 0..secs(1.0, len) {
+        sw.learn(0.1, len, rate, false, false);
+    }
+    assert!(!sw.par);
+    sw.learn(PAR_PEAK + 0.1, len, rate, false, false);
+    assert!(sw.par, "one heavy slice");
+    for _ in 0..secs(5.0, len) {
+        let (on, probe) = sw.plan(len, rate);
+        sw.learn(0.08, len, rate, on, probe);
+    }
+    assert!(sw.par, "held after the heavy slice");
+    for _ in 0..secs(8.0, len) {
+        let (on, probe) = sw.plan(len, rate);
+        sw.learn(0.08, len, rate, on, probe);
+    }
+    assert!(!sw.par, "off again once the hold ran out");
+    // NIRUDAW_DSP_PARALLEL=never keeps one thread.
+    let mut sw = ParSwitch {
+        never: true,
+        ..ParSwitch::default()
+    };
+    for _ in 0..secs(1.0, len) {
+        let (on, probe) = sw.plan(len, rate);
+        assert!(!on);
+        sw.learn(0.9, len, rate, on, probe);
+    }
+}

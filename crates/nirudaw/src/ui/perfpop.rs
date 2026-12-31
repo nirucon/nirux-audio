@@ -286,6 +286,16 @@ fn lines(st: &Status, p: &Project, connected: bool, ui_cpu: f32, pin: bool) -> V
             v.push((l, Line::Plain));
         }
     }
+    // 1.16.1 buffer: what runs, the PLAY and RECORD sizes, who decides.
+    if !st.buffer_line.is_empty() {
+        v.push(("BUFFER".to_string(), Line::Title));
+        for l in wrap(&st.buffer_line, 56) {
+            v.push((l, Line::Plain));
+        }
+        for l in wrap(&st.buffer_note, 56) {
+            v.push((l, Line::Warn));
+        }
+    }
     v.push(("XRUNS".to_string(), Line::Title));
     if st.xruns == 0 {
         v.push((
@@ -335,8 +345,10 @@ fn lines(st: &Status, p: &Project, connected: bool, ui_cpu: f32, pin: bool) -> V
 /// threads on more cores, and when they take part.
 fn cores_lines(st: &Status) -> Vec<String> {
     let tracks = (st.tracks_load * 100.0).round();
-    let on = (crate::engine::rt::PAR_ON * 100.0).round();
-    let off = (crate::engine::rt::PAR_OFF * 100.0).round();
+    // 1.16.1 perf: small blocks bring the workers in earlier.
+    let block = st.buffer as usize;
+    let on = (crate::engine::rt::par_on(block) * 100.0).round();
+    let off = (crate::engine::rt::par_off(block) * 100.0).round();
     let text = if st.dsp_workers > 0 {
         format!(
             "{} worker threads share the tracks on more cores. One thread would need {tracks:.0}% of the block; under {off:.0}% it goes back to one core.",

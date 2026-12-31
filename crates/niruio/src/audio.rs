@@ -551,12 +551,41 @@ struct JackApi {
     port_get_latency_range:
         Option<unsafe extern "C" fn(*mut JackPort, c_int, *mut JackLatencyRange)>,
     port_connected: Option<unsafe extern "C" fn(*const JackPort) -> c_int>,
+    /// 1.16.1: `jack_set_buffer_size` (a live block size change).
+    set_buffer_size: Option<unsafe extern "C" fn(*mut JackClient, u32) -> c_int>,
     /// True when this libjack is PipeWire's.
     pipewire: bool,
     path: &'static str,
 }
 
 extern "C" fn jack_quiet(_msg: *const c_char) {}
+
+/// 1.16.1: a live block size change for an open JACK client. Under
+/// PipeWire's JACK, `jack_set_buffer_size` sets the client's own
+/// `node.force-quantum`: the graph runs at it from the next cycle (tested:
+/// 512 -> 256 -> 128 at once, no reopen), unless PipeWire's settings force
+/// a quantum (`clock.force-quantum`, which studio mode sets: that wins;
+/// ask studio mode then). The request ends with the client. A real JACK2
+/// server is left alone (it would change every client's buffer): Ok(false).
+fn set_jack_buffer(api: &JackApi, client: *mut JackClient, frames: u32) -> Result<bool, String> {
+    if !api.pipewire {
+        return Ok(false);
+    }
+    let Some(f) = api.set_buffer_size else {
+        return Ok(false);
+    };
+    if !frames.is_power_of_two() || !(16..=8192).contains(&frames) {
+        return Err(format!("not a buffer size: {frames}"));
+    }
+    // SAFETY: an open client; jack_set_buffer_size may be called from any
+    // non-real-time thread.
+    let rc = unsafe { f(client, frames) };
+    if rc == 0 {
+        Ok(true)
+    } else {
+        Err(format!("PipeWire refused buffer {frames} ({rc})"))
+    }
+}
 
 impl JackApi {
     fn load(path: &'static str, known_pipewire: bool) -> Result<JackApi, String> {
@@ -593,6 +622,7 @@ impl JackApi {
                 connect: lib.need(c"jack_connect", n)?,
                 port_get_latency_range: lib.sym(c"jack_port_get_latency_range"),
                 port_connected: lib.sym(c"jack_port_connected"),
+                set_buffer_size: lib.sym(c"jack_set_buffer_size"),
                 // PipeWire's libjack links libpipewire-0.3, JACK2's does not.
                 pipewire: known_pipewire || Lib::is_loaded("libpipewire-0.3.so.0"),
                 path,
@@ -2233,6 +2263,16 @@ impl Output {
         }
     }
 
+    /// 1.16.1: ask for a block of `frames` now, while it plays (see
+    /// [`set_jack_buffer`]). Ok(false): this backend cannot (ALSA, null:
+    /// open it again with the new size).
+    pub fn set_buffer_frames(&self, frames: u32) -> Result<bool, String> {
+        match &self.inner {
+            Inner::Jack(j) => set_jack_buffer(&j.api, j.client, frames),
+            _ => Ok(false),
+        }
+    }
+
     /// The block size the backend runs with: the JACK buffer (it follows
     /// changes of the graph quantum), the ALSA period or the null block.
     pub fn buffer_frames(&self) -> u32 {
@@ -3107,6 +3147,16 @@ mod tests {
         let out2 = Output::open(&o2, Box::new(c2)).unwrap();
         std::thread::sleep(Duration::from_millis(300));
         eprintln!("reopened asking 128: buffer {}", out2.buffer_frames());
+        // 1.16.1: the block changes while it plays, without a reopen.
+        for want in [128u32, 512, 256] {
+            assert_eq!(out2.set_buffer_frames(want), Ok(true));
+            let t = std::time::Instant::now();
+            while out2.buffer_frames() != want && t.elapsed() < Duration::from_secs(2) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(out2.buffer_frames(), want, "live buffer {want}");
+        }
+        assert!(out2.set_buffer_frames(300).is_err(), "not a power of two");
         drop(out2);
         // SAFETY: the sink client opened above, closed once.
         unsafe {

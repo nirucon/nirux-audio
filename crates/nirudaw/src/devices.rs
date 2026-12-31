@@ -192,6 +192,11 @@ pub struct Profiles {
     /// opens again.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub buffers: BTreeMap<String, u32>,
+    // 1.16.1 buffer
+    /// The RECORD buffer chosen for each device (same key; absent: AUTO,
+    /// studio mode's record size, else the play buffer).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rec_buffers: BTreeMap<String, u32>,
 }
 
 // 1.11.0 proj
@@ -256,6 +261,22 @@ impl Profiles {
     /// The buffer the user chose for device `d` (None: never chosen).
     pub fn chosen_buffer(&self, backend: &str, name: &str) -> Option<u32> {
         self.buffers.get(&buffer_key(backend, name)).copied()
+    }
+
+    // 1.16.1 buffer
+    /// The RECORD buffer chosen for device (`backend`, `name`).
+    pub fn chosen_rec_buffer(&self, backend: &str, name: &str) -> Option<u32> {
+        self.rec_buffers.get(&buffer_key(backend, name)).copied()
+    }
+
+    /// Keep `buffer` as the device's RECORD buffer (0: AUTO).
+    pub fn choose_rec_buffer(&mut self, backend: &str, name: &str, buffer: u32) {
+        let key = buffer_key(backend, name);
+        if buffer == 0 {
+            self.rec_buffers.remove(&key);
+        } else {
+            self.rec_buffers.insert(key, buffer);
+        }
     }
 
     /// Keep `buffer` as the one device (`backend`, `name`) opens with.

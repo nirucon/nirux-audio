@@ -132,6 +132,8 @@ enum Hit {
     Device(usize),
     Rate(u32),
     Buffer(u32),
+    /// 1.16.1 buffer: the RECORD buffer (0: AUTO).
+    RecBuffer(u32),
     Cue(Option<(u32, u32)>),
     // 1.6.1 outs
     OutsPage,
@@ -2338,8 +2340,15 @@ impl Panels {
                     Align::Left,
                     pal.label,
                     1.0,
-                    "BUFFER",
+                    "PLAY BUFFER",
                 );
+                // 1.16.1 buffer: the PLAY size (listening, mixing) and the
+                // RECORD size (while a track is armed).
+                let play = if s.play_buffer > 0 {
+                    s.play_buffer
+                } else {
+                    s.buffer
+                };
                 for (k, buf) in [64u32, 128, 256, 512, 1024].iter().enumerate() {
                     let r = R::new(b.x + 70.0 + k as f32 * 54.0, y, 50.0, 22.0);
                     self.btn(
@@ -2347,8 +2356,52 @@ impl Panels {
                         r,
                         pal,
                         &format!("{buf}"),
-                        s.buffer == *buf,
+                        play == *buf,
                         Hit::Buffer(*buf),
+                    );
+                }
+                y += 28.0;
+                c.text(
+                    Face::Sans,
+                    10.0,
+                    b.x,
+                    y + 5.0,
+                    Align::Left,
+                    pal.label,
+                    1.0,
+                    "RECORD",
+                );
+                for (k, buf) in crate::control::REC_BUFFERS.iter().enumerate() {
+                    let r = R::new(b.x + 70.0 + k as f32 * 54.0, y, 50.0, 22.0);
+                    let label = if *buf == 0 {
+                        "AUTO".to_string()
+                    } else {
+                        format!("{buf}")
+                    };
+                    self.btn(
+                        c,
+                        r,
+                        pal,
+                        &label,
+                        s.rec_buffer == *buf,
+                        Hit::RecBuffer(*buf),
+                    );
+                }
+                if !s.buffer_line.is_empty() {
+                    w::text_in(
+                        c,
+                        R::new(
+                            b.x + 70.0 + 5.0 * 54.0 + 6.0,
+                            y,
+                            (b.w - 70.0 - 5.0 * 54.0 - 6.0).max(0.0),
+                            22.0,
+                        ),
+                        Face::Sans,
+                        9.0,
+                        Align::Left,
+                        pal.label,
+                        1.0,
+                        &format!("runs {}", s.buffer),
                     );
                 }
                 y += 28.0;
@@ -5271,6 +5324,7 @@ impl Panels {
                     );
                 }
             }
+            Hit::RecBuffer(buffer) => send(out, ToEngine::SetRecBuffer { buffer }),
             Hit::Buffer(buffer) => {
                 if let Some(d) = cur_dev {
                     send(

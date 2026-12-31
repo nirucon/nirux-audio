@@ -31,6 +31,51 @@ const PROBE_SECS: f32 = 1.0;
 const PROBE_SAFE: f32 = 0.85;
 /// The single-thread estimate's time constant (seconds).
 const WORK_TAU: f32 = 0.5;
+
+// 1.16.1 perf: small blocks have less room than their length. Under
+// PipeWire a USB interface's driver writes the graph's block when the
+// graph is done, and the hardware holds only about one block plus a USB
+// frame then: at 128 frames the tracks must be done in about 75 % of the
+// block, at 64 in about 60 %, or the driver underruns (the Scarlett's
+// ERR on othala with NIRUDAW's own node in time). The mean load (40 %)
+// stayed under `PAR_ON`, so one thread carried every track and its
+// tails (p99.9 70 %, peaks 100 %) became dropouts. At small blocks the
+// workers come on earlier, and a single heavy slice turns them on too.
+
+/// The share of the block at which the workers come on, for blocks of
+/// `len` frames (`PAR_ON` from 512 frames up).
+pub fn par_on(len: usize) -> f32 {
+    match len {
+        0..=64 => 0.22,
+        65..=128 => 0.28,
+        129..=256 => 0.45,
+        _ => PAR_ON,
+    }
+}
+
+/// The share under which they stop again (`PAR_OFF` from 512 up).
+pub fn par_off(len: usize) -> f32 {
+    if len > 256 {
+        PAR_OFF
+    } else {
+        par_on(len) * 0.6
+    }
+}
+
+/// A single slice over this share (one thread) turns the workers on at
+/// blocks up to 256 frames, and keeps them on for `PEAK_HOLD` seconds.
+pub const PAR_PEAK: f32 = 0.6;
+const PEAK_HOLD: f32 = 10.0;
+
+/// `NIRUDAW_DSP_PARALLEL`: `always` (the workers on every block),
+/// `never`, or anything else for the automatic switch.
+pub fn parallel_from_env() -> Option<bool> {
+    match std::env::var("NIRUDAW_DSP_PARALLEL").ok()?.trim() {
+        "always" | "on" | "1" => Some(true),
+        "never" | "off" | "0" => Some(false),
+        _ => None,
+    }
+}
 /// `Status::follow`: not following an external clock.
 pub const FOLLOW_OFF: u32 = 0;
 /// Following, but no clock has come for half a second.
@@ -1107,8 +1152,12 @@ pub struct Rt {
 pub struct ParSwitch {
     /// The workers are in use.
     pub par: bool,
-    /// Always use the workers (tests).
+    /// Always use the workers (tests, `NIRUDAW_DSP_PARALLEL=always`).
     pub always: bool,
+    /// 1.16.1 perf: never use them (`NIRUDAW_DSP_PARALLEL=never`).
+    pub never: bool,
+    /// Frames the workers stay on after a heavy single slice.
+    pub hold: i64,
     /// One thread's time for the tracks, share of real time (smoothed).
     pub work: f32,
     /// The workers' summed time, share of real time (smoothed).
@@ -1123,6 +1172,9 @@ impl ParSwitch {
     pub fn plan(&mut self, len: usize, rate: f32) -> (bool, bool) {
         if self.always {
             return (true, false);
+        }
+        if self.never {
+            return (false, false);
         }
         if !self.par {
             return (false, false);
@@ -1149,10 +1201,16 @@ impl ParSwitch {
             self.work_par = self.work;
         }
         let was = self.par;
-        self.par = if was {
-            self.work > PAR_OFF
+        // 1.16.1 perf: one heavy slice on one thread at a small block.
+        if !on_workers && len <= 256 && share > PAR_PEAK {
+            self.hold = (PEAK_HOLD * rate) as i64;
         } else {
-            self.work > PAR_ON
+            self.hold -= len as i64;
+        }
+        self.par = if was {
+            self.work > par_off(len) || self.hold > 0
+        } else {
+            self.work > par_on(len) || self.hold > 0
         };
         if self.par && !was {
             self.probe_in = (PROBE_SECS * rate) as i64;
@@ -1305,8 +1363,10 @@ impl Rt {
         } else {
             super::topo::audio_mask()
         };
+        let env = parallel_from_env();
         self.switch = ParSwitch {
-            always,
+            always: always || env == Some(true),
+            never: env == Some(false),
             ..ParSwitch::default()
         };
     }
