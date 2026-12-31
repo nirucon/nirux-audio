@@ -2,8 +2,9 @@
 //!
 //! - Under the roll (MIDI) or the wave (audio): a horizontal bar when the
 //!   clip (with a little room on both sides) does not fit the view.
-//! - At the roll's right (MIDI piano roll, not the drum grid): a
-//!   vertical bar over the 128 keys (or the scale's rows).
+//! - At the roll's right: a vertical bar over the 128 keys (or the
+//!   scale's rows), and in drum mode (1.16.1) over the drum rows when
+//!   they do not all fit.
 //! - The thumbs drag, the troughs page, the bars light under the mouse
 //!   (ui/scrollbar.rs).
 //! - Scrolling or zooming by hand while playing pauses following until
@@ -61,15 +62,30 @@ impl EditView {
         bar.needed().then_some((bar, lo))
     }
 
-    /// The piano roll's vertical bar (not in the audio editor or drum
-    /// mode).
+    /// The vertical bar: the piano roll's keys, or drum mode's rows
+    /// (not in the audio editor).
     pub(super) fn vbar(&self) -> Option<Bar> {
-        if self.geo.audio || self.geo.hits {
+        if self.geo.audio {
             return None;
         }
         let roll = self.geo.roll;
         if roll.h <= 40.0 {
             return None;
+        }
+        if self.geo.hits {
+            let bar = Bar::new(
+                R::new(
+                    roll.right() - THICK - 1.0,
+                    roll.y + 2.0,
+                    THICK,
+                    roll.h - 4.0,
+                ),
+                true,
+                self.drum_n as f64,
+                self.drum_visible() as f64,
+                self.drum_scroll as f64,
+            );
+            return bar.needed().then_some(bar);
         }
         let bar = Bar::new(
             R::new(
@@ -223,6 +239,9 @@ impl EditView {
                 if self.geo.audio || m.mods.shift || !in_roll {
                     self.scroll_b -= (dy * 60.0 / self.ppb) as f64;
                     self.hand_scrolled(ctx);
+                } else if self.geo.hits {
+                    // 1.16.1: drum mode scrolls its rows (as the wheel).
+                    self.drum_scroll_by(-dy * super::drum::WHEEL_ROWS, ctx);
                 } else {
                     self.scroll_rows -= dy * 3.0;
                 }
@@ -235,7 +254,9 @@ impl EditView {
     }
 
     fn nav_set(&mut self, vertical: bool, lo: f64, pos: f64) {
-        if vertical {
+        if vertical && self.geo.hits {
+            self.drum_scroll_to(pos as f32);
+        } else if vertical {
             self.scroll_rows = pos as f32;
         } else {
             self.scroll_b = lo + pos;

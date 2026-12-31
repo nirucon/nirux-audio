@@ -78,8 +78,16 @@ pub const DRUMS_VERSION: &str = "2.0.0";
 /// to the sample root), the pack's kit map ("BLACK-DOOM", "AUTO KIT"), its
 /// character, the aux outputs the kit plays into ("0,2,12", written by the
 /// plugin) and the kit's drums (`pack::KitSpec` TOML: mixed packs, swaps,
-/// per drum level, tune, pan and curve). Append only.
-pub static STRINGS: &[&str] = &["kit", "kitmap", "character", "outputs_used", "kitspec"];
+/// per drum level, tune, pan and curve); 2.0.1: the kit view's choices
+/// kept with the project (`kitprefs`, words: `match=off`). Append only.
+pub static STRINGS: &[&str] = &[
+    "kit",
+    "kitmap",
+    "character",
+    "outputs_used",
+    "kitspec",
+    "kitprefs",
+];
 
 pub struct NiruDrums {
     engine: Engine,

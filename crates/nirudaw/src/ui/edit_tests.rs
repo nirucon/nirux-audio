@@ -3456,3 +3456,204 @@ mod bass_tests;
 // 1.16 drummer
 #[path = "edit_drummer_tests.rs"]
 mod drummer_tests;
+
+// ----- 1.16.1 drum scroll -----
+
+/// A drum track (no plugin) with hits on 90 keys: more rows than the
+/// grid shows, as a big kit (MORBID has about 70).
+fn big_kit(name: &str) -> (Fx, PathBuf) {
+    let d = tmpdir(name);
+    let mut fx = demo(&d);
+    let mut t = track(7, "KIT", TrackKind::Instrument, None, 2);
+    t.drum.mode = HitsMode::Hits;
+    let hits = (0..90u8)
+        .map(|k| Note((k % 16) as f64 * 0.25, 0.25, 30 + k, 100, 0))
+        .collect();
+    t.clips
+        .push(Arc::new(midi_clip(71, 0.0, 4.0, "KIT", hits, vec![])));
+    fx.p.tracks.push(Arc::new(t));
+    fx.ui.edit_clip = Some(71);
+    fx.ui.track = Some(7);
+    fx.version += 1;
+    (fx, d)
+}
+
+#[test]
+fn drum_rows_scroll_with_the_touchpad_wheel_keys_and_a_bar() {
+    let (mut fx, d) = big_kit("drum-scroll");
+    let mut v = view(&fx);
+    assert!(v.geo.hits, "drum mode");
+    let n = v.drum_rows(&fx.ctx()).len();
+    assert!(n >= 90, "{n} rows");
+    assert_eq!(v.drum_n, n);
+    let roll = v.geo.roll;
+    let (x, y) = (roll.x + roll.w * 0.5, roll.cy());
+    // The bar: shown because the rows do not all fit.
+    let vb = v.vbar().expect("drum rows bar");
+    assert!(vb.vertical && vb.needed());
+    assert!(vb.at.right() <= roll.right() + 0.5);
+    // Smooth scrolling (XI2, a touchpad or a smooth wheel) moves the rows
+    // (1.16.0 only moved the piano roll's hidden rows).
+    let mut out = Vec::new();
+    assert!(v.mouse(
+        &ms(MouseEv::Smooth { dx: 0.0, dy: -1.0 }, x, y),
+        VIEW,
+        &fx.ctx(),
+        &mut out
+    ));
+    assert!((v.drum_scroll - 3.0).abs() < 1e-4, "{}", v.drum_scroll);
+    // Over the row names too.
+    let keys = v.geo.keys;
+    v.mouse(
+        &ms(MouseEv::Smooth { dx: 0.0, dy: -0.5 }, keys.cx(), y),
+        VIEW,
+        &fx.ctx(),
+        &mut out,
+    );
+    assert!((v.drum_scroll - 4.5).abs() < 1e-4, "{}", v.drum_scroll);
+    // The classic wheel: three rows a click.
+    v.mouse(
+        &ms(MouseEv::Wheel { dx: 0.0, dy: -1.0 }, x, y),
+        VIEW,
+        &fx.ctx(),
+        &mut out,
+    );
+    assert!((v.drum_scroll - 7.5).abs() < 1e-4, "{}", v.drum_scroll);
+    // Up/Down with nothing selected: a row.
+    key(&mut v, &mut fx, KeyEvent::key(Key::Up));
+    assert!((v.drum_scroll - 6.5).abs() < 1e-4, "{}", v.drum_scroll);
+    key(&mut v, &mut fx, KeyEvent::key(Key::Down));
+    assert!((v.drum_scroll - 7.5).abs() < 1e-4, "{}", v.drum_scroll);
+    // PgDn: a page (all but a row of what shows), PgUp back.
+    let vis = v.drum_visible();
+    key(&mut v, &mut fx, KeyEvent::key(Key::PageDown));
+    assert!(
+        (v.drum_scroll - (7.5 + vis - 1.0)).abs() < 1e-3,
+        "{} vis {vis}",
+        v.drum_scroll
+    );
+    key(&mut v, &mut fx, KeyEvent::key(Key::PageUp));
+    assert!((v.drum_scroll - 7.5).abs() < 1e-3, "{}", v.drum_scroll);
+    // Never past the last row.
+    for _ in 0..10 {
+        key(&mut v, &mut fx, KeyEvent::key(Key::PageDown));
+    }
+    let max = n as f32 - vis;
+    assert!(
+        (v.drum_scroll - max).abs() < 1e-3,
+        "{} max {max}",
+        v.drum_scroll
+    );
+    // The last row is on screen.
+    let last = v.drum_row_y(n - 1, n);
+    assert!(last >= roll.y && last < roll.bottom(), "{last}");
+    // The bar's thumb drags back to the top.
+    let mut pm = tiny_skia::Pixmap::new(VIEW.w as u32, VIEW.h as u32).unwrap();
+    let mut fonts = Fonts::new();
+    let mut c = Canvas::new(&mut pm, 1.0, &mut fonts);
+    v.draw(&mut c, VIEW, &fx.ctx());
+    drop(c);
+    let t = v.vbar().unwrap().thumb();
+    v.mouse(
+        &ms(
+            MouseEv::Down {
+                button: 1,
+                double: false,
+            },
+            t.cx(),
+            t.cy(),
+        ),
+        VIEW,
+        &fx.ctx(),
+        &mut out,
+    );
+    v.mouse(
+        &ms(MouseEv::Drag, t.cx(), roll.y - 400.0),
+        VIEW,
+        &fx.ctx(),
+        &mut out,
+    );
+    v.mouse(
+        &ms(MouseEv::Up { button: 1 }, 0.0, 0.0),
+        VIEW,
+        &fx.ctx(),
+        &mut out,
+    );
+    assert!(v.drum_scroll.abs() < 1e-3, "{}", v.drum_scroll);
+    // A click in the trough below the thumb pages down.
+    let b = v.vbar().unwrap();
+    v.mouse(
+        &ms(
+            MouseEv::Down {
+                button: 1,
+                double: false,
+            },
+            b.at.cx(),
+            b.at.bottom() - 3.0,
+        ),
+        VIEW,
+        &fx.ctx(),
+        &mut out,
+    );
+    v.mouse(
+        &ms(MouseEv::Up { button: 1 }, 0.0, 0.0),
+        VIEW,
+        &fx.ctx(),
+        &mut out,
+    );
+    assert!(v.drum_scroll > 1.0, "{}", v.drum_scroll);
+    // No hit was added or removed on the way.
+    let c = fx.clip(71);
+    assert_eq!(c.midi().unwrap().notes.len(), 90);
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn a_kit_that_fits_has_no_drum_bar_and_does_not_scroll() {
+    let (mut fx, d) = big_kit("drum-fit");
+    let t = fx.p.tracks.iter_mut().find(|t| t.id == 7).unwrap();
+    let t = Arc::make_mut(t);
+    let c = Arc::make_mut(&mut t.clips[0]);
+    if let ClipData::Midi { takes, .. } = &mut c.data {
+        takes[0].notes.retain(|n| n.2 >= 36 && n.2 <= 40);
+    }
+    fx.version += 1;
+    let mut v = view(&fx);
+    assert!(v.geo.hits);
+    assert!(v.vbar().is_none(), "{} rows fit", v.drum_n);
+    let roll = v.geo.roll;
+    let mut out = Vec::new();
+    v.mouse(
+        &ms(MouseEv::Smooth { dx: 0.0, dy: -2.0 }, roll.cx(), roll.cy()),
+        VIEW,
+        &fx.ctx(),
+        &mut out,
+    );
+    assert_eq!(v.drum_scroll, 0.0);
+    key(&mut v, &mut fx, KeyEvent::key(Key::PageDown));
+    assert_eq!(v.drum_scroll, 0.0);
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// The Edit view in Record's lower pane (a short rect): the wheel, the
+/// touchpad and the bar work there too.
+#[test]
+fn drum_rows_scroll_in_the_record_split_pane() {
+    let (fx, d) = big_kit("drum-split");
+    let pane = R::new(0.0, 420.0, 1366.0, 300.0);
+    let mut v = EditView::new();
+    let mut out = Vec::new();
+    v.mouse(&ms(MouseEv::Move, 1.0, 430.0), pane, &fx.ctx(), &mut out);
+    assert!(v.geo.hits);
+    let roll = v.geo.roll;
+    assert!(roll.y >= pane.y && roll.bottom() <= pane.bottom() + 0.5);
+    assert!(v.vbar().is_some(), "bar in the pane");
+    v.mouse(
+        &ms(MouseEv::Smooth { dx: 0.0, dy: -2.0 }, roll.cx(), roll.cy()),
+        pane,
+        &fx.ctx(),
+        &mut out,
+    );
+    assert!((v.drum_scroll - 6.0).abs() < 1e-4, "{}", v.drum_scroll);
+    let _ = std::fs::remove_dir_all(d);
+}

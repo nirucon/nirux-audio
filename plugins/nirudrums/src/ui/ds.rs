@@ -8,7 +8,7 @@
 //! loading again off the audio thread) and can be undone with Ctrl+Z.
 use super::*;
 use crate::kit::NONE;
-use crate::loader::{KitInfo, S_CHARACTER, S_KIT, S_KITMAP, S_KITSPEC};
+use crate::loader::{KitInfo, S_CHARACTER, S_KIT, S_KITMAP, S_KITPREFS, S_KITSPEC};
 use crate::pack::{self, KitSpec, INDEX};
 use niruaudio::drumpack as dp;
 use niruaudio::gui::keys::KeyEvent;
@@ -22,8 +22,6 @@ pub struct State {
     /// The drum the swap list is for.
     sel: Option<usize>,
     swap_scroll: usize,
-    /// MATCH LEVEL off (it is on by default).
-    no_match: bool,
     undo: Vec<Snap>,
     redo: Vec<Snap>,
     /// The missing-pack text the user has closed.
@@ -400,7 +398,8 @@ pub fn draw(c: &mut Canvas, shared: &Shared, pal: &Palette) {
     let Some(spec) = info.spec.clone() else {
         return;
     };
-    let (scroll, sel, no_match) = with_browse(shared, |b| (b.ds.scroll, b.ds.sel, b.ds.no_match));
+    let (scroll, sel) = with_browse(shared, |b| (b.ds.scroll, b.ds.sel));
+    let no_match = no_match(shared);
     let audience = shared.get(AUDIENCE) >= 0.5;
     let n = clip_text(c, Face::Sans, 13.0, 320.0, &spec.name);
     c.text(Face::Sans, 13.0, X0, 104.0, Align::Left, pal.text, 1.0, &n);
@@ -743,6 +742,51 @@ pub fn draw_swap(c: &mut Canvas, shared: &Shared, pal: &Palette) {
     );
 }
 
+/// The edited kit (`kitspec`) moved to character `ch` with its swaps and
+/// trims (`pack::keep_edits`); None: nothing edited, or it cannot be kept.
+fn edits_in_character(shared: &Shared, ch: &str) -> Option<String> {
+    let t = shared.string(S_KITSPEC);
+    if t.is_empty() {
+        return None;
+    }
+    let cur = KitSpec::parse(&t);
+    let dir = dp::resolve_pack(&shared.string(S_KIT), None).ok()?;
+    let d = dp::read(&dir).ok()?;
+    let km = shared.string(S_KITMAP);
+    let km = if km.eq_ignore_ascii_case(pack::AUTO_KIT) {
+        String::new()
+    } else {
+        km
+    };
+    let old = pack::spec_of(&d, &km, &shared.string(S_CHARACTER)).ok()?;
+    let new = pack::spec_of(&d, &km, ch).ok()?;
+    pack::keep_edits(&cur, &old, &new).map(|s| s.text())
+}
+
+/// MATCH LEVEL is off (on by default). 2.0.1: kept with the project in
+/// the `kitprefs` text slot (2.0.0 forgot it when the editor closed).
+pub fn no_match(shared: &Shared) -> bool {
+    shared
+        .string(S_KITPREFS)
+        .split_whitespace()
+        .any(|w| w == "match=off")
+}
+
+/// MATCH LEVEL off (`true`) or on, in the `kitprefs` slot (other words
+/// there stay).
+pub fn set_no_match(shared: &Shared, off: bool) {
+    let mut words: Vec<String> = shared
+        .string(S_KITPREFS)
+        .split_whitespace()
+        .filter(|w| !w.starts_with("match="))
+        .map(str::to_string)
+        .collect();
+    if off {
+        words.push("match=off".into());
+    }
+    shared.set_string(S_KITPREFS, &words.join(" "));
+}
+
 /// The missing-pack text to show (empty: none, or closed).
 fn missing_text(shared: &Shared) -> String {
     let info = info_of(shared);
@@ -883,12 +927,10 @@ pub fn mouse(ev: MouseEvent, x: f32, y: f32, shared: &Shared) -> Option<bool> {
                 return Some(true);
             }
             if MATCH_R.contains(x, y) {
-                let on = with_browse(shared, |b| {
-                    b.ds.no_match = !b.ds.no_match;
-                    b.ds.gen += 1;
-                    !b.ds.no_match
-                });
-                shared.set_status(if on {
+                let was_off = no_match(shared);
+                set_no_match(shared, !was_off);
+                with_browse(shared, |b| b.ds.gen += 1);
+                shared.set_status(if was_off {
                     "MATCH LEVEL on: a swapped drum comes in as loud as the one it replaces"
                 } else {
                     "MATCH LEVEL off: a swapped drum plays at its own level"
@@ -910,11 +952,26 @@ pub fn mouse(ev: MouseEvent, x: f32, y: f32, shared: &Shared) -> Option<bool> {
             if chars.len() > 1 {
                 if let Some(i) = (0..chars.len().min(7)).find(|&i| char_r(i).contains(x, y)) {
                     push_undo(shared);
-                    shared.set_strings(&[(S_CHARACTER, &chars[i]), (S_KITSPEC, "")]);
-                    shared.set_status(&format!(
-                        "Character {}: the kit map's drums in it (swaps and trims reset). Ctrl+Z undoes it",
-                        chars[i]
-                    ));
+                    // 2.0.1: swaps and trims stay (2.0.0 reset them).
+                    match edits_in_character(shared, &chars[i]) {
+                        Some(spec) => {
+                            shared.set_strings(&[
+                                (S_CHARACTER, chars[i].as_str()),
+                                (S_KITSPEC, spec.as_str()),
+                            ]);
+                            shared.set_status(&format!(
+                                "Character {}: your swaps and trims are kept. Ctrl+Z undoes it",
+                                chars[i]
+                            ));
+                        }
+                        None => {
+                            shared.set_strings(&[(S_CHARACTER, &chars[i]), (S_KITSPEC, "")]);
+                            shared.set_status(&format!(
+                                "Character {}: the kit map's drums in it. Ctrl+Z undoes it",
+                                chars[i]
+                            ));
+                        }
+                    }
                     return Some(true);
                 }
             }
@@ -1048,7 +1105,8 @@ fn swap_in(shared: &Shared, dir: &Path, piece: &str) {
     let Some(mut spec) = current_spec(shared) else {
         return;
     };
-    let (sel, no_match) = with_browse(shared, |b| (b.ds.sel.unwrap_or(0), b.ds.no_match));
+    let sel = with_browse(shared, |b| b.ds.sel.unwrap_or(0));
+    let no_match = no_match(shared);
     let Ok(d) = dp::read(dir) else {
         shared.set_status("Could not read that pack");
         return;
