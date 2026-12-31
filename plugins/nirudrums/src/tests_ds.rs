@@ -670,3 +670,91 @@ fn a_kit_on_its_own_outputs_only_does_not_fall_asleep() {
     assert!(last == Status::Silent);
     inst.deactivate();
 }
+
+/// The KIT view with two packs in the sample root: one click loads a
+/// pack's kit, a click on a drum opens the swap list, USE swaps it,
+/// Ctrl+Z brings it back, a drag changes a level, SAVE KIT saves.
+#[test]
+fn the_kit_view_loads_swaps_undoes_and_saves() {
+    use niruaudio::gui::editor::MouseEvent;
+    use niruaudio::gui::keys::KeyEvent;
+    let t = tmp("ds-ui");
+    let root = t.join("NIRU Drum Samples");
+    ds_pack(&root, "NIRU-DS-ALPHA", 48000, true, true, 0.3);
+    ds_pack(&root, "NIRU-DS-BETA", 44100, false, false, 0.9);
+    // Only this test sets these (the others use absolute pack paths).
+    std::env::set_var("NIRU_SAMPLE_ROOT", &root);
+    std::env::set_var("XDG_DATA_HOME", t.join("data"));
+    pack::INDEX.rescan();
+    let t0 = std::time::Instant::now();
+    while !pack::INDEX.poll().1 {
+        assert!(t0.elapsed() < Duration::from_secs(20));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let shared = niruaudio::plugin::new_shared::<NiruDrums>();
+    let mut plug = NiruDrums::new(48000.0, 256, shared.clone());
+    let m = ui::MAIN_R;
+    let click = |x: f32, y: f32| {
+        let down = MouseEvent::Down {
+            button: 1,
+            shift: false,
+            double: false,
+        };
+        ui::mouse(ui::MAIN, down, x - m.x, y - m.y, m, &shared);
+        ui::mouse(ui::MAIN, MouseEvent::Up, x - m.x, y - m.y, m, &shared);
+    };
+    let e = ui::browser_entry(&shared, 0).unwrap();
+    assert_eq!(e.name, "ALPHA");
+    assert_eq!(e.kind, ui::EntryKind::PackKit("ALPHA".into()));
+    click(60.0, ui::LIST_R.y + 3.0 + 5.0);
+    assert_eq!(shared.string(loader::S_KIT), "NIRU-DS-ALPHA", "relative to the root");
+    wait_for(&mut plug, &shared, |p| {
+        p.engine().kit.as_ref().unwrap().data.format == pack::FORMAT
+    });
+    let spec_now = |s: &Shared| loader::info(s).unwrap().lock().unwrap().spec.clone();
+    let t0 = std::time::Instant::now();
+    while spec_now(&shared).is_none() {
+        assert!(t0.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // The kick: the swap list, its own pack first, then the other kick.
+    click(400.0, 176.0 + 9.0);
+    assert!(ui::ds::swapping(&shared));
+    click(ui::LIST_R.right() - 20.0, ui::LIST_R.y + 3.0 + 2.0 * ui::ROW_H + 5.0);
+    let beta = |s: &Shared| {
+        spec_now(s).is_some_and(|k| k.pieces[0].pack == "NIRU-DS-BETA")
+    };
+    wait_for(&mut plug, &shared, |_| beta(&shared));
+    let k = spec_now(&shared).unwrap();
+    assert!(k.pieces[0].match_db.is_some(), "MATCH LEVEL is on by default");
+    assert_eq!(k.pieces[0].keys, [(String::new(), vec![36])]);
+    // Ctrl+Z: the kit map's kick again.
+    let z = KeyEvent {
+        text: Some("z".into()),
+        ctrl: true,
+        ..Default::default()
+    };
+    assert!(ui::ds::key(&z, &shared));
+    wait_for(&mut plug, &shared, |_| !beta(&shared));
+    // A drag up on the snare's level.
+    let (x, y) = (610.0 + 20.0, 176.0 + 18.0 + 8.0);
+    let down = MouseEvent::Down {
+        button: 1,
+        shift: false,
+        double: false,
+    };
+    ui::mouse(ui::MAIN, down, x - m.x, y - m.y, m, &shared);
+    ui::mouse(ui::MAIN, MouseEvent::Drag, x - m.x, y - 20.0 - m.y, m, &shared);
+    ui::mouse(ui::MAIN, MouseEvent::Up, x - m.x, y - 20.0 - m.y, m, &shared);
+    let up = |s: &Shared| spec_now(s).is_some_and(|k| k.pieces[1].level_db > 3.0);
+    wait_for(&mut plug, &shared, |_| up(&shared));
+    // SAVE KIT: in the library, listed first in KITS after the packs.
+    click(880.0, 105.0);
+    let lib = pack::library();
+    assert_eq!(lib.len(), 1);
+    assert!(lib[0].1.starts_with(t.join("data")));
+    std::env::remove_var("NIRU_SAMPLE_ROOT");
+    std::env::remove_var("XDG_DATA_HOME");
+    drop(plug);
+    std::fs::remove_dir_all(&t).unwrap();
+}
