@@ -16,7 +16,7 @@
 //! coefficients move once per slice, the envelopes and the sample reads
 //! per sample. Nothing here allocates, locks or does I/O.
 use crate::dsp::*;
-use crate::multi::inst::{Inst, Smp, Zone, MAX_LAYERS, MAX_XF, SLOTS};
+use crate::multi::inst::{Inst, Smp, Zone, MAX_LAYERS, MAX_XF, NO_ART, SLOTS};
 use crate::multi::pack::ZoneLoop;
 use crate::multi::Loaded;
 use crate::params::*;
@@ -192,6 +192,13 @@ pub struct Frame {
     pub art: usize,
     pub wheel_xf: bool,
     pub freeze_sustain: bool,
+    /// Drum pieces: the layer crossfade (velocity steps), the velocity
+    /// curve's exponent (1 straight), round robins in turn, CC4 picks the
+    /// hi-hat's openness.
+    pub layer_xf: f32,
+    pub vel_curve: f32,
+    pub rr_cycle: bool,
+    pub hat_cc: bool,
 }
 
 impl Frame {
@@ -256,6 +263,16 @@ impl Frame {
             art: v.get(ARTICULATION).copied().unwrap_or(0.0).max(0.0) as usize,
             wheel_xf: v.get(WHEEL_XF).copied().unwrap_or(0.0) >= 0.5,
             freeze_sustain: v.get(SUSTAIN_MODE).copied().unwrap_or(0.0) >= 0.5,
+            layer_xf: v.get(LAYER_XF).copied().unwrap_or(0.0).clamp(0.0, 24.0),
+            vel_curve: (-v
+                .get(VEL_CURVE)
+                .copied()
+                .unwrap_or(0.0)
+                .clamp(-100.0, 100.0)
+                / 50.0)
+                .exp2(),
+            rr_cycle: v.get(RR_MODE).copied().unwrap_or(0.0) >= 0.5,
+            hat_cc: v.get(HAT_CC4).copied().unwrap_or(0.0) >= 0.5,
         }
     }
 }
@@ -292,6 +309,8 @@ struct Layer {
     pos: f64,
     /// Which of the voice's articulations it belongs to (the wheel gain).
     wheel: u8,
+    /// Its own gain (drum pieces: the layer crossfade).
+    vg: f32,
     /// Its stream slot (-1: none) and that slot's generation.
     slot: i16,
     gen: u32,
@@ -320,6 +339,7 @@ impl Default for Layer {
             zone: 0,
             pos: 0.0,
             wheel: 0,
+            vg: 1.0,
             slot: -1,
             gen: 0,
             next_done: 0,
@@ -433,6 +453,17 @@ struct Voice {
     layers: [Layer; MAX_LAYERS],
     /// Articulations crossfaded by the wheel (1: no crossfade).
     wheel_n: u8,
+    /// The voice's level besides velocity (VOICE_GAIN; 1 for drum pieces,
+    /// which play their samples at their own level).
+    level: f32,
+    /// The fade when it is stopped (per sample; 0: the 4 ms default).
+    kill_step: f32,
+    /// Drum pieces: its articulation (`NO_ART` for others), whether it
+    /// rings (a closing hi-hat chokes it), whether it is a cymbal
+    /// (aftertouch chokes it).
+    dart: u8,
+    rings: bool,
+    cym: bool,
 }
 
 impl Voice {
@@ -462,12 +493,18 @@ impl Voice {
             multi: false,
             layers: [Layer::default(); MAX_LAYERS],
             wheel_n: 1,
+            level: VOICE_GAIN,
+            kill_step: 0.0,
+            dart: NO_ART,
+            rings: false,
+            cym: false,
         }
     }
 
     fn stop(&mut self) {
         self.on = false;
         self.killing = false;
+        self.kill_step = 0.0;
         self.env = Env::default();
         self.fenv = Env::default();
         for g in self.grains.iter_mut() {
@@ -659,7 +696,7 @@ impl Voice {
             };
             let semis = (self.pitch - z.center) * z.keytrack + bend;
             let inc = ((semis / 12.0).exp2() as f64).clamp(1.0 / 256.0, 32.0);
-            let g = z.gain * wg[(ly.wheel as usize).min(MAX_XF - 1)];
+            let g = z.gain * ly.vg * wg[(ly.wheel as usize).min(MAX_XF - 1)];
             let rd = Rd {
                 slot: ly.slot,
                 gen: ly.gen,
@@ -779,8 +816,11 @@ impl Voice {
                         break;
                     }
                     (a, b) = read_multi(s, pool, &rd, p, under);
-                    // A file cut while it sounds ends with a short fade.
-                    if left < c.mfade_len {
+                    // A file cut while it sounds ends with a short fade
+                    // (a drum hit plays its own tail to the end, as
+                    // NIRUDRUMS: only one cut short by streaming fades).
+                    let cut = self.dart == NO_ART || end < s.frames as f64;
+                    if cut && left < c.mfade_len {
                         let k = (left / c.mfade_len) as f32;
                         a *= k;
                         b *= k;
@@ -801,7 +841,12 @@ impl Voice {
             }
             alive |= !ly.done;
         }
-        let gain = self.vel_gain * VOICE_GAIN;
+        let gain = self.vel_gain * self.level;
+        let kstep = if self.kill_step > 0.0 {
+            self.kill_step
+        } else {
+            c.kill_step
+        };
         for i in 0..n {
             let (mut yl, mut yr) = (bl[i], br[i]);
             if f.ftype != F_OFF {
@@ -811,7 +856,7 @@ impl Voice {
             self.fenv.tick(fenv);
             let mut g = self.env.tick(amp) * gain;
             if self.killing {
-                self.kill -= c.kill_step;
+                self.kill -= kstep;
                 if self.kill <= 0.0 {
                     self.stop();
                     return;
@@ -1003,6 +1048,11 @@ pub struct Engine {
     turns: Box<[[u32; 128]; 32]>,
     wheel: f32,
     wheel_target: f32,
+    /// Drum pieces: the hi-hat's openness from CC4 (0 closed, 1 open),
+    /// the last round robin per key (+1; 0 none) and the random state.
+    hat_open: f32,
+    last_take: [u8; 128],
+    rr_rng: u32,
     last_mode: usize,
     /// Stream reads that came too late (counted, shown by the editor).
     pub underruns: u32,
@@ -1042,6 +1092,9 @@ impl Engine {
             turns: Box::new([[0; 128]; 32]),
             wheel: 0.0,
             wheel_target: 0.0,
+            hat_open: 0.0,
+            last_take: [0; 128],
+            rr_rng: 0x2545_f491,
             last_mode: usize::MAX,
             underruns: 0,
         }
@@ -1093,6 +1146,11 @@ impl Engine {
         self.slot_used = [false; SLOTS];
         self.mono = None;
         self.stack_len = 0;
+        // The same piece plays the same takes from the start (offline
+        // renders are repeatable).
+        self.last_take = [0; 128];
+        self.rr_rng = 0x2545_f491;
+        self.turns.iter_mut().for_each(|t| *t = [0; 128]);
     }
 
     /// The stream pool of the instrument (tests, offline waits).
@@ -1292,6 +1350,8 @@ impl Engine {
         let v = &mut self.voices[i];
         v.stop();
         v.multi = false;
+        v.level = VOICE_GAIN;
+        v.dart = NO_ART;
         v.on = true;
         v.key = key;
         v.vel_gain = 1.0 - f.vel_sens + f.vel_sens * vel * vel;
@@ -1346,6 +1406,9 @@ impl Engine {
         vel: f32,
         from_pitch: Option<f32>,
     ) -> bool {
+        if self.multi.as_deref().is_some_and(|m| m.inst.drum.is_some()) {
+            return self.start_drum(i, f, key, vel);
+        }
         self.free_layers(i);
         let Some(ld) = self.multi.as_deref() else {
             return false;
@@ -1424,6 +1487,8 @@ impl Engine {
         v.stop();
         v.layers = layers;
         v.multi = true;
+        v.level = VOICE_GAIN;
+        v.dart = NO_ART;
         v.wheel_n = arts.len().clamp(1, MAX_XF) as u8;
         v.on = true;
         v.key = key;
@@ -1443,6 +1508,198 @@ impl Engine {
         v.env.gate_on();
         v.fenv.gate_on();
         true
+    }
+
+    /// Drum pieces: start voice `i` on `key` at `vel`: the articulation
+    /// of the key (or, with CC4 on, the hi-hat articulation the pedal's
+    /// openness picks), the velocity layer (two near a boundary with the
+    /// layer crossfade), a round robin take (at random, never the last
+    /// one, or in turn), chokes, and at most four voices of one
+    /// articulation (six of a cymbal), as NIRUDRUMS. One-shot: the hit
+    /// plays to its end; the amp envelope starts at full level.
+    fn start_drum(&mut self, i: usize, f: &Frame, key: u8, vel: f32) -> bool {
+        self.free_layers(i);
+        let sr = self.sr;
+        let Some(ld) = self.multi.as_deref() else {
+            return false;
+        };
+        let inst: &Inst = &ld.inst;
+        let pool: &Pool = &ld.pool;
+        let Some(dr) = inst.drum.as_ref() else {
+            return false;
+        };
+        let mut key = key & 127;
+        let mut ai = dr.key_art[key as usize];
+        if ai == NO_ART {
+            return false;
+        }
+        if f.hat_cc && dr.desc.arts[ai as usize].2.is_some() {
+            if let Some(k) = dr.key_for_open(self.hat_open) {
+                key = k;
+                ai = dr.key_art[k as usize];
+            }
+        }
+        let v = vel.clamp(0.0, 1.0).powf(f.vel_curve);
+        let v127 = (v * 127.0).clamp(1.0, 127.0);
+        let Some((_, _, takes)) = inst.drum_layer(key, v127.round() as u8) else {
+            return false;
+        };
+        let turn = if f.rr_cycle {
+            let t = &mut self.turns[0][key as usize];
+            let now = *t;
+            *t = t.wrapping_add(1);
+            now
+        } else if takes <= 1 {
+            0
+        } else {
+            // xorshift: a take other than the last one.
+            let mut x = self.rr_rng;
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            self.rr_rng = x;
+            let n = takes as u32;
+            let last = self.last_take[key as usize];
+            let k = if last == 0 {
+                x % n
+            } else {
+                (last as u32 + x % (n - 1)) % n
+            };
+            self.last_take[key as usize] = k as u8 + 1;
+            k
+        };
+        let mut picked = [(0u32, 0.0f32); MAX_LAYERS];
+        let m = inst.select_drum(key, v127, f.layer_xf, turn, &mut picked);
+        if m == 0 {
+            return false;
+        }
+        // Too many of one articulation: the oldest fades in 30 ms.
+        let limit = if dr.desc.cymbal { 6 } else { 4 };
+        let same = self
+            .voices
+            .iter()
+            .filter(|v| v.on && !v.killing && v.multi && v.dart == ai)
+            .count();
+        if same >= limit {
+            if let Some(o) = (0..self.voices.len())
+                .filter(|&k| {
+                    let v = &self.voices[k];
+                    k != i && v.on && !v.killing && v.multi && v.dart == ai
+                })
+                .min_by_key(|&k| self.voices[k].order)
+            {
+                self.voices[o].killing = true;
+                self.voices[o].kill_step = 1.0 / (0.03 * sr);
+            }
+        }
+        let mut layers = [Layer::default(); MAX_LAYERS];
+        let mut choke = [0u32; MAX_LAYERS];
+        let mut nl = 0;
+        for &(zi, g) in picked.iter().take(m) {
+            let z: &Zone = &inst.zones[zi as usize];
+            let smp = &inst.samples[z.sample as usize];
+            choke[nl] = z.group;
+            layers[nl] = Layer {
+                zone: zi,
+                pos: z.offset,
+                vg: g,
+                limit: smp.frames,
+                done: false,
+                ..Layer::default()
+            };
+            if smp.streamed() {
+                match (0..pool.len().min(SLOTS)).find(|&s| !self.slot_used[s]) {
+                    Some(s) => {
+                        self.slot_used[s] = true;
+                        self.slot_gen[s] = self.slot_gen[s].wrapping_add(1).max(1);
+                        pool.start(s, self.slot_gen[s], z.sample);
+                        layers[nl].slot = s as i16;
+                        layers[nl].gen = self.slot_gen[s];
+                        if let Some(st) = self.streamer.as_ref() {
+                            st.kick.store(true, std::sync::atomic::Ordering::Release);
+                        }
+                    }
+                    None => layers[nl].limit = smp.head_len,
+                }
+            }
+            nl += 1;
+        }
+        // Chokes: this hit stops the voices whose zones are off_by its
+        // group, over the pack's choke fade (no click).
+        let cstep = 1.0 / (dr.desc.choke_s.max(0.003) * sr);
+        for &g in choke.iter().take(nl).filter(|&&g| g != 0) {
+            for (k, v) in self.voices.iter_mut().enumerate() {
+                if k != i
+                    && v.on
+                    && v.multi
+                    && v.layers.iter().any(|ly| {
+                        !ly.done
+                            && inst
+                                .zones
+                                .get(ly.zone as usize)
+                                .is_some_and(|z| z.off_by == g)
+                    })
+                {
+                    if !v.killing || (v.kill_step > 0.0 && v.kill_step < cstep) {
+                        v.kill_step = cstep;
+                    }
+                    v.killing = true;
+                }
+            }
+        }
+        let rings = dr.rings.get(ai as usize).copied().unwrap_or(false);
+        let cym = dr.desc.cymbal;
+        self.order += 1;
+        let v_gain = if f.vel_sens <= 0.0 {
+            1.0
+        } else {
+            v.clamp(0.02, 1.0).powf(2.0 * f.vel_sens)
+        };
+        let vo = &mut self.voices[i];
+        vo.stop();
+        vo.layers = layers;
+        vo.multi = true;
+        vo.level = 1.0;
+        vo.dart = ai;
+        vo.rings = rings;
+        vo.cym = cym;
+        vo.wheel_n = 1;
+        vo.on = true;
+        vo.key = key;
+        vo.vel_gain = v_gain;
+        vo.released = false;
+        vo.pedal = false;
+        vo.order = self.order;
+        vo.kill = 1.0;
+        vo.filt = [Filter::default(); 2];
+        vo.aim(key as f32, 0.0);
+        vo.env.gate_on();
+        // A hit starts at full level (the sample has its own attack).
+        vo.env.out = 1.0;
+        vo.env.stage = crate::dsp::Stage::Decay;
+        vo.fenv.gate_on();
+        true
+    }
+
+    /// Drum pieces: fade the voices `f` picks over `secs`.
+    fn drum_choke(&mut self, secs: f32, f: impl Fn(&Voice) -> bool) {
+        let step = 1.0 / (secs.max(0.003) * self.sr);
+        for v in self
+            .voices
+            .iter_mut()
+            .filter(|v| v.on && v.multi && v.dart != NO_ART)
+        {
+            if f(v) {
+                if !v.killing || (v.kill_step > 0.0 && v.kill_step < step) {
+                    v.kill_step = step;
+                }
+                v.killing = true;
+            }
+        }
+    }
+
+    fn is_drum(&self, f: &Frame) -> bool {
+        f.mode == M_MULTI && self.multi.as_deref().is_some_and(|m| m.inst.drum.is_some())
     }
 
     /// The pitch a key aims at: semitones from the root (Classic,
@@ -1485,7 +1742,7 @@ impl Engine {
         } else if self.sample.is_none() {
             return;
         }
-        if f.vmode == 0 {
+        if f.vmode == 0 || self.is_drum(f) {
             if f.mode == M_SLICE {
                 // A slice retriggers itself.
                 for v in self.voices.iter_mut().filter(|v| v.on && v.key == key) {
@@ -1524,6 +1781,10 @@ impl Engine {
     }
 
     fn note_off(&mut self, f: &Frame, key: u8) {
+        if self.is_drum(f) {
+            // A drum hit plays to its end.
+            return;
+        }
         if f.trigger != T_KEYS && f.vmode == 0 {
             // A one-shot plays on to the end of the sample.
             return;
@@ -1590,6 +1851,21 @@ impl Engine {
             }
             NoteKind::Bend(b) => self.bend_target = b.clamp(-1.0, 1.0),
             NoteKind::Cc(1, val) => self.wheel_target = val.clamp(0.0, 1.0),
+            NoteKind::Cc(4, val) => {
+                // The hi-hat pedal (0 open, 1 closed, as e-drums send it).
+                let open = 1.0 - val.clamp(0.0, 1.0);
+                if f.hat_cc && self.is_drum(f) && open < 0.15 && self.hat_open >= 0.15 {
+                    self.drum_choke(0.035, |v| v.rings);
+                }
+                self.hat_open = open;
+            }
+            NoteKind::Pressure(p) if p > 0.5 && self.is_drum(f) => {
+                // Grabbing a cymbal.
+                self.drum_choke(0.05, |v| v.cym);
+            }
+            NoteKind::PolyPressure { key, value } if value > 0.5 && self.is_drum(f) => {
+                self.drum_choke(0.05, |v| v.cym && v.key == key);
+            }
             NoteKind::Cc(64, val) => {
                 let down = val >= 0.5;
                 if self.pedal && !down {

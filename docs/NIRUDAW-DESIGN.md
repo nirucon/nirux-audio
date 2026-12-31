@@ -2632,3 +2632,85 @@ later from the saved project; DISCARD PRE-FEEL forgets the kept notes.
   per change of the project); a pinned note has a small mark.
 - `F` while FEEL is on and the transport runs is A/B; otherwise `F` does
   what it did before (the instrument window, FOLLOW in Edit).
+
+Owner decisions for 1.16: `F` stays the A/B key; one global ENERGY (with
+the part values and the curve) for v1, no per-role energy; played-in MIDI
+keeps half the amount (`live_factor`). Kit tracks give each note the role
+of its drum grid row's name (`feel::kit_key_role`, a layered kit's own
+keys), else its GM key.
+
+## 35. Layered drum pieces and KIT TO TRACKS (1.16)
+
+Owner requirement: a layered drum pack (several velocity layers and round
+robins per drum, several articulations per hi-hat or ride) must play as
+one channel per drum, not one per hit, and every future pack must work,
+not only the first one. The format is versioned: NIRU-DS layered drum
+pack v1 (`docs/DRUMPACK.md`), checked by `nirudaw pack-check DIR`.
+
+### Where it lives
+
+NIRUSAMPLE plays a drum piece (`plugins/nirusample/src/multi/drumpack.rs`,
+NOTES.md "Drum pieces"); NIRUDRUMS stays the whole-kit drummer. A piece is
+a MULTI instrument with one combined art and a `Drum` beside it, so the
+streaming, the resampling, the loader thread, the project slots and the
+no-allocation path are MULTI's. Picking a piece loads only its files.
+
+- Names: `GROUP_Name[_Variant][_Art]_vN_rrN`, read from the end, with a
+  keyword table for groups and articulations; unknown groups load as
+  plain layered pieces. Pieces up to four folders deep, kit maps (CSV of
+  any header with a key and a name column, SFZ) in the top folder and its
+  folders (an add-on folder with its own maps is a valid shape).
+- `pack.toml` (`[drums]`, `[piece.ID]`) overrides names, roles, layer
+  ranges, crossfade, velocity, round robin order, keys and chokes. Ranges:
+  pack.toml, then a kit SFZ's `lovel`/`hivel`, then an even split.
+- Playing: velocity curve, layer by range with an optional equal power
+  crossfade, round robin random without repeat (xorshift, repeatable) or
+  in turn per key, `v^(2 * Velocity)` as NIRUDRUMS' `amp_veltrack`, 4
+  voices per articulation (6 for cymbals), chokes (closing hat
+  articulations, SFZ `group`/`off_by`, CC4 closing, aftertouch).
+
+### KIT TO TRACKS
+
+`drumkit::totracks`. `plan` follows every key the NIRUDRUMS track's clips
+play through its Mapping (`nirudrums::mapping::resolve`) to the kit's
+instrument and its SFZ key, groups the keys by the piece their files name
+(all hi-hats are one piece, they choke each other), and gives each piece
+an `sfz:FILE:src>dst` spec (the SFZ's regions exactly, on the played
+keys), a Velocity of `amp_veltrack * Dynamics / 60`, round robins in turn,
+and a fader and balance from the NIRUDRUMS gains: the mono Direct channel
+(`pan_gains(region pan)`, -3 dB each side in the middle), the piece level,
+the mixer channel's fader, mute, solo, to-main and pan, the output, and
+the track's own fader and pan (`fader_pan`: the near side at the fader,
+the far side by the balance, exact for NIRUDAW's stereo balance). A pack
+folder kit uses the pack's pieces with an `Art=key` map, a kit map file
+its rows.
+
+`ops` is one `Op::Batch`. ONE MIDI TRACK: the piece tracks after the
+source with `TrackX::midi_from = Some(source)`, the source's instrument
+bypassed and renamed `... MIDI`, its drum grid rows named after the
+pieces (for FEEL), all in a folder. SPLIT CLIPS: each piece track gets
+copies of the source's MIDI clips with only its keys (CC lanes only on
+the hi-hat), FEEL roles from the pieces with the source's amount, the
+source muted and out of the band.
+
+`midi_from` (`TrackField::MidiFrom`, None in older projects) is compiled
+in `engine::program::compile`: the source's unmuted MIDI clips are added
+to the track's events with the source's FEEL takes and TIME OFFSET, so
+FEEL, chance and ratchets play the same on every piece. It is one level
+(a source cannot itself play another track's MIDI), never the track
+itself, and RemoveTrack clears it. Live input still reaches only the
+armed track (a follow-up).
+
+### Tests
+
+- NIRUSAMPLE `tests_drums.rs`: generated packs shaped like the owner's
+  first one, a minimal one, an odd one (FLAC, unknown groups, pack.toml),
+  an add-on folder with its own CSV (`MIDI,Ride`) and SFZ; names, ranges,
+  kit maps, layers and crossfade, round robin, chokes, CC4, aftertouch,
+  SFZ pieces, a streamed piece that never allocates.
+- NIRUDAW `drumkit/totracks/tests.rs`: the plan (pieces, keys, levels,
+  pans, roles), one undo step in both ways, `midi_from` rules, FEEL roles
+  from rows and ghosts in the soft layers, and the tracks rendered against
+  the NIRUDRUMS track through the engine (`host::render`) within -60 dB
+  in both ways. `the_audio_thread_never_allocates` has a drum piece track
+  fed through `midi_from` with CC4 on.

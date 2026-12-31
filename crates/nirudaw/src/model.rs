@@ -1126,6 +1126,12 @@ pub struct TrackX {
     /// In the FEEL band: its role and amount (None: not in it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub feel: Option<crate::feel::TrackFeel>,
+    // 1.16 drumlayers
+    /// The track whose MIDI clips this one plays too (KIT TO TRACKS: a
+    /// drum piece track playing the kit's MIDI track; its instrument
+    /// answers only its own keys). None in projects from before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub midi_from: Option<u32>,
 }
 
 // 1.12.1 bass

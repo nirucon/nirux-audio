@@ -45,6 +45,54 @@ fn demo_sample(path: &std::path::Path) {
     std::fs::write(path, nirusample::wav::write(44100, 24, false, &[l, r])).expect("demo wav");
 }
 
+/// A generated layered drum pack (NIRU-DS v1 names; short noise hits,
+/// no real samples): a kick, the hi-hat in five articulations, the ride
+/// with bow, bell and edge, a crash.
+fn demo_drums(home: &std::path::Path) -> std::path::PathBuf {
+    let dir = home.join("NIRU-DS-DEMOKIT");
+    let mut noise = niruaudio::dsp::Noise::new(3);
+    for (rel, layers, takes, tone, len) in [
+        ("KICK/KICK_Stone", 4, 2, 60.0f32, 0.4f32),
+        ("HAT/HAT_TightClosed", 3, 2, 0.0, 0.08),
+        ("HAT/HAT_Closed", 5, 3, 0.0, 0.12),
+        ("HAT/HAT_Pedal", 3, 2, 0.0, 0.1),
+        ("HAT/HAT_HalfOpen", 4, 2, 0.0, 0.5),
+        ("HAT/HAT_Open", 5, 3, 0.0, 1.2),
+        ("RIDE/RIDE_Bow", 4, 3, 0.0, 1.5),
+        ("RIDE/RIDE_Bell", 3, 2, 900.0, 1.5),
+        ("RIDE/RIDE_Edge", 3, 2, 0.0, 1.8),
+        ("CYM/CYM_Dark16", 4, 2, 0.0, 2.0),
+    ] {
+        let name = std::path::Path::new(rel);
+        let folder = dir.join(name.parent().unwrap());
+        std::fs::create_dir_all(&folder).expect("drum folder");
+        for v in 1..=layers {
+            for rr in 1..=takes {
+                let n = (44100.0 * len) as usize;
+                let g = v as f32 / layers as f32;
+                let a: Vec<f32> = (0..n)
+                    .map(|i| {
+                        let t = i as f32 / 44100.0;
+                        let e = (-t * 5.0 / len).exp() * g;
+                        let body = if tone > 0.0 {
+                            (std::f32::consts::TAU * tone * t).sin()
+                        } else {
+                            noise.next()
+                        };
+                        e * body * 0.8
+                    })
+                    .collect();
+                let file = folder.join(format!(
+                    "{}_v{v}_rr{rr}.wav",
+                    name.file_name().unwrap().to_string_lossy()
+                ));
+                std::fs::write(file, nirusample::wav::write(44100, 24, false, &[a])).expect("hit");
+            }
+        }
+    }
+    dir
+}
+
 /// Two generated pad packs shaped like the owner's (no real samples).
 fn demo_packs(home: &std::path::Path) {
     let note = |k: u8| {
@@ -142,10 +190,33 @@ fn main() {
         dsp.wait_pack(60.0);
         std::thread::sleep(Duration::from_millis(300));
     }
+    // NIRUAUDIO_SNAP_DRUMS=1: a generated layered drum pack, its HAT
+    // piece chosen on the PACKS page (with XDG_CONFIG_HOME in a temporary
+    // folder, as for MULTI).
+    let drums = std::env::var("NIRUAUDIO_SNAP_DRUMS").is_ok_and(|v| v == "1");
+    if drums {
+        let home = dir.join("Instruments");
+        let pack = demo_drums(&home);
+        let cfg = nirusample::multi::home::Config {
+            home: Some(home.clone()),
+            folders: Vec::new(),
+        };
+        nirusample::multi::home::save_config(&cfg).expect("instruments.toml");
+        let st = dsp.multi_status.clone();
+        nirusample::multi::page::choose_piece(&shared, &st, &pack, "HAT");
+        dsp.wait_pack(60.0);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(
+            nirusample::multi::page::show_piece(&st, &pack, "HAT"),
+            "the HAT piece"
+        );
+    }
     let values = shared.snapshot();
     let slice = values[MODE] as usize == M_SLICE;
     let keys: Vec<u8> = if slice {
         vec![SLICE_KEY + 1, SLICE_KEY + 4]
+    } else if drums {
+        vec![42, 46]
     } else {
         vec![48, 55, 60]
     };

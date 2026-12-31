@@ -102,8 +102,16 @@ pub const TRIGGER: usize = 50;
 pub const ARTICULATION: usize = 51;
 pub const WHEEL_XF: usize = 52;
 pub const SUSTAIN_MODE: usize = 53;
+// Drum pieces (NIRU-DS layered drum packs, `multi::drumpack`).
+pub const LAYER_XF: usize = 54;
+pub const VEL_CURVE: usize = 55;
+pub const RR_MODE: usize = 56;
+pub const HAT_CC4: usize = 57;
 
-pub const COUNT: usize = 54;
+pub const COUNT: usize = 58;
+
+/// Drum pieces: how round robins are chosen.
+pub const RR_MODES: [&str; 2] = ["Random", "Cycle"];
 
 pub static PARAMS: [ParamInfo; COUNT] = [
     ParamInfo::choice("mode", "Play Mode", "Mode", &MODES, 0)
@@ -408,4 +416,28 @@ pub static PARAMS: [ParamInfo; COUNT] = [
         .help("MULTI: wheel fades across articulations"),
     ParamInfo::choice("sustain_mode", "Sustain Mode", "Sustain", &SUSTAINS, 0)
         .help("MULTI: held notes loop or freeze"),
+    ParamInfo::float(
+        "layer_xfade",
+        "Layer X-Fade",
+        "Lyr XF",
+        0.0,
+        24.0,
+        0.0,
+        Unit::None,
+    )
+    .help("DRUMS: layer crossfade (velocity steps)"),
+    ParamInfo::float(
+        "vel_curve",
+        "Velocity Curve",
+        "V Curve",
+        -100.0,
+        100.0,
+        0.0,
+        Unit::Signed,
+    )
+    .help("DRUMS: + reaches loud layers sooner"),
+    ParamInfo::choice("rr_mode", "Round Robin", "RR", &RR_MODES, 0)
+        .help("DRUMS: takes at random or in turn"),
+    ParamInfo::toggle("hat_cc4", "Hi-Hat CC4", "CC4", false)
+        .help("DRUMS: CC4 pedal sets hat openness"),
 ];

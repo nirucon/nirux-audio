@@ -597,6 +597,11 @@ fn words(s: &str) -> Vec<String> {
 }
 
 fn role_of_name(name: &str) -> Option<Role> {
+    // 1.16 drumlayers: a drum piece's name (`KICK_BlackEarth`, `HAT
+    // HALFCLOSED`, `CYM TRASHCHINA20`): its group says the role.
+    if let Some(r) = crate::drumkit::totracks::role_of_piece(&name.replace(' ', "_")) {
+        return Some(r);
+    }
     let ws = words(name);
     let has = |k: &[&str]| ws.iter().any(|w| k.contains(&w.as_str()));
     // Names that read as a kit first ("drums", "kit").
@@ -667,6 +672,15 @@ pub fn suggest_role(t: &Track) -> Option<Role> {
         return Some(r);
     }
     if let Some(s) = t.instrument.as_ref() {
+        // 1.16 drumlayers: a drum piece of a layered pack (`HAT`,
+        // `SNARE_NorthernVoid_CAVERN`, `sfz:FROST.sfz:42,46`).
+        if let Some(piece) =
+            crate::drumkit::string_slot(&s.state, "piece").filter(|x| !x.is_empty())
+        {
+            if let Some(r) = piece_role(&piece) {
+                return Some(r);
+            }
+        }
         for key in ["sample", "pack", "instrument", "multi"] {
             if let Some(v) = crate::drumkit::string_slot(&s.state, key) {
                 let stem = std::path::Path::new(&v)
@@ -694,6 +708,33 @@ pub fn suggest_role(t: &Track) -> Option<Role> {
         "nirusynth" | "nirudrone" | "nirusvartsynth" | "nirusoundscapes" => Some(Role::Pad),
         _ => Some(Role::Keys),
     }
+}
+
+/// The role of a NIRUSAMPLE drum piece by its id (an SFZ piece: by the
+/// GM key it plays first).
+fn piece_role(piece: &str) -> Option<Role> {
+    if let Some(rest) = piece.strip_prefix("sfz:") {
+        let keys = rest.rsplit_once(':').map(|x| x.1).unwrap_or("");
+        let k = keys
+            .split(',')
+            .next()
+            .and_then(|e| e.rsplit('>').next())
+            .and_then(|k| k.trim().parse::<u8>().ok())?;
+        return Some(Role::of_gm_key(k));
+    }
+    crate::drumkit::totracks::role_of_piece(piece)
+}
+
+/// The role of a note on a kit track: its drum grid row's name when it
+/// reads as a piece (a layered kit's own keys: `SNARE NORTHERNVOID` on
+/// 70), else its GM key.
+pub fn kit_key_role(t: &Track, key: u8) -> Role {
+    t.drum
+        .names
+        .get(&key)
+        .and_then(|n| role_of_name(n))
+        .filter(|r| r.is_drum() && *r != Role::Kit)
+        .unwrap_or_else(|| Role::of_gm_key(key))
 }
 
 /// The role a track plays in the band now (None: not in it, or off).
@@ -923,7 +964,7 @@ pub fn project_map(p: &Project) -> Option<FeelOut> {
                     vel: n.3,
                     pin: n.4 & NOTE_PIN != 0,
                     role: if role == Role::Kit {
-                        Role::of_gm_key(n.2)
+                        kit_key_role(t, n.2)
                     } else {
                         role
                     },

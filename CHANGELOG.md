@@ -2,6 +2,43 @@
 
 ## Unreleased
 
+- File browsing: going back up the folder tree without starting over. The
+  shared plugin browser (NIRUSAMPLE, NIRUDRUMS, NIRUTRIGGER and the rest)
+  selects the folder you came out of and scrolls it into view when you go
+  up (Backspace, Left, the up arrow or a path crumb), and each plugin
+  instance now reopens where it was, besides the last folder kept for new
+  instances. NIRUDAW's sample panel gets the same: a `..` row, Backspace or
+  Left up, Enter or Right open, clickable crumbs (`DRUMS > NIRU Drum
+  Samples > ... > RIDES`), the last folder per tab and across restarts.
+
+- NIRUSAMPLE: drum pieces from layered drum packs (NIRU-DS layered drum
+  pack v1, `docs/DRUMPACK.md`). One channel per drum: picking a piece on the
+  PACKS page loads all its velocity layers and round robins as one sound.
+  Velocity picks the layer (the pack's ranges, a kit SFZ's or an even
+  split) with an optional crossfade and a velocity curve; round robins at
+  random without repeating the last take, or in turn. The hi-hat is one
+  piece with its articulations on keys (TightClosed 41, Closed 42,
+  HalfClosed 43, Pedal 44, HalfOpen 45, Open 46 by default), closing
+  articulations choke the open ones with a short fade, and CC4 HAT lets the
+  pedal pick the openness. The ride plays Bow, Bell and Edge by key;
+  aftertouch chokes cymbals. Any pack that follows the naming works: a
+  keyword table for groups and articulations, unknown groups as plain
+  pieces, pieces nested in folders (add-on folders too), CSV and SFZ kit
+  maps found in the pack, `pack.toml` overrides. Old one-sample packs,
+  single samples, MULTI instruments and the synths are unchanged.
+- NIRUDAW: KIT TO TRACKS on a NIRUDRUMS track's menu: one NIRUSAMPLE track
+  per drum piece, in a folder named after the kit. ONE MIDI TRACK keeps the
+  NIRUDRUMS track as the MIDI track (bypassed) that every piece track plays
+  (each its own keys); SPLIT CLIPS gives each piece its own clips and mutes
+  the kit. From an SFZ kit the tracks play the kit's own samples, layers,
+  round robins and chokes with its levels and pans, and render as the kit
+  did. One undo step. FEEL roles follow the pieces.
+- NIRUDAW: `nirudaw pack-check DIR` lists a layered drum pack's pieces,
+  layers, round robins, articulations and kit maps and warns about gaps,
+  mixed rates or channels and names it cannot read.
+- NIRUDAW FEEL: notes on a kit track take the role of their drum grid row's
+  name (a layered kit's own keys), else their GM key; ghosts stay in the
+  soft layers of a layered piece.
 - NIRUDAW: FEEL, a band's performance feel on MIDI tracks, off by
   default. The FEEL chip in the top bar opens a chooser with every MIDI
   track and a suggested role (kick, snare, hi-hat, ride, toms, cymbals, a

@@ -73,6 +73,9 @@ const HELP: &str = "nirudaw: the lean DAW of the NIRUX audio suite
                              the real-time path on a generated heavy project:
                              block DSP p50/p99/max, deadline misses, CPU and
                              wakeups playing and stopped, heaviest plugins
+  nirudaw pack-check DIR     a layered drum pack (NIRU-DS layered drum pack v1): its
+                             pieces, layers and round robins, articulations, kit
+                             maps, gaps, rates and channels, names it cannot read
   nirudaw mcp                an MCP server on standard input and output for agent
                              programs (Claude Code, OpenCode, Codex): ASSIST tools
   nirudaw assist models|test NAME|fetch NAME|spend
@@ -133,6 +136,7 @@ fn main() {
         Some("assist") => nirudaw::assist::cli::run(&rest), // 1.6.0 core
         Some("loopback-test") => control::loopback::cli(&rest),
         Some("rtbench") => nirudaw::engine::bench::cli(&rest), // 1.15 perf
+        Some("pack-check") => cmd_pack_check(&rest),           // 1.16 drumlayers
         Some(a) if a.starts_with('-') => nirudaw::ui::run(&args),
         Some(a) => {
             eprintln!("nirudaw: unknown command {a:?} (see --help)");
@@ -140,6 +144,23 @@ fn main() {
         }
     };
     std::process::exit(code);
+}
+
+// 1.16 drumlayers
+/// `nirudaw pack-check DIR`: what a layered drum pack holds and what is
+/// wrong with it (exit 1 when it cannot be played).
+fn cmd_pack_check(args: &[String]) -> i32 {
+    let Some(dir) = positional(args).first().map(PathBuf::from) else {
+        eprintln!("usage: nirudaw pack-check DIR");
+        return 2;
+    };
+    let (text, ok) = nirusample::multi::drumpack::check(&dir);
+    print!("{text}");
+    if ok {
+        0
+    } else {
+        1
+    }
 }
 
 // 1.5.2 perf-ui

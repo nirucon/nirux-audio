@@ -657,6 +657,31 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
                 ClipData::Audio { .. } => audio_pclips(c, &tm, &mut |f| r.media(f), &mut audio),
             }
         }
+        // 1.16 drumlayers: the MIDI of the track it plays (KIT TO
+        // TRACKS), with that track's FEEL and TIME OFFSET; this track's
+        // own offset comes on top below.
+        if let Some(src) = t.x.midi_from.and_then(|s| p.track(s)) {
+            let at = midi.len();
+            let gat = gated.len();
+            for c in src.clips.iter().filter(|c| !c.mute && c.is_midi()) {
+                clip_midi_take(
+                    c,
+                    &tm,
+                    feel.as_ref().and_then(|f| f.clips.get(&c.id)),
+                    &mut midi,
+                    &mut gated,
+                );
+            }
+            let so = crate::model::time_offset_samples(src.x.time_offset_ms, rate);
+            if so != 0 {
+                for e in midi[at..].iter_mut() {
+                    e.0 += so;
+                }
+                for e in gated[gat..].iter_mut() {
+                    e.0 += so;
+                }
+            }
+        }
         track_xfades(t, p, &tm, &mut audio);
         // 1.7.0 timing: TIME OFFSET moves the notes and the clips (the
         // whole track, so its crossfades stay as they are). Earlier is

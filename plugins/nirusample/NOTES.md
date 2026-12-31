@@ -540,3 +540,69 @@ Offline renders wait for the pack loader and, before every block, for the
 stream chunks the voices want. Measured on urdr: 16 streamed stereo notes
 cost 0.27 % of a core per voice; no allocation while playing a streamed
 pack (Loop and Freeze, the mod wheel, releases).
+
+## Drum pieces: layered drum packs (NIRU-DS layered drum pack v1)
+
+A layered drum pack (`docs/DRUMPACK.md`: `GROUP_Name[_Variant][_Art]_vN_rrN`
+files in group folders, kit maps as CSV or SFZ) is played one drum at a
+time: a **piece** (`KICK_BlackEarth`, `SNARE_FrozenLake_RAW`, `HAT` with
+every hi-hat articulation, `RIDE` with bow, bell and edge) is one sound on
+one channel with all its velocity layers and round robins. Old one-sample
+packs, single samples, MULTI instruments and the synths are unchanged.
+
+Code: `src/multi/drumpack.rs` (names, pieces, kit maps, pack.toml, the
+check) and the drum path of `inst.rs` and `engine.rs`.
+
+* Names are read from the end: `_rrN` and `_vN` (either may be missing,
+  in any order), then an articulation word of the group's table, then
+  all-capital words as the variant, the rest is the name. Group and
+  articulation words come from one keyword table (`GROUPS`); an unknown
+  group is a plain layered piece. Nothing in the code knows a pack.
+* `read` walks the pack (pieces up to four folders deep, add-on folders
+  with a folder per piece), groups the files into pieces, finds kit maps
+  (`.sfz`, `.csv`) in the top folder and its folders, and reads
+  `pack.toml` (`[drums]`, `[piece.ID]`). CSV maps need a key column and a
+  name column whatever they are called (`MIDI,Instrument,Version,Layers,RR`,
+  `MIDI,Ride`).
+* `piece_desc` turns a piece into zones (one art, one zone per file and
+  key, one-shot, no key tracking) and a `DrumDesc` (articulations and
+  their keys, openness, closes or rings, cymbal, crossfade, velocity
+  amount, round robin order, choke time). `sfz_piece` does the same from
+  keys of a kit SFZ exactly as the SFZ has them (`sfz:FROST.sfz:42,44,46`,
+  `42>46` plays the SFZ's 42 on 46); NIRUDAW's KIT TO TRACKS uses it.
+* The text slots `piece` and `piece_map` (`Closed=42,Open=46+47`, `=36`)
+  name the piece and its keys; the pack slots as for MULTI.
+* Playing (`Engine::start_drum`, no allocation): the key gives the
+  articulation (`Drum::key_art`), the velocity curve (`vel_curve`, an
+  exponent) and the layer (`Inst::select_drum`, an equal power crossfade
+  over `layer_xfade` velocity steps across a boundary); the round robin is
+  random and never the last take (an xorshift per engine, so a render is
+  repeatable) or in turn (`rr_mode` Cycle, per key, as NIRUDRUMS). The
+  level is `v^(2 * Velocity)` as NIRUDRUMS' `amp_veltrack`. Note offs do
+  nothing; at most 4 voices per articulation (6 for cymbals), the oldest
+  fades in 30 ms.
+* Chokes: a closing hi-hat articulation fades the ringing ones, an SFZ
+  `group`/`off_by` its group (over its release, at least 30 ms); CC4 with
+  `hat_cc4` on picks the articulation by openness and a pedal closing
+  below 15 % chokes a ringing hat (35 ms); channel aftertouch over 0.5
+  chokes cymbals (50 ms), poly aftertouch the cymbal on that key.
+* PACKS page: layered drum packs from the instrument folders and from
+  `~/Music/Drum-machines/NIRU Drum Samples` and `~/Music/Drum-machines`
+  open to a list of their pieces (a click opens, a double click loads);
+  the PLAYING panel shows the articulations and their keys, X-FADE,
+  CURVE, RR RANDOM / IN TURN and CC4 HAT; the LAYERS panel the velocity
+  ranges and round robins of each articulation. A chosen piece brings
+  its settings (Velocity from the pack or the kit SFZ, crossfade, round
+  robin order, 16 voices, no envelope).
+* Parameters appended: `layer_xfade` (0 to 24), `vel_curve` (-100 to
+  100), `rr_mode` (Random, Cycle), `hat_cc4`.
+* Memory: a piece loads only its own files (a 600-file pack is never
+  loaded whole); big pieces stream as MULTI does.
+* Tests: `tests_drums.rs`, four generated packs (one shaped like the
+  owner's first layered pack, a minimal one with two layers and no round
+  robins, an odd one with FLAC, unknown groups and a pack.toml, an add-on
+  folder with its own CSV and SFZ maps) and an old one-sample pack that
+  must not be read as layered: names, pieces, ranges, kit maps, layers
+  and crossfade, round robins, chokes, CC4, aftertouch, SFZ pieces, no
+  allocation while a streamed piece plays, and a piece chosen through the
+  plugin.

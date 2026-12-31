@@ -75,6 +75,9 @@ pub enum TrackField {
     // 1.16 feel
     /// In the FEEL band (role, amount, on) or not.
     Feel(Option<crate::feel::TrackFeel>),
+    // 1.16 drumlayers
+    /// Play the MIDI clips of another track too (`TrackX::midi_from`).
+    MidiFrom(Option<u32>),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -586,6 +589,8 @@ impl Op {
                 TrackField::BassSound(None) => "Bass sound off".into(),
                 TrackField::Feel(Some(_)) => "Track feel".into(),
                 TrackField::Feel(None) => "Leave feel".into(),
+                TrackField::MidiFrom(Some(_)) => "Play MIDI of a track".into(),
+                TrackField::MidiFrom(None) => "Own MIDI only".into(),
                 _ => "Track setting".into(),
             },
             Op::AddSlot { plugin, .. } => format!("Add {}", plugin.to_uppercase()),
@@ -1012,6 +1017,12 @@ fn apply_op(p: &mut Project, op: &Op) -> Result<(), String> {
                     Arc::make_mut(t).x.parent = None;
                 }
             }
+            // 1.16 drumlayers: nobody plays its MIDI any more.
+            for t in p.tracks.iter_mut() {
+                if t.x.midi_from == Some(*id) {
+                    Arc::make_mut(t).x.midi_from = None;
+                }
+            }
             // 1.6.1 route: no key from it, no member following it.
             for t in p.tracks.iter_mut() {
                 if t.x.keys.iter().any(|k| k.from == *id) || t.x.vcas.contains(id) {
@@ -1156,6 +1167,16 @@ fn apply_op(p: &mut Project, op: &Op) -> Result<(), String> {
                     return Err("the track is record safe (its track menu unlocks it)".into());
                 }
             }
+            // 1.16 drumlayers: another track that has clips of its own.
+            if let TrackField::MidiFrom(Some(from)) = field {
+                let ok = *from != *id
+                    && p.track(*from).is_some_and(|f| {
+                        matches!(f.kind, TrackKind::Instrument) && f.x.midi_from.is_none()
+                    });
+                if !ok {
+                    return Err("MIDI comes from another instrument track".into());
+                }
+            }
             let t = track_mut(p, *id)?;
             match field.clone() {
                 TrackField::Name(v) => {
@@ -1213,6 +1234,7 @@ fn apply_op(p: &mut Project, op: &Op) -> Result<(), String> {
                         f
                     })
                 }
+                TrackField::MidiFrom(v) => t.x.midi_from = v,
             }
             if matches!(field, TrackField::Output(_)) && has_cycle(p) {
                 return Err("that would make a loop of busses".into());

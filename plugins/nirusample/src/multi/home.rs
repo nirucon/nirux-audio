@@ -177,6 +177,8 @@ pub struct Entry {
     pub bytes: u64,
     /// The root it was found under (the home or a folder).
     pub root: PathBuf,
+    /// A layered drum pack (`drumpack`): its pieces are listed under it.
+    pub drum: bool,
 }
 
 fn audio_files(dir: &Path, depth: usize, files: &mut usize, bytes: &mut u64) {
@@ -252,7 +254,53 @@ pub fn entry(dir: &Path, root: &Path) -> Entry {
         files,
         bytes,
         root: root.to_path_buf(),
+        drum: super::drumpack::is_drum_pack(dir),
     }
+}
+
+/// Where layered drum packs are looked for besides the instrument
+/// folders: `~/Music/Drum-machines/NIRU Drum Samples` and
+/// `~/Music/Drum-machines` (old one-sample packs there are not listed).
+pub fn drum_roots() -> Vec<PathBuf> {
+    match home_dir() {
+        Some(h) => vec![
+            h.join("Music/Drum-machines/NIRU Drum Samples"),
+            h.join("Music/Drum-machines"),
+        ],
+        None => Vec::new(),
+    }
+}
+
+/// The layered drum packs in `roots` (a root that is one, or its
+/// subfolders).
+pub fn scan_drums(roots: &[PathBuf]) -> Vec<Entry> {
+    let mut out = Vec::new();
+    for root in roots {
+        if super::drumpack::is_drum_pack(root) {
+            out.push(entry(root, root));
+            continue;
+        }
+        let Ok(rd) = std::fs::read_dir(root) else {
+            continue;
+        };
+        let mut dirs: Vec<PathBuf> = rd
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.is_dir()
+                    && !p
+                        .file_name()
+                        .is_some_and(|n| n.to_string_lossy().starts_with('.'))
+            })
+            .collect();
+        dirs.sort();
+        for d in dirs.into_iter().take(400) {
+            if super::drumpack::is_drum_pack(&d) {
+                out.push(entry(&d, root));
+            }
+        }
+    }
+    out
 }
 
 /// Whether a root the browser looks in is a pack itself rather than a

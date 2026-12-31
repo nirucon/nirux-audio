@@ -828,6 +828,75 @@ fn never_allocates(workers: usize) {
             },
         );
     }
+    // 1.16 drumlayers: a drum piece track (NIRUSAMPLE playing hi-hat
+    // keys of an SFZ kit: layers, round robins, chokes, the pedal on)
+    // fed by S's MIDI (KIT TO TRACKS).
+    {
+        let kit = d.join("hatkit");
+        let mut sfz = String::from("<group> loop_mode=one_shot amp_veltrack=30\n");
+        for (key, art) in [(48u8, "Closed"), (60, "Open")] {
+            for v in 1..=2 {
+                for rr in 1..=2 {
+                    let name = format!("HAT_{art}_v{v}_rr{rr}.wav");
+                    let s: Vec<f32> = (0..9600)
+                        .map(|i| 0.1 * ((i as f32) * 0.05 * (v + rr) as f32).sin())
+                        .collect();
+                    std::fs::create_dir_all(kit.join("HAT")).unwrap();
+                    crate::engine::media::write_wav_f32(
+                        &kit.join("HAT").join(&name),
+                        48_000,
+                        &[&s],
+                    )
+                    .unwrap();
+                    let (lo, hi) = if v == 1 { (1, 63) } else { (64, 127) };
+                    sfz.push_str(&format!(
+                        "<region> key={key} lovel={lo} hivel={hi} seq_length=2 seq_position={rr} group=1 off_by=1 sample=HAT/{name}\n"
+                    ));
+                }
+            }
+        }
+        std::fs::write(kit.join("HATS.sfz"), sfz).unwrap();
+        let s_id = p.tracks.iter().find(|t| t.name == "S").unwrap().id;
+        op(
+            &mut p,
+            Op::AddTrack {
+                kind: TrackKind::Instrument,
+                name: "HAT".into(),
+                plugin: Some("nirusample".into()),
+                index: None,
+            },
+        );
+        let t = last_track(&p);
+        let pc = crate::drumkit::totracks::PieceTrack {
+            label: "HAT".into(),
+            dir: kit.clone(),
+            piece: "sfz:HATS.sfz:48,60".into(),
+            map: String::new(),
+            keys: vec![48, 60],
+            velocity: 30.0,
+            cycle: false,
+            cc4: true,
+            volume_db: 0.0,
+            pan: 0.0,
+            mute: false,
+            role: None,
+        };
+        let slot = p.track(t).unwrap().instrument.as_ref().unwrap().id;
+        op(
+            &mut p,
+            Op::SetSlotState {
+                id: slot,
+                state: crate::drumkit::totracks::piece_state(&pc).unwrap(),
+            },
+        );
+        op(
+            &mut p,
+            Op::SetTrack {
+                id: t,
+                field: TrackField::MidiFrom(Some(s_id)),
+            },
+        );
+    }
     // 1.16 feel: S and D play in the FEEL band with tempo breathing and
     // the click on (the click follows the breathing).
     for (n, role) in [

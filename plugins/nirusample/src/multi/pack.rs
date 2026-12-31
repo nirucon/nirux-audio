@@ -172,6 +172,8 @@ pub struct PackDesc {
     /// (indices into `arts`, in wheel order; empty: none).
     pub modwheel: Vec<usize>,
     pub warnings: Vec<String>,
+    /// A drum piece of a layered drum pack (`drumpack`).
+    pub drum: Option<super::drumpack::DrumDesc>,
 }
 
 impl PackDesc {
@@ -351,14 +353,14 @@ pub fn loose_name(stem: &str) -> Option<Named> {
 
 /// A value in pack.toml.
 #[derive(Clone, Debug, PartialEq)]
-enum Val {
+pub(crate) enum Val {
     Str(String),
     Num(f64),
     Bool(bool),
     List(Vec<Val>),
 }
 
-fn strip_comment(line: &str) -> &str {
+pub(crate) fn strip_comment(line: &str) -> &str {
     let mut in_str = false;
     let mut esc = false;
     for (i, c) in line.char_indices() {
@@ -375,7 +377,7 @@ fn strip_comment(line: &str) -> &str {
     line
 }
 
-fn parse_val(v: &str) -> Option<Val> {
+pub(crate) fn parse_val(v: &str) -> Option<Val> {
     let v = v.trim();
     if let Some(inner) = v.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
         let mut out = Vec::new();

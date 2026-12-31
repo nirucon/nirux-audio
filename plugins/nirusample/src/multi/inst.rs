@@ -197,6 +197,66 @@ pub struct Inst {
     pub mono: bool,
     pub sustain: SustainMode,
     pub rate: f32,
+    /// A drum piece (`drumpack`): its articulations by key, CC4's ladder.
+    pub drum: Option<Drum>,
+}
+
+/// No articulation on this key (`Drum::key_art`).
+pub const NO_ART: u8 = u8::MAX;
+
+/// What a drum piece plays besides its zones (all in zone 0's
+/// articulation, `arts[0]`).
+#[derive(Debug)]
+pub struct Drum {
+    pub desc: super::drumpack::DrumDesc,
+    /// The articulation (index into `desc.arts`) each key plays.
+    pub key_art: [u8; 128],
+    /// CC4 openness: (openness, key) of the articulations that have one,
+    /// most closed first.
+    pub ladder: Vec<(f32, u8)>,
+    /// Per articulation: it rings (a closing hi-hat chokes it).
+    pub rings: Vec<bool>,
+}
+
+impl Drum {
+    pub fn new(desc: super::drumpack::DrumDesc) -> Drum {
+        let mut key_art = [NO_ART; 128];
+        let mut ladder = Vec::new();
+        for (ai, (_, keys, open, _)) in desc.arts.iter().enumerate() {
+            if keys.is_empty() {
+                for k in key_art.iter_mut().filter(|k| **k == NO_ART) {
+                    *k = ai as u8;
+                }
+            }
+            for &k in keys {
+                key_art[(k & 127) as usize] = ai as u8;
+            }
+            if let (Some(o), Some(&k)) = (open, keys.first()) {
+                ladder.push((*o, k));
+            }
+        }
+        ladder.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let rings = desc
+            .arts
+            .iter()
+            .map(|a| a.3 == super::drumpack::HatRole::Rings)
+            .collect();
+        Drum {
+            desc,
+            key_art,
+            ladder,
+            rings,
+        }
+    }
+
+    /// The key whose articulation is nearest to `open` (0 closed, 1 open)
+    /// on the CC4 ladder.
+    pub fn key_for_open(&self, open: f32) -> Option<u8> {
+        self.ladder
+            .iter()
+            .min_by(|a, b| (a.0 - open).abs().total_cmp(&(b.0 - open).abs()))
+            .map(|x| x.1)
+    }
 }
 
 impl Inst {
@@ -354,6 +414,108 @@ impl Inst {
     }
 }
 
+impl Inst {
+    /// Drum pieces: the velocity layer `key` plays at `vel` (1..127, the
+    /// nearest when none holds it): (lovel, hivel, round robins).
+    pub fn drum_layer(&self, key: u8, vel: u8) -> Option<(u8, u8, u8)> {
+        let a = self.arts.first()?;
+        let (first, count) = a.keys[(key & 127) as usize];
+        let list = &a.list[first as usize..first as usize + count as usize];
+        let mut best: Option<(u32, u8, u8, u8)> = None;
+        for &zi in list {
+            let z = &self.zones[zi as usize];
+            let d = if vel < z.lovel {
+                (z.lovel - vel) as u32
+            } else if vel > z.hivel {
+                (vel - z.hivel) as u32
+            } else {
+                0
+            };
+            if best.is_none_or(|b| d < b.0) {
+                best = Some((d, z.lovel, z.hivel, z.seq_len));
+            }
+        }
+        best.map(|b| (b.1, b.2, b.3))
+    }
+
+    /// Drum pieces: the zones `key` plays at velocity `vel` (1..127, may be
+    /// fractional) with their gains, into `out`: the layer that holds it,
+    /// and within `xf` velocity steps of a layer boundary also the layer
+    /// on the other side (equal power over the `xf` steps around the
+    /// boundary). Round robin `turn` of each layer. Does not allocate.
+    pub fn select_drum(
+        &self,
+        key: u8,
+        vel: f32,
+        xf: f32,
+        turn: u32,
+        out: &mut [(u32, f32)],
+    ) -> usize {
+        let Some(a) = self.arts.first() else {
+            return 0;
+        };
+        let v8 = vel.round().clamp(1.0, 127.0) as u8;
+        let Some((lo, hi, _)) = self.drum_layer(key, v8) else {
+            return 0;
+        };
+        let (first, count) = a.keys[(key & 127) as usize];
+        let list = &a.list[first as usize..first as usize + count as usize];
+        // The neighbour across the nearer boundary, and the two weights.
+        let mut other: Option<(u8, u8, f32)> = None;
+        let mut mine = 1.0f32;
+        if xf > 0.0 {
+            let up = hi as f32 + 0.5;
+            let down = lo as f32 - 0.5;
+            let find = |want_lo: Option<u8>, want_hi: Option<u8>| {
+                list.iter().map(|&z| &self.zones[z as usize]).find(|z| {
+                    want_lo.is_none_or(|l| z.lovel == l) && want_hi.is_none_or(|h| z.hivel == h)
+                })
+            };
+            let half = 0.5 * xf;
+            if vel > up - half && hi < 127 {
+                if let Some(z) = find(Some(hi + 1), None) {
+                    // u: 0 at the start of the fade, 0.5 at the boundary.
+                    let u = ((vel - (up - half)) / xf).clamp(0.0, 1.0);
+                    let th = u * std::f32::consts::FRAC_PI_2;
+                    mine = th.cos();
+                    other = Some((z.lovel, z.hivel, th.sin()));
+                }
+            } else if vel < down + half && lo > 1 {
+                if let Some(z) = find(None, Some(lo - 1)) {
+                    let u = (((down + half) - vel) / xf).clamp(0.0, 1.0);
+                    let th = u * std::f32::consts::FRAC_PI_2;
+                    mine = th.cos();
+                    other = Some((z.lovel, z.hivel, th.sin()));
+                }
+            }
+        }
+        let mut n = 0;
+        let mut emit = |lo: u8, hi: u8, g: f32, n: &mut usize| {
+            if g < 1e-4 {
+                return;
+            }
+            for &zi in list {
+                let z = &self.zones[zi as usize];
+                if z.lovel != lo || z.hivel != hi {
+                    continue;
+                }
+                if z.seq_len > 1 && (turn % z.seq_len as u32) + 1 != z.seq_pos as u32 {
+                    continue;
+                }
+                if *n < out.len() {
+                    out[*n] = (zi, g);
+                    *n += 1;
+                }
+            }
+        };
+        emit(lo, hi, mine, &mut n);
+        if let Some((l, h, g)) = other {
+            emit(l, h, g, &mut n);
+        }
+        n
+    }
+}
+
 impl Source for Inst {
     fn id(&self) -> u32 {
         self.id
@@ -396,6 +558,7 @@ pub fn build(
     progress: &mut dyn FnMut(f32, &str) -> bool,
 ) -> Result<Inst, String> {
     let host = host_rate.round().max(8000.0) as u32;
+    let drum = d.drum.clone();
     let mut inst = Inst {
         id: IDS.fetch_add(1, Ordering::Relaxed),
         name: d.name.clone(),
@@ -825,6 +988,7 @@ pub fn build(
         });
     }
     inst.wheel_all = (0..inst.arts.len().min(MAX_XF)).map(|a| a as u16).collect();
+    inst.drum = drum.map(Drum::new);
     progress(1.0, "Loaded");
     Ok(inst)
 }

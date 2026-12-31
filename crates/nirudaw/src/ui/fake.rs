@@ -651,6 +651,22 @@ impl Fake {
                 }
                 Err(e) => self.say(&e, true),
             },
+            // 1.16 drumlayers: KIT TO TRACKS as the engine does it (one
+            // batch, one undo step).
+            ToEngine::KitToTracks { track, split, map } => {
+                use crate::drumkit::totracks;
+                let made = self
+                    .project
+                    .track(track)
+                    .cloned()
+                    .ok_or_else(|| "no such track".to_string())
+                    .and_then(|t| totracks::plan(&t, &self.dir, map.as_deref()))
+                    .and_then(|plan| totracks::ops(&self.project, track, &plan, split));
+                match made {
+                    Ok(op) => self.handle(who, ToEngine::Op { op }),
+                    Err(e) => self.say(&format!("Kit to tracks: {e}"), true),
+                }
+            }
             ToEngine::Undo | ToEngine::Redo => {
                 let what = if m == ToEngine::Undo {
                     self.hist.undo(&mut self.project)

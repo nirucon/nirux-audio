@@ -120,6 +120,12 @@ pub enum Item {
     /// MAKE KIT FROM N TRACKS: the picked NIRUSAMPLE tracks become one
     /// NIRUDRUMS track (`drumkit`).
     MakeKit,
+    // 1.16 drumlayers
+    /// KIT TO TRACKS: a NIRUDRUMS track becomes a NIRUSAMPLE track per
+    /// drum piece playing its MIDI (`drumkit::totracks`), or with the
+    /// notes split into their own clips.
+    KitToTracks,
+    KitToTracksSplit,
     // 1.8.0 strips
     /// STRIP...: the strip presets for the track; SAVE STRIP AS...: the
     /// same panel with the name to keep this channel under.
@@ -311,6 +317,8 @@ impl Item {
             Item::OffsetStep(_) => "STEP",
             Item::OffsetZero => "NO OFFSET (0 MS)",
             Item::MakeKit => "MAKE KIT FROM TRACKS",
+            Item::KitToTracks => "KIT TO TRACKS (ONE MIDI TRACK)",
+            Item::KitToTracksSplit => "KIT TO TRACKS (SPLIT CLIPS)",
             Item::Strips => "STRIP...",
             Item::SaveStrip => "SAVE STRIP AS...",
             Item::BassFollow => "BASS FOLLOW...", // 1.12.0 bass-follow
@@ -502,6 +510,15 @@ impl TrackMenu {
         // 1.12.0 bass-follow: on an instrument track that is no drum kit.
         if t.kind == TrackKind::Instrument && t.frozen.is_none() && !t.hits() {
             items.push(Item::BassFollow);
+        }
+        // 1.16 drumlayers: a NIRUDRUMS track's pieces on tracks.
+        let drums = t
+            .instrument
+            .as_ref()
+            .is_some_and(|s| s.plugin == "nirudrums");
+        if t.kind == TrackKind::Instrument && drums && t.frozen.is_none() {
+            items.push(Item::KitToTracks);
+            items.push(Item::KitToTracksSplit);
         }
         // 1.12.1 bass: a NIRUBASS track's sounds, the one on it marked.
         if crate::bass::is_bass(t) && t.frozen.is_none() {
@@ -1455,6 +1472,16 @@ pub fn act(
         // 1.5.1 di
         // 1.12.0 bass-follow
         Pick::Item(Item::BassFollow) => super::cliptools::bassfollow::request(Some(id), None),
+        // 1.16 drumlayers
+        Pick::Item(Item::KitToTracks | Item::KitToTracksSplit) => {
+            let split = p == Pick::Item(Item::KitToTracksSplit);
+            out.push(Action::Send(ToEngine::KitToTracks {
+                track: id,
+                split,
+                map: None,
+            }));
+            out.push(Action::Say("Putting the kit's pieces on tracks ...".into()));
+        }
         // 1.12.1 bass: the whole channel, one undo step; the clips stay.
         Pick::Item(Item::BassSound(k)) => {
             let sound = (k as usize)

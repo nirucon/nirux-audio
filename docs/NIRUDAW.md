@@ -632,8 +632,16 @@ the sound.
 `NIRUDAW_MUSIC`), DRUMS (`~/Music/Drum-machines`) and LIBRARY (the
 NIRUSAMPLE library). Folders first, then the sounds (WAV, FLAC, AIFF, MP3,
 OGG). Click a sound to hear it (it plays through the master, also while
-the song stands still; click again or `Escape` to stop); `Up`, `Down`,
-`Enter` and `Backspace` walk the list.
+the song stands still; click again or `Escape` to stop); `Up` and `Down`
+walk the list.
+
+Going back up the folder tree: the `..` row at the top, `Backspace` or
+`Left` go up one folder, and the folder you came out of is selected and
+scrolled into view. `Enter` or `Right` open the selected folder. The path
+under the tabs is a row of crumbs (for example `DRUMS > NIRU Drum Samples
+> NIRU-DS-BLACKWINTER > RIDES`); click any of them to go straight there.
+Long names are cut short with `..`. Each tab remembers its last folder,
+and the panel opens where you were the next time NIRUDAW starts.
 
 Drag a sound out of the panel:
 
@@ -2138,9 +2146,8 @@ tracks are left as they are. In one undo step:
 
 Each drum lands on NIRUDRUMS' own mixer channel (KICK, SNARE, TOM 1 to 4,
 HI-HAT, RIDE, CYMBALS, PERC), whose faders are in its window. NIRUDAW does
-not route an instrument's extra outputs to separate tracks yet: keep the
-separate NIRUSAMPLE tracks (unmute them, mute the kit) when a drum needs
-its own effects.
+not route an instrument's extra outputs to separate tracks; KIT TO
+TRACKS (below) puts every drum on a track of its own instead.
 
 **NEW KIT FROM FOLDER**: in the sample panel (`B`), NEW KIT for the
 folder shown, or a right click on a folder. The folder becomes a
@@ -2155,6 +2162,53 @@ step.
 Kit folders count as used audio while a track plays them (DISK does not
 offer them for cleanup, ARCHIVE takes them along), and after the project
 folder was moved, COLLECT points the kit at the project's own copy again.
+
+### Layered drum packs and KIT TO TRACKS
+
+A layered drum pack has every drum recorded at several velocities and
+several takes per velocity (files named like `SNARE_FrozenLake_RAW_v3_rr2`,
+the format is NIRU-DS layered drum pack v1, `docs/DRUMPACK.md`).
+NIRUSAMPLE plays one drum of it as one sound: a **drum piece**. Pick it on
+NIRUSAMPLE's PACKS page: a layered pack (from the instrument folders, or
+from `~/Music/Drum-machines/NIRU Drum Samples` and `~/Music/Drum-machines`)
+opens to its pieces; a double click loads one.
+
+- The velocity picks the layer (the pack's ranges, a kit SFZ's, or an
+  even split). **X-FADE** fades two neighbouring layers into each other
+  near their boundary; **CURVE** reaches the loud layers sooner (+) or
+  later (-). Velocity sets the level within a layer as the pack says.
+- Round robins: **RR RANDOM** never plays the same take twice in a row,
+  **RR IN TURN** plays them in order (as an SFZ does).
+- The hi-hat is one piece with all its articulations, each on a key
+  (shown on the PLAYING panel: TightClosed 41, Closed 42, HalfClosed 43,
+  Pedal 44, HalfOpen 45, Open 46 by default). A closing hat stops a
+  ringing open one with a short fade. **CC4 HAT** lets the pedal (CC4)
+  pick how open every hit is and closing it stops the ring. The ride
+  plays Bow, Bell and Edge by key; aftertouch chokes a cymbal.
+
+**KIT TO TRACKS** puts a drum kit's pieces on tracks of their own, so each
+drum gets its own effects, sends, fader and automation. Right click a
+NIRUDRUMS track that plays an SFZ kit (a layered pack's `FROST.sfz`, any
+SFZ) or a layered pack folder:
+
+- **KIT TO TRACKS (ONE MIDI TRACK)**: one NIRUSAMPLE track per piece the
+  clips play (the kick, each snare, the hi-hat with all its keys, the ride,
+  each cymbal, each tom), all in a folder named after the kit. The
+  NIRUDRUMS track stays first in the folder as the MIDI track (bypassed,
+  renamed `... MIDI`): edit the drums there, in its drum grid, with FEEL;
+  every piece track plays its notes, each only its own keys.
+- **KIT TO TRACKS (SPLIT CLIPS)**: the same tracks, each with its own
+  clips (the notes of its keys at the same places), in a folder; the
+  NIRUDRUMS track is muted. With FEEL on, each piece track gets its role
+  (kick, snare, hi-hat ...) with the kit's amount.
+
+From an SFZ kit the tracks play exactly the kit's samples, layers, round
+robins and chokes, on the keys NIRUDRUMS played them (its Mapping), and
+their faders and pans carry NIRUDRUMS' piece levels, channel faders, pans
+and output, so they sound as the kit did. NIRUDRUMS' humanizing,
+variation, room and tuning do not carry over (the message says so). One
+undo step either way. Deleting the MIDI track leaves the piece tracks
+with their own clips only.
 
 ### NIRUBASS tracks: playing bass from MIDI
 
@@ -3307,6 +3361,16 @@ layered instruments stay together. Notes an instrument makes itself (an
 arpeggiator, a sequencer inside a plugin) and live playing and monitoring
 are never changed. MIDI that was played in (off the grid) gets half the
 amount, as it has its own feel already.
+
+On a whole kit track (NIRUDRUMS, or the MIDI track of KIT TO TRACKS) each
+note gets the role of its drum: by its row's name in the drum grid (a
+layered kit's own keys, `SNARE ...` on 70, `HAT HALFCLOSED` on 55), else by
+its General MIDI key. Ghost notes stay soft, so on a piece with five
+velocity layers they stay in the two soft layers, and the hi-hat's
+articulation keys keep the hi-hat's role.
+
+Settled for this version: `F` is the A/B key; one ENERGY for the whole
+band (by part or as a curve); played-in MIDI gets half the amount.
 
 ## Mixing and automation
 

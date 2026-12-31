@@ -580,6 +580,7 @@ pub fn show_blocks(m: &ToEngine) -> Option<&'static str> {
         | ToEngine::SampleTrack { .. }
         | ToEngine::MakeKit { .. }
         | ToEngine::KitFromFolder { .. }
+        | ToEngine::KitToTracks { .. }
         | ToEngine::MakeInstrument { .. } => "a new track",
         ToEngine::Render { .. } | ToEngine::Unfreeze { .. } | ToEngine::RenderInPlace { .. } => {
             "rendering"
@@ -5775,6 +5776,9 @@ impl Engine {
             ToEngine::SampleTrack { path, index } => self.sample_track(&path, index),
             ToEngine::MakeKit { tracks } => self.make_kit(&tracks),
             ToEngine::KitFromFolder { path, index } => self.kit_from_folder(&path, index),
+            ToEngine::KitToTracks { track, split, map } => {
+                self.kit_to_tracks(track, split, map.as_deref())
+            }
             ToEngine::Note {
                 key,
                 vel,
@@ -6831,6 +6835,45 @@ impl Engine {
             ),
             false,
         );
+    }
+
+    // 1.16 drumlayers
+    /// KIT TO TRACKS (`drumkit::totracks`): one undo step.
+    fn kit_to_tracks(&mut self, id: u32, split: bool, map: Option<&std::path::Path>) {
+        use crate::drumkit::totracks;
+        self.flush_states();
+        let Some(t) = self.project.track(id).cloned() else {
+            return self.message("Kit to tracks: no such track", true);
+        };
+        let plan = match totracks::plan(&t, &self.dir, map) {
+            Ok(p) => p,
+            Err(e) => return self.message(&format!("Kit to tracks: {e}"), true),
+        };
+        let op = match totracks::ops(&self.project, id, &plan, split) {
+            Ok(op) => op,
+            Err(e) => return self.message(&format!("Kit to tracks: {e}"), true),
+        };
+        if !self.apply(op, None) {
+            return self.message("Kit to tracks: the track changed, nothing was made", true);
+        }
+        self.need_sync = true;
+        let names: Vec<&str> = plan.pieces.iter().map(|p| p.label.as_str()).collect();
+        let mut text = format!(
+            "{} piece tracks in {}: {}. {} (Ctrl+Z undoes it all)",
+            names.len(),
+            plan.kit,
+            names.join(", "),
+            if split {
+                "Each has its own clips; the kit track is muted"
+            } else {
+                "They play the MIDI track's notes, each its own keys"
+            }
+        );
+        for n in &plan.notes {
+            text.push_str(". ");
+            text.push_str(n);
+        }
+        self.message(&text, false);
     }
 
     /// MAKE AN INSTRUMENT from frames `from..to` of clip `id` (worker).

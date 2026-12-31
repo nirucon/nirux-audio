@@ -714,6 +714,19 @@ pub enum ToEngine {
     MakeKit {
         tracks: Vec<u32>,
     },
+    // 1.16 drumlayers
+    /// KIT TO TRACKS: NIRUDRUMS track `track` becomes one NIRUSAMPLE
+    /// track per drum piece (`drumkit::totracks`): playing its MIDI
+    /// (`split` false) or with the notes split into their own clips;
+    /// `map`: a layered pack's kit map (CSV or SFZ) to take the pieces
+    /// from. One undo step.
+    KitToTracks {
+        track: u32,
+        #[serde(default)]
+        split: bool,
+        #[serde(default)]
+        map: Option<PathBuf>,
+    },
     /// NEW KIT FROM FOLDER: a NIRUDRUMS track playing the drum samples in
     /// `path` (copied into the project when small), at `index` (None:
     /// after the last track before the busses): one undo step.
