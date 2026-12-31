@@ -329,6 +329,9 @@ impl EditView {
             Hw::Hits => ("HITS".into(), self.geo.hits),
             Hw::Used => ("USED ROWS".into(), self.drum_used_rows(ctx)),
             Hw::Kit => ("ALL DRUMS".into(), self.kit),
+            // 1.16 drummer
+            Hw::Drummer => ("DRUMMER  B".into(), self.note_menu.is_some()),
+            Hw::HatLane => ("HAT CC4".into(), self.hat_lane_on(ctx)),
             Hw::VelLane => ("VELOCITY".into(), self.drum_vel),
             Hw::HitVel => (
                 format!("VEL {}", self.hit_vel),
@@ -1283,6 +1286,9 @@ impl EditView {
                     Some(k) => format!("POLY AT {}", key_name(k)),
                     None => "POLY AT (PICK A NOTE)".into(),
                 }
+            } else if g.hits && cc == 4 {
+                // 1.16 drummer
+                "HI-HAT OPEN (CC4)".into()
             } else {
                 lane_name(cc, knobs)
             };

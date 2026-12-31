@@ -32,6 +32,10 @@ pub(super) mod cclanes;
 #[path = "edit_vel.rs"]
 mod vel;
 
+// 1.16 drummer
+#[path = "edit_drummer.rs"]
+pub(super) mod drummer;
+
 /// 1.9.0 edit: lane heights sent to a track (`EditView::lanes_wait`).
 pub(super) type LanesWait = (u32, u16, Vec<(u8, u16)>, u64);
 
@@ -260,6 +264,11 @@ pub enum Hw {
     Used,
     /// HITS: every drum track in one grid.
     Kit,
+    // 1.16 drummer
+    /// HITS: the DRUMMER menu (B).
+    Drummer,
+    /// HITS: the hi-hat openness lane (CC4).
+    HatLane,
     /// The Generate strip (NIRUOMEN) and its controls.
     Gen,
     GStyle,
@@ -590,6 +599,10 @@ pub struct EditView {
     pub(super) wave_file: Option<String>,
     /// HITS: the velocity lane shows (VELOCITY in the header).
     pub(super) drum_vel: bool,
+    // 1.16 drummer
+    /// HITS: the hi-hat openness lane (CC4) shown (None: when the take
+    /// has CC4 already).
+    pub(super) drum_cc4: Option<bool>,
     pub(super) geo: Geo,
     want_draw: bool,
     seed: u64,
@@ -643,6 +656,9 @@ pub struct EditView {
     rclick: Option<(f32, f32)>,
     /// The audio editor's menu, selection and wave zoom.
     pub(super) au: super::edit_audio::AudioEdit,
+    // 1.16 drummer
+    /// DRUMMER's kit cache, LIMB CHECK.
+    pub(super) dr: drummer::DrummerUi,
 }
 
 impl Default for EditView {
@@ -706,6 +722,7 @@ impl EditView {
             peaks: None,
             wave_file: None,
             drum_vel: true,
+            drum_cc4: None,
             geo: Geo::default(),
             want_draw: false,
             seed: 0x5eed,
@@ -730,6 +747,7 @@ impl EditView {
             lane_menu: None,
             rclick: None,
             au: Default::default(),
+            dr: Default::default(),
         }
     }
 
@@ -943,15 +961,16 @@ impl EditView {
         // 1.6.3 edmix: drums get a velocity lane, taller when the rows
         // leave room (1.7.0 edit: ALL DRUMS too, over its clips).
         let drum_vel = hits && self.drum_vel;
+        let drum_cc4 = hits && !self.kit && self.hat_lane_on(ctx);
         let n = if audio || hits {
-            drum_vel as usize
+            drum_vel as usize + drum_cc4 as usize
         } else {
             self.lanes.len()
         };
         // 1.7.0 edit: the height the line over the lanes was dragged to
         // (kept per track), else the default.
         let chosen = self.lanes_h_chosen(ctx);
-        let default = if drum_vel {
+        let default = if drum_vel || drum_cc4 {
             let rows = self.drum_rows(ctx).len() as f32;
             (rest - rows * super::drum::ROW_MAX_FEW)
                 .clamp(LANE_H, DRUM_LANE_MAX)
@@ -978,13 +997,18 @@ impl EditView {
         let roll = R::new(r.x + kw, y, r.w - kw, rest - lanes_h);
         let keys = R::new(r.x, y, kw, roll.h);
         let mut lanes = Vec::new();
-        if drum_vel {
-            let ly = roll.bottom();
-            lanes.push((
-                LANE_VEL,
-                R::new(r.x, ly, kw, lanes_h),
-                R::new(r.x + kw, ly, r.w - kw, lanes_h),
-            ));
+        if drum_vel || drum_cc4 {
+            let mut ly = roll.bottom();
+            let each = lanes_h / n.max(1) as f32;
+            let both = [(drum_vel, LANE_VEL), (drum_cc4, 4u8)];
+            for (_, cc) in both.into_iter().filter(|b| b.0) {
+                lanes.push((
+                    cc,
+                    R::new(r.x, ly, kw, each),
+                    R::new(r.x + kw, ly, r.w - kw, each),
+                ));
+                ly += each;
+            }
         }
         if !audio && !hits {
             let mut ly = roll.bottom();
@@ -1013,6 +1037,17 @@ impl EditView {
         };
         g.items = self.items(&g, ctx);
         g
+    }
+
+    // 1.16 drummer
+    /// HITS: whether the hi-hat openness lane (CC4) shows: as chosen,
+    /// else when the take has CC4 points.
+    pub(super) fn hat_lane_on(&self, ctx: &Ctx) -> bool {
+        self.drum_cc4.unwrap_or_else(|| {
+            self.take(ctx)
+                .and_then(|t| t.lane(4))
+                .is_some_and(|l| !l.points.is_empty())
+        })
     }
 
     // 1.7.0 edit
@@ -1160,9 +1195,11 @@ impl EditView {
         }
         put(&mut v, &mut x, Hw::Hits, 58.0);
         if g.hits {
+            put(&mut v, &mut x, Hw::Drummer, 92.0); // 1.16 drummer
             put(&mut v, &mut x, Hw::Used, 86.0);
             put(&mut v, &mut x, Hw::Kit, 86.0);
             put(&mut v, &mut x, Hw::VelLane, 78.0);
+            put(&mut v, &mut x, Hw::HatLane, 74.0); // 1.16 drummer
             put(&mut v, &mut x, Hw::HitVel, 62.0);
         } else {
             put(&mut v, &mut x, Hw::Root, 66.0);
@@ -1778,6 +1815,12 @@ impl EditView {
             Hw::Zero | Hw::VZoom | Hw::Warp => self.audio_toggle(hw, up, ctx, out),
             Hw::Hits => self.toggle_hits(ctx, out),
             Hw::Used => self.toggle_used_rows(ctx, out),
+            // 1.16 drummer
+            Hw::Drummer => {
+                let (x, y) = self.drummer_menu_at();
+                self.open_drummer_menu(x, y, ctx, out);
+            }
+            Hw::HatLane => self.drum_cc4 = Some(!self.hat_lane_on(ctx)),
             Hw::Kit => {
                 self.kit = !self.kit;
                 self.drum_scroll = 0.0;
@@ -2145,6 +2188,19 @@ impl View for EditView {
         {
             self.toggle_hits(ctx, out);
             true
+        } else if !k.ctrl && !k.alt && k.ch().map(|c| c.to_ascii_lowercase()) == Some('b') {
+            // 1.16 drummer: B the DRUMMER menu, Shift+B LIMB CHECK.
+            if !self.geo.hits {
+                out.push(Action::Say(
+                    "DRUMMER works on drum hits: Shift+D shows them".into(),
+                ));
+            } else if k.shift {
+                self.drummer_act(drummer::DrumAct::LimbCheck, ctx, out);
+            } else {
+                let (x, y) = self.drummer_menu_at();
+                self.open_drummer_menu(x, y, ctx, out);
+            }
+            true
         } else {
             self.midi_key(k, ctx, out)
         };
@@ -2182,8 +2238,11 @@ impl View for EditView {
         if self.hover.is_some_and(|(x, y)| self.on_split(x, y)) {
             return "Drag the line to size the lanes (the track keeps it)  ·  Alt+drag: the first lane alone  ·  double-click: the default heights".into();
         }
+        if self.geo.hits && self.drummer_kit_changed(ctx) {
+            return "The kit changed since DRUMMER wrote this part: B, FIT TO KIT moves every hit to its drum in this kit (Ctrl+Z undoes)".into();
+        }
         if self.geo.hits {
-            return "Click a hit on or off  ·  Ctrl+drag selects (Ctrl+click one)  ·  drag selected hits to move (Alt copies)  ·  Alt+click accent  ·  Shift+D notes"
+            return "Click a hit on or off  ·  Ctrl+drag selects (Ctrl+click one)  ·  drag selected hits to move (Alt copies)  ·  Alt+click accent  ·  B DRUMMER (grooves, fills)  ·  Shift+D notes"
                 .into();
         }
         if self.draw_mode {
@@ -2288,6 +2347,12 @@ impl View for EditView {
                     "Drag the line over the lanes",
                     "The lanes' height (double-click: the default)",
                 ),
+                // 1.16 drummer
+                (
+                    "B",
+                    "DRUMMER: grooves, fills, phrases, .mid by role, FIT TO KIT",
+                ),
+                ("Shift+B", "LIMB CHECK on or off (marks only)"),
                 ("Shift+D", "Notes instead of hits"),
             ];
         }
@@ -2574,7 +2639,11 @@ impl EditView {
             if g.hits && label.contains(x, y) {
                 let close = R::new(label.right() - 18.0, label.y + 2.0, 16.0, 16.0);
                 if button == 1 && close.contains(x, y) {
-                    self.drum_vel = false;
+                    if *cc == 4 {
+                        self.drum_cc4 = Some(false);
+                    } else {
+                        self.drum_vel = false;
+                    }
                 }
                 out.push(Action::Redraw);
                 return true;

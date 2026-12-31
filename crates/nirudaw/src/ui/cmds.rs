@@ -261,6 +261,8 @@ fn layout() -> Vec<(&'static str, Vec<T>)> {
                     vec![
                         K("draw", "DRAW MODE"),
                         K("drum_hits", "DRUM HITS OR NOTES"),
+                        K("drummer", "DRUMMER (GROOVES, FILLS, PHRASES)"),
+                        K("limb_check", "DRUMMER: LIMB CHECK ON OR OFF"),
                         K("audition", "HEAR NOTES"),
                         K("step_input", "STEP INPUT"),
                         K("step_rest", "STEP INPUT: A REST"),
@@ -535,6 +537,8 @@ fn sel_track<'a>(ctx: &'a Ctx) -> Option<&'a crate::model::Track> {
 /// The Edit view's actions that need notes (a MIDI clip there).
 const NOTES_ONLY: &[&str] = &[
     "drum_hits",
+    "drummer",
+    "limb_check",
     "next_note",
     "quantize",
     "quantize_strip",

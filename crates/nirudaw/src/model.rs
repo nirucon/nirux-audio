@@ -1316,6 +1316,21 @@ pub struct DrumView {
         deserialize_with = "key_names"
     )]
     pub names: std::collections::BTreeMap<u8, String>,
+    // 1.16 drummer
+    /// DRUMMER: the drum each key played when DRUMMER last wrote or
+    /// fitted the track (key: `drummer::Slot` text, "snare.0.hit"), so a
+    /// groove follows its drums to another kit (FIT TO KIT). Empty in
+    /// projects from before (General MIDI is assumed then).
+    #[serde(
+        default,
+        skip_serializing_if = "std::collections::BTreeMap::is_empty",
+        deserialize_with = "key_names"
+    )]
+    pub roles: std::collections::BTreeMap<u8, String>,
+    /// DRUMMER's rules turned off (`drummer::RULE_*` bits): a crash closes
+    /// an open hi-hat, an accent after a fill.
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub rules_off: u8,
 }
 
 /// Row names by key: JSON writes the keys as strings ("36"), which serde

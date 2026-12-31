@@ -2101,6 +2101,82 @@ between notes and hits; the choice is saved with the track.
   tracks is one undo step. Hits can be selected in the shown track's
   rows.
 
+### DRUMMER: drum parts by role
+
+DRUMMER (1.16) writes drum parts the way a drummer thinks: kick, snare,
+hi-hat closed or open, the second crash, the floor tom, not note numbers.
+It finds the keys of the kit the track plays, so the same groove lands on
+the right drums of any kit, and a part follows its drums when you switch
+kit or pack.
+
+- **The first step**: open a drum clip (HITS) and press `B`, or click
+  **DRUMMER  B** in the header (the first button after HITS). The menu's
+  title says where the kit's keys come from: THE PIECE TRACKS (ONE MIDI
+  TRACK with NIRUSAMPLE piece tracks), THE DRUM PACK (a NIRUDRUMS pack
+  kit, its kit map and character), THE ROW NAMES, or GENERAL MIDI.
+- **Rows by limb**: a kit's rows are in three groups, with a line and a
+  small name between them: CYMBALS (crashes, china, splash, hi-hat, ride)
+  at the top, DRUMS (snare and its articulations, toms high to low,
+  percussion) in the middle, and FEET (hi-hat pedal and kick) at the
+  bottom. The rows have the kit's own names. A whole kit shows its main
+  rows: the rare ways to play (chokes, flams, tight or half closed hat,
+  foot splash, edges, a second key of the same drum) show when they have
+  hits or a name, or when you choose every row (USED ROWS off). After
+  DRUMMER writes, USED ROWS shows the rows with hits. NIRUDRUMS without
+  a pack uses its own keys for those articulations (21 to 34). Pad
+  machines (NIRUPULSE, NIRUBEAT), slices and one-sample tracks keep their
+  own order.
+- **Ghost notes**: a hit softer than velocity 50 is drawn small and
+  hollow, so ghost notes stand apart from the backbeat.
+- **HAT CC4** (in the header) shows the hi-hat openness lane (CC4) under
+  the velocity lane; it shows by itself when the clip has CC4 already.
+  Draw in it as in any controller lane.
+- **GROOVE**: starter grooves for the styles NIRUDAW is made for: BLAST
+  BEAT, D-BEAT, DOOM HALF TIME, FUNERAL DOOM, BLACK METAL TREMOLO, DEATH
+  GALLOP and AMBIENT RITUAL. A groove fills the bars of the selected hits,
+  or the whole clip when nothing is selected; the hits there are replaced.
+  The status line says the tempo it is made for (the tempo is never
+  changed).
+- **FILL AT THE PLAYHEAD BAR**: TOMS DOWN, SNARE ROLL, FLAMS AND FLOOR
+  and DOOM TOMS at the end of the bar with the playhead (the clip's last
+  bar when the playhead is outside it). With ACCENT AFTER A FILL on, the
+  1 after it gets a crash and the kick, and the hi-hat or ride hit there
+  goes (the hand is on the crash). **SWAP FILL** puts the next fill in
+  place of the one there.
+- **VARY**: BUSIER (ghost notes on the snare, hats between, a second
+  kick now and then), SPARSER (the soft hits off the beat go, the 1, the
+  backbeat and the crashes stay), LONGER (twice as long, the second time a
+  little louder at the end) and SHORTER (the first half). It works on the
+  bars of the selected hits, or the whole clip.
+- **SAVE PHRASE** keeps the selected hits by role as PHRASE 1, PHRASE 2
+  and so on (in `drum-phrases.json` in NIRUDAW's settings folder, so they
+  are there in every project). **PUT PHRASE AT THE PLAYHEAD** puts one
+  back at the bar with the playhead, on whatever kit the track plays.
+- **IMPORT .MID BY ROLE**: any Standard MIDI File, read as General MIDI
+  drums (channel 10 when the file has it) and written on the kit's keys:
+  a pack's demo MIDI (its `MIDI` and `Demos` folders) is listed first,
+  then the project folder and `~/Music/MIDI`. It goes at the clip's
+  start, or at the bar of the selected hits.
+- **FIT TO KIT**: after switching kit or pack, moves every hit to the
+  key of its drum in the new kit (four toms spread over two, a third crash
+  plays the second, a half open hat plays open). Hits whose drum the kit
+  lacks stay where they are, and the status line says how many.
+- **CLEAN UP PADS** (after recording from pads): a double trigger (the
+  same pad twice within 35 ms) keeps the harder hit, and the hits move
+  toward the grid by the quantize strength (the Q strip's STRENGTH). The
+  velocities stay as played. It works on the selected hits, or all.
+- **LIMB CHECK** (`Shift+B`, on at the start) marks with a soft orange
+  line and dot where two hands and two feet could not play the part: three
+  or more hands at once, an open hi-hat while the foot closes it, a foot
+  splash while a hand hits the hat, strokes faster than two hands or two
+  feet go, a double kick while the hi-hat foot plays. Double kick and blast
+  beats are fine. It only marks; it never changes or blocks anything.
+- **Rules**, each with a tick in the menu and kept per track:
+  CRASH CLOSES THE HI-HAT (a crash after an open hat gets a pedal hit, so
+  the open hat stops) and ACCENT AFTER A FILL.
+- Every DRUMMER edit is one undo step (`Ctrl+Z`), and the status line
+  says what was written.
+
 ### Drum kits from tracks and folders
 
 Drums programmed as one NIRUSAMPLE per drum (a KICK, a SNARE and a HAT
