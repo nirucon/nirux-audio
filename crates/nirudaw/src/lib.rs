@@ -27,6 +27,7 @@ pub mod denoise;
 pub mod devices;
 pub mod dropimport; // 1.11.0 proj
 pub mod drumkit; // 1.7.0 kit
+pub mod drummer; // 1.16 drummer
 pub mod drumsmidi; // 1.5.2 drums
 pub mod engine;
 pub mod export;

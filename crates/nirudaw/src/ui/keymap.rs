@@ -816,6 +816,21 @@ pub const ACTIONS: &[ActionDef] = &[
         &["Shift+D"],
         None,
     ),
+    // 1.16 drummer
+    a(
+        "drummer",
+        ED,
+        "DRUMMER: grooves, fills, phrases, .mid by role (drum hits)",
+        &["B"],
+        None,
+    ),
+    a(
+        "limb_check",
+        ED,
+        "DRUMMER: LIMB CHECK on or off (drum hits)",
+        &["Shift+B"],
+        None,
+    ),
     a(
         "next_note",
         ED,

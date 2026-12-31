@@ -106,6 +106,9 @@ pub enum NoteAct {
     /// 1.12.0 bass: an articulation on the selected notes of a NIRUBASS
     /// track (keyswitch notes over them).
     Bass(crate::bass::Artic),
+    // 1.16 drummer
+    /// A row of the DRUMMER menu (`edit_drummer.rs`).
+    Drummer(super::drummer::DrumAct),
 }
 
 // 1.12.0 bass
@@ -525,6 +528,7 @@ impl EditView {
                 );
             }
             NoteAct::Tool(t) => self.tool_act(t, ctx, out),
+            NoteAct::Drummer(d) => self.drummer_act(d, ctx, out),
             NoteAct::Bass(a) => {
                 let mut done = None;
                 self.edit_take(

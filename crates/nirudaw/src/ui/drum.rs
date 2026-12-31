@@ -45,6 +45,9 @@ pub struct DrumRow {
     pub key: u8,
     pub name: String,
     pub color: u8,
+    // 1.16 drummer
+    /// The limb group (cymbals, drums, feet) of a kit's row.
+    pub group: Option<crate::drummer::Group>,
 }
 
 /// Drum edits sent and not back from the engine yet.
@@ -183,6 +186,25 @@ pub(super) fn sample_root(t: &Track) -> Option<u8> {
 /// The key a hit of a one-sound track goes to with no notes yet: a drum
 /// machine's first pad, NIRUSAMPLE's root on the Keys trigger (1.7.0),
 /// else C4 (NIRUSAMPLE's Drum trigger plays its own pitch on any key).
+// 1.16 drummer
+/// Whether a track's rows are a drum kit's, in limb order: NIRUDRUMS, a
+/// MIDI track that NIRUSAMPLE piece tracks play (or no instrument),
+/// rows DRUMMER wrote or named drum rows; not slices, one sample or a
+/// pad machine with its own layout.
+pub(super) fn limb_rows(t: &Track) -> bool {
+    if !t.drum.roles.is_empty() {
+        return true;
+    }
+    if slices(t).is_some() || sample_root(t).is_some() {
+        return false;
+    }
+    match t.instrument.as_ref().map(|s| s.plugin.as_str()) {
+        Some("nirudrums") | None => true,
+        Some("nirupulse") | Some("nirubeat") => false,
+        Some(_) => !t.drum.names.is_empty() && t.auto_hits(),
+    }
+}
+
 fn default_key(t: &Track) -> u8 {
     if let Some(root) = sample_root(t) {
         return root;
@@ -358,22 +380,73 @@ impl EditView {
         if !self.kit {
             let c = self.row_clip(ctx, me.id, Some(shown.id));
             let used = used_keys(c.as_ref());
-            let mut keys = if self.drum_used_rows(ctx) && !used.is_empty() {
+            let only_used = self.drum_used_rows(ctx) && !used.is_empty();
+            let mut keys = if only_used {
                 with_root(me, used)
             } else {
                 let mut k = candidate_keys(me);
                 k.extend(used);
                 k
             };
+            // 1.16 drummer: every row of a kit the track plays.
+            if !only_used && limb_rows(me) {
+                if let Some(kit) = self
+                    .drummer_kit(ctx)
+                    .filter(|k| k.from != crate::drummer::KitFrom::Gm)
+                {
+                    keys.extend(kit.rows.iter().map(|r| r.0));
+                }
+            }
             keys.sort_unstable_by(|a, b| b.cmp(a));
             keys.dedup();
-            for key in keys {
+            // 1.16 drummer: a kit's rows by limb: cymbals, hi-hat and
+            // ride at the top, snare and toms, kick and pedal at the
+            // bottom.
+            let groups = if limb_rows(me) {
+                let used = used_keys(c.as_ref());
+                let g = self.drummer_order(ctx, &mut keys, |k| row_name(me, k));
+                // A whole kit shows its main rows: the rare ways to play
+                // (chokes, flams, a second key of a drum) only when they
+                // have hits or a name, or with every row chosen.
+                let mut kept = Vec::new();
+                let mut kg = Vec::new();
+                for (k, (gr, rare)) in keys.iter().zip(g) {
+                    let show = !rare
+                        || only_used
+                        || me.drum.all_rows
+                        || used.contains(k)
+                        || me.drum.names.contains_key(k);
+                    if show {
+                        kept.push(*k);
+                        kg.push(gr);
+                    }
+                }
+                keys = kept;
+                kg
+            } else {
+                vec![None; keys.len()]
+            };
+            let kit = groups
+                .iter()
+                .any(|g| g.is_some())
+                .then(|| self.drummer_kit(ctx))
+                .flatten();
+            for (key, group) in keys.into_iter().zip(groups) {
+                let name = match (&kit, me.drum.names.get(&key)) {
+                    (_, Some(n)) => n.clone(),
+                    (Some(k), None) if k.from != crate::drummer::KitFrom::Gm => k
+                        .name(key)
+                        .map(str::to_string)
+                        .unwrap_or_else(|| row_name(me, key)),
+                    _ => row_name(me, key),
+                };
                 rows.push(DrumRow {
                     track: me.id,
                     clip: Some(shown.id),
                     key,
-                    name: row_name(me, key),
+                    name,
                     color: me.color,
+                    group,
                 });
             }
             return rows;
@@ -420,6 +493,7 @@ impl EditView {
                     key,
                     name,
                     color: t.color,
+                    group: None,
                 });
             }
         }
@@ -1035,6 +1109,33 @@ impl EditView {
             if let Some(r) = cut(R::new(roll.x, y + rh - 1.0, roll.w, 1.0), roll) {
                 fast_rect(c, r, pal.edge, 0.5);
             }
+            // 1.16 drummer: a line between the limb groups, and the
+            // group's name at the roll's right edge.
+            if let Some(gr) = row.group {
+                let first = i == 0 || rows[i - 1].group != row.group;
+                if first {
+                    if i > 0 {
+                        let line = R::new(kr.x, y - 1.0, kr.w + roll.w, 2.0);
+                        if let Some(r) = cut(line, R::new(kr.x, roll.y, kr.w + roll.w, roll.h)) {
+                            fast_rect(c, r, pal.label, 0.55);
+                        }
+                    }
+                    if y >= roll.y {
+                        c.clip = Some(roll);
+                        c.text(
+                            Face::Sans,
+                            7.5,
+                            roll.right() - 6.0,
+                            y + 2.0,
+                            Align::Right,
+                            pal.label,
+                            0.75,
+                            gr.label(),
+                        );
+                        c.clip = keep;
+                    }
+                }
+            }
             // The row's name.
             let lr = R::new(kr.x, y, kr.w, rh);
             c.clip = Some(kr);
@@ -1175,6 +1276,20 @@ impl EditView {
                 } else {
                     0.45 + 0.55 * nt.chance() as f32 / 100.0
                 };
+                // 1.16 drummer: a ghost note (soft) is small and hollow.
+                if nt.3 < super::edit::drummer::GHOST_BELOW && !sel {
+                    let gh = half * 0.62;
+                    let ring = [
+                        (x, cy - gh),
+                        (x + gh, cy),
+                        (x, cy + gh),
+                        (x - gh, cy),
+                        (x, cy - gh),
+                    ];
+                    c.polygon(&ring[..4], col, alpha * 0.35);
+                    c.polyline(&ring, col, alpha.max(0.7), 1.2);
+                    continue;
+                }
                 c.polygon(&pts, col, alpha);
                 if nt.muted() {
                     let mut ring = pts.to_vec();
@@ -1197,6 +1312,21 @@ impl EditView {
                         if sel { 2.0 } else { 1.2 },
                     );
                 }
+            }
+        }
+        // 1.16 drummer: LIMB CHECK marks: a soft orange line and a dot
+        // over the roll where two hands and two feet cannot play it.
+        if !self.kit {
+            let flags = self.limb_flags(ctx);
+            let start = shown.start;
+            let warn = pal.warn;
+            for f in &flags {
+                let x = self.x_of(start + f.at);
+                if x < roll.x || x > roll.right() {
+                    continue;
+                }
+                fast_rect(c, R::new(x - 0.5, roll.y, 1.0, roll.h), warn, 0.28);
+                c.circle(x, roll.y + 5.0, 3.5, warn, 0.95);
             }
         }
         // 1.7.0 edit: the band of a Ctrl+drag.

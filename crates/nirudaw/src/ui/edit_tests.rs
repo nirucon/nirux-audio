@@ -3452,3 +3452,7 @@ mod edit19;
 // 1.12.0 bass
 #[path = "edit_bass_tests.rs"]
 mod bass_tests;
+
+// 1.16 drummer
+#[path = "edit_drummer_tests.rs"]
+mod drummer_tests;

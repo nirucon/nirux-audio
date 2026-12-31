@@ -1330,7 +1330,9 @@ to audio, and Settings has a TEST page for the outputs, inputs and MIDI
 devices with a hardware checklist. Mix has three looks: DEFAULT, COMPACT
 and CONSOLE, a vintage desk built on NIRUSTRIP with VU needles, and HEAT
 gives the mix an analogue desk's colour with a loudness-matched A/B. Edit
-has a drum grid, Record a sample panel, projects keep versions and an
+has a drum grid with DRUMMER (grooves, fills and phrases written by role on
+whatever kit the track plays, rows by limb, LIMB CHECK, .mid import by
+role), Record a sample panel, projects keep versions and an
 undo history list. For the stage (1.2): a setlist with the next song made
 ready, show mode, good-moment markers, parts that glide into their mix and
 MIDI clock from an MPC One; for writing: bars inserted, deleted and copied
