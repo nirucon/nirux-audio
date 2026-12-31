@@ -3539,7 +3539,11 @@ fn drum_rows_scroll_with_the_touchpad_wheel_keys_and_a_bar() {
         key(&mut v, &mut fx, KeyEvent::key(Key::PageDown));
     }
     let max = n as f32 - vis;
-    assert!((v.drum_scroll - max).abs() < 1e-3, "{} max {max}", v.drum_scroll);
+    assert!(
+        (v.drum_scroll - max).abs() < 1e-3,
+        "{} max {max}",
+        v.drum_scroll
+    );
     // The last row is on screen.
     let last = v.drum_row_y(n - 1, n);
     assert!(last >= roll.y && last < roll.bottom(), "{last}");
@@ -3563,8 +3567,18 @@ fn drum_rows_scroll_with_the_touchpad_wheel_keys_and_a_bar() {
         &fx.ctx(),
         &mut out,
     );
-    v.mouse(&ms(MouseEv::Drag, t.cx(), roll.y - 400.0), VIEW, &fx.ctx(), &mut out);
-    v.mouse(&ms(MouseEv::Up { button: 1 }, 0.0, 0.0), VIEW, &fx.ctx(), &mut out);
+    v.mouse(
+        &ms(MouseEv::Drag, t.cx(), roll.y - 400.0),
+        VIEW,
+        &fx.ctx(),
+        &mut out,
+    );
+    v.mouse(
+        &ms(MouseEv::Up { button: 1 }, 0.0, 0.0),
+        VIEW,
+        &fx.ctx(),
+        &mut out,
+    );
     assert!(v.drum_scroll.abs() < 1e-3, "{}", v.drum_scroll);
     // A click in the trough below the thumb pages down.
     let b = v.vbar().unwrap();
@@ -3581,7 +3595,12 @@ fn drum_rows_scroll_with_the_touchpad_wheel_keys_and_a_bar() {
         &fx.ctx(),
         &mut out,
     );
-    v.mouse(&ms(MouseEv::Up { button: 1 }, 0.0, 0.0), VIEW, &fx.ctx(), &mut out);
+    v.mouse(
+        &ms(MouseEv::Up { button: 1 }, 0.0, 0.0),
+        VIEW,
+        &fx.ctx(),
+        &mut out,
+    );
     assert!(v.drum_scroll > 1.0, "{}", v.drum_scroll);
     // No hit was added or removed on the way.
     let c = fx.clip(71);

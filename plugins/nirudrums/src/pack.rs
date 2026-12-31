@@ -409,6 +409,58 @@ pub fn spec_of(d: &DrumPack, kit: &str, ch: &str) -> Result<KitSpec, String> {
     Ok(KitSpec::from_map(d, &km))
 }
 
+/// 2.0.1: a character change keeps the user's swaps and trims. `cur` is
+/// the kit as edited (the `kitspec` slot), `old` the kit map in the
+/// character it was made from, `new` the kit map in the new character.
+/// A swapped drum (another pack or piece than `old` has there) stays as
+/// it is; the others become `new`'s drum with the level, tune, pan and
+/// curve they had, and their mic levels when the user changed those.
+/// None when the kits do not line up drum by drum (then the character's
+/// kit map is taken as it is, as in 2.0.0), or when nothing was edited.
+pub fn keep_edits(cur: &KitSpec, old: &KitSpec, new: &KitSpec) -> Option<KitSpec> {
+    // The base as the slot would hold it (text and back), so the trims
+    // and mic levels compare as written.
+    let old = KitSpec::parse(&old.text());
+    let n = cur.pieces.len();
+    if n == 0 || old.pieces.len() != n || new.pieces.len() != n {
+        return None;
+    }
+    if old
+        .pieces
+        .iter()
+        .zip(&new.pieces)
+        .any(|(o, w)| !o.role.eq_ignore_ascii_case(&w.role))
+    {
+        return None;
+    }
+    if *cur == old {
+        return None;
+    }
+    let mut out = new.clone();
+    if cur.name != old.name {
+        out.name = cur.name.clone();
+    }
+    for ((c, o), w) in cur
+        .pieces
+        .iter()
+        .zip(&old.pieces)
+        .zip(out.pieces.iter_mut())
+    {
+        if c.pack != o.pack || c.piece != o.piece {
+            *w = c.clone();
+            continue;
+        }
+        w.level_db = c.level_db;
+        w.tune = c.tune;
+        w.pan = c.pan;
+        w.curve = c.curve;
+        if c.mics != o.mics {
+            w.mics = c.mics.clone();
+        }
+    }
+    Some(out)
+}
+
 /// The kit of the text slots `kit` (a pack, as `pack_ref` writes it),
 /// `kitmap` and `character` (what KIT TO TRACKS and older 2.0 projects
 /// write).

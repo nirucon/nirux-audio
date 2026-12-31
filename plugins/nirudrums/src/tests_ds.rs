@@ -789,3 +789,82 @@ fn the_reaper_script_builds_a_track_for_every_output() {
     let names: Vec<&str> = lua[a..b].split('"').skip(1).step_by(2).collect();
     assert_eq!(names, BUS_NAMES);
 }
+
+// ----- 2.0.1 -----
+
+/// MATCH LEVEL is kept with the project (the `kitprefs` text slot), so
+/// it is the same after the project opens again; it is on by default.
+#[test]
+fn match_level_off_is_saved_with_the_project() {
+    let shared = niruaudio::plugin::new_shared::<NiruDrums>();
+    assert!(!ui::ds::no_match(&shared), "on by default");
+    ui::ds::set_no_match(&shared, true);
+    assert!(ui::ds::no_match(&shared));
+    let text = niruaudio::plugin::save_state::<NiruDrums>(&shared);
+    assert!(text.contains("match=off"), "{text}");
+    let back = niruaudio::plugin::new_shared::<NiruDrums>();
+    assert!(niruaudio::plugin::load_state::<NiruDrums>(&back, &text));
+    assert!(ui::ds::no_match(&back), "off again after loading");
+    ui::ds::set_no_match(&back, false);
+    assert!(!ui::ds::no_match(&back));
+    assert_eq!(back.string(loader::S_KITPREFS), "");
+    // A 2.0.0 project (no kitprefs): on.
+    let old = text.replace("string.kitprefs", "string.unknown");
+    let o = niruaudio::plugin::new_shared::<NiruDrums>();
+    assert!(niruaudio::plugin::load_state::<NiruDrums>(&o, &old));
+    assert!(!ui::ds::no_match(&o));
+}
+
+fn piece(pack: &str, id: &str, role: &str, key: u8) -> pack::SpecPiece {
+    let mut p = pack::SpecPiece::new(pack, id, role);
+    p.keys = vec![(String::new(), vec![key])];
+    p
+}
+
+/// A character change keeps a swapped drum and the trims of the others;
+/// the unswapped drums take the new character's mic levels.
+#[test]
+fn a_character_change_keeps_swaps_and_trims() {
+    let base = |room: f32| KitSpec {
+        name: "PACK / KIT".into(),
+        pieces: ["kick", "snare", "hihat"]
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let mut p = piece("A", &format!("{}_A", r.to_uppercase()), r, 36 + i as u8);
+                p.mics = vec![("Room".into(), Some(room))];
+                p
+            })
+            .collect(),
+    };
+    let (old, new) = (base(-6.0), base(0.0));
+    // Nothing edited: nothing to keep (the kit map is taken as it is).
+    assert!(pack::keep_edits(&old, &old, &new).is_none());
+    let mut cur = KitSpec::parse(&old.text());
+    // The snare swapped for another pack's, the kick 3 dB down and tuned.
+    cur.pieces[1] = piece("B", "SNARE_B", "snare", 38);
+    cur.pieces[1].match_db = Some(-12.0);
+    cur.pieces[0].level_db = -3.0;
+    cur.pieces[0].tune = 1.5;
+    let cur = KitSpec::parse(&cur.text());
+    let k = pack::keep_edits(&cur, &old, &new).expect("edits kept");
+    assert_eq!(k.pieces[1], cur.pieces[1], "the swap stays");
+    assert_eq!(k.pieces[0].piece, "KICK_A");
+    assert_eq!(k.pieces[0].level_db, -3.0);
+    assert_eq!(k.pieces[0].tune, 1.5);
+    assert_eq!(
+        k.pieces[0].mics,
+        vec![("Room".to_string(), Some(0.0))],
+        "the new character's mics"
+    );
+    assert_eq!(k.pieces[2], new.pieces[2]);
+    // A mic level the user changed stays.
+    let mut cur2 = cur.clone();
+    cur2.pieces[2].mics = vec![("Room".into(), Some(-20.0))];
+    let k2 = pack::keep_edits(&cur2, &old, &new).unwrap();
+    assert_eq!(k2.pieces[2].mics, vec![("Room".to_string(), Some(-20.0))]);
+    // Kits that do not line up: not kept.
+    let mut short = new.clone();
+    short.pieces.pop();
+    assert!(pack::keep_edits(&cur, &old, &short).is_none());
+}

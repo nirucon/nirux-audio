@@ -909,6 +909,8 @@ pub const S_KITMAP: usize = 1;
 pub const S_CHARACTER: usize = 2;
 pub const S_OUTPUTS: usize = 3;
 pub const S_KITSPEC: usize = 4;
+/// 2.0.1: the kit view's choices (`match=off`); the loader ignores it.
+pub const S_KITPREFS: usize = 5;
 
 fn set_trims(t: &Trims, spec: &crate::pack::KitSpec) {
     for i in 0..MAX_TRIMS {
