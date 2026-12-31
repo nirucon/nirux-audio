@@ -18,6 +18,9 @@ use std::time::Duration;
 pub const FULL_LIMIT: usize = 640 << 20;
 /// The RAM the heads of a streamed kit may take.
 pub const HEAD_BUDGET: usize = 320 << 20;
+/// 2.0: NIRU-DS kits stream above this (Auto), with this much for heads.
+pub const PACK_FULL_LIMIT: usize = 96 << 20;
+pub const PACK_HEAD_BUDGET: usize = 128 << 20;
 
 static IDS: AtomicU32 = AtomicU32::new(1);
 pub fn next_id() -> u32 {
@@ -284,15 +287,21 @@ pub fn build(
         .iter()
         .map(|s| (s.chans.len() * 4) as f64 * s.rate as f64)
         .sum();
+    // 2.0: a NIRU-DS kit streams in Auto from a smaller size, with
+    // smaller heads (a pack of several GB is never read whole; only the
+    // drums, layers and mic layers the kit plays are read at all).
+    let pack = kit.format == crate::pack::FORMAT;
     let stream = match mode {
         Mode::Never => false,
         Mode::Always => true,
-        Mode::Auto => full > FULL_LIMIT,
+        Mode::Auto => full > if pack { PACK_FULL_LIMIT } else { FULL_LIMIT },
     };
     let head_secs = if !stream {
         f64::INFINITY
     } else if mode == Mode::Always {
         0.1
+    } else if pack {
+        (PACK_HEAD_BUDGET as f64 / per_sec.max(1.0)).clamp(0.1, 0.25)
     } else {
         (HEAD_BUDGET as f64 / per_sec.max(1.0)).clamp(0.1, 0.5)
     };

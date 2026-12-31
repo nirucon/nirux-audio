@@ -514,3 +514,159 @@ fn the_plugin_loads_a_pack_from_its_text_slots_and_trims_live() {
     drop(plug);
     std::fs::remove_dir_all(&t).unwrap();
 }
+
+fn rss_mb() -> f64 {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find(|l| l.starts_with("VmRSS:"))
+                .and_then(|l| l.split_whitespace().nth(1))
+                .and_then(|k| k.parse::<f64>().ok())
+        })
+        .unwrap_or(0.0)
+        / 1024.0
+}
+
+/// A real pack (NIRUDRUMS_DS_PACK=folder): every kit map with all mic
+/// layers and close only; RAM, RSS, load and switch times. Run alone:
+/// `cargo test --release -p nirudrums real_ds_pack -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn real_ds_pack() {
+    let Some(dir) = std::env::var_os("NIRUDRUMS_DS_PACK").map(PathBuf::from) else {
+        return;
+    };
+    let t = std::time::Instant::now();
+    let d = dp::read(&dir).unwrap();
+    eprintln!(
+        "{}: {} files, {} pieces, {} mic layers, read in {:.2} s",
+        d.name,
+        d.files.len(),
+        d.pieces.len(),
+        d.mics.len(),
+        t.elapsed().as_secs_f64()
+    );
+    let names = pack::kit_names(&d);
+    eprintln!("kits: {names:?}, characters {:?}", dp::characters(&d));
+    let base = rss_mb();
+    for (label, close_only) in [("all mics", false), ("close only", true)] {
+        let mut spec = pack::spec_of(&d, &names[0], "").unwrap();
+        if close_only {
+            for p in spec.pieces.iter_mut() {
+                for m in p.mics.iter_mut() {
+                    m.1 = None;
+                }
+            }
+        }
+        let t = std::time::Instant::now();
+        let mut packs = Packs::default();
+        let (desc, made) = pack::desc(&spec, &mut packs, None).unwrap();
+        let k = loader::build(desc, Mode::Auto, 48000.0, &mut |_, _| true).unwrap();
+        let secs = t.elapsed().as_secs_f64();
+        let l = loader::Loaded::new(Arc::new(k));
+        eprintln!(
+            "{label}: {} drums, {} hits, {} files, {} channels, RAM {:.0} MB of {:.0} MB full, streaming {}, head {} frames, load {secs:.2} s, RSS {:.0} MB (+{:.0}), outputs {:?}, missing {:?}",
+            spec.pieces.len(),
+            l.data.samples.len(),
+            l.data.files.len(),
+            l.data.channels.len(),
+            l.ram() as f64 / 1048576.0,
+            l.data.full_bytes as f64 / 1048576.0,
+            l.data.streaming,
+            l.data.head_frames,
+            rss_mb(),
+            rss_mb() - base,
+            loader::outputs_of(&l.data),
+            made.missing,
+        );
+        drop(l);
+    }
+    // Switching kits within the pack (the loader thread does this while
+    // the old kit plays).
+    let mut packs = Packs::default();
+    for n in &names {
+        let spec = pack::spec_of(&d, n, "").unwrap();
+        let t = std::time::Instant::now();
+        let (desc, _) = pack::desc(&spec, &mut packs, None).unwrap();
+        let k = loader::build(desc, Mode::Auto, 48000.0, &mut |_, _| true).unwrap();
+        eprintln!(
+            "switch to {n}: {:.2} s, {} drums, RAM {:.0} MB, RSS {:.0} MB",
+            t.elapsed().as_secs_f64(),
+            spec.pieces.len(),
+            k.ram_bytes as f64 / 1048576.0,
+            rss_mb()
+        );
+    }
+}
+
+/// NIRUDAW's sleep (and its pre-wake) goes by `Status`: a kit playing
+/// only on its own outputs (every channel's MAIN off, stems) is sound,
+/// and it still goes to sleep when it stops.
+#[test]
+fn a_kit_on_its_own_outputs_only_does_not_fall_asleep() {
+    use niruaudio::plugin::{Instance, Note, Status};
+    let shared = niruaudio::plugin::new_shared::<NiruDrums>();
+    for b in 0..BUSES {
+        shared.set(bus_param(b, B_MAIN), 0.0);
+    }
+    let mut inst = Instance::<NiruDrums>::new(shared.clone());
+    inst.activate(48000.0, 512);
+    let (mut l, mut r) = (vec![0.0f32; 512], vec![0.0f32; 512]);
+    let mut aux: Vec<Vec<f32>> = (0..BUSES * 2).map(|_| vec![0.0; 512]).collect();
+    let mut run = |k: usize, note: bool| {
+        let notes: Vec<Note> = if note {
+            vec![Note {
+                offset: 0,
+                kind: on(36, 1.0),
+                channel: 9,
+            }]
+        } else {
+            Vec::new()
+        };
+        let outs = [l.as_mut_ptr(), r.as_mut_ptr()];
+        let ptrs: Vec<[*mut f32; 2]> = aux
+            .chunks_mut(2)
+            .map(|c| {
+                let (a, b) = c.split_at_mut(1);
+                [a[0].as_mut_ptr(), b[0].as_mut_ptr()]
+            })
+            .collect();
+        let tr = Transport {
+            playing: true,
+            tempo: 120.0,
+            beats: Some(k as f64 * 512.0 / 48000.0 * 2.0),
+            ..Default::default()
+        };
+        let st = unsafe {
+            inst.process_full(
+                &[],
+                &outs,
+                &notes,
+                &ptrs,
+                &[],
+                512,
+                tr,
+                &mut std::iter::empty(),
+            )
+        };
+        (st, l.iter().fold(0.0f32, |m, x| m.max(x.abs())))
+    };
+    // Three seconds of kicks every half second: silent main, sound.
+    let mut last = Status::Silent;
+    for k in 0..282 {
+        let (st, main) = run(k, k % 47 == 0);
+        assert_eq!(main, 0.0, "the main mix is off");
+        last = st;
+    }
+    assert!(
+        last == Status::Sound,
+        "asleep while it plays on its outputs"
+    );
+    // Then nothing: it sleeps.
+    for k in 282..282 + 470 {
+        last = run(k, false).0;
+    }
+    assert!(last == Status::Silent);
+    inst.deactivate();
+}

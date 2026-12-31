@@ -23,6 +23,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+/// `KitData::format` of a NIRU-DS kit.
+pub const FORMAT: &str = "NIRU-DS";
+
 /// The kit map name of a pack without maps.
 pub const AUTO_KIT: &str = "AUTO KIT";
 
@@ -772,7 +775,7 @@ pub fn desc(
     packs: &mut Packs,
     base: Option<&Path>,
 ) -> Result<(Desc, Made), String> {
-    let mut d = Desc::new(&spec.name, "NIRU-DS", Path::new(""));
+    let mut d = Desc::new(&spec.name, FORMAT, Path::new(""));
     d.kit.own_map = true;
     d.kit.no_synth_room = true;
     d.self_choke = true;
