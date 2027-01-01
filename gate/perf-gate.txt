@@ -1,0 +1,19 @@
+# NIRUDAW perf gate (`nirudaw perf-gate`): the limits the runs with the
+# synthetic desktop load must stay within. Keys are MODE.FRAMES.NAME (MODE
+# engine or plain, FRAMES a buffer size, either may be *); the most
+# specific key wins. p50, p99, p999 and max are shares of the block (0.5 =
+# half the block's time); over (callbacks longer than the block) and
+# misses (dropouts: deadline misses or the device's xruns) are per minute.
+#
+# Recording (128 frames) and mixing (256) must not drop out at all.
+*.*.misses = 0
+*.*.over = 0
+# The engine's heavy generated project (40 tracks, 8 armed inputs).
+engine.128.p99 = 0.60
+engine.128.p999 = 0.85
+engine.256.p99 = 0.50
+engine.256.p999 = 0.75
+# The plain one-thread client (REAPER-like) at 35 % of the block: the tail
+# is what the system and the desktop add.
+plain.*.p99 = 0.55
+plain.*.p999 = 0.70
