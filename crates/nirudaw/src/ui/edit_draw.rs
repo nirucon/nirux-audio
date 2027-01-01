@@ -53,6 +53,48 @@ pub(super) fn text_button(c: &mut Canvas, r: R, pal: &Palette, text: &str, lit: 
     );
 }
 
+// 1.17 toolbar
+/// A header button: a toggle that is on is filled with the accent (its
+/// text in a colour that reads on it), not just a shade lighter.
+pub(super) fn tool_button(c: &mut Canvas, r: R, pal: &Palette, text: &str, on: bool, hover: bool) {
+    if !on {
+        return text_button(c, r, pal, text, false, hover);
+    }
+    c.rrect(
+        r.grow(0.5),
+        4.0,
+        Rgb::BLACK,
+        if pal.light { 0.25 } else { 0.55 },
+    );
+    let fill = if hover {
+        pal.accent.mix(Rgb::WHITE, 0.12)
+    } else {
+        pal.accent
+    };
+    c.rrect(r, 3.5, fill, 1.0);
+    let (s, t) = fit_text(c, Face::Sans, 10.5, 8.0, r.w - 8.0, text);
+    c.text(
+        Face::Sans,
+        s,
+        r.cx(),
+        r.cy() - s * 0.62,
+        Align::Center,
+        on_accent(pal),
+        1.0,
+        &t,
+    );
+}
+
+/// The text colour on an accent fill: dark on a light accent, light on a
+/// dark one (the contrast stays above 4.5:1 in the NIRUX themes).
+pub(super) fn on_accent(pal: &Palette) -> Rgb {
+    if pal.accent.luma() > 0.45 {
+        Rgb(18, 16, 14)
+    } else {
+        Rgb(250, 248, 244)
+    }
+}
+
 /// A small engraved caption.
 pub(super) fn caption(c: &mut Canvas, x: f32, y: f32, align: Align, pal: &Palette, text: &str) {
     c.text_spaced(Face::Sans, 9.0, x, y, align, pal.label, 1.0, text, 0.8);
@@ -327,16 +369,24 @@ impl EditView {
                 false,
             ),
             Hw::Hits => ("HITS".into(), self.geo.hits),
-            Hw::Used => ("USED ROWS".into(), self.drum_used_rows(ctx)),
+            // 1.17: one state button, what shows now.
+            Hw::Used => (
+                if self.drum_used_rows(ctx) {
+                    "ROWS: USED"
+                } else {
+                    "ROWS: ALL"
+                }
+                .into(),
+                false,
+            ),
             Hw::Kit => ("ALL DRUMS".into(), self.kit),
             // 1.16 drummer
             Hw::Drummer => ("DRUMMER  B".into(), self.note_menu.is_some()),
             Hw::HatLane => ("HAT CC4".into(), self.hat_lane_on(ctx)),
             Hw::VelLane => ("VELOCITY".into(), self.drum_vel),
-            Hw::HitVel => (
-                format!("VEL {}", self.hit_vel),
-                self.hit_vel != super::drum::HIT_VEL,
-            ),
+            // 1.17 human velocities: HUMAN (lit) or a fixed velocity.
+            Hw::HitVel if self.vel_human => ("VEL HUMAN".into(), true),
+            Hw::HitVel => (format!("VEL {}", self.hit_vel), false),
             Hw::Gen => ("GENERATE".into(), self.gstrip),
             Hw::GStyle => (self.gen.style.name().into(), false),
             Hw::GRoot => {
@@ -425,6 +475,21 @@ impl EditView {
             fast_rect(c, q, pal.chassis, 1.0);
             fast_rect(c, R::new(q.x, q.bottom() - 1.0, q.w, 1.0), pal.edge, 1.0);
         }
+        // 1.17 toolbar: each group on a plate under its small label.
+        for &(label, p) in &g.groups {
+            c.rrect(p, 4.0, pal.inset, if pal.light { 0.35 } else { 0.45 });
+            c.text_spaced(
+                Face::Sans,
+                7.5,
+                p.x + 5.0,
+                p.y + 1.5,
+                Align::Left,
+                pal.label,
+                0.9,
+                label,
+                0.9,
+            );
+        }
         let hover = self.hover;
         for &(hw, r) in &g.items {
             let hot = hover.is_some_and(|(x, y)| r.contains(x, y));
@@ -499,7 +564,7 @@ impl EditView {
                 }
                 _ => {
                     let (t, lit) = self.hw_text(hw, ctx, clip);
-                    text_button(c, r, pal, &t, lit, hot);
+                    tool_button(c, r, pal, &t, lit, hot);
                 }
             }
         }
@@ -1048,29 +1113,50 @@ impl EditView {
                 fill(c, e, roll, pal.accent, 0.9);
             }
         }
-        // A looped clip: its repeats after the source, dimmed (they play
-        // the source's notes; edit the source).
-        if let (Some(src), crate::model::ClipData::Midi { len, .. }) = (clip.loop_len(), &clip.data)
-        {
-            let x = self.x_of(clip.start + src).floor();
-            let xe = self.x_of(clip.start + len);
-            if let Some(rr) = cut(R::new(x, roll.y, (xe - x).max(0.0), roll.h), roll) {
-                fill(c, rr, roll, pal.inset, 0.55);
-                fill(c, R::new(x, roll.y, 1.0, roll.h), roll, pal.accent, 0.8);
-                if rr.w > 60.0 {
-                    c.text(
-                        Face::Sans,
-                        9.0,
-                        x + 6.0,
-                        roll.y + 4.0,
-                        Align::Left,
-                        pal.accent,
-                        0.9,
-                        "LOOP: REPEATS OF THE SOURCE",
-                    );
-                }
+        // 1.17 loop ghosts: a looped clip's repeats play the source's
+        // notes (dimmed, read-only), and the track's other clips beside
+        // this one show theirs the same way.
+        let mut ghosts: Vec<(f64, Vec<Note>, f32)> = Vec::new();
+        if let (Some(src), Some(t)) = (clip.loop_len(), clip.midi()) {
+            for p in super::edit::loopghost::passes(clip)
+                .iter()
+                .filter(|p| p.k > 1)
+            {
+                let notes = t
+                    .notes
+                    .iter()
+                    .filter(|n| n.0 < src && p.from + n.0 < p.to)
+                    .map(|n| Note(n.0, n.1.min(p.to - p.from - n.0), n.2, n.3, n.4))
+                    .collect();
+                ghosts.push((p.from, notes, 0.34));
             }
         }
+        for gc in super::edit::loopghost::neighbours(self, ctx, b0, b1) {
+            if let Some(t) = gc.played_midi() {
+                ghosts.push((gc.start, t.notes, 0.22));
+            }
+        }
+        for (at, notes, a) in &ghosts {
+            for n in notes {
+                if n.2 < bottom || n.2 > top {
+                    continue;
+                }
+                let r = self.note_rect(*at, n);
+                if r.right() < roll.x || r.x > roll.right() {
+                    continue;
+                }
+                let g = R::new(r.x, r.y + 1.0, r.w.max(2.0), (r.h - 2.0).max(1.0));
+                fill(c, g, roll, tcol, *a);
+                fill(
+                    c,
+                    R::new(g.x, g.y, 1.0, g.h),
+                    roll,
+                    tcol,
+                    (*a * 2.2).min(0.9),
+                );
+            }
+        }
+        self.draw_loop_labels(c, ctx, clip);
         // The step input cursor.
         if let Some(st) = &self.step {
             let x = self.x_of(clip.start + st.cursor).floor();
@@ -1591,5 +1677,60 @@ pub(super) fn audio_gain(c: &Clip) -> f32 {
     match &c.data {
         crate::model::ClipData::Audio { gain_db, .. } => *gain_db,
         _ => 0.0,
+    }
+}
+
+#[cfg(test)]
+mod toolbar_tests {
+    use super::*;
+    use niruaudio::gui::theme::{ThemeColors, BUILTINS};
+
+    fn lum(c: Rgb) -> f64 {
+        let ch = |v: u8| {
+            let s = v as f64 / 255.0;
+            if s <= 0.03928 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * ch(c.0) + 0.7152 * ch(c.1) + 0.0722 * ch(c.2)
+    }
+
+    fn contrast(a: Rgb, b: Rgb) -> f64 {
+        let (x, y) = (lum(a), lum(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    /// 1.17 toolbar: an on toggle's text reads on its accent fill in
+    /// every NIRUX theme and in Jussi (Salvia Nocturne), and the fill
+    /// stands apart from an off button's face.
+    #[test]
+    fn an_on_toggle_reads_in_every_theme() {
+        let hex = |s: &str| Rgb::hex(s).unwrap();
+        let mut themes: Vec<(String, ThemeColors)> = BUILTINS
+            .iter()
+            .map(|b| (b.name.to_string(), b.theme()))
+            .collect();
+        themes.push((
+            "niru-jussi-salvia-nocturne".into(),
+            ThemeColors {
+                background: hex("0d1713"),
+                foreground: hex("e4ddc7"),
+                muted: hex("a2aa94"),
+                border: hex("344438"),
+                focus: hex("a8ba8c"),
+            },
+        ));
+        for (name, t) in themes {
+            let pal = Palette::from_theme(&t);
+            let text = contrast(on_accent(&pal), pal.accent);
+            assert!(text >= 4.5, "{name}: text on the fill {text:.2}");
+            let face = contrast(pal.accent, pal.chassis_hi);
+            assert!(
+                face >= 1.8,
+                "{name}: the fill against an off button {face:.2}"
+            );
+        }
     }
 }

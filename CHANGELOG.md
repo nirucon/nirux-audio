@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased (0.67.0, NIRUDAW 1.17: mix, session and drums)
+## Unreleased (0.67.0, NIRUDAW 1.17)
+
+### Mix, session and drums
 
 - Mix: folder channels (DRUM FOLDER, KEYS FOLDER) have a tint and a
   FOLDER tag in their colour in DEFAULT, COMPACT and CONSOLE, and show
@@ -51,6 +53,43 @@
   notes silent the status line asks "N notes have no sound in this kit:
   FIT TO KIT?"; the FIT TO KIT? chip runs it as its own undo step, a
   right click dismisses it. LIMB CHECK stays saved per track (1.16).
+
+### Editor
+
+- Saved means saved: a plugin whose state only differs in derived lines
+  (its version after an update, NIRUDRUMS' used outputs after a kit
+  loads) no longer marks the project changed or adds a "Settings of"
+  undo step. Opening an older project and saving it stays SAVED with no
+  `*` in the title. A plugin edit made less than 0.7 s before a save is
+  saved with it instead of arriving after it.
+- A clip named after its track that is copied, pasted or moved to another
+  track takes that track's name ("SAMPLE T1" pasted on SNARE becomes
+  "SNARE T1"). Clips named before keep their names.
+- A looped clip shows its repeats in the editor, dimmed, with "LOOP 2 OF
+  4" over each (lit while playing). A click on a repeat scrolls back to
+  the source, where an edit changes every repeat. The track's other MIDI
+  clips in view show dimmed, and a click opens one.
+- The hint line keeps whole parts and ends with "? all keys" when the
+  window is narrow, instead of being cut mid-word.
+- The MIDI and drum editor's header buttons stand in four labelled
+  groups: VIEW, WRITE, GRID and PLAY. A toggle that is on is filled with
+  the accent colour (text contrast at least 4.5:1 in every NIRUX theme,
+  Jussi included). A narrow Edit puts the groups on two rows.
+- ROWS: USED / ROWS: ALL is one state button (was USED ROWS).
+- A few drum rows fill the height: up to 72 pixels each for up to eight
+  rows, 96 for four or fewer.
+- VEL HUMAN (the new default for new hits): drawn hits and DRUMMER
+  parts get a player's velocities by drum and place in the bar,
+  the same each time for the same clip. Existing notes never change. A
+  click on VEL switches to a fixed velocity (VEL 100). Step input keeps
+  the velocities you play. A track played with FEEL gets plain
+  velocities, so FEEL does not shape them twice.
+- Drum rows say the drum (KICK, SNARE, HAT CLOSED) from DRUMMER's kit
+  map or General MIDI instead of a note name; the note and its number
+  are small beside it. The piano roll keeps note names.
+- The Record split: a clip that opens in the Edit pane gives it the keys,
+  and the strip says KEYS: EDIT with an accent line. Escape gives the
+  keys back to the arrange; a second Escape closes the pane.
 
 ## 0.66.2 (2027-01-01)
 

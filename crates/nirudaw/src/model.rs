@@ -821,6 +821,29 @@ pub fn follow_name(clip: &str, old: &str, new: &str) -> Option<String> {
     Some(take_name(n, num.parse().ok()?))
 }
 
+// 1.17 names
+/// A clip's name when it lands on the track `to` (a paste, an Alt+drag
+/// copy, a move to another track): a name another track gave it
+/// ("SAMPLE T1" from the track SAMPLE, any of `others`) becomes `to`'s
+/// ("SNARE T1"); a typed name, or one already `to`'s, stays (None).
+pub fn adopt_name<'a>(
+    clip: &str,
+    others: impl IntoIterator<Item = &'a str>,
+    to: &str,
+) -> Option<String> {
+    let to = to.trim();
+    if to.is_empty() || follow_name(clip, to, "\u{1}").is_some() {
+        return None;
+    }
+    others
+        .into_iter()
+        .map(str::trim)
+        .filter(|o| !o.is_empty() && !o.eq_ignore_ascii_case(to))
+        .filter_map(|o| follow_name(clip, o, to).map(|n| (o.len(), n)))
+        .max_by_key(|x| x.0)
+        .map(|x| x.1)
+}
+
 /// The name of the next take recorded on `t`: one more than the highest
 /// "NAME Tn" among its clips.
 pub fn next_take_name(t: &Track) -> String {

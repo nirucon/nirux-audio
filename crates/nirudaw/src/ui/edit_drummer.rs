@@ -363,6 +363,24 @@ impl EditView {
         if t.drum.rules_off & RULE_CRASH_CLOSES_HAT == 0 {
             rules::crash_closes_hat(&mut hits);
         }
+        // 1.17 human velocities: a player's velocities for the pattern's
+        // plain hits, accents and ghosts (VEL 100: as the pattern says).
+        if self.vel_human {
+            if let Some(c) = self.clip(ctx) {
+                let plain = crate::humanvel::with_feel(ctx.project, &t);
+                for h in hits.iter_mut() {
+                    let Some(class) = crate::humanvel::class_of(h.vel) else {
+                        continue;
+                    };
+                    let (role, open) = crate::humanvel::drummer_role(h.slot.drum, h.slot.art);
+                    let abs = c.start + h.at;
+                    let (bar, beat, _) = ctx.tm.bar_of(abs.max(0.0));
+                    let pos = abs.max(0.0) - ctx.tm.bar_start(bar);
+                    h.vel =
+                        crate::humanvel::velocity(role, open, pos, beat, class, plain, c.id as u64);
+                }
+            }
+        }
         let (notes, dropped) = drummer::to_notes(&hits, &kit, grooves::PATTERN_TOMS);
         let Some(mut c) = self.clip(ctx).cloned() else {
             return;

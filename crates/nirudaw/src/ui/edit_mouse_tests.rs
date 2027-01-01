@@ -412,6 +412,68 @@ fn the_vel_chip_and_the_lane_set_a_new_hits_velocity() {
     let _ = std::fs::remove_dir_all(fx.dir.clone());
 }
 
+// 1.17 human velocities
+/// New hits start on VEL HUMAN: a player's velocity by drum and place
+/// (the same for the same clip every time); hits already there never
+/// change; a click on VEL gives a fixed velocity (VEL 100).
+#[test]
+fn new_hits_get_human_velocities_and_old_ones_stay() {
+    let draw = |name: &str| {
+        let (mut fx, mut v) = beat_fx(name);
+        assert!(v.vel_human, "VEL HUMAN at the start");
+        let before = notes(&fx);
+        // Empty cells: the kick on beat 2 and on a 16th, the snare on the
+        // backbeat (beat 2) and on a 16th.
+        for (key, beat) in [(36, 17.0), (36, 16.25), (38, 17.0), (38, 16.25)] {
+            let (x, y) = cell(&v, &fx, 3, key, beat);
+            gesture!(v, fx, down(x, y), (x, y), Mods::default());
+        }
+        let after = notes(&fx);
+        for n in &before {
+            assert!(after.contains(n), "an old hit changed: {n:?}");
+        }
+        let vel = |k: u8, b: f64| {
+            after
+                .iter()
+                .find(|n| n.2 == k && (n.0 - (b - 16.0)).abs() < 0.01 && !before.contains(n))
+                .map(|n| n.3)
+                .unwrap_or_else(|| panic!("no new hit {k} at {b}"))
+        };
+        let got = [vel(36, 17.0), vel(36, 16.25), vel(38, 17.0), vel(38, 16.25)];
+        let _ = std::fs::remove_dir_all(fx.dir.clone());
+        (got, v)
+    };
+    let (a, _) = draw("hits-human-a");
+    let (b, _) = draw("hits-human-b");
+    assert_eq!(a, b, "the same clip gets the same velocities");
+    assert!(a.iter().any(|&x| x != a[0]), "not one flat velocity: {a:?}");
+    assert!(a[0] > a[1], "the kick on the beat is firmer: {a:?}");
+    assert!(a[2] > a[3], "the backbeat snare is firmer: {a:?}");
+    // A click on VEL: a fixed velocity.
+    let (mut fx, mut v) = beat_fx("hits-human-c");
+    let chip = v
+        .geo
+        .items
+        .iter()
+        .find(|i| i.0 == Hw::HitVel)
+        .expect("VEL")
+        .1;
+    gesture!(
+        v,
+        fx,
+        down(chip.cx(), chip.cy()),
+        (chip.cx(), chip.cy()),
+        Mods::default()
+    );
+    assert!(!v.vel_human);
+    let (x, y) = cell(&v, &fx, 3, 36, 17.25);
+    gesture!(v, fx, down(x, y), (x, y), Mods::default());
+    assert!(notes(&fx)
+        .iter()
+        .any(|n| n.2 == 36 && (n.0 - 1.25).abs() < 0.01 && n.3 == 100));
+    let _ = std::fs::remove_dir_all(fx.dir.clone());
+}
+
 #[test]
 fn alt_arrows_push_and_pull_hits_off_the_grid() {
     let (mut fx, mut v) = beat_fx("hits-nudge");
