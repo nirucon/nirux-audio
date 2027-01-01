@@ -72,6 +72,7 @@ pub(crate) mod presetcheck; // 1.8.0 strips
 pub mod project;
 pub mod projtemplates; // 1.11.0 proj
 pub mod punch;
+pub mod pwgraph; // 1.17 graph check
 pub mod quantize; // 1.11.0 quant2
 pub mod quitsig; // 1.12.1 quit
 pub mod recmode;

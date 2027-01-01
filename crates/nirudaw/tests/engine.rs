@@ -8036,6 +8036,16 @@ fn the_play_and_record_buffers_run_and_studio_mode_is_asked() {
         "{asked}"
     );
     let _ = std::fs::remove_dir_all(&fake);
+    graph_still_runs(&pw);
+}
+
+/// 1.17: a test on the desktop's PipeWire leaves its graph running
+/// (restored and said loudly when it was stuck; fails when it stays stuck).
+fn graph_still_runs(pw: &str) {
+    match nirudaw::pwgraph::check_after_run_in("engine test", Some(Path::new(pw))) {
+        Ok(line) => eprintln!("{line}"),
+        Err(e) => panic!("{e}"),
+    }
 }
 
 // 1.16.2 quit fix
@@ -8253,6 +8263,7 @@ fn quitting_under_pipewire_after_a_live_buffer_change_exits() {
         assert_eq!(e.wait_exit(10), Some(0), "round {round}: a clean exit");
         assert!(t.elapsed() < Duration::from_secs(8), "{:?}", t.elapsed());
     }
+    graph_still_runs(&pw);
 }
 
 /// 1.17 rate: a sound card at 44.1 kHz (PipeWire's graph after a player

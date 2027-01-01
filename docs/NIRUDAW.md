@@ -5014,6 +5014,15 @@ without the busy desktop, `--shield` lets studio mode's shield (NIRUWM
 prints the CPU's power setting too: without `performance` the CPU
 clocks down between blocks (studio mode selects it while a DAW is open).
 
+After a `--jack` run the gate checks that PipeWire's graph still runs: it
+plays a second of silence to the default output and looks at `pw-top`.
+A driver that runs no cycles while streams wait on it (a stuck graph: no
+program has sound) is restarted with NIRUX's `fixaudio` (or the systemd
+user services), looked at again and reported loudly; a graph that stays
+stuck fails the gate. The engine tests on a real PipeWire
+(`NIRUDAW_TEST_PIPEWIRE`) do the same. `NIRUDAW_NO_GRAPH_CHECK=1` skips
+the check.
+
 Measured on an i7-11700K at 128 frames with 8 inputs recording: the
 slowest 1 % of blocks went from 67 % to 59 % of the block and the worst
 from 139 % (a dropout) to 77 %; with other real-time work on every core,

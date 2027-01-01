@@ -123,6 +123,14 @@
   itself until NIRUDAW quits when studio mode is off, or opens ALSA at
   it, and opens the device again. The CPU popover and the status line
   say it, and `nirux audio check` reports it (`rate_off` in the status).
+- **Perf runs leave PipeWire running.** A perf run on othala left its
+  graph stuck (the Scarlett's driver ran no cycles, no program had
+  sound). After a `--jack` run `nirudaw perf-gate` now plays a second of
+  silence and looks at `pw-top`; a stuck graph is restarted (NIRUX's
+  `fixaudio`, else the systemd user services), looked at again and
+  reported loudly, and one that stays stuck fails the gate. The engine
+  tests on a real PipeWire check the same (`NIRUDAW_NO_GRAPH_CHECK=1`
+  skips it). New `pwgraph` module with unit tests.
 - **`nirudaw perf-gate`: the real-time release gate.** It runs the real
   audio path (`rtbench`, 40 tracks and 8 armed inputs recording) and a
   plain one-thread JACK client with fixed DSP (how REAPER or any program
