@@ -99,6 +99,57 @@ pub fn unbake_targets(p: &Project, id: u32) -> Vec<u32> {
     }
 }
 
+// 1.17 drums
+/// Whether track `t` is drums: a drum instrument (a kit, a drum machine,
+/// NIRUSAMPLE playing drums), a kit output, or a piece track of one.
+pub fn is_drums(p: &Project, t: &Track) -> bool {
+    if let Some(a) = t.x.aux_from {
+        return p.track(a.track).is_some_and(|k| k.hits() || k.auto_hits());
+    }
+    if t.kind != TrackKind::Instrument {
+        return false;
+    }
+    if crate::drumkit::piece_sample(t).is_some() {
+        return true;
+    }
+    t.hits()
+        || t.x
+            .midi_from
+            .and_then(|m| p.track(m))
+            .is_some_and(|m| m.hits())
+}
+
+/// BAKE ALL DRUMS: every drum track that bakes (kit outputs and piece
+/// tracks; a kit whose sound is on those tracks is not baked itself).
+pub fn drum_targets(p: &Project) -> Vec<u32> {
+    p.tracks
+        .iter()
+        .filter(|t| can(p, t) && !feeds(p, t.id) && is_drums(p, t) && !source_of_bake(p, t.id))
+        .map(|t| t.id)
+        .collect()
+}
+
+/// Whether a baked track came from track `id` (it is muted and hidden
+/// under its audio, not baked again).
+fn source_of_bake(p: &Project, id: u32) -> bool {
+    p.tracks
+        .iter()
+        .any(|b| b.x.baked.as_ref().and_then(|x| x.source) == Some(id))
+}
+
+/// UNBAKE ALL: every baked track.
+pub fn all_baked(p: &Project) -> Vec<u32> {
+    p.tracks.iter().filter(|t| baked(t)).map(|t| t.id).collect()
+}
+
+/// The source track a baked piece track left muted and hidden (None: a
+/// kit output baked in place, or the source is gone or shown again).
+pub fn hidden_source(p: &Project, t: &Track) -> Option<u32> {
+    let src = t.x.baked.as_ref()?.source?;
+    let s = p.track(src)?;
+    (s.x.hide != 0 || s.mute).then_some(src)
+}
+
 /// Whether other tracks play track `id`'s notes or outputs.
 fn feeds(p: &Project, id: u32) -> bool {
     p.tracks.iter().any(|x| {

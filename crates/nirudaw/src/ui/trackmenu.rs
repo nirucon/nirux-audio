@@ -134,6 +134,18 @@ pub enum Item {
     Bake,
     BakeDry,
     Unbake,
+    // 1.17 drums
+    /// SHOW ALL OUTPUTS: KIT OUTPUTS for the outputs still without a
+    /// track (a 1.x kit gets tracks only for the drums its notes play).
+    KitOutputsAll,
+    /// BAKE ALL DRUMS: every drum track of the project baked in one go;
+    /// UNBAKE ALL: every baked track back.
+    BakeAllDrums,
+    UnbakeAll,
+    /// Deleting a baked track whose source track is muted and hidden:
+    /// RESTORE the source (the default) or KEEP it HIDDEN.
+    DeleteRestore,
+    DeleteKeepHidden,
     // 1.8.0 strips
     /// STRIP...: the strip presets for the track; SAVE STRIP AS...: the
     /// same panel with the name to keep this channel under.
@@ -331,6 +343,12 @@ impl Item {
             Item::Bake => "BAKE TO AUDIO (WITH EFFECTS)",
             Item::BakeDry => "BAKE TO AUDIO (BEFORE EFFECTS)",
             Item::Unbake => "UNBAKE (PLAY THE INSTRUMENT AGAIN)",
+            Item::KitOutputsAll => "SHOW ALL OUTPUTS",
+            Item::BakeAllDrums => "BAKE ALL DRUMS",
+            Item::UnbakeAll => "UNBAKE ALL",
+            // The source's name is in the menu's own labels.
+            Item::DeleteRestore => "RESTORE THE SOURCE TRACK",
+            Item::DeleteKeepHidden => "KEEP THE SOURCE HIDDEN",
             Item::Strips => "STRIP...",
             Item::SaveStrip => "SAVE STRIP AS...",
             Item::BassFollow => "BASS FOLLOW...", // 1.12.0 bass-follow
@@ -440,6 +458,10 @@ pub struct TrackMenu {
     // 1.7.0 timing
     /// The track's TIME OFFSET in 0.1 ms, as this menu set it last.
     offset: i16,
+    // 1.17 drums
+    /// A baked track's source kept muted and hidden (its name): DELETE
+    /// asks whether to restore it.
+    restore: Option<String>,
 }
 
 fn swatches() -> usize {
@@ -479,9 +501,15 @@ impl TrackMenu {
                 picked: Vec::new(),
                 after_quick: None,
                 offset: 0,
+                restore: None,
             };
         }
-        let mut items = vec![Item::Duplicate, Item::DuplicateEmpty, Item::Rename];
+        let mut items = vec![Item::Duplicate];
+        // 1.17 tracks: without clips it would be DUPLICATE again.
+        if !t.clips.is_empty() {
+            items.push(Item::DuplicateEmpty);
+        }
+        items.push(Item::Rename);
         if t.kind != TrackKind::Bus {
             if t.frozen.is_some() {
                 items.push(Item::Unfreeze);
@@ -509,7 +537,11 @@ impl TrackMenu {
             items.push(Item::KeepDi(!t.x.no_di));
         }
         // 1.6.6 tracks: on their own page, so the menu keeps its room.
-        if t.kind != TrackKind::Bus && t.frozen.is_none() {
+        // 1.17 tracks: only with something to render.
+        if t.kind != TrackKind::Bus
+            && t.frozen.is_none()
+            && (!t.clips.is_empty() || t.x.midi_from.is_some() || t.x.aux_from.is_some())
+        {
             items.push(Item::RenderMenu);
         }
         // 1.7.0 timing
@@ -530,11 +562,15 @@ impl TrackMenu {
             .is_some_and(|s| s.plugin == "nirudrums");
         if t.kind == TrackKind::Instrument && drums && t.frozen.is_none() {
             items.push(Item::KitToTracks);
-            items.push(Item::KitToTracksSplit);
+            // 1.17 tracks: SPLIT CLIPS needs clips to split.
+            if t.clips.iter().any(|c| c.is_midi()) {
+                items.push(Item::KitToTracksSplit);
+            }
         }
         // 1.16 drums2: outputs per drum, bake and unbake.
         if crate::drumkit::outputs::can(t) {
             items.push(Item::KitOutputs);
+            items.push(Item::KitOutputsAll);
         }
         if crate::drumkit::bake::may_bake(t) {
             items.push(Item::Bake);
@@ -603,6 +639,7 @@ impl TrackMenu {
             picked: Vec::new(),
             after_quick: None,
             offset,
+            restore: None,
         }
     }
 
@@ -741,19 +778,79 @@ impl TrackMenu {
     /// KIT OUTPUTS, BAKE and UNBAKE only where they do something (all
     /// outputs on tracks already, a kit whose sound is on its output or
     /// piece tracks, a folder with nothing baked).
+    ///
+    /// 1.17: also SHOW ALL OUTPUTS (outputs without a track), BAKE ALL
+    /// DRUMS and UNBAKE ALL (on drum tracks, when there is a drum track to
+    /// bake or something baked), and DELETE's question on a baked track
+    /// whose source is hidden.
     pub fn with_drums(mut self, p: &crate::model::Project) -> TrackMenu {
         use crate::drumkit::{bake, outputs};
         let id = self.track;
         let keep_outs = outputs::ops(p, id).is_ok();
+        let keep_all = outputs::more(p, id)
+            && outputs::ops_for(p, id, None, true).is_ok()
+            && (!keep_outs || !outputs::existing(p, id).is_empty());
         let keep_bake = !bake::targets(p, id).is_empty();
         let keep_unbake = !bake::unbake_targets(p, id).is_empty();
+        let drums = p.track(id).is_some_and(|t| {
+            bake::is_drums(p, t)
+                || (t.x.folder
+                    && p.tracks
+                        .iter()
+                        .any(|x| x.x.parent == Some(id) && bake::is_drums(p, x)))
+        });
+        let targets = bake::drum_targets(p);
+        // Only when it bakes more than this track's own BAKE would.
+        let keep_bake_all = drums && (targets.len() > 1 || (!keep_bake && !targets.is_empty()));
+        let baked = bake::all_baked(p);
+        let keep_unbake_all = drums && (baked.len() > 1 || (!keep_unbake && !baked.is_empty()));
+        self.restore = p
+            .track(id)
+            .and_then(|t| bake::hidden_source(p, t))
+            .and_then(|s| p.track(s))
+            .map(|s| super::widgets::track_name(s));
         let n = self.items.len();
         self.items.retain(|i| match i {
             Item::KitOutputs => keep_outs,
+            Item::KitOutputsAll => keep_all,
             Item::Bake | Item::BakeDry => keep_bake,
             Item::Unbake => keep_unbake,
             _ => true,
         });
+        // The whole project's drums, after this track's own drum rows.
+        let extra: Vec<Item> = [
+            (Item::BakeAllDrums, keep_bake_all),
+            (Item::UnbakeAll, keep_unbake_all),
+        ]
+        .into_iter()
+        .filter(|(_, k)| *k)
+        .map(|(i, _)| i)
+        .collect();
+        if !extra.is_empty() {
+            let at = self
+                .items
+                .iter()
+                .rposition(|i| {
+                    matches!(
+                        i,
+                        Item::KitOutputs
+                            | Item::KitOutputsAll
+                            | Item::Bake
+                            | Item::BakeDry
+                            | Item::Unbake
+                    )
+                })
+                .map(|k| k + 1)
+                .or_else(|| {
+                    self.items
+                        .iter()
+                        .position(|i| matches!(i, Item::Feel | Item::Strips | Item::Delete))
+                })
+                .unwrap_or(self.items.len());
+            for (k, i) in extra.into_iter().enumerate() {
+                self.items.insert(at + k, i);
+            }
+        }
         if self.items.len() != n {
             self.fit();
         }
@@ -1026,6 +1123,24 @@ impl TrackMenu {
                 Out::Keep
             }
             Pos::Item(i) => match self.items[i] {
+                // 1.17 drums: "Restore the source track NAME?" first.
+                Item::Delete if self.restore.is_some() && self.picked.is_empty() => {
+                    let name = self.restore.clone().unwrap_or_default().to_uppercase();
+                    self.main = std::mem::take(&mut self.items);
+                    self.items = vec![Item::DeleteRestore, Item::DeleteKeepHidden, Item::Back];
+                    self.labels.retain(|(i, _)| {
+                        !matches!(i, Item::DeleteRestore | Item::DeleteKeepHidden)
+                    });
+                    self.labels
+                        .push((Item::DeleteRestore, format!("DELETE, RESTORE {name}")));
+                    self.labels.push((
+                        Item::DeleteKeepHidden,
+                        format!("DELETE, KEEP {name} HIDDEN"),
+                    ));
+                    self.hover = Some(Pos::Item(0));
+                    self.fit();
+                    Out::Keep
+                }
                 Item::Delete if self.has_clips && !self.confirm => {
                     self.confirm = true;
                     Out::Keep
@@ -1530,7 +1645,10 @@ pub fn act(
         }
         // 1.16 drums2
         Pick::Item(Item::KitOutputs) => {
-            out.push(Action::Send(ToEngine::KitOutputs { track: id }));
+            out.push(Action::Send(ToEngine::KitOutputs {
+                track: id,
+                all: false,
+            }));
             out.push(Action::Say("Making a track per drum output ...".into()));
         }
         Pick::Item(Item::Bake | Item::BakeDry) => {
@@ -1542,6 +1660,40 @@ pub fn act(
         }
         Pick::Item(Item::Unbake) => {
             out.push(Action::Send(ToEngine::Unbake { tracks: vec![id] }));
+        }
+        // 1.17 drums
+        Pick::Item(Item::KitOutputsAll) => {
+            out.push(Action::Send(ToEngine::KitOutputs {
+                track: id,
+                all: true,
+            }));
+            out.push(Action::Say(
+                "Making a track for every other output ...".into(),
+            ));
+        }
+        Pick::Item(Item::BakeAllDrums) => {
+            out.push(Action::Send(ToEngine::BakeDrums { fx: true }));
+            out.push(Action::Say("Baking all drums to audio ...".into()));
+        }
+        Pick::Item(Item::UnbakeAll) => {
+            out.push(Action::Send(ToEngine::UnbakeAll));
+        }
+        Pick::Item(Item::DeleteRestore) => match crate::drumkit::bake::unbake_ops(proj, &[id]) {
+            Ok(op) => {
+                out.push(Action::Op(op));
+                out.push(Action::Say(format!(
+                    "{} deleted, its source track plays and shows again (Ctrl+Z undoes)",
+                    super::widgets::track_name(track)
+                )));
+            }
+            Err(e) => out.push(Action::Say(format!("Delete: {e}"))),
+        },
+        Pick::Item(Item::DeleteKeepHidden) => {
+            out.push(Action::Op(Op::RemoveTrack { id }));
+            out.push(Action::Say(format!(
+                "{} deleted; its source track stays muted and hidden (TRACKS shows it)",
+                super::widgets::track_name(track)
+            )));
         }
         // 1.12.1 bass: the whole channel, one undo step; the clips stay.
         Pick::Item(Item::BassSound(k)) => {
@@ -2553,5 +2705,101 @@ mod tests {
         assert!(!TrackMenu::open(&track(true), 10.0, 10.0, bounds)
             .items
             .contains(&Item::BassSounds));
+    }
+
+    // 1.17 tracks and drums
+    #[test]
+    fn rows_that_do_nothing_are_left_out_and_a_baked_track_asks_about_its_source() {
+        use crate::drumkit::bake;
+        let bounds = R::new(0.0, 0.0, 1280.0, 720.0);
+        // Without clips: no DUPLICATE WITHOUT CLIPS, no RENDER / EXPORT.
+        let m = TrackMenu::open(&track(false), 10.0, 10.0, bounds);
+        assert!(!m.items.contains(&Item::DuplicateEmpty));
+        assert!(!m.items.contains(&Item::RenderMenu));
+        assert!(m.items.contains(&Item::Duplicate) && m.items.contains(&Item::Delete));
+        let m = TrackMenu::open(&track(true), 10.0, 10.0, bounds);
+        assert!(m.items.contains(&Item::DuplicateEmpty) && m.items.contains(&Item::RenderMenu));
+        // A kit with notes: BAKE is its own; BAKE ALL DRUMS would do the
+        // same and is left out.
+        let (mut p, id) = crate::drumkit::outputs::tests::kit_project();
+        let t = p.track(id).unwrap().clone();
+        let m = TrackMenu::open(&t, 10.0, 10.0, bounds).with_drums(&p);
+        assert!(m.items.contains(&Item::Bake));
+        assert!(!m.items.contains(&Item::BakeAllDrums));
+        // A second drum track: BAKE ALL DRUMS shows on both.
+        crate::ops::apply(
+            &mut p,
+            &Op::DuplicateTrack {
+                id,
+                clips: true,
+                index: None,
+                states: Vec::new(),
+            },
+        )
+        .unwrap();
+        let t = p.track(id).unwrap().clone();
+        let m = TrackMenu::open(&t, 10.0, 10.0, bounds).with_drums(&p);
+        assert!(m.items.contains(&Item::BakeAllDrums), "{:?}", m.items);
+        let mut out = Vec::new();
+        act(&t, &p, &[], Pick::Item(Item::BakeAllDrums), &mut out);
+        assert!(out
+            .iter()
+            .any(|a| matches!(a, Action::Send(ToEngine::BakeDrums { fx: true }))));
+        // Baked: DELETE on the audio track asks first.
+        let rs = [bake::Render {
+            track: id,
+            file: "media/drums-baked.wav".into(),
+            frames: 48000,
+            start: 0.0,
+        }];
+        let op = bake::ops(&p, &rs, false).unwrap();
+        crate::ops::apply(&mut p, &op).unwrap();
+        let aid = *bake::all_baked(&p).first().unwrap();
+        let a = p.track(aid).unwrap().clone();
+        let mut m = TrackMenu::open(&a, 10.0, 10.0, bounds).with_drums(&p);
+        let d = m.items.iter().position(|i| *i == Item::Delete).unwrap();
+        assert_eq!(m.choose(Pos::Item(d)), Out::Keep);
+        assert_eq!(
+            m.items,
+            vec![Item::DeleteRestore, Item::DeleteKeepHidden, Item::Back]
+        );
+        assert!(m
+            .label_of(Item::DeleteRestore)
+            .starts_with("DELETE, RESTORE"));
+        assert_eq!(m.hover, Some(Pos::Item(0)), "RESTORE is the default");
+        assert_eq!(
+            m.choose(Pos::Item(0)),
+            Out::Pick(Pick::Item(Item::DeleteRestore))
+        );
+        let mut out = Vec::new();
+        act(&a, &p, &[], Pick::Item(Item::DeleteRestore), &mut out);
+        let ops: Vec<&Op> = out
+            .iter()
+            .filter_map(|x| match x {
+                Action::Op(o) => Some(o),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ops.len(), 1, "one undo step");
+        let mut q = p.clone();
+        crate::ops::apply(&mut q, ops[0]).unwrap();
+        assert!(q.track(aid).is_none());
+        let src = q.track(id).unwrap();
+        assert!(!src.mute && src.x.hide == 0, "the source plays and shows");
+        // KEEP HIDDEN: only the baked track goes.
+        let mut out = Vec::new();
+        act(&a, &p, &[], Pick::Item(Item::DeleteKeepHidden), &mut out);
+        assert!(out
+            .iter()
+            .any(|x| matches!(x, Action::Op(Op::RemoveTrack { id }) if *id == aid)));
+        // UNBAKE ALL on a drum track when something is baked elsewhere.
+        let other = p
+            .tracks
+            .iter()
+            .find(|t| t.id != id && t.id != aid && bake::is_drums(&p, t))
+            .unwrap()
+            .clone();
+        let m = TrackMenu::open(&other, 10.0, 10.0, bounds).with_drums(&p);
+        assert!(m.items.contains(&Item::UnbakeAll), "{:?}", m.items);
     }
 }

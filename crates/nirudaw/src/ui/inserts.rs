@@ -233,6 +233,9 @@ pub enum MixAct {
         track: u32,
         target: Target,
     },
+    // 1.17 mix
+    /// A mix version's menu (the A, B, C buttons in the Mix header).
+    Version(super::mixvers_ui::VerAct),
 }
 
 /// The tracks COPY TO SELECTED CHANNELS copies an insert of `from` to:
@@ -649,6 +652,7 @@ pub fn act(a: &MixAct, p: &Project, reqs: &super::app::Reqs, out: &mut Vec<Actio
         MixAct::ShowLane { track, target } => {
             super::autolanes::show_lane(p, *track, target, 0.0, out)
         }
+        MixAct::Version(v) => super::mixvers_ui::act(*v, p, reqs, out),
     }
     out.push(Action::Redraw);
 }

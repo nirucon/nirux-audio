@@ -50,6 +50,8 @@ pub mod live;
 pub mod lyrics_lane;
 pub mod menu;
 pub mod mix;
+pub mod mixlook; // 1.17 mix
+pub mod mixvers_ui; // 1.17 mix
 #[cfg(test)]
 mod nav_tests; // 1.11.0 nav
 pub mod newtrack; // 1.6.6 tracks
@@ -66,6 +68,7 @@ pub mod record;
 pub mod samples;
 pub mod scrollbar; // 1.11.0 nav
 pub mod seg;
+pub mod sessionline; // 1.17 session
 pub mod shapes;
 pub mod sizes; // 1.6.2 sizes
 pub mod smooth; // 1.11.0 nav

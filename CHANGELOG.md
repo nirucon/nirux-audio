@@ -1,5 +1,45 @@
 # Changelog
 
+## Unreleased (0.67.0, NIRUDAW 1.17: mix, session and drums)
+
+- Mix: folder channels (DRUM FOLDER, KEYS FOLDER) have a tint and a
+  FOLDER tag in their colour in DEFAULT, COMPACT and CONSOLE, and show
+  their name without the trailing "FOLDER". Names shrink before they are
+  cut; the pointer on a name shows it whole (in CONSOLE in the tape's
+  tooltip).
+- Mix: a peak and average meter with a peak hold by every fader, and a
+  clip mark that stays until the meter is clicked (Shift: every meter).
+  The average is the mean power of the engine's meter readings over
+  300 ms, worked out in the window (no new work on the audio thread).
+- MIX LEVEL: with no master effect on and the master over -12 LUFS
+  integrated or -3 dBTP, the Mix header says how much to lower the
+  channels ("lower the channels by about 7 dB; master later" for
+  I -8.7 LUFS, TP -1.0). GAIN STAGE sets every channel's trim for an
+  average near -18 dBFS as one undo step; the cross hides the hint for
+  the project. Also in TOOLS > MIX and COMMANDS.
+- Named mix versions A, B, C in the Mix header: store, hear (one undo
+  step), name, note, clear. Export renders every version to its own
+  file (ALL MIX VERSIONS, `nirudaw export DIR --versions all|A,C`);
+  `nirudaw ctl store-mix` and `recall-mix`. Kept in the project's new
+  optional `mixing` field; older projects load unchanged.
+- The SESSION line in the status bar: what is left (ARM, RECORD, COMP,
+  TUNE, EDIT, MIX, MASTER) read from the project; a click goes to the
+  view, a right click marks a step done. Settings > TIME: SESSION LINE.
+- BAKE ALL DRUMS and UNBAKE ALL (track menu of drum tracks, TOOLS >
+  TRACKS, COMMANDS, `nirudaw ctl bake-drums [dry]`, `unbake-all`), one
+  undo step each. Deleting a baked track whose source is muted and hidden
+  asks to restore the source (the default) or keep it hidden.
+- KIT OUTPUTS: a NIRUDRUMS 1.x kit gets tracks only for the outputs its
+  notes and kit map use; SHOW ALL OUTPUTS adds the rest. 2.0 packs keep
+  their output list.
+- The track menu leaves out rows that would do nothing (DUPLICATE
+  WITHOUT CLIPS and RENDER / EXPORT without clips, SPLIT CLIPS without
+  drum clips, drum rows without drums).
+- FIT TO KIT is no longer automatic: after a kit change that leaves
+  notes silent the status line asks "N notes have no sound in this kit:
+  FIT TO KIT?"; the FIT TO KIT? chip runs it as its own undo step, a
+  right click dismisses it. LIMB CHECK stays saved per track (1.16).
+
 ## 0.66.2 (2027-01-01)
 
 nirux-audio 0.66.2: NIRUDAW 1.16.2. Quitting always ends the engine.

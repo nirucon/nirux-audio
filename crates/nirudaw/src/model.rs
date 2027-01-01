@@ -2000,6 +2000,11 @@ pub struct Project {
     /// FEEL, the band's performance feel (None: never used; off).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub feel: Option<Box<crate::feel::Feel>>,
+    // 1.17 mix
+    /// Named mix versions (A, B, C) and the mix hints dismissed
+    /// (`mixversions`; None: never used).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mixing: Option<Box<crate::mixversions::Mixing>>,
 }
 
 impl Project {
@@ -2038,6 +2043,7 @@ impl Project {
             views: Vec::new(),
             noise: None,
             feel: None,
+            mixing: None,
         }
     }
 

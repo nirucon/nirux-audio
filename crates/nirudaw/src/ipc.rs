@@ -372,6 +372,11 @@ pub struct ExportSpec {
     /// A QUICK MASTER bundle (several formats in one folder).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bundle: Option<Bundle>,
+    // 1.17 mix
+    /// MIX VERSIONS: these stored versions (slots, 0 is A), each rendered
+    /// as its own file named after it; empty: the mix as it is.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub versions: Vec<u8>,
 }
 
 impl Default for ExportSpec {
@@ -394,6 +399,7 @@ impl Default for ExportSpec {
             level: false,
             ceiling: None,
             bundle: None,
+            versions: Vec::new(),
         }
     }
 }
@@ -732,6 +738,40 @@ pub enum ToEngine {
     /// instrument that its kit uses (`drumkit::outputs`). One undo step.
     KitOutputs {
         track: u32,
+        /// 1.17: SHOW ALL OUTPUTS: every output, not only the ones the
+        /// kit map or the notes use.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        all: bool,
+    },
+    // 1.17 drums
+    /// BAKE ALL DRUMS: every drum track and kit output that bakes, in one
+    /// go (`drumkit::bake::drum_targets`); one undo step.
+    BakeDrums {
+        #[serde(default)]
+        fx: bool,
+    },
+    /// UNBAKE ALL: every baked track plays its instrument again.
+    UnbakeAll,
+    /// FIT TO KIT on track `track`'s whole part, from the kit `from`
+    /// (roles) it was written for (the notice after a kit change).
+    FitToKit {
+        track: u32,
+        #[serde(default)]
+        from: std::collections::BTreeMap<u8, String>,
+    },
+    // 1.17 mix
+    /// STORE the mix as version `slot` (0 is A), with a name and a note
+    /// (None: the ones it had).
+    StoreMix {
+        slot: u8,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
+    /// RECALL mix version `slot`: one undo step.
+    RecallMix {
+        slot: u8,
     },
     /// BAKE TO AUDIO: `tracks` (kit outputs, piece tracks) rendered with
     /// FEEL, after their effects when `fx`, on a worker thread; then one
@@ -1679,6 +1719,16 @@ pub enum FromEngine {
     /// ASSIST: a tool's answer, or the action cards.
     Assist {
         ev: crate::assist::wire::AssistEvent,
+    },
+    // 1.17 drums
+    /// A kit change left notes of track `track` without a sound: the
+    /// status line offers FIT TO KIT (from the kit `from`, its roles).
+    /// `silent` 0: the notice is gone.
+    KitNotice {
+        track: u32,
+        silent: usize,
+        #[serde(default)]
+        from: std::collections::BTreeMap<u8, String>,
     },
 }
 

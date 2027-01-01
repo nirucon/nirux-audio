@@ -627,6 +627,21 @@ pub fn strip_layout_full(
     }
 }
 
+impl Console {
+    /// 1.17 mix: whether channel `id`'s name showed whole (tests).
+    #[cfg(test)]
+    pub fn name_cut_of(&self, id: u32) -> Option<bool> {
+        self.name_cut.borrow().get(&id).copied()
+    }
+}
+
+/// 1.17 mix: the thin meter's place by a channel's fader (right of the
+/// fader's scale; None when the fader is too narrow for it).
+fn thin_r(g: &StripL) -> Option<R> {
+    let f = g.fader;
+    (f.w >= 44.0 && f.h > 40.0).then(|| R::new(f.right() - 5.0, f.y + 10.0, 3.0, f.h - 20.0))
+}
+
 /// The master section's places.
 #[derive(Clone, Debug, Default)]
 pub struct MasterL {
@@ -902,6 +917,9 @@ pub struct Console {
     vals: RefCell<HashMap<u32, (u64, Vec<f32>)>>,
     needles: RefCell<HashMap<(u32, u8), Needle>>,
     last_tick: std::cell::Cell<Option<Instant>>,
+    /// 1.17 mix: channels whose name did not show whole (the tape's
+    /// tooltip then starts with it).
+    name_cut: RefCell<HashMap<u32, bool>>,
     /// HEAT's A/B: the stages heard clean.
     pub compare: bool,
     hover: Option<(u32, Ctl)>,
@@ -1006,6 +1024,7 @@ impl Console {
             vals: RefCell::new(HashMap::new()),
             needles: RefCell::new(HashMap::new()),
             last_tick: std::cell::Cell::new(None),
+            name_cut: RefCell::new(HashMap::new()),
             compare: false,
             hover: None,
             bar_hot: false,
@@ -1642,6 +1661,10 @@ impl Console {
             c.circle(a.x + 5.0, y, 1.8, Rgb(20, 20, 20), 0.6);
             c.circle(a.right() - 5.0, y, 1.8, Rgb(20, 20, 20), 0.6);
         }
+        // 1.17 mix: a folder channel is tinted in its colour.
+        if t.x.folder {
+            crate::ui::mixlook::folder_tint(c, a, 0.0, w::track_color(t.color, pal));
+        }
         // The meter's housing (the needle is the overlay's).
         vu_face(c, g.vu, panel, Self::strip_slot(t).is_some());
         // Scribble strip: masking tape in the track's colour.
@@ -1671,6 +1694,12 @@ impl Console {
         // 1.5.0 left: the edit group's tag on the tape's left end; the
         // name keeps the rest.
         let mut name_r = tape.shrink(3.0);
+        // 1.17 mix: a folder's FOLDER tag on the tape's left end.
+        if t.x.folder {
+            let tw = crate::ui::mixlook::folder_tag(c, tape.x + 3.0, tape.cy(), col, false);
+            name_r.x += tw + 2.0;
+            name_r.w -= tw + 2.0;
+        }
         if let Some(gid) = t.x.group {
             let tw = w::group_tag(c, tape.x + 3.0, tape.cy(), gid, ctx.status.groups_off, pal);
             name_r.x += tw + 2.0;
@@ -1683,11 +1712,13 @@ impl Console {
             w::vca_tag(c, tape.right() - 3.0 - tw, tape.cy(), &v, pal);
             name_r.w -= tw + 2.0;
         }
-        w::text_in(
+        // 1.17 mix: shrunk before it is cut (the tooltip has it whole).
+        let cut = crate::ui::mixlook::draw_name(
             c,
             name_r,
-            Face::Sans,
+            t,
             11.0,
+            7.5,
             Align::Center,
             if sel {
                 Rgb(150, 30, 20)
@@ -1695,8 +1726,8 @@ impl Console {
                 Rgb(30, 30, 60)
             },
             0.9,
-            &w::track_name(t),
         );
+        self.name_cut.borrow_mut().insert(t.id, cut);
         // The rest of the controls.
         let p = sp::PARAMS;
         for (y, title, _) in &g.titles {
@@ -2243,11 +2274,16 @@ impl Console {
                         Ctl::Fader => format!("{} dB", w::db_text(t.volume_db)),
                         Ctl::Model => "Desk model: click for the next, Shift+click back".into(),
                         Ctl::Tape => {
-                            if g.wide {
-                                "Click: narrow again · right-click: the track menu".into()
+                            let what = if g.wide {
+                                "Click: narrow again · right-click: the track menu"
                             } else {
                                 "Click: wider (more of the strip) · right-click: the track menu"
-                                    .into()
+                            };
+                            // 1.17 mix: the whole name first when cut.
+                            if self.name_cut.borrow().get(&t.id).copied().unwrap_or(false) {
+                                format!("{} · {what}", crate::ui::mixlook::name_tip(t))
+                            } else {
+                                what.into()
                             }
                         }
                         Ctl::Desk => {
@@ -2734,6 +2770,7 @@ impl Console {
             .clamp(0.001, 0.1);
         self.last_tick.set(Some(now));
         let mut out = Vec::new();
+        crate::ui::mixlook::step_all(ctx.status);
         let mut needles = self.needles.borrow_mut();
         let a = self.area(r, ctx.ui.wood.is_some());
         for (i, g) in self.strips(r, ctx) {
@@ -2785,6 +2822,23 @@ impl Console {
                     out.push(lr);
                 }
             }
+            // 1.17 mix: the thin peak and average meter by the fader.
+            if let Some(tm) = thin_r(&g) {
+                if tm.x >= a.x && tm.right() <= a.right() {
+                    let b = crate::ui::mixlook::ball(t.id);
+                    let [bl, br] = b.rms();
+                    crate::ui::mixlook::thin_meter(
+                        c,
+                        tm,
+                        b.peak,
+                        bl.max(br),
+                        b.hold,
+                        b.clip || clipped,
+                        ctx.pal,
+                    );
+                    out.push(tm.grow(1.0).union(&crate::ui::mixlook::clip_rect(tm)));
+                }
+            }
             if g.gr.w > 0.0 {
                 let gr = m.map(|m| m.gr).unwrap_or(0.0);
                 let gn = needles.entry((t.id, 1)).or_default();
@@ -2809,6 +2863,15 @@ impl Console {
                 .is_some_and(|p| now.duration_since(p).as_millis() < 600);
             vu_needle(c, m.vu[k], n.pos, peak);
             out.push(m.vu[k]);
+        }
+        // 1.17 mix: the master's thin meter by its fader.
+        if m.fader.h > 40.0 {
+            let f = m.fader;
+            let tm = R::new(f.right() - 5.0, f.y + 10.0, 3.0, f.h - 20.0);
+            let b = crate::ui::mixlook::ball(0);
+            let [bl, br] = b.rms();
+            crate::ui::mixlook::thin_meter(c, tm, b.peak, bl.max(br), b.hold, b.clip, ctx.pal);
+            out.push(tm.grow(1.0).union(&crate::ui::mixlook::clip_rect(tm)));
         }
         // 1.10.0 console: the loudness line (as DEFAULT's LCD).
         let st = ctx.status;
@@ -2864,6 +2927,7 @@ impl Console {
             h = h.wrapping_add((*k as u64 + 1).wrapping_mul(*v as u64 + 7));
         }
         h = h.wrapping_add(self.clips.borrow().len() as u64 * 977);
+        h ^= crate::ui::mixlook::look();
         for n in self.needles.borrow().values() {
             h = h
                 .wrapping_mul(31)
@@ -3459,6 +3523,7 @@ impl Console {
         match ctl {
             Ctl::Meter => {
                 self.clips.borrow_mut().remove(&track);
+                crate::ui::mixlook::clear_clip(Some(track));
                 out.push(Action::Redraw);
             }
             Ctl::EqCurve => {}

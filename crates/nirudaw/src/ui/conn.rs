@@ -89,6 +89,10 @@ pub struct EngineState {
     // 1.6.1 outs
     /// The device's places for the cue mixes and speakers.
     pub outputs: Option<crate::outs::OutputsInfo>,
+    // 1.17 drums
+    /// A kit change left notes silent: (track, how many, the kit it had),
+    /// offered as FIT TO KIT? in the status line.
+    pub kit_notice: Option<(u32, usize, std::collections::BTreeMap<u8, String>)>,
 }
 
 impl Default for EngineState {
@@ -135,6 +139,7 @@ impl Default for EngineState {
             hw: Default::default(),
             soundcheck: None,
             outputs: None,
+            kit_notice: None,
         }
     }
 }
@@ -166,6 +171,15 @@ impl EngineState {
                 self.assist.take(ev);
                 ch.other = true;
             }
+            // 1.17 drums
+            FromEngine::KitNotice {
+                track,
+                silent,
+                from,
+            } => {
+                self.kit_notice = (silent > 0).then_some((track, silent, from));
+                ch.other = true;
+            }
             FromEngine::Setlist { list } => {
                 self.setlist = list;
                 ch.other = true;
@@ -186,6 +200,8 @@ impl EngineState {
                 self.can_redo = can_redo;
                 self.dirty = dirty;
                 self.new_project = true;
+                // 1.17 drums: another project, or an undo: no old notice.
+                self.kit_notice = None;
                 ch.project = true;
             }
             FromEngine::Applied {

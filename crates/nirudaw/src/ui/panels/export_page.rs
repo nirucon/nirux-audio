@@ -54,6 +54,9 @@ pub struct ExportUi {
     /// A QUICK MASTER bundle chosen from TOOLS or COMMANDS: lit in the
     /// panel, waiting for its button (nothing renders before that).
     pub armed: Option<Bundle>,
+    // 1.17 mix
+    /// ALL MIX VERSIONS: one file per stored mix version (A, B, C).
+    pub versions: bool,
 }
 
 impl Default for ExportUi {
@@ -69,6 +72,7 @@ impl Default for ExportUi {
             ceiling: -1.0,
             sel: None,
             armed: None,
+            versions: false,
         }
     }
 }
@@ -90,12 +94,22 @@ pub enum EHit {
     Bundle(Bundle),
     Check,
     MasterLab,
+    /// 1.17 mix: THIS MIX or ALL MIX VERSIONS.
+    Versions(bool),
 }
 
 thread_local! {
     /// The RANGE the next Export opens with (EXPORT ALBUM in the song
     /// menu: SONGS).
     static NEXT_RNG: std::cell::Cell<Option<Rng>> = const { std::cell::Cell::new(None) };
+    /// 1.17 mix: the next Export opens with ALL MIX VERSIONS lit (EXPORT
+    /// ALL VERSIONS... in a mix version's menu).
+    static NEXT_VERSIONS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// 1.17 mix: the next Export opens on ALL MIX VERSIONS.
+pub fn open_on_versions() {
+    NEXT_VERSIONS.with(|c| c.set(true));
 }
 
 /// The next Export opens on SONGS (EXPORT ALBUM... in Record's song menu).
@@ -145,6 +159,10 @@ impl Panels {
         if let Some(r) = NEXT_RNG.with(|c| c.take()) {
             self.ex.rng = r;
             self.ex.songs.clear();
+        }
+        if NEXT_VERSIONS.with(|c| c.take()) {
+            self.ex.versions = true;
+            self.what = ExportWhat::Mix;
         }
     }
 
@@ -248,6 +266,17 @@ impl Panels {
                 }
             }
         }
+        // 1.17 mix: every stored mix version, one file each (the mix
+        // only; stems and regions are of the mix as it is).
+        if e.versions && self.what != ExportWhat::Stems {
+            let all = crate::mixversions::pick(p, "all")?;
+            if s.what == ExportWhat::Album {
+                return Err(
+                    "ALL MIX VERSIONS renders the whole mix: choose PROJECT or a range".into(),
+                );
+            }
+            s.versions = all;
+        }
         Ok(s)
     }
 
@@ -326,6 +355,7 @@ impl Panels {
                 self.ex.songs.clear();
                 self.ex.parts.clear();
             }
+            EHit::Versions(on) => self.ex.versions = on,
             EHit::Tail(k) => {
                 self.ex.tail = match (k, self.ex.tail) {
                     (0, _) => TailUi::Auto,
@@ -655,6 +685,33 @@ impl Panels {
             wnote,
         );
         y += STEP;
+        // 1.17 mix: the stored mix versions, one file each.
+        let vers = crate::mixversions::of(p);
+        if self.what != ExportWhat::Stems && !vers.versions.is_empty() {
+            let names: Vec<String> = vers
+                .sorted()
+                .iter()
+                .map(|v| crate::mixversions::letter(v.slot).to_string())
+                .collect();
+            row(
+                self,
+                c,
+                y,
+                vec![
+                    (
+                        "THIS MIX".into(),
+                        !self.ex.versions,
+                        Hit::Ex(EHit::Versions(false)),
+                    ),
+                    (
+                        format!("ALL MIX VERSIONS ({})", names.join(", ")),
+                        self.ex.versions,
+                        Hit::Ex(EHit::Versions(true)),
+                    ),
+                ],
+            );
+            y += STEP;
+        }
         if self.what == ExportWhat::Stems {
             // Which tracks: every one lit at first; a click leaves one out.
             let tracks: Vec<(u32, String)> = p

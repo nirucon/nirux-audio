@@ -669,8 +669,8 @@ impl Fake {
             }
             // 1.16 drums2: KIT OUTPUTS and UNBAKE as the engine does them;
             // BAKE needs the engine's renderer.
-            ToEngine::KitOutputs { track } => {
-                match crate::drumkit::outputs::ops(&self.project, track) {
+            ToEngine::KitOutputs { track, all } => {
+                match crate::drumkit::outputs::ops_for(&self.project, track, None, all) {
                     Ok(op) => self.handle(who, ToEngine::Op { op }),
                     Err(e) => self.say(&format!("Kit outputs: {e}"), true),
                 }
@@ -685,7 +685,32 @@ impl Fake {
                     Err(e) => self.say(&format!("Unbake: {e}"), true),
                 }
             }
-            ToEngine::Bake { .. } => self.say("Bake renders in the engine", true),
+            ToEngine::Bake { .. } | ToEngine::BakeDrums { .. } => {
+                self.say("Bake renders in the engine", true)
+            }
+            // 1.17: as the engine does them (no plugin states to flush).
+            ToEngine::UnbakeAll => {
+                let all = crate::drumkit::bake::all_baked(&self.project);
+                match crate::drumkit::bake::unbake_ops(&self.project, &all) {
+                    Ok(op) => self.handle(who, ToEngine::Op { op }),
+                    Err(e) => self.say(&format!("Unbake: {e}"), true),
+                }
+            }
+            ToEngine::StoreMix { slot, name, note } => {
+                let op = crate::mixversions::store_op(
+                    &self.project,
+                    slot,
+                    name.as_deref(),
+                    note.as_deref(),
+                );
+                self.handle(who, ToEngine::Op { op })
+            }
+            ToEngine::RecallMix { slot } => {
+                match crate::mixversions::recall_op(&self.project, slot) {
+                    Ok(op) => self.handle(who, ToEngine::Op { op }),
+                    Err(e) => self.say(&e, true),
+                }
+            }
             ToEngine::Undo | ToEngine::Redo => {
                 let what = if m == ToEngine::Undo {
                     self.hist.undo(&mut self.project)

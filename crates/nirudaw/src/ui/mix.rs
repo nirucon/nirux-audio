@@ -109,6 +109,27 @@ fn fold_mark(c: &mut Canvas, g: &StripG, t: &Track, ctx: &Ctx) {
     }
 }
 
+/// 1.17 mix: GAIN STAGE from the averages heard while playing (one undo
+/// step), or what it needs first.
+pub fn gain_stage(p: &Project, out: &mut Vec<Action>) {
+    match crate::mixlevel::stage_op(p, &super::mixlook::long_avg) {
+        Some((op, n)) => {
+            out.push(Action::Op(op));
+            out.push(Action::Say(format!(
+                "GAIN STAGE: {n} channel trim{} set for about {:.0} dBFS on average (Ctrl+Z undoes)",
+                if n == 1 { "" } else { "s" },
+                crate::mixlevel::STAGE_DB
+            )));
+            super::mixlook::reset_avg();
+        }
+        None => out.push(Action::Say(
+            "GAIN STAGE: play the song for a few seconds first (or the trims are already near -18 dBFS)"
+                .into(),
+        )),
+    }
+    out.push(Action::Redraw);
+}
+
 /// Where a strip's controls are.
 #[derive(Clone, Copy, Debug, Default)]
 struct StripG {
@@ -526,6 +547,17 @@ pub struct MixView {
     rename: Option<(u32, niruaudio::gui::textfield::TextEdit)>,
     /// The strips' area as last drawn.
     body_r: std::cell::Cell<R>,
+    // 1.17 mix
+    /// Strips whose name did not show whole when last drawn, and the one
+    /// under the mouse (its whole name as a tooltip).
+    name_cut: RefCell<HashMap<u32, bool>>,
+    name_hover: Option<u32>,
+    /// The mix version button under the mouse, and a version's NAME or
+    /// NOTE being typed in the header (slot, note, the field).
+    ver_hover: Option<u8>,
+    ver_edit: Option<(u8, bool, niruaudio::gui::textfield::TextEdit)>,
+    /// MIX LEVEL's hint shows (the header's layout makes room for it).
+    hot: std::cell::Cell<bool>,
 }
 
 impl MixView {
@@ -685,6 +717,11 @@ impl MixView {
             info_cut: std::cell::Cell::new(false),
             rename: None,
             body_r: std::cell::Cell::new(R::default()),
+            name_cut: RefCell::new(HashMap::new()),
+            name_hover: None,
+            ver_hover: None,
+            ver_edit: None,
+            hot: std::cell::Cell::new(false),
             mode: MixMode::Default,
             console: super::console::Console::new(reqs.clone()),
             ref_drawn: std::cell::Cell::new(0),
@@ -720,9 +757,33 @@ impl MixView {
         R::new(hdr.x, hdr.y, hdr.w, HEADER_H)
     }
 
-    fn outs_geo(hdr: R) -> super::outs_ui::HdrG {
+    fn outs_geo(&self, hdr: R) -> super::outs_ui::HdrG {
         let hl = Self::hdr_line(hdr);
-        super::outs_ui::layout(hl, Self::mode_buttons(hl)[2].1.right())
+        let mut g = super::outs_ui::layout(
+            hl,
+            Self::mode_buttons(hl)[2].1.right() + super::mixvers_ui::width(),
+        );
+        // 1.17 mix: MIX LEVEL's hint takes room from REF on a narrow
+        // header (a laptop), so GAIN STAGE and the cross fit.
+        if self.hot.get() {
+            let want = 300.0 - (g.info.1 - g.info.0);
+            let give = want.min(g.ref_r.w - 110.0).max(0.0);
+            if give > 0.0 {
+                g.ref_r.w -= give;
+                for c in g.cues.iter_mut() {
+                    c.x -= give;
+                }
+                g.info.0 -= give;
+            }
+        }
+        g
+    }
+
+    // 1.17 mix
+    /// The mix versions' buttons A, B, C after the look buttons.
+    fn ver_rects(hdr: R) -> [R; crate::mixversions::SLOTS as usize] {
+        let hl = Self::hdr_line(hdr);
+        super::mixvers_ui::rects(hl, Self::mode_buttons(hl)[2].1.right())
     }
 
     /// The project the strips show: the cue's levels in the cue view.
@@ -741,7 +802,37 @@ impl MixView {
 
     /// What the header shows (a full draw when it changes).
     fn hdr_look(&self, ctx: &Ctx) -> u64 {
-        Self::ref_look(ctx) ^ super::outs_ui::look(ctx, self.cue).wrapping_mul(0x2545_F491)
+        self.hot.set(Self::hot_by(ctx).is_some());
+        Self::ref_look(ctx)
+            ^ super::outs_ui::look(ctx, self.cue).wrapping_mul(0x2545_F491)
+            ^ super::mixvers_ui::look(ctx.project).wrapping_mul(0x9E37_79B1)
+            ^ (Self::hot_by(ctx).unwrap_or(-1.0) as i64 as u64).wrapping_mul(0x5851_F42D)
+    }
+
+    // 1.17 mix
+    /// MIX LEVEL: how many dB the channels should come down (None: the
+    /// hint is not shown).
+    fn hot_by(ctx: &Ctx) -> Option<f32> {
+        if crate::mixlevel::dismissed(ctx.project) {
+            return None;
+        }
+        let tp = crate::model::gain_to_db(ctx.status.true_peak);
+        crate::mixlevel::hot_by(ctx.project, ctx.status.lufs_i, tp)
+    }
+
+    /// MIX LEVEL's places in the header's info room: the words, GAIN
+    /// STAGE and the dismiss cross.
+    fn hint_geo(hdr: R, og: &super::outs_ui::HdrG) -> Option<(R, R, R)> {
+        let (x0, x1) = og.info;
+        if x1 - x0 < 150.0 {
+            return None;
+        }
+        let y = hdr.y + 4.0;
+        let h = HEADER_H - 8.0;
+        let close = R::new(x1 - 18.0, y, 16.0, h);
+        let stage = R::new(close.x - 4.0 - 78.0, y, 78.0, h);
+        let text = R::new(x0, y, (stage.x - 6.0 - x0).max(0.0), h);
+        Some((text, stage, close))
     }
 
     fn mode_buttons(hdr: R) -> [(MixMode, R); 3] {
@@ -756,8 +847,8 @@ impl MixView {
     }
 
     /// The REF button (Mix A/B with a reference song).
-    fn ref_rect(hdr: R) -> R {
-        Self::outs_geo(hdr).ref_r
+    fn ref_rect(&self, hdr: R) -> R {
+        self.outs_geo(hdr).ref_r
     }
 
     fn draw_ref(c: &mut Canvas, rr: R, ctx: &Ctx) {
@@ -801,9 +892,11 @@ impl MixView {
         for (m, r) in Self::mode_buttons(hdr) {
             w::button(c, r, pal, m.name(), false, self.mode == m);
         }
-        Self::draw_ref(c, Self::ref_rect(hdr), ctx);
+        // 1.17 mix: the mix versions.
+        super::mixvers_ui::draw(c, &Self::ver_rects(hdr), ctx.project, self.ver_hover, pal);
+        Self::draw_ref(c, self.ref_rect(hdr), ctx);
         // 1.6.1 outs: the cue chooser and the monitor section.
-        let og = Self::outs_geo(hdr);
+        let og = self.outs_geo(hdr);
         super::outs_ui::draw(c, &og, ctx, self.cue);
         if let Some(k) = self.cue {
             let row = R::new(full.x, full.y + HEADER_H, full.w, super::outs_ui::CUE_ROW_H);
@@ -812,6 +905,34 @@ impl MixView {
         // 1.6.3 edmix: what fits of the info, the least needed left out
         // first (V: next look, then the track count); cut short, the
         // whole text shows as a tooltip.
+        // 1.17 mix: MIX LEVEL's hint takes the info's place.
+        if let (Some(by), Some((tr, sr, xr))) = (Self::hot_by(ctx), Self::hint_geo(hdr, &og)) {
+            let full = format!("MIX LEVEL: {}", crate::mixlevel::hint_text(by));
+            let short = [
+                full.clone(),
+                format!("MIX HOT: lower the channels about {by:.0} dB"),
+                format!("MIX HOT: -{by:.0} dB"),
+            ];
+            let shown = short
+                .iter()
+                .find(|t| c.text_width(Face::Sans, 9.0, t, 0.0) <= tr.w)
+                .cloned()
+                .unwrap_or_else(|| w::fit(c, Face::Sans, 9.0, tr.w, &short[2]));
+            self.info_cut.set(shown != full);
+            c.text(
+                Face::Sans,
+                9.0,
+                tr.x,
+                hdr.y + 8.0,
+                Align::Left,
+                Rgb(236, 176, 64),
+                1.0,
+                &shown,
+            );
+            w::button(c, sr, pal, "GAIN STAGE", false, false);
+            w::button(c, xr, pal, "×", false, false);
+            return;
+        }
         let items = self.info_items(ctx);
         let room = (og.info.1 - og.info.0).max(0.0);
         let (info, cut) = fit_info(c, &items, room);
@@ -853,6 +974,13 @@ impl MixView {
 
     /// The whole info text (the tooltip).
     fn info_full(&self, ctx: &Ctx) -> String {
+        if let Some(by) = Self::hot_by(ctx) {
+            return format!(
+                "MIX LEVEL: {} GAIN STAGE sets each channel's trim so its average sits near {:.0} dBFS (one undo step); × hides this for the project.",
+                crate::mixlevel::hint_text(by),
+                crate::mixlevel::STAGE_DB
+            );
+        }
         join_info(self.info_items(ctx).iter().map(|i| i.1.as_str()))
     }
 
@@ -1036,7 +1164,7 @@ impl MixView {
         }
         if let MouseEv::Down { .. } = m.ev {
             if hdr.contains(m.x, m.y) {
-                if Self::ref_rect(hdr).contains(m.x, m.y) {
+                if self.ref_rect(hdr).contains(m.x, m.y) {
                     let button = match m.ev {
                         MouseEv::Down { button, .. } => button,
                         _ => 1,
@@ -1079,6 +1207,25 @@ impl MixView {
 
     fn key_main(&mut self, k: &KeyEvent, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
         if self.media.key(k, out) {
+            return true;
+        }
+        // 1.17 mix: a version's NAME or NOTE being typed.
+        if let Some((slot, note, ed)) = &mut self.ver_edit {
+            let (slot, note) = (*slot, *note);
+            match k.key {
+                Some(Key::Escape) => self.ver_edit = None,
+                Some(Key::Enter) => {
+                    if let Some(op) = super::mixvers_ui::edit_op(ctx.project, slot, note, ed.text())
+                    {
+                        out.push(Action::Op(op));
+                    }
+                    self.ver_edit = None;
+                }
+                _ => {
+                    super::record::edit_key(ed, k);
+                }
+            }
+            out.push(Action::Redraw);
             return true;
         }
         if self.rename_key(k, ctx, out) {
@@ -1489,18 +1636,32 @@ impl MixView {
         c.rrect(R::new(a.x + 3.0, a.y + 3.0, a.w - 6.0, 3.0), 1.5, col, 1.0);
         // A bus: its tag under the name, so a narrow strip keeps the name.
         let bus = t.kind == TrackKind::Bus;
-        w::text_in(
+        // 1.17 mix: a folder's tint and FOLDER tag; its name clear of
+        // the folder arrow, shrunk before it is cut.
+        let folder = t.x.folder;
+        if folder {
+            super::mixlook::folder_tint(c, a, 3.0, col);
+        }
+        let name_r = if folder {
+            R::new(a.x + 3.0, a.y + 7.0, (a.w - 24.0).max(8.0), 13.0)
+        } else {
+            R::new(a.x + 3.0, a.y + 7.0, a.w - 6.0, 13.0)
+        };
+        let cut = super::mixlook::draw_name(
             c,
-            R::new(a.x + 3.0, a.y + 7.0, a.w - 6.0, 13.0),
-            Face::Sans,
+            name_r,
+            t,
             8.5,
-            Align::Center,
+            6.5,
+            if folder { Align::Left } else { Align::Center },
             if sel { pal.accent } else { pal.text },
             1.0,
-            &w::track_name(t),
         );
+        self.name_cut.borrow_mut().insert(t.id, cut);
         let mut tx = a.x + 4.0;
-        if bus {
+        if folder {
+            tx += super::mixlook::folder_tag(c, tx, a.y + COMPACT_TAG_Y, col, false) + 3.0;
+        } else if bus {
             tx += w::bus_tag(c, tx, a.y + COMPACT_TAG_Y, pal, false) + 3.0;
         }
         // 1.5.0 left: the edit group's tag, beside BUS when both.
@@ -1603,7 +1764,12 @@ impl MixView {
             pal.chassis_lo,
         );
         c.rrect_stroke(a, 4.0, Rgb::BLACK, 0.5, 1.0);
-        if bus {
+        // 1.17 mix: a folder looks like one (a tint in its colour).
+        let folder = t.x.folder;
+        if folder {
+            super::mixlook::folder_tint(c, a, 4.0, w::track_color(t.color, pal));
+        }
+        if bus && !folder {
             c.rect(
                 R::new(a.x + 1.0, a.y + 24.0, a.w - 2.0, 1.0),
                 pal.accent,
@@ -1619,23 +1785,38 @@ impl MixView {
             1.0,
         );
         let bus = t.kind == TrackKind::Bus;
-        let inset = if bus { 34.0 } else { 6.0 };
-        w::text_in(
-            c,
+        // 1.17 mix: a folder's FOLDER tag where a bus has BUS, its name
+        // between the tag and the folder arrow, shrunk before it is cut.
+        let name_r = if folder {
+            let tw = super::mixlook::folder_tag(c, g.name.x + 5.0, g.name.y + 15.0, col, false);
+            let x0 = g.name.x + 5.0 + tw + 3.0;
+            R::new(
+                x0,
+                g.name.y + 8.0,
+                (g.name.right() - 22.0 - x0).max(8.0),
+                14.0,
+            )
+        } else {
+            let inset = if bus { 34.0 } else { 6.0 };
             R::new(
                 g.name.x + inset,
                 g.name.y + 8.0,
                 g.name.w - 2.0 * inset,
                 14.0,
-            ),
-            Face::Sans,
+            )
+        };
+        let cut = super::mixlook::draw_name(
+            c,
+            name_r,
+            t,
             10.0,
+            7.0,
             Align::Center,
             if sel { pal.accent } else { pal.text },
             1.0,
-            &w::track_name(t),
         );
-        if bus {
+        self.name_cut.borrow_mut().insert(t.id, cut);
+        if bus && !folder {
             w::bus_tag(c, g.name.x + 6.0, g.name.y + 15.0, pal, false);
         }
         if let Some(gid) = t.x.group {
@@ -2170,27 +2351,43 @@ impl MixView {
             *h
         };
         let master_x = r.right() - MASTER_W;
+        // 1.17 mix: the average (RMS) and the clip mark with the peaks.
+        super::mixlook::step_all(ctx.status);
         for (i, g) in self.strips(r, ctx) {
             let t = &ctx.project.tracks[i];
             let m = ctx.status.meters.iter().find(|m| m.id == t.id);
             // Input only for armed or monitoring tracks, in its own colour.
             let (l, rr, input) = w::track_level(t, m);
             let h = upd(t.id, l, rr);
-            if (h.l > 0.0 || h.r > 0.0 || h.hl > 0.0 || h.hr > 0.0)
-                && g.meter.right() < master_x
-                && g.meter.x > r.x
-            {
+            if g.meter.right() >= master_x || g.meter.x <= r.x || t.kind == TrackKind::Vca {
+                continue;
+            }
+            let b = super::mixlook::ball(t.id);
+            if h.l > 0.0 || h.r > 0.0 || h.hl > 0.0 || h.hr > 0.0 {
                 let led = if input { w::INPUT_LED } else { pal.led };
                 w::meter_in(c, g.meter, None, &[h.l, h.r], &[h.hl, h.hr], pal, led);
+                if !input {
+                    super::mixlook::rms_over(c, g.meter, b.rms());
+                }
                 out.push(g.meter.grow(1.0));
+            }
+            if b.clip && !input {
+                super::mixlook::clip_mark(c, g.meter, true);
+                out.push(super::mixlook::clip_rect(g.meter).grow(1.0));
             }
         }
         let g = self.master(r);
         let st = ctx.status;
         let h = upd(0, st.master[0], st.master[1]);
+        let b = super::mixlook::ball(0);
         if h.l > 0.0 || h.r > 0.0 || h.hl > 0.0 || h.hr > 0.0 {
             w::meter(c, g.meter, &[h.l, h.r], &[h.hl, h.hr], pal);
+            super::mixlook::rms_over(c, g.meter, b.rms());
             out.push(g.meter.grow(1.0));
+        }
+        if b.clip {
+            super::mixlook::clip_mark(c, g.meter, true);
+            out.push(super::mixlook::clip_rect(g.meter).grow(1.0));
         }
         // Loudness in the master's LCD.
         let lr = g.lcd.shrink(3.0);
@@ -2281,7 +2478,7 @@ impl MixView {
         for v in self.meters.borrow().values() {
             mix(v.l + v.r * 3.0 + v.hl * 7.0 + v.hr * 11.0);
         }
-        h
+        h ^ super::mixlook::look()
     }
 
     fn body_mouse(&mut self, m: &Mouse, r: R, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
@@ -2373,6 +2570,19 @@ impl MixView {
             }
             MouseEv::Move => {
                 let mut hs = None;
+                // 1.17 mix: the name under the mouse (its tooltip).
+                let nh = self
+                    .strips(r, ctx)
+                    .into_iter()
+                    .find(|(_, g)| {
+                        R::new(g.name.x + 2.0, g.name.y + 3.0, g.name.w - 4.0, 18.0)
+                            .contains(m.x, m.y)
+                    })
+                    .and_then(|(i, _)| ctx.project.tracks.get(i).map(|t| t.id));
+                if nh != self.name_hover {
+                    self.name_hover = nh;
+                    out.push(Action::Redraw);
+                }
                 for (i, g) in self.strips(r, ctx) {
                     if g.slots.contains(m.x, m.y) && !self.compact() {
                         let t = &ctx.project.tracks[i];
@@ -2415,6 +2625,7 @@ impl MixView {
             }
             MouseEv::Leave => {
                 if self.hover_slot.take().is_some()
+                    | self.name_hover.take().is_some()
                     | self.bay_hover.take().is_some()
                     | std::mem::take(&mut self.bar_hot)
                 {
@@ -2563,6 +2774,17 @@ impl MixView {
 
 impl View for MixView {
     fn draw(&mut self, c: &mut Canvas, r: R, ctx: &Ctx) {
+        // 1.17 mix: NAME... or NOTE... from a version's menu.
+        if let Some((slot, note)) = super::mixvers_ui::take_edit() {
+            let mut ed = niruaudio::gui::textfield::TextEdit::new(&super::mixvers_ui::edit_start(
+                ctx.project,
+                slot,
+                note,
+            ))
+            .with_max_len(if note { 120 } else { 40 });
+            ed.select_all();
+            self.ver_edit = Some((slot, note, ed));
+        }
         let (hdr, body) = self.split(r);
         self.ref_drawn.set(self.hdr_look(ctx));
         self.ref_stale.set(false);
@@ -2615,7 +2837,7 @@ impl View for MixView {
         self.media.draw(c, ctx.pal);
         // 1.6.3 edmix: the whole info when it was cut short.
         if self.info_tip && self.info_cut.get() && self.track_menu.is_none() {
-            let og = Self::outs_geo(Self::hdr_line(hdr));
+            let og = self.outs_geo(Self::hdr_line(hdr));
             let at = R::new(
                 og.info.0,
                 hdr.y + 4.0,
@@ -2624,12 +2846,71 @@ impl View for MixView {
             );
             w::tooltip(c, at, r, ctx.pal, &self.info_full(ctx));
         }
+        // 1.17 mix: a version's NAME or NOTE typed over the info.
+        if let Some((slot, note, ed)) = &self.ver_edit {
+            let og = self.outs_geo(Self::hdr_line(hdr));
+            let label = super::mixvers_ui::edit_label(*slot, *note);
+            let lw = c.text_width(Face::Sans, 9.0, &label, 0.0) + 6.0;
+            let x0 = og.info.0;
+            let fr = R::new(
+                x0 + lw,
+                hdr.y + 4.0,
+                (og.info.1 - x0 - lw).clamp(80.0, 320.0),
+                HEADER_H - 8.0,
+            );
+            w::on_top(R::new(x0, fr.y, fr.right() - x0, fr.h).grow(2.0));
+            c.rect(
+                R::new(x0, fr.y, fr.right() - x0, fr.h),
+                ctx.pal.chassis_hi,
+                1.0,
+            );
+            c.text(
+                Face::Sans,
+                9.0,
+                x0,
+                hdr.y + 8.0,
+                Align::Left,
+                super::mixvers_ui::FIELD_EDGE,
+                1.0,
+                &label,
+            );
+            niruaudio::gui::textfield::draw_text_field(
+                c,
+                fr,
+                Some(ed),
+                "",
+                true,
+                true,
+                Default::default(),
+                ctx.pal,
+            );
+        } else if let (Some(slot), None, None) = (self.ver_hover, &self.track_menu, &self.menu) {
+            let vr = Self::ver_rects(hdr)[slot as usize];
+            w::tooltip(
+                c,
+                vr,
+                r,
+                ctx.pal,
+                &super::mixvers_ui::tip(ctx.project, slot),
+            );
+        }
+        // 1.17 mix: a strip's whole name when it did not show whole.
+        if self.mode != MixMode::Console && self.track_menu.is_none() && self.menu.is_none() {
+            let cut = self
+                .name_hover
+                .filter(|id| self.name_cut.borrow().get(id).copied().unwrap_or(false));
+            if let Some((id, t)) = cut.and_then(|id| ctx.project.track(id).map(|t| (id, t))) {
+                if let Some(nr) = self.name_rect(body, ctx, id) {
+                    w::tooltip(c, nr, body, ctx.pal, &super::mixlook::name_tip(t));
+                }
+            }
+        }
     }
 
     fn overlay(&mut self, c: &mut Canvas, r: R, ctx: &Ctx) -> Vec<R> {
         let (hdr, body) = self.split(r);
         // 1.6.1 outs: the correlation meter moves while playing.
-        let corr = Self::outs_geo(hdr).corr;
+        let corr = self.outs_geo(hdr).corr;
         if let Some(cr) = corr {
             super::outs_ui::draw_corr(c, cr, ctx.status.correlation, ctx.pal);
         }
@@ -2670,12 +2951,27 @@ impl View for MixView {
         }
     }
 
+    // 1.17 mix: a version's NAME or NOTE takes the keys as typed.
+    fn typing(&self) -> bool {
+        self.ver_edit.is_some()
+    }
+
     fn mouse(&mut self, m: &Mouse, r: R, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
         let (hdr, _) = self.split(r);
+        // 1.17 mix: the header's places as drawn (MIX LEVEL's room).
+        self.hot.set(Self::hot_by(ctx).is_some());
+        // 1.17 mix: a press elsewhere keeps what was typed.
+        if let (MouseEv::Down { .. }, Some((slot, note, ed))) = (m.ev, &self.ver_edit) {
+            if let Some(op) = super::mixvers_ui::edit_op(ctx.project, *slot, *note, ed.text()) {
+                out.push(Action::Op(op));
+            }
+            self.ver_edit = None;
+            out.push(Action::Redraw);
+        }
         // 1.6.3 edmix: the header info's tooltip.
         if matches!(m.ev, MouseEv::Move | MouseEv::Leave) {
             let hl = Self::hdr_line(hdr);
-            let og = Self::outs_geo(hl);
+            let og = self.outs_geo(hl);
             let over = matches!(m.ev, MouseEv::Move)
                 && hl.contains(m.x, m.y)
                 && m.x >= og.info.0
@@ -2686,10 +2982,62 @@ impl View for MixView {
                 out.push(Action::Redraw);
             }
         }
+        // 1.17 mix: the mix versions A, B, C.
+        let vrs = Self::ver_rects(hdr);
+        if matches!(m.ev, MouseEv::Move | MouseEv::Leave) {
+            let vh = matches!(m.ev, MouseEv::Move)
+                .then(|| super::mixvers_ui::hit(&vrs, m.x, m.y))
+                .flatten();
+            if vh != self.ver_hover {
+                self.ver_hover = vh;
+                out.push(Action::Redraw);
+            }
+        }
+        if let MouseEv::Down { button, .. } = m.ev {
+            if self.menu.is_none() && self.track_menu.is_none() {
+                if let Some(slot) = super::mixvers_ui::hit(&vrs, m.x, m.y) {
+                    self.ver_edit = None;
+                    match super::mixvers_ui::click(ctx.project, slot, button) {
+                        Some(a) => super::mixvers_ui::act(a, ctx.project, &self.reqs, out),
+                        None => {
+                            let vr = vrs[slot as usize];
+                            self.menu = Some(super::menu::Menu::titled(
+                                &format!("MIX {}", crate::mixversions::letter(slot)),
+                                super::mixvers_ui::menu_rows(ctx.project, slot),
+                                vr.x,
+                                vr.bottom() + 2.0,
+                                r,
+                            ));
+                        }
+                    }
+                    out.push(Action::Redraw);
+                    return true;
+                }
+            }
+        }
+        // 1.17 mix: MIX LEVEL's GAIN STAGE and dismiss.
+        if let MouseEv::Down { button: 1, .. } = m.ev {
+            let hl = Self::hdr_line(hdr);
+            if hl.contains(m.x, m.y) && Self::hot_by(ctx).is_some() {
+                if let Some((_, sr, xr)) = Self::hint_geo(hl, &self.outs_geo(hl)) {
+                    if sr.contains(m.x, m.y) {
+                        gain_stage(ctx.project, out);
+                        return true;
+                    }
+                    if xr.contains(m.x, m.y) {
+                        out.push(Action::Op(crate::mixlevel::dismiss_op(ctx.project)));
+                        out.push(Action::Say(
+                            "MIX LEVEL hidden for this project (Ctrl+Z shows it again)".into(),
+                        ));
+                        return true;
+                    }
+                }
+            }
+        }
         // 1.6.1 outs: the header's cue chooser, monitor and cue toolbar.
         if let MouseEv::Down { button: 1, .. } = m.ev {
             if hdr.contains(m.x, m.y) {
-                if let Some(h) = super::outs_ui::hit(&Self::outs_geo(hdr), m.x, m.y) {
+                if let Some(h) = super::outs_ui::hit(&self.outs_geo(hdr), m.x, m.y) {
                     match h {
                         super::outs_ui::HdrHit::Cue(k) => {
                             out.push(Action::Ui(UiChange::CueView(k)));
@@ -2848,6 +3196,27 @@ impl MixView {
             return true;
         }
         let mg = self.master(r);
+        // 1.17 mix: a click on a meter forgets its clip mark (Shift: every
+        // meter's).
+        if button == 1 {
+            let on = |mr: R| {
+                mr.grow(1.0).contains(x, y)
+                    || super::mixlook::clip_rect(mr).grow(2.0).contains(x, y)
+            };
+            let hit = if x >= r.right() - MASTER_W {
+                on(mg.meter).then_some(0)
+            } else {
+                self.strips(r, ctx)
+                    .into_iter()
+                    .find(|(_, g)| on(g.meter))
+                    .and_then(|(i, _)| ctx.project.tracks.get(i).map(|t| t.id))
+            };
+            if let Some(id) = hit {
+                super::mixlook::clear_clip(if m.mods.shift { None } else { Some(id) });
+                out.push(Action::Redraw);
+                return true;
+            }
+        }
         if x >= r.right() - MASTER_W {
             return self.master_down(m, button, double, &mg, ctx, out);
         }
@@ -3729,3 +4098,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(d);
     }
 }
+
+// 1.17 mix
+#[cfg(test)]
+#[path = "mix117_tests.rs"]
+mod mix117_tests;
