@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (0.67.0, NIRUDAW 1.17)
+## 0.67.0 (2027-01-01, NIRUDAW 1.17.0)
 
 ### Mix, session and drums
 

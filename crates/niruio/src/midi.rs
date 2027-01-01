@@ -1455,7 +1455,18 @@ mod tests {
         input.select(Selection::All);
         wait_for("all", || find(&input).is_some_and(|p| p.connected));
         keys.send(EV_NOTEON, [0, 2, 2], 0, 0);
-        let ev = collect(&mut reader, 1);
+        // All connects every port of the machine: another program's MIDI
+        // clock (0xF8) or other real-time bytes may arrive too; the note
+        // must.
+        let mut ev = Vec::new();
+        wait_for("the note", || {
+            while let Some(e) = reader.pop() {
+                if e.data[0] < 0xF8 {
+                    ev.push(e);
+                }
+            }
+            !ev.is_empty()
+        });
         assert_eq!(&ev[0].data, &[0x90, 2, 2]);
         assert_eq!(reader.dropped(), 0);
         drop(input);
