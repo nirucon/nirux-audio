@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.68.0 (2027-01-01, NIRUDAW 1.18.0)
+
+### Anticipative rendering
+
+- **Anticipative rendering (off by default).** Tracks
+  nothing live reaches (not armed, not monitored, no live MIDI, not a bus,
+  no key input, follower or hardware insert) can be rendered up to their
+  fader about 200 ms ahead of the playhead by a producer thread and its
+  helpers; the audio thread copies them from a ring and runs the fader,
+  pan, automation, meters, sends and the mix at play time. Live tracks
+  keep their latency, mix edits act at once, plugin edits are heard
+  within 30 ms while editing, and a track armed while playing moves to
+  the live side at a chunk with no seam. An empty ring makes the audio
+  thread render the chunk itself (counted); bounce and export are
+  unchanged. Opt in with `"anticipative": true` in `settings.json` or
+  `NIRUDAW_ANTICIPATIVE=1`; `render_ahead_ms` and `ahead_threads` tune it.
+  Rendered ahead, a project nulls with the engine without it at 64, 128
+  and 480 frames, across a loop, and with inline fallbacks.
+- **`rtbench --anticipative` and `perf-gate --anticipative`** run the
+  engine with it and report `ahead_underruns`, `inline_fallbacks`,
+  resyncs, primings, the shallowest depth and the renderer's CPU;
+  `gate/perf-gate.txt` fails a run with any `ahead_underruns`.
+- Measured with `rtbench --jack` at 128 frames (40 tracks, 8 armed
+  inputs recording, 20 seconds): on othala in the balanced power profile,
+  quiet, about 200 dropouts without it and none with it (slowest 0.1 %
+  of blocks 22 to 25 % of the block against about 90 %); with the busy
+  desktop none either way, slowest 0.1 % 43 to 48 % against 59 to 61 %.
+  On studio against REAPER 7.82 with the same project
+  (`tools/reaper-compare.sh`, busy desktop, 128 frames): NIRUDAW none,
+  REAPER 4. No run on either host had an `ahead_underruns` or an inline
+  fallback. Bounce, export and the engine with it off are unchanged
+  (start, play, record and quit checked on both hosts).
+
 ## 0.67.0 (2027-01-01, NIRUDAW 1.17.0)
 
 ### Mix, session and drums
@@ -105,24 +138,6 @@
 
 ### Performance, sample rate and shielding
 
-- **Anticipative rendering (NIRUDAW 1.18, off by default).** Tracks
-  nothing live reaches (not armed, not monitored, no live MIDI, not a bus,
-  no key input, follower or hardware insert) can be rendered up to their
-  fader about 200 ms ahead of the playhead by a producer thread and its
-  helpers; the audio thread copies them from a ring and runs the fader,
-  pan, automation, meters, sends and the mix at play time. Live tracks
-  keep their latency, mix edits act at once, plugin edits are heard
-  within 30 ms while editing, and a track armed while playing moves to
-  the live side at a chunk with no seam. An empty ring makes the audio
-  thread render the chunk itself (counted); bounce and export are
-  unchanged. Opt in with `"anticipative": true` in `settings.json` or
-  `NIRUDAW_ANTICIPATIVE=1`; `render_ahead_ms` and `ahead_threads` tune it.
-  Rendered ahead, a project nulls with the engine without it at 64, 128
-  and 480 frames, across a loop, and with inline fallbacks.
-- **`rtbench --anticipative` and `perf-gate --anticipative`** run the
-  engine with it and report `ahead_underruns`, `inline_fallbacks`,
-  resyncs, primings, the shallowest depth and the renderer's CPU;
-  `gate/perf-gate.txt` fails a run with any `ahead_underruns`.
 - **NIRUDAW records at 128 frames without dropouts on studio.** Three
   things in the worker switch put a heavy project on one thread for a
   block now and then, and one thread's block was longer than PipeWire
