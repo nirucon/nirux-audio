@@ -1,19 +1,49 @@
 # NIRUDAW perf gate (`nirudaw perf-gate`): the limits the runs with the
-# synthetic desktop load must stay within. Keys are MODE.FRAMES.NAME (MODE
-# engine or plain, FRAMES a buffer size, either may be *); the most
-# specific key wins. p50, p99, p999 and max are shares of the block (0.5 =
-# half the block's time); over (callbacks longer than the block) and
-# misses (dropouts: deadline misses or the device's xruns) are per minute.
+# synthetic desktop load must stay within. Keys are [CLASS:]MODE.FRAMES.NAME
+# (MODE engine or plain, FRAMES a buffer size, either may be *; CLASS smt
+# or nosmt, see below); the most specific key wins, a class's over every
+# host's. p50, p99, p999 and max are shares of the block (0.5 = half the
+# block's time); over (callbacks longer than the block) and misses
+# (dropouts: deadline misses or the device's xruns) are per minute.
 #
-# Recording (128 frames) and mixing (256) must not drop out at all.
+# Recording (128 frames) and mixing (256) must not drop out at all, and a
+# callback may never run longer than its block. max is not judged: one
+# callback in a minute may be late for reasons outside NIRUDAW (a firmware
+# interrupt); p99.9 and the misses catch what is ours.
 *.*.misses = 0
 *.*.over = 0
-# The engine's heavy generated project (40 tracks, 8 armed inputs).
-engine.128.p99 = 0.60
-engine.128.p999 = 0.85
-engine.256.p99 = 0.50
-engine.256.p999 = 0.75
-# The plain one-thread client (REAPER-like) at 35 % of the block: the tail
-# is what the system and the desktop add.
-plain.*.p99 = 0.55
-plain.*.p999 = 0.70
+
+# The plain one-thread client (REAPER-like, 35 % of the block): what the
+# system and the desktop add. Healthy hosts (1.17, studio and othala, with
+# and without the shield) keep it within a point or two of 35 %; a host
+# over these has a system problem (power saving, an interrupt storm, no
+# real-time rights), not a NIRUDAW one.
+plain.*.p99 = 0.50
+plain.*.p999 = 0.60
+
+# The engine's heavy generated project (40 tracks, 8 armed inputs, the
+# same CLAP plugins as the REAPER comparison). PipeWire gives a client
+# about 75 % of the block before the graph is late, so p99.9 stays well
+# under that: the margin is what a real project's heavier moments use.
+#
+# Measured with the load (1.17): studio 128 p99 29 %, p99.9 35 %; othala
+# 128 p99 40 %, p99.9 51 %. What the gate must catch: 1.16.2 on studio
+# (the single-thread probe, p99.9 113 %, 69 misses a minute) and a late
+# worker join as in 0.15.93 (one thread carries the project: p50 76 % on
+# studio).
+engine.*.p99 = 0.50
+engine.*.p999 = 0.65
+engine.256.p99 = 0.40
+engine.256.p999 = 0.55
+# nosmt: one thread per core (studio, i5-8500). The audio thread has its
+# core alone and the workers theirs, so the desktop load only adds the
+# scheduler's switches: the tail stays close to the median.
+nosmt:engine.128.p99 = 0.40
+nosmt:engine.128.p999 = 0.50
+nosmt:engine.256.p999 = 0.45
+# smt: two threads per core (othala, urdr). The desktop load runs on the
+# workers' sibling threads and slows them by a third when it does, so the
+# tail is wider than on nosmt for the same project (othala 51 % against
+# studio's 35 %).
+smt:engine.128.p99 = 0.50
+smt:engine.128.p999 = 0.65

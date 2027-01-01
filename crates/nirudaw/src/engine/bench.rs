@@ -139,6 +139,14 @@ pub struct Phase {
     /// 1.16.0: tracks whose sleeping plugins were woken ahead of their
     /// sound (`Status::prewakes`).
     pub prewakes: u64,
+    /// 1.17: single-thread probe slices of the worker switch
+    /// (`Status::dsp_probes`), and the audio thread's waits that found a
+    /// worker held up (`Status::dsp_stalls`).
+    pub probes: u64,
+    pub stalls: u64,
+    /// 1.17: heavy slices one thread carried with a pool there, by
+    /// reason (`Status::dsp_solo`).
+    pub solo: [u64; 6],
 }
 
 /// The whole report.
@@ -1344,6 +1352,11 @@ fn run_in(o: &Opts, dir: &Path) -> Result<Report, String> {
         st.cb.take_max();
         let x0 = xruns(dev);
         let p0 = st.prewakes.load(Ordering::Relaxed);
+        let (pr0, sl0) = (
+            st.dsp_probes.load(Ordering::Relaxed),
+            st.dsp_stalls.load(Ordering::Relaxed),
+        );
+        let solo0: [u64; 6] = std::array::from_fn(|k| st.dsp_solo[k].load(Ordering::Relaxed));
         let w0 = d.blocks.load(Ordering::Relaxed) as usize;
         let ta = tasks();
         let t = Instant::now();
@@ -1369,6 +1382,9 @@ fn run_in(o: &Opts, dir: &Path) -> Result<Report, String> {
             audio_faults: [fb[0].saturating_sub(fa[0]), fb[1].saturating_sub(fa[1])],
             spikes: Spikes::default(),
             prewakes: st.prewakes.load(Ordering::Relaxed) - p0,
+            probes: st.dsp_probes.load(Ordering::Relaxed) - pr0,
+            stalls: st.dsp_stalls.load(Ordering::Relaxed) - sl0,
+            solo: std::array::from_fn(|k| st.dsp_solo[k].load(Ordering::Relaxed) - solo0[k]),
         };
         (ph, (w0, d.blocks.load(Ordering::Relaxed) as usize))
     };
@@ -1582,8 +1598,8 @@ pub fn text(r: &Report) -> String {
             ph.wake_us[0], ph.wake_us[1], ph.wake_us[2], ph.audio_faults[0], ph.audio_faults[1]
         );
         s += &format!(
-            "  process {:.1}% of a core, {:.0} switches/s; {} tracks woken ahead of their sound\n",
-            ph.process_cpu, ph.process_switches, ph.prewakes
+            "  process {:.1}% of a core, {:.0} switches/s; {} tracks woken ahead of their sound; {} single-thread probes, {} worker stalls\n",
+            ph.process_cpu, ph.process_switches, ph.prewakes, ph.probes, ph.stalls
         );
         for t in &ph.threads {
             s += &format!(

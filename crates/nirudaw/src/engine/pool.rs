@@ -120,6 +120,8 @@ pub struct Pool {
     /// The CPUs for the audio thread: the group's, less the cores the
     /// workers are pinned to (empty: not pinned).
     audio: Vec<usize>,
+    /// 1.17: `audio` shares no CPU with a worker's own core.
+    disjoint: bool,
 }
 
 /// The real-time priority for the workers from `NIRUDAW_DSP_PRIO` (a
@@ -238,12 +240,16 @@ impl Pool {
             .as_ref()
             .map(|p| super::topo::audio_cpus(p, threads.len()))
             .unwrap_or_default();
+        let disjoint = plan
+            .as_ref()
+            .is_some_and(|p| super::topo::kept_apart(p, threads.len()));
         Some(Pool {
             shared,
             threads,
             follows: fixed.is_none(),
             limit: rtprio_limit(),
             audio,
+            disjoint,
         })
     }
 
@@ -255,6 +261,17 @@ impl Pool {
     /// to (empty: no pinning).
     pub fn audio_cpus(&self) -> &[usize] {
         &self.audio
+    }
+
+    /// 1.17: whether an audio thread kept to [`Pool::audio_cpus`] can never
+    /// share a core with a worker: the workers are real time (each on its
+    /// own core) and none of their cores is the audio thread's. Then a
+    /// worker the audio thread waits for cannot be waiting for the audio
+    /// thread's core (1.16.1's quit hang), and a wait that looks held up
+    /// is the machine (another real-time thread on the worker's core, or
+    /// a late reading of its CPU time), not an inversion.
+    pub fn apart(&self) -> bool {
+        self.disjoint && self.realtime()
     }
 
     /// The audio thread's CPU set (None: not pinned).
@@ -836,6 +853,80 @@ mod tests {
         started: AtomicBool,
         timed_out: AtomicBool,
         ran: [AtomicU32; 2],
+        /// The longest the spinning worker was away from its loop (ns):
+        /// the machine gave its core to another thread.
+        gap: AtomicU64,
+        /// When the task ended (`now_ns`).
+        ended: AtomicU64,
+    }
+
+    /// A worker that spins counts as running (never held up) only while
+    /// the machine lets it run: on a loaded test machine (the runner's
+    /// other tests, a build) a thread in the normal class can be off its
+    /// core for milliseconds, also between the end of its task and the
+    /// store that marks it done, and the audio thread then rightly counts
+    /// a stall. The timing tests check their claim on rounds in which the
+    /// worker was never away from its loop longer than this and the audio
+    /// thread saw the task done within this of its end, and try again
+    /// otherwise.
+    const AWAY_NS: u64 = 200_000;
+    /// Rounds a timing test tries for one in which the machine let the
+    /// worker run.
+    const ROUNDS: usize = 40;
+
+    /// `f` returns None for a round the machine disturbed (the worker was
+    /// away, see `AWAY_NS`), else the round's result. The first clean
+    /// round's result; None (reported) when no round was clean.
+    fn clean_round<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> Option<T> {
+        for _ in 0..ROUNDS {
+            if let Some(r) = f() {
+                return Some(r);
+            }
+        }
+        eprintln!("{what}: the machine never let the worker run undisturbed in {ROUNDS} rounds (too loaded); not checked");
+        None
+    }
+
+    /// Spin from `t` (`now_ns`, taken before the task said it started)
+    /// until `until()` or `limit`, noting the longest time away from the
+    /// loop in `gap`.
+    fn spin_noting_gaps(
+        gap: &AtomicU64,
+        t: u64,
+        limit: u64,
+        mut until: impl FnMut() -> bool,
+    ) -> bool {
+        let mut last = t;
+        let cpu0 = own_cpu_ns();
+        let done = loop {
+            let now = now_ns();
+            gap.fetch_max(now - last, Ordering::Relaxed);
+            last = now;
+            if until() {
+                break true;
+            }
+            if now - t > limit {
+                break false;
+            }
+            std::hint::spin_loop();
+        };
+        // Its own CPU time against the wall time: time off the core the
+        // loop did not see counts as a gap too.
+        let wall = now_ns() - t;
+        let away = wall.saturating_sub(own_cpu_ns() - cpu0);
+        gap.fetch_max(away, Ordering::Relaxed);
+        done
+    }
+
+    /// The calling thread's CPU time (ns).
+    fn own_cpu_ns() -> u64 {
+        let mut ts = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: plain clock read into a local.
+        unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) };
+        ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
     }
 
     impl Job for HeldUp<'_> {
@@ -850,48 +941,63 @@ mod tests {
             if i != 0 {
                 return;
             }
+            let t = now_ns();
             self.started.store(true, Ordering::SeqCst);
-            let t = std::time::Instant::now();
-            while self.naps.load(Ordering::Relaxed) == 0 {
-                if t.elapsed() > std::time::Duration::from_secs(5) {
-                    self.timed_out.store(true, Ordering::SeqCst);
-                    return;
-                }
-                std::hint::spin_loop();
+            let naps = self.naps;
+            if !spin_noting_gaps(&self.gap, t, 5_000_000_000, || {
+                naps.load(Ordering::Relaxed) != 0
+            }) {
+                self.timed_out.store(true, Ordering::SeqCst);
             }
+            self.ended.store(now_ns(), Ordering::SeqCst);
         }
     }
 
     #[test]
     fn a_held_up_worker_makes_the_audio_thread_nap_not_spin_for_ever() {
-        let pool = Pool::new(1, 0).unwrap();
-        let job = HeldUp {
-            naps: &pool.shared.naps,
-            started: AtomicBool::new(false),
-            timed_out: AtomicBool::new(false),
-            ran: [AtomicU32::new(0), AtomicU32::new(0)],
-        };
-        let t = std::time::Instant::now();
-        pool.run(&job, |lane| {
-            // Let the worker take task 0 first.
-            while !job.started.load(Ordering::SeqCst)
-                && t.elapsed() < std::time::Duration::from_secs(2)
-            {
-                std::hint::spin_loop();
+        clean_round("held-up worker", || {
+            let pool = Pool::new(1, 0).unwrap();
+            let job = HeldUp {
+                naps: &pool.shared.naps,
+                started: AtomicBool::new(false),
+                timed_out: AtomicBool::new(false),
+                ran: [AtomicU32::new(0), AtomicU32::new(0)],
+                gap: AtomicU64::new(0),
+                ended: AtomicU64::new(0),
+            };
+            let t = std::time::Instant::now();
+            let mut stalls = 0;
+            let mut late = 0;
+            pool.run(&job, |lane| {
+                // Let the worker take task 0 first.
+                while !job.started.load(Ordering::SeqCst)
+                    && t.elapsed() < std::time::Duration::from_secs(2)
+                {
+                    std::hint::spin_loop();
+                }
+                lane.finish(0, false);
+                late = now_ns().saturating_sub(job.ended.load(Ordering::SeqCst));
+                stalls = pool.stalls();
+                lane.finish(1, false);
+            });
+            // Whatever the load: the audio thread gave way (the worker only
+            // finishes once it naps) and every task ran once.
+            assert!(job.started.load(Ordering::SeqCst), "the worker took task 0");
+            assert!(
+                !job.timed_out.load(Ordering::SeqCst),
+                "the audio thread never gave way"
+            );
+            assert!(pool.shared.naps.load(Ordering::Relaxed) >= 1);
+            assert!(t.elapsed() < std::time::Duration::from_secs(2));
+            assert!(job.ran.iter().all(|r| r.load(Ordering::Relaxed) == 1));
+            // It ran (spinning) all the while: busy, not held up. Only
+            // when the machine let it run.
+            if job.gap.load(Ordering::Relaxed) > AWAY_NS || late > AWAY_NS {
+                return None;
             }
-            lane.finish(0, false);
-            lane.finish(1, false);
+            assert_eq!(stalls, 0);
+            Some(())
         });
-        assert!(job.started.load(Ordering::SeqCst), "the worker took task 0");
-        assert!(
-            !job.timed_out.load(Ordering::SeqCst),
-            "the audio thread never gave way"
-        );
-        assert!(pool.shared.naps.load(Ordering::Relaxed) >= 1);
-        // It ran (spinning) all the while: busy, not held up.
-        assert_eq!(pool.stalls(), 0);
-        assert!(t.elapsed() < std::time::Duration::from_secs(2));
-        assert!(job.ran.iter().all(|r| r.load(Ordering::Relaxed) == 1));
     }
 
     /// Task 0 on a worker, `stop` long: sleeping (the worker does not
@@ -900,6 +1006,10 @@ mod tests {
         sleep: bool,
         ms: u64,
         started: AtomicBool,
+        /// The longest the spinning worker was away from its loop (ns).
+        gap: AtomicU64,
+        /// When the task ended (`now_ns`).
+        ended: AtomicU64,
     }
 
     impl Job for Long {
@@ -913,52 +1023,83 @@ mod tests {
             if i != 0 {
                 return;
             }
+            let t = now_ns();
             self.started.store(true, Ordering::SeqCst);
-            let d = std::time::Duration::from_millis(self.ms);
             if self.sleep {
-                std::thread::sleep(d);
+                std::thread::sleep(std::time::Duration::from_millis(self.ms));
             } else {
-                let t = std::time::Instant::now();
-                while t.elapsed() < d {
-                    std::hint::spin_loop();
-                }
+                spin_noting_gaps(&self.gap, t, self.ms * 1_000_000, || false);
             }
+            self.ended.store(now_ns(), Ordering::SeqCst);
         }
     }
 
-    fn run_long(sleep: bool, ms: u64) -> (u64, u64) {
+    /// Task 0 of a `Long` on the one worker: (stalls, naps) of the audio
+    /// thread's wait for it (the wait for the pool to empty afterwards
+    /// left out), and whether the machine disturbed the round: the
+    /// spinning worker was away from its core, or its task was seen done
+    /// late (`AWAY_NS`), or the wait for a task of no length took long
+    /// enough to nap.
+    fn run_long(sleep: bool, ms: u64) -> ((u64, u64), bool) {
         let pool = Pool::new(1, 0).unwrap();
         let job = Long {
             sleep,
             ms,
             started: AtomicBool::new(false),
+            gap: AtomicU64::new(0),
+            ended: AtomicU64::new(0),
         };
         let t = std::time::Instant::now();
+        let mut seen = (0, 0);
+        let (mut waited, mut late) = (0, 0);
         pool.run(&job, |lane| {
             while !job.started.load(Ordering::SeqCst)
                 && t.elapsed() < std::time::Duration::from_secs(2)
             {
                 std::hint::spin_loop();
             }
+            let w0 = now_ns();
             lane.finish(0, false);
+            let now = now_ns();
+            waited = now - w0;
+            late = now.saturating_sub(job.ended.load(Ordering::SeqCst));
+            seen = (pool.stalls(), pool.shared.naps.load(Ordering::Relaxed));
             lane.finish(1, false);
         });
         assert!(job.started.load(Ordering::SeqCst), "the worker took task 0");
-        (pool.stalls(), pool.shared.naps.load(Ordering::Relaxed))
+        let disturbed = if sleep {
+            false
+        } else if ms == 0 {
+            waited >= STALL_SPIN_NS / 2
+        } else {
+            job.gap.load(Ordering::Relaxed) > AWAY_NS || late > AWAY_NS
+        };
+        (seen, disturbed)
     }
 
     #[test]
     fn a_worker_that_does_not_run_counts_as_a_stall_a_busy_one_does_not() {
-        // Held up (not running) for 30 ms: one stall.
-        let (stalls, naps) = run_long(true, 30);
-        assert_eq!((stalls, naps), (1, 1));
+        // Held up (not running) for 30 ms: one stall, one nap (however
+        // busy the machine is: a sleeping worker never runs).
+        let (seen, _) = run_long(true, 30);
+        assert_eq!(seen, (1, 1));
         // Busy with a long track for 30 ms: naps, no stall (the workers
         // stay on).
-        let (stalls, naps) = run_long(false, 30);
-        assert_eq!((stalls, naps), (0, 1));
+        let r = clean_round("busy worker", || {
+            let (seen, disturbed) = run_long(false, 30);
+            (!disturbed).then_some(seen)
+        });
+        if let Some(seen) = r {
+            assert_eq!(seen, (0, 1));
+        }
         // A short task: no nap at all.
-        let (stalls, naps) = run_long(false, 0);
-        assert_eq!((stalls, naps), (0, 0));
+        let r = clean_round("short task", || {
+            let (seen, disturbed) = run_long(false, 0);
+            (!disturbed).then_some(seen)
+        });
+        if let Some(seen) = r {
+            assert_eq!(seen, (0, 0));
+        }
     }
 
     /// The real thing, with real-time threads on one CPU (needs root or

@@ -3397,3 +3397,92 @@ fn small_blocks_bring_the_workers_in_early() {
         sw.learn(0.9, len, rate, on, probe);
     }
 }
+
+/// 1.17 perf: studio (i5-8500, 40 tracks at 128 frames) needs about 76 %
+/// of the block on one thread and about 60 % summed on the workers. The
+/// switch's single-thread probe a second was such a 76 % block where
+/// PipeWire leaves about 75 %: 12 dropouts in 20 s. A probe runs only
+/// while the summed time is under the share at which the workers come
+/// on, so it is never a slice heavier than one thread carries anyway;
+/// a light load still turns the workers off.
+#[test]
+fn a_probe_slice_is_never_heavier_than_what_one_thread_carries() {
+    use super::rt::{par_off, par_on, probe_max, ParSwitch};
+    let rate = 48000.0;
+    let secs = |s: f32, len: usize| (s * rate / len as f32) as usize;
+    for len in [64usize, 128, 256, 512, 1024] {
+        assert!(probe_max(len) <= par_on(len), "{len}");
+        assert!(probe_max(len) > par_off(len), "{len}");
+    }
+    // Studio's project at 128: on, and in 20 s not one probe.
+    let len = 128;
+    let mut sw = ParSwitch::default();
+    let mut probes = 0;
+    for _ in 0..secs(20.0, len) {
+        let (on, probe) = sw.plan(len, rate);
+        probes += probe as usize;
+        sw.learn(if on { 0.6 } else { 0.76 }, len, rate, on, probe);
+    }
+    assert!(sw.par);
+    assert!(probes <= 1, "{probes} probes at 76 % of the block");
+    // The load falls to 10 % on one thread (15 % summed, under
+    // `par_off`): off again within a few seconds.
+    for _ in 0..secs(3.0, len) {
+        let (on, probe) = sw.plan(len, rate);
+        sw.learn(if on { 0.15 } else { 0.1 }, len, rate, on, probe);
+    }
+    assert!(!sw.par, "off again");
+    // Summed 0.25 (under `par_on`, over `par_off`) but one thread needs
+    // only 0.1: the probe is safe there, and finds it.
+    let mut sw = ParSwitch {
+        par: true,
+        work: 0.5,
+        work_par: 0.5,
+        ..ParSwitch::default()
+    };
+    let mut probes = 0;
+    for _ in 0..secs(6.0, len) {
+        let (on, probe) = sw.plan(len, rate);
+        probes += probe as usize;
+        sw.learn(if on { 0.25 } else { 0.1 }, len, rate, on, probe);
+        if !sw.par {
+            break;
+        }
+    }
+    assert!(probes >= 1 && !sw.par, "{probes} probes, par {}", sw.par);
+}
+
+/// 1.17 perf: switched on by one heavy slice while the average was still
+/// low (a project starting), the single-thread estimate stayed low on the
+/// workers (it only falls there), so the switch went off when the hold
+/// ran out, one thread carried a heavy slice and the hold came on again:
+/// on studio one slice at 76 % of the block every 10 s at 128 frames. A
+/// heavy slice now lifts the estimate too: the workers stay on.
+#[test]
+fn a_heavy_slice_keeps_the_workers_on_after_its_hold() {
+    use super::rt::{par_on, ParSwitch, PAR_PEAK};
+    let (rate, len) = (48000.0, 128usize);
+    let secs = |s: f32| (s * rate / len as f32) as usize;
+    let mut sw = ParSwitch::default();
+    // A few light blocks (the project loading), then the first heavy
+    // one: on through the hold.
+    for _ in 0..20 {
+        sw.learn(0.05, len, rate, false, false);
+    }
+    let (on, _) = sw.plan(len, rate);
+    assert!(!on);
+    sw.learn(PAR_PEAK + 0.16, len, rate, false, false);
+    assert!(sw.par);
+    // 30 s of the heavy project: 60 % summed on the workers, 76 % when
+    // one thread has it. Not one slice on one thread.
+    let mut solo = 0;
+    for _ in 0..secs(30.0) {
+        let (on, probe) = sw.plan(len, rate);
+        if !on {
+            solo += 1;
+        }
+        sw.learn(if on { 0.6 } else { 0.76 }, len, rate, on, probe);
+    }
+    assert_eq!(solo, 0, "slices on one thread");
+    assert!(sw.work > par_on(len));
+}

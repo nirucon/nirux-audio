@@ -80,6 +80,8 @@ pub struct Report {
     pub version: String,
     pub host: String,
     pub cpu: String,
+    /// 1.17: the host class the limits were chosen for (`host_class`).
+    pub class: String,
     pub label: String,
     /// The CPU's governor and energy preference ("performance /
     /// performance"): a CPU that clocks down between blocks makes every
@@ -111,15 +113,38 @@ pub fn power_state(cpu: &Path) -> String {
 /// One limit: `MODE.FRAMES.KEY = VALUE` (MODE and FRAMES may be `*`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Limit {
+    /// 1.17: the host class it is for (`smt`, `nosmt`; `*`: every host).
+    pub class: String,
     pub mode: String,
     pub frames: String,
     pub key: String,
     pub value: f64,
 }
 
-/// `key = value` lines, `#` comments; keys `MODE.FRAMES.NAME` where NAME
-/// is p50, p99, p999, max (shares, 0.5 = half the block), over, misses
-/// (counts per minute of playing) or wake_p99_us.
+/// `key = value` lines, `#` comments; keys `[CLASS:]MODE.FRAMES.NAME`
+/// where NAME is p50, p99, p999, max (shares, 0.5 = half the block), over,
+/// misses (counts per minute of playing) or wake_p99_us, and CLASS (1.17)
+/// a host class ([`host_class`]: `smt` or `nosmt`).
+pub const CLASSES: &[&str] = &["smt", "nosmt"];
+
+/// 1.17: the host class for per-class limits: `smt` when the cores have
+/// two threads each (othala, urdr), `nosmt` when they have one (studio,
+/// the i5-8500): there the audio thread owns its core alone and every
+/// worker shares its core with whatever else runs.
+pub fn host_class(cores: usize, threads: usize) -> &'static str {
+    if threads > cores {
+        "smt"
+    } else {
+        "nosmt"
+    }
+}
+
+/// This machine's class.
+pub fn machine_class() -> &'static str {
+    let p = crate::engine::topo::machine().plan(None);
+    host_class(p.cores, p.threads)
+}
+
 pub fn parse_gate(text: &str) -> Result<Vec<Limit>, String> {
     let mut v = Vec::new();
     for (n, line) in text.lines().enumerate() {
@@ -129,6 +154,15 @@ pub fn parse_gate(text: &str) -> Result<Vec<Limit>, String> {
         }
         let bad = |why: &str| format!("line {}: {why}: {line}", n + 1);
         let (k, val) = line.split_once('=').ok_or_else(|| bad("no ="))?;
+        let (class, k) = match k.trim().split_once(':') {
+            Some((c, rest)) => {
+                if !CLASSES.contains(&c.trim()) {
+                    return Err(bad("CLASS is smt or nosmt"));
+                }
+                (c.trim(), rest)
+            }
+            None => ("*", k),
+        };
         let parts: Vec<&str> = k.trim().split('.').collect();
         let [mode, frames, key] = parts[..] else {
             return Err(bad("the key is not MODE.FRAMES.NAME"));
@@ -147,6 +181,7 @@ pub fn parse_gate(text: &str) -> Result<Vec<Limit>, String> {
         }
         let value: f64 = val.trim().parse().map_err(|_| bad("not a number"))?;
         v.push(Limit {
+            class: class.into(),
             mode: mode.into(),
             frames: frames.into(),
             key: key.into(),
@@ -156,18 +191,24 @@ pub fn parse_gate(text: &str) -> Result<Vec<Limit>, String> {
     Ok(v)
 }
 
-/// The limits a run breaks. The most specific limit for a key wins
-/// (MODE.FRAMES over MODE.* over *.FRAMES over *.*). Counts are per
-/// minute of playing.
+/// The limits a run breaks on this machine ([`judge_as`]).
 pub fn judge(run: &Run, limits: &[Limit]) -> Vec<String> {
+    judge_as(run, limits, machine_class())
+}
+
+/// The limits a run breaks on a host of `class`. The most specific limit
+/// for a key wins (a class's over every host's, then MODE.FRAMES over
+/// MODE.* over *.FRAMES over *.*). Counts are per minute of playing.
+pub fn judge_as(run: &Run, limits: &[Limit], class: &str) -> Vec<String> {
     let fr = run.frames.to_string();
     let rank = |l: &Limit| -> Option<u8> {
+        let c = l.class == class;
         let m = l.mode == run.mode;
         let f = l.frames == fr;
-        if (!m && l.mode != "*") || (!f && l.frames != "*") {
+        if (!c && l.class != "*") || (!m && l.mode != "*") || (!f && l.frames != "*") {
             return None;
         }
-        Some(u8::from(m) * 2 + u8::from(f))
+        Some(u8::from(c) * 4 + u8::from(m) * 2 + u8::from(f))
     };
     let mut best: Vec<(&str, u8, &Limit)> = Vec::new();
     for l in limits {
@@ -922,6 +963,7 @@ pub fn run(o: &Opts, limits: &[Limit]) -> Result<Report, String> {
         version: env!("CARGO_PKG_VERSION").into(),
         host: hostname(),
         cpu: crate::engine::topo::machine().plan(None).summary(),
+        class: machine_class().into(),
         label: o.label.clone(),
         power: power_state(Path::new("/sys/devices/system/cpu")),
         runs,
@@ -953,7 +995,7 @@ pub fn line(r: &Run) -> String {
 /// The report in words.
 pub fn text(r: &Report) -> String {
     let mut s = format!(
-        "NIRUDAW {} perf gate on {}{}\ncpu: {}\n",
+        "NIRUDAW {} perf gate on {}{}\ncpu: {} (limits for class {})\n",
         r.version,
         r.host,
         if r.label.is_empty() {
@@ -961,7 +1003,8 @@ pub fn text(r: &Report) -> String {
         } else {
             format!(" ({})", r.label)
         },
-        r.cpu
+        r.cpu,
+        r.class
     );
     if let Some(d) = r.runs.first().map(|x| x.driver.clone()) {
         s += &format!("driver: {d}\n");
@@ -991,6 +1034,23 @@ pub fn cli(args: &[String]) -> i32 {
     }
     if args.first().map(String::as_str) == Some("--child-plain") {
         return child_plain(&args[1..]);
+    }
+    if args.first().map(String::as_str) == Some("--child-calibrate") {
+        // 1.17: the plain client's stages for `--frames N` (and
+        // `--plain-share X`), for tools/reaper-compare.sh.
+        let mut frames = 128usize;
+        let mut share = Opts::default().plain_share;
+        let mut it = args[1..].iter();
+        while let Some(a) = it.next() {
+            let v = it.next().and_then(|v| v.parse::<f64>().ok());
+            match (a.as_str(), v) {
+                ("--frames", Some(v)) if v >= 1.0 => frames = v as usize,
+                ("--plain-share", Some(v)) if v > 0.0 && v < 1.0 => share = v,
+                _ => return 2,
+            }
+        }
+        println!("{}", calibrate(frames, share));
+        return 0;
     }
     let mut o = Opts::default();
     let mut it = args.iter();
@@ -1212,6 +1272,45 @@ mod tests {
         assert!(l.iter().any(|l| l.frames == "128"));
     }
 
+    /// 1.17: the built-in limits pass the healthy hosts' runs (measured
+    /// with the load) and catch the regressions they are there for.
+    #[test]
+    fn the_built_in_gate_passes_healthy_hosts_and_catches_the_regressions() {
+        let l = parse_gate(DEFAULT_GATE).unwrap();
+        let r = |mode: &str, frames, p99, p999, misses| {
+            let mut x = run(mode, frames, p99, misses);
+            x.secs = 20.0;
+            x.p999 = p999;
+            x
+        };
+        let healthy = [
+            ("nosmt", r("engine", 128, 0.29, 0.35, 0)),
+            ("nosmt", r("engine", 256, 0.25, 0.285, 0)),
+            ("nosmt", r("plain", 128, 0.357, 0.36, 0)),
+            ("smt", r("engine", 128, 0.405, 0.51, 0)),
+            ("smt", r("engine", 256, 0.30, 0.40, 0)),
+            ("smt", r("plain", 256, 0.36, 0.37, 0)),
+        ];
+        for (class, run) in &healthy {
+            let f = judge_as(run, &l, class);
+            assert!(f.is_empty(), "{class} {} {}: {f:?}", run.mode, run.frames);
+        }
+        let caught = [
+            // 1.16.2 on studio: the probe slice.
+            ("nosmt", r("engine", 128, 0.29, 1.135, 23)),
+            // 0.15.93: the workers join late, one thread carries it.
+            ("nosmt", r("engine", 128, 0.78, 0.80, 0)),
+            ("smt", r("engine", 128, 0.62, 0.70, 0)),
+            // studio's probe without the misses: the tail alone.
+            ("nosmt", r("engine", 128, 0.22, 0.76, 0)),
+            // A plain client that drops out under the shield.
+            ("smt", r("plain", 128, 0.36, 0.37, 1)),
+        ];
+        for (class, run) in &caught {
+            assert!(!judge_as(run, &l, class).is_empty(), "{class} {run:?}");
+        }
+    }
+
     #[test]
     fn bad_gate_lines_are_refused() {
         assert!(parse_gate("engine.128.p99\n").is_err());
@@ -1234,6 +1333,28 @@ mod tests {
         let f = judge(&run("plain", 128, 0.1, 1), &l);
         assert_eq!(f.len(), 1);
         assert!(f[0].contains("misses 2.0/min"), "{f:?}");
+    }
+
+    #[test]
+    fn a_host_class_limit_wins_over_every_hosts() {
+        let l = parse_gate(
+            "*.*.misses = 0\nnosmt:engine.128.misses = 3\nengine.128.p999 = 0.5\nsmt:engine.*.p999 = 0.4\n",
+        )
+        .unwrap();
+        assert_eq!(l[1].class, "nosmt");
+        assert_eq!(l[0].class, "*");
+        // 30 s, 1 miss: 2 a minute.
+        let r = run("engine", 128, 0.1, 1);
+        assert!(judge_as(&r, &l, "nosmt").is_empty());
+        assert_eq!(judge_as(&r, &l, "smt").len(), 1);
+        let mut r = run("engine", 128, 0.1, 0);
+        r.p999 = 0.45;
+        assert!(judge_as(&r, &l, "nosmt").is_empty());
+        assert_eq!(judge_as(&r, &l, "smt").len(), 1, "the class's own p999");
+        // The plain client takes no class limit for the engine.
+        assert_eq!(judge_as(&run("plain", 128, 0.1, 1), &l, "nosmt").len(), 1);
+        assert!(parse_gate("vm:engine.128.p99 = 1\n").is_err());
+        assert_eq!((host_class(6, 12), host_class(6, 6)), ("smt", "nosmt"));
     }
 
     #[test]
