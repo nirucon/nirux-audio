@@ -40,11 +40,13 @@ pub mod generate;
 pub mod glue; // 1.6.2 snap
 pub mod groove;
 pub mod groups;
+pub mod humanvel; // 1.17 human velocities
 pub mod hwinsert; // 1.9.0 hw
 pub mod iomap; // 1.6.5 io
 pub mod ipc;
 pub mod keepdi;
 pub mod links;
+pub mod loading;
 // 1.8.0 master
 pub mod macros;
 pub mod masters;
@@ -54,6 +56,8 @@ pub mod machine;
 pub mod mediatools;
 pub mod midiedit;
 pub mod mirror;
+pub mod mixlevel; // 1.17 mix
+pub mod mixversions; // 1.17 mix
 pub mod model;
 // 1.6.1 mod
 pub mod modulate;
@@ -68,6 +72,7 @@ pub(crate) mod presetcheck; // 1.8.0 strips
 pub mod project;
 pub mod projtemplates; // 1.11.0 proj
 pub mod punch;
+pub mod pwgraph; // 1.17 graph check
 pub mod quantize; // 1.11.0 quant2
 pub mod quitsig; // 1.12.1 quit
 pub mod recmode;
@@ -75,7 +80,8 @@ pub mod recsafety;
 pub mod retime;
 pub mod rpp;
 pub mod scales;
-// 1.5.2 lyrics
+pub mod session; // 1.17 session
+                 // 1.5.2 lyrics
 pub mod lyricsync;
 pub mod setlist;
 pub mod smf;
@@ -92,6 +98,7 @@ pub mod trigger; // 1.13.0 trigger
                  // 1.5.1 tune
 pub mod tuning;
 pub mod ui;
+pub mod userlib; // 1.17 library sync
 pub mod variation;
 pub mod vault;
 pub mod views; // 1.6.2 sizes

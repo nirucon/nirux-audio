@@ -136,6 +136,22 @@ pub fn pair(rate: f32, midi: Option<niruio::midi::MidiReader>) -> (Host, Rt) {
 
 struct Resolver<'a> {
     host: &'a mut Host,
+    /// 1.17 load: told of each audio file opened.
+    on: &'a mut dyn FnMut(LoadStep),
+    opened: usize,
+}
+
+/// 1.17 load: a step of a project's load, for the LOADING overlay.
+#[derive(Clone, Copy, Debug)]
+pub enum LoadStep<'a> {
+    /// Plugin `done` of `total` is being made or given its state.
+    Plugin {
+        done: usize,
+        total: usize,
+        name: &'a str,
+    },
+    /// `done` audio files opened (the total comes with the last).
+    Audio { done: usize, total: usize },
 }
 
 impl Resolve for Resolver<'_> {
@@ -161,6 +177,11 @@ impl Resolve for Resolver<'_> {
         if let Some(m) = self.host.media.get(file) {
             return Some(m.clone());
         }
+        self.opened += 1;
+        (self.on)(LoadStep::Audio {
+            done: self.opened,
+            total: 0,
+        });
         let m = Arc::new(Media::open(&self.host.dir.join(file)).ok()?);
         self.host.media.insert(file.to_string(), m.clone());
         Some(m)
@@ -312,6 +333,11 @@ impl Host {
     }
 
     pub fn sync(&mut self, p: &Project, dir: &Path) -> u64 {
+        self.sync_with(p, dir, &mut |_| {})
+    }
+
+    /// `sync`, telling `on` what it is loading (1.17: a project's open).
+    pub fn sync_with(&mut self, p: &Project, dir: &Path, on: &mut dyn FnMut(LoadStep)) -> u64 {
         if self.dir != dir {
             self.dir = dir.to_path_buf();
             self.media.clear();
@@ -343,7 +369,13 @@ impl Host {
         for s in &p.master.fx {
             want.push((0, s.id, s));
         }
-        for (track, id, s) in &want {
+        let total = want.len();
+        for (k, (track, id, s)) in want.iter().enumerate() {
+            on(LoadStep::Plugin {
+                done: k,
+                total,
+                name: crate::plugins::find(&s.plugin).map_or(s.plugin.as_str(), |e| e.name),
+            });
             // A plugin made ready on the preload thread replaces whatever
             // ran under this id (a fresh instance, its samples read).
             if let Some(st) = self
@@ -465,7 +497,11 @@ impl Host {
             lowlat.as_ref().unwrap_or(p),
             self.rate,
             serial,
-            &mut Resolver { host: self },
+            &mut Resolver {
+                host: self,
+                on: &mut *on,
+                opened: 0,
+            },
         );
         prog.only = self.only;
         self.mix_delay = prog.mix_delay;

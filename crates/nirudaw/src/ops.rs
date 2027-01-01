@@ -475,6 +475,12 @@ pub enum Op {
     DiscardPreFeel {
         clips: Vec<u32>,
     },
+    // 1.17 mix
+    /// The project's mix versions and mix hints (`mixversions`).
+    SetMixing {
+        #[serde(default)]
+        mixing: Option<crate::mixversions::Mixing>,
+    },
     /// FEEL off (or on again) for these clips without baking.
     ClipFeel {
         clips: Vec<u32>,
@@ -659,6 +665,7 @@ impl Op {
                 _ => "FEEL off".into(),
             },
             Op::BakeFeel { .. } => "Bake feel".into(),
+            Op::SetMixing { .. } => "Mix versions".into(),
             Op::RestoreFeel { .. } => "Restore pre-feel".into(),
             Op::DiscardPreFeel { .. } => "Discard pre-feel".into(),
             Op::ClipFeel { off: true, .. } => "Feel off for clip".into(),
@@ -1402,6 +1409,14 @@ fn apply_op(p: &mut Project, op: &Op) -> Result<(), String> {
         }
         Op::AddClip { track, clip } => {
             let id = p.new_id();
+            // 1.17 names: a clip another track named takes this one's name.
+            let adopted = p.track(*track).and_then(|to| {
+                crate::model::adopt_name(
+                    &clip.name,
+                    p.tracks.iter().map(|o| o.name.as_str()),
+                    &to.name,
+                )
+            });
             let t = track_mut(p, *track)?;
             if t.kind == TrackKind::Bus {
                 return Err("busses have no clips".into());
@@ -1411,6 +1426,9 @@ fn apply_op(p: &mut Project, op: &Op) -> Result<(), String> {
             }
             let mut c = clip.clone();
             c.id = id;
+            if let Some(n) = adopted {
+                c.name = n;
+            }
             if c.name.is_empty() && c.is_midi() {
                 // "SYNTH T2": named after the track and the take.
                 c.name = crate::model::next_take_name(t);
@@ -1459,6 +1477,14 @@ fn apply_op(p: &mut Project, op: &Op) -> Result<(), String> {
                 } else {
                     ti
                 };
+                if to != ti {
+                    // 1.17 names: "SAMPLE T1" moved to SNARE is "SNARE T1".
+                    if let Some(n) =
+                        crate::model::follow_name(&c.name, &p.tracks[ti].name, &p.tracks[to].name)
+                    {
+                        c.name = n;
+                    }
+                }
                 insert_sorted(Arc::make_mut(&mut p.tracks[to]), c);
             }
         }
@@ -1761,6 +1787,10 @@ fn apply_op(p: &mut Project, op: &Op) -> Result<(), String> {
             for (id, st) in states {
                 p.slot_mut(*id).ok_or("no such plugin")?.state = st.clone();
             }
+        }
+        // 1.17 mix
+        Op::SetMixing { mixing } => {
+            p.mixing = mixing.clone().filter(|m| !m.is_empty()).map(Box::new);
         }
         // 1.16 feel
         Op::SetFeel { feel } => {
@@ -2715,6 +2745,86 @@ mod tests {
         assert_eq!(names, ["GIT AMBIENT L T1", "my riff"]);
         h.undo(&mut p);
         assert_eq!(p, before);
+    }
+
+    /// 1.17 names (the owner's "SAMPLE T1" on SNARE): a clip copied or
+    /// moved from the track SAMPLE onto SAMPLE 2 is "SAMPLE 2 T1", so a
+    /// rename of SAMPLE 2 to SNARE makes it "SNARE T1". Typed names stay.
+    #[test]
+    fn a_clip_copied_or_moved_to_another_track_takes_its_name() {
+        let mut p = Project::new("names");
+        for name in ["SAMPLE", "SAMPLE 2", "SAMPLE 3"] {
+            apply(
+                &mut p,
+                &Op::AddTrack {
+                    kind: TrackKind::Instrument,
+                    name: name.into(),
+                    plugin: None,
+                    index: None,
+                },
+            )
+            .unwrap();
+        }
+        let (a, b, c) = (p.tracks[0].id, p.tracks[1].id, p.tracks[2].id);
+        let k = midi_clip(0.0, 4.0, vec![]);
+        apply(&mut p, &Op::AddClip { track: a, clip: k }).unwrap();
+        let first = p.tracks[0].clips[0].as_ref().clone();
+        assert_eq!(first.name, "SAMPLE T1");
+        // A paste (or Alt+drag copy) on SAMPLE 2 keeps the take number.
+        apply(
+            &mut p,
+            &Op::AddClip {
+                track: b,
+                clip: first.clone(),
+            },
+        )
+        .unwrap();
+        assert_eq!(p.tracks[1].clips[0].name, "SAMPLE 2 T1");
+        // A typed name stays on a copy.
+        let mut typed = first.clone();
+        typed.name = "Verse groove".into();
+        apply(
+            &mut p,
+            &Op::AddClip {
+                track: c,
+                clip: typed,
+            },
+        )
+        .unwrap();
+        assert_eq!(p.tracks[2].clips[0].name, "Verse groove");
+        // A copy on its own track keeps its name.
+        apply(
+            &mut p,
+            &Op::AddClip {
+                track: a,
+                clip: first.clone(),
+            },
+        )
+        .unwrap();
+        assert!(p.tracks[0].clips.iter().all(|x| x.name == "SAMPLE T1"));
+        // Moved down a track: the move takes the new track's name.
+        apply(
+            &mut p,
+            &Op::MoveClips {
+                ids: vec![first.id],
+                beats: 8.0,
+                tracks: 2,
+            },
+        )
+        .unwrap();
+        let moved = p.find_clip(first.id).unwrap();
+        assert_eq!(moved.0.id, c);
+        assert_eq!(moved.1.name, "SAMPLE 3 T1");
+        // The rename then follows.
+        apply(
+            &mut p,
+            &Op::SetTrack {
+                id: b,
+                field: TrackField::Name("SNARE".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(p.tracks[1].clips[0].name, "SNARE T1");
     }
 
     /// One example of every Op kind, applied, undone and redone.

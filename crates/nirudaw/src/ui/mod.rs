@@ -47,9 +47,12 @@ pub mod inserts; // 1.6.6 mix
 pub mod keymap;
 pub mod lanes;
 pub mod live;
+pub mod loadui;
 pub mod lyrics_lane;
 pub mod menu;
 pub mod mix;
+pub mod mixlook; // 1.17 mix
+pub mod mixvers_ui; // 1.17 mix
 #[cfg(test)]
 mod nav_tests; // 1.11.0 nav
 pub mod newtrack; // 1.6.6 tracks
@@ -66,6 +69,7 @@ pub mod record;
 pub mod samples;
 pub mod scrollbar; // 1.11.0 nav
 pub mod seg;
+pub mod sessionline; // 1.17 session
 pub mod shapes;
 pub mod sizes; // 1.6.2 sizes
 pub mod smooth; // 1.11.0 nav
@@ -88,6 +92,8 @@ pub mod zoomgroup; // 1.11.0 tools
 /// `--no-engine-start` (or `NIRUDAW_NO_SPAWN=1`) only connects: the UI
 /// waits for an engine someone else starts (tests use the fake engine).
 pub fn run(args: &[String]) -> i32 {
+    // 1.17 library sync: library changes from other computers first.
+    let _ = crate::vault::library_before_start();
     let spawn = !args.iter().any(|a| a == "--no-engine-start")
         && std::env::var_os("NIRUDAW_NO_SPAWN").is_none();
     match app::App::new(spawn) {

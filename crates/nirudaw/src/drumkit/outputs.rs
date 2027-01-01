@@ -6,6 +6,13 @@
 //! latency (PDC) so close and room stay in phase, and the instrument no
 //! longer plays those drums on its main output (their MAIN switch off):
 //! nothing is heard twice. One undo step.
+//!
+//! 1.17: a NIRUDRUMS 2.0 pack kit says which outputs it plays into
+//! (`outputs_used`). A 1.x kit (the built-in kit, DrumGizmo, SFZ, WAV
+//! folders) says nothing useful, so the notes decide: the close mics of
+//! the drums the track's clips play (through its note map), with the
+//! overheads and the room that hear every drum. SHOW ALL OUTPUTS makes
+//! the rest.
 use crate::drumkit::string_slot;
 use crate::model::*;
 use crate::ops::{Op, TrackField};
@@ -50,6 +57,133 @@ pub fn used_outputs(t: &Track) -> Vec<usize> {
     }
 }
 
+// 1.17 drums
+/// Whether track `t`'s kit is a NIRUDRUMS 2.0 pack kit (a kit map or a
+/// kit spec of packs): its `outputs_used` is exact.
+pub fn pack_kit(t: &Track, dir: Option<&std::path::Path>) -> bool {
+    let Some(s) = t.instrument.as_ref().filter(|s| s.plugin == "nirudrums") else {
+        return false;
+    };
+    let some = |k: &str| string_slot(&s.state, k).is_some_and(|v| !v.trim().is_empty());
+    if some("kitspec") || some("kitmap") {
+        return true;
+    }
+    dir.and_then(|d| crate::drumkit::totracks::kit_path(t, d))
+        .is_some_and(|k| niruaudio::drumpack::is_kit_pack(&k))
+}
+
+/// The notes track `t` plays: its own MIDI clips and the clips of the
+/// track it takes its notes from (ONE MIDI TRACK).
+fn played_keys(p: &Project, t: &Track) -> Vec<u8> {
+    let mut keys = [false; 128];
+    let src = t.x.midi_from.and_then(|m| p.track(m));
+    for c in t
+        .clips
+        .iter()
+        .chain(src.iter().flat_map(|s| s.clips.iter()))
+    {
+        if c.mute {
+            continue;
+        }
+        if let ClipData::Midi { takes, .. } = &c.data {
+            for take in takes {
+                for n in &take.notes {
+                    keys[n.2 as usize & 127] = true;
+                }
+            }
+        }
+    }
+    (0..128u8).filter(|k| keys[*k as usize]).collect()
+}
+
+/// The outputs the notes of a 1.x NIRUDRUMS kit reach: each key's drum
+/// (the track's note map; General MIDI for the kit's own map) to its
+/// close mic, and the overheads and the room, which hear every drum.
+/// Without notes: the usual kit (kick, snare, toms, hi-hat, ride,
+/// cymbals) and those two.
+pub fn note_outputs(p: &Project, t: &Track) -> Vec<usize> {
+    use nirudrums::kit as k;
+    use nirudrums::mapping as m;
+    let n = outputs_of(t).len();
+    let mut used = vec![false; n];
+    let map = t
+        .instrument
+        .as_ref()
+        .and_then(|s| {
+            let e = crate::plugins::find(&s.plugin)?;
+            let i = e.param("mapping")?;
+            let mut v = 0.0;
+            e.with_values(&s.state, |x| {
+                v = x.get(i).copied().unwrap_or(0.0);
+                x.to_vec()
+            });
+            Some(v.round().max(0.0) as usize)
+        })
+        .unwrap_or(0);
+    let map = if map >= m::KIT_MAP {
+        0
+    } else {
+        map.min(m::MAPS.len() - 1)
+    };
+    let keys = played_keys(p, t);
+    let mark = |used: &mut Vec<bool>, b: usize| {
+        if b < n {
+            used[b] = true;
+        }
+    };
+    if keys.is_empty() {
+        for piece in [
+            k::P_KICK,
+            k::P_SNARE,
+            k::P_TOM1,
+            k::P_TOM1 + 1,
+            k::P_TOM1 + 2,
+            k::P_HIHAT,
+            k::P_RIDE,
+            k::P_CRASH1,
+        ] {
+            mark(&mut used, k::piece_bus(piece));
+        }
+    }
+    for key in &keys {
+        if let Some(a) = m::MAPS[map].target(*key).and_then(|x| x.art()) {
+            mark(&mut used, k::piece_bus(k::art_piece(a)));
+        }
+    }
+    if used.iter().any(|u| *u) {
+        mark(&mut used, k::B_OH);
+        mark(&mut used, k::B_ROOM);
+    }
+    (0..n).filter(|b| used[*b]).collect()
+}
+
+/// The outputs KIT OUTPUTS makes tracks for: a pack kit's own list; for
+/// a 1.x kit the ones its notes reach (`note_outputs`), within what the
+/// kit says it feeds when it says so.
+pub fn wanted_outputs(p: &Project, t: &Track, dir: Option<&std::path::Path>) -> Vec<usize> {
+    if pack_kit(t, dir) {
+        return used_outputs(t);
+    }
+    let notes = note_outputs(p, t);
+    let said = t
+        .instrument
+        .as_ref()
+        .and_then(|s| string_slot(&s.state, "outputs_used"))
+        .is_some_and(|u| !u.trim().is_empty());
+    if said {
+        let kit = used_outputs(t);
+        let both: Vec<usize> = notes.iter().copied().filter(|b| kit.contains(b)).collect();
+        if !both.is_empty() {
+            return both;
+        }
+    }
+    if notes.is_empty() {
+        used_outputs(t)
+    } else {
+        notes
+    }
+}
+
 /// The tracks that already play an output of `src`: (output, track id).
 pub fn existing(p: &Project, src: u32) -> Vec<(usize, u32)> {
     p.tracks
@@ -68,6 +202,17 @@ fn track_name(name: &str) -> String {
 
 /// The one undo step of KIT OUTPUTS for track `src`.
 pub fn ops(p: &Project, src: u32) -> Result<Op, String> {
+    ops_for(p, src, None, false)
+}
+
+/// KIT OUTPUTS with the project's folder (to know a pack kit) and, with
+/// `all`, SHOW ALL OUTPUTS: a track for every output still without one.
+pub fn ops_for(
+    p: &Project,
+    src: u32,
+    dir: Option<&std::path::Path>,
+    all: bool,
+) -> Result<Op, String> {
     let t = p.track(src).ok_or("the track is gone")?;
     if !can(t) {
         return Err("KIT OUTPUTS works on an instrument with outputs per drum (NIRUDRUMS)".into());
@@ -75,12 +220,21 @@ pub fn ops(p: &Project, src: u32) -> Result<Op, String> {
     let slot = t.instrument.as_ref().ok_or("no instrument")?;
     let names = outputs_of(t);
     let have = existing(p, src);
-    let want: Vec<usize> = used_outputs(t)
+    let wanted = if all {
+        (0..names.len()).collect()
+    } else {
+        wanted_outputs(p, t, dir)
+    };
+    let want: Vec<usize> = wanted
         .into_iter()
         .filter(|k| !have.iter().any(|h| h.0 == *k))
         .collect();
     if want.is_empty() {
-        return Err("the kit's outputs already have their tracks".into());
+        return Err(if all {
+            "every output already has its track".into()
+        } else {
+            "the kit's outputs already have their tracks (SHOW ALL OUTPUTS makes the rest)".into()
+        });
     }
     let mut sim = p.clone();
     let mut ops: Vec<Op> = Vec::new();
@@ -206,6 +360,14 @@ pub fn ops(p: &Project, src: u32) -> Result<Op, String> {
         }
     }
     Ok(Op::Batch { ops })
+}
+
+/// Whether SHOW ALL OUTPUTS would make a track (outputs without one).
+pub fn more(p: &Project, src: u32) -> bool {
+    let Some(t) = p.track(src) else {
+        return false;
+    };
+    can(t) && existing(p, src).len() < outputs_of(t).len()
 }
 
 /// A free track name like `base`.

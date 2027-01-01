@@ -187,6 +187,10 @@ fn run(
     dry: bool,
     progress: &mut dyn FnMut(f32),
 ) -> Result<Report, String> {
+    // 1.17 mix: every mix version asked for, one after the other.
+    if !spec.versions.is_empty() {
+        return versions(p, dir, spec, only, dry, progress);
+    }
     let tm = TempoMap::new(&p.time, p.sample_rate);
     let pieces = pieces(p, spec, &tm)?;
     let outs = outs(spec);
@@ -229,6 +233,60 @@ fn run(
     }
     progress(1.0);
     Ok(report)
+}
+
+// 1.17 mix
+/// MIX VERSIONS: the export once per stored version (`spec.versions`),
+/// each with that version's mixer and named after it ("Song - B LOUDER
+/// VOCALS"); the reports joined.
+fn versions(
+    p: &Project,
+    dir: &Path,
+    spec: &ExportSpec,
+    only: Option<&[u32]>,
+    dry: bool,
+    progress: &mut dyn FnMut(f32),
+) -> Result<Report, String> {
+    let m = crate::mixversions::of(p);
+    let n = spec.versions.len();
+    let mut all = Report::default();
+    let mut check: Option<ReleaseCheck> = None;
+    for (k, slot) in spec.versions.iter().enumerate() {
+        let v = m.version(*slot).ok_or_else(|| {
+            format!(
+                "MIX {} is empty: store a mix there first",
+                crate::mixversions::letter(*slot)
+            )
+        })?;
+        let mut q = crate::mixversions::with_version(p, v)?;
+        q.name = v.file_stem(&p.name);
+        let one = ExportSpec {
+            versions: Vec::new(),
+            ..spec.clone()
+        };
+        let base = k as f32 / n as f32;
+        let mut sub = |f: f32| progress((base + f / n as f32).min(0.999));
+        let r = run(&q, dir, &one, only, dry, &mut sub)?;
+        if k == 0 {
+            all.seconds = r.seconds;
+            all.normalized = r.normalized;
+            all.one_thread = r.one_thread;
+        }
+        all.files.extend(r.files);
+        if let Some(c) = r.check {
+            match check.as_mut() {
+                None => check = Some(c),
+                Some(acc) => {
+                    acc.files.extend(c.files);
+                    acc.warnings.extend(c.warnings);
+                    acc.paths.extend(c.paths);
+                }
+            }
+        }
+    }
+    all.check = check;
+    progress(1.0);
+    Ok(all)
 }
 
 /// How a piece is rendered apart from what comes after it.
@@ -2241,6 +2299,10 @@ pub fn spec_from_args(args: &[String], p: &Project) -> Result<ExportSpec, String
             }
         }
     }
+    // 1.17 mix: --versions all|A,C: one file per stored mix version.
+    if let Some(v) = opt("--versions")? {
+        s.versions = crate::mixversions::pick(p, v)?;
+    }
     if let Some(v) = opt("--bundle")? {
         s.bundle = Some(
             Bundle::parse(v).ok_or(format!("--bundle: {v}? (bandcamp, streaming, cd or demo)"))?,
@@ -4081,6 +4143,52 @@ pub(crate) mod tests {
         ] {
             assert!(spec_from_args(&a(bad), &p).is_err(), "{bad}");
         }
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// 1.17 mix: --versions all renders each stored mix version as its
+    /// own file, named after it, with that version's faders.
+    #[test]
+    fn every_mix_version_is_its_own_file() {
+        let d = tmp("versions");
+        let mut p = small_project(&d);
+        let tone = id_of(&p, "TONE");
+        let store = |p: &mut Project, slot: u8, name: &str| {
+            let o = crate::mixversions::store_op(p, slot, Some(name), None);
+            op(p, o);
+        };
+        store(&mut p, 0, "FULL");
+        for id in [tone, id_of(&p, "SYNTH")] {
+            op(
+                &mut p,
+                Op::SetTrack {
+                    id,
+                    field: crate::ops::TrackField::Volume(-60.0),
+                },
+            );
+        }
+        store(&mut p, 1, "NO TONE");
+        let a = |s: &str| -> Vec<String> { s.split(' ').map(String::from).collect() };
+        let spec = spec_from_args(&a("DIR --versions all"), &p).unwrap();
+        assert_eq!(spec.versions, vec![0, 1]);
+        assert!(spec_from_args(&a("DIR --versions c"), &p).is_err());
+        let rep = export_report(&p, &d, &spec, &mut |_| {}).unwrap();
+        assert_eq!(rep.files.len(), 2, "{:?}", rep.files);
+        let names: Vec<String> = rep
+            .files
+            .iter()
+            .map(|f| f.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            names[0].contains("A_FULL") || names[0].contains("A FULL"),
+            "{names:?}"
+        );
+        assert!(names[1].contains("NO"), "{names:?}");
+        let peak = |f: &Path| read(f).0.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+        assert!(
+            peak(&rep.files[0]) > 4.0 * peak(&rep.files[1]),
+            "version A has the tone and the synth up"
+        );
         let _ = std::fs::remove_dir_all(d);
     }
 }

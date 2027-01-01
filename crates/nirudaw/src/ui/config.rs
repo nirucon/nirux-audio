@@ -52,6 +52,10 @@ pub struct UiConfig {
     /// the latest), shown first in COMMANDS.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent_cmds: Vec<String>,
+    /// 1.17 session: the SESSION line (what is left) hidden in the status
+    /// line (Settings > TIME: SESSION LINE).
+    #[serde(default)]
+    pub no_session_line: bool,
 }
 
 pub fn dir() -> PathBuf {

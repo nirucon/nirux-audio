@@ -72,10 +72,13 @@ fn a_kit_shows_its_rows_by_limb_with_drummer_first_in_the_header() {
     let at = |k: u8| rows.iter().position(|r| r.key == k).unwrap();
     assert!(at(36) > at(38) && at(44) > at(38) && at(38) > at(42));
     assert!(at(49) < at(38));
-    // DRUMMER is the first control after HITS.
+    // 1.17 toolbar: DRUMMER is in the WRITE group, after VEL.
     let items: Vec<Hw> = v.geo.items.iter().map(|i| i.0).collect();
-    let hits = items.iter().position(|h| *h == Hw::Hits).unwrap();
-    assert_eq!(items.get(hits + 1), Some(&Hw::Drummer));
+    let vel = items.iter().position(|h| *h == Hw::HitVel).unwrap();
+    assert_eq!(items.get(vel + 1), Some(&Hw::Drummer));
+    let write = v.geo.groups.iter().find(|g| g.0 == "WRITE").unwrap().1;
+    let dr = v.geo.items[vel + 1].1;
+    assert!(write.x <= dr.x && dr.right() <= write.right() + 0.5);
     let _ = std::fs::remove_dir_all(d);
 }
 

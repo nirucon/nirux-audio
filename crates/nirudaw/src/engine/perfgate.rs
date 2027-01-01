@@ -1184,7 +1184,7 @@ pub fn cli(args: &[String]) -> i32 {
             return 2;
         }
     };
-    match run(&o, &limits) {
+    let code = match run(&o, &limits) {
         Ok(r) => {
             print!("{}", text(&r));
             if let Some(p) = &o.json {
@@ -1211,7 +1211,19 @@ pub fn cli(args: &[String]) -> i32 {
             eprintln!("nirudaw perf-gate: {e}");
             1
         }
+    };
+    // 1.17: a run through the desktop's PipeWire must leave its graph
+    // running (othala's was left stuck once): look, restore, say so.
+    if o.jack {
+        match crate::pwgraph::check_after_run("nirudaw perf-gate") {
+            Ok(l) => eprintln!("{l}"),
+            Err(e) => {
+                eprintln!("{e}");
+                return 1;
+            }
+        }
     }
+    code
 }
 
 fn child_load(args: &[String]) -> i32 {

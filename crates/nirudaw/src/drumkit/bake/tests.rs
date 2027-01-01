@@ -86,3 +86,62 @@ fn nothing_baked_twice_and_frozen_or_empty_tracks_are_not_baked() {
     assert!(targets(&p, vox).is_empty());
     assert!(unbake_ops(&p, &[vox]).is_err());
 }
+
+// 1.17 drums
+#[test]
+fn bake_all_drums_finds_the_drum_tracks_and_a_baked_track_knows_its_hidden_source() {
+    let (mut p, id) = kit_project();
+    assert_eq!(drum_targets(&p), [id], "the kit's track plays drums");
+    assert!(all_baked(&p).is_empty());
+    // A track that is not drums is not baked by BAKE ALL DRUMS.
+    crate::ops::apply(
+        &mut p,
+        &Op::AddTrack {
+            kind: TrackKind::Audio,
+            name: "VOX".into(),
+            plugin: None,
+            index: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(drum_targets(&p), [id]);
+    let rs = [Render {
+        track: id,
+        file: "media/drums-baked.wav".into(),
+        frames: 48000,
+        start: 0.0,
+    }];
+    let op = ops(&p, &rs, false).unwrap();
+    crate::ops::apply(&mut p, &op).unwrap();
+    let baked_id = all_baked(&p)[0];
+    let a = p.track(baked_id).unwrap().clone();
+    assert_eq!(hidden_source(&p, &a), Some(id), "muted and hidden under it");
+    assert!(
+        drum_targets(&p).is_empty(),
+        "the hidden source is not baked again"
+    );
+    // Shown again by hand: nothing to restore.
+    let mut q = p.clone();
+    crate::ops::apply(
+        &mut q,
+        &Op::SetTrack {
+            id,
+            field: TrackField::Mute(false),
+        },
+    )
+    .unwrap();
+    crate::ops::apply(
+        &mut q,
+        &Op::SetTrack {
+            id,
+            field: TrackField::Hide(0),
+        },
+    )
+    .unwrap();
+    assert_eq!(hidden_source(&q, &a), None);
+    // UNBAKE ALL takes every baked track back.
+    let op = unbake_ops(&p, &all_baked(&p)).unwrap();
+    crate::ops::apply(&mut p, &op).unwrap();
+    assert!(all_baked(&p).is_empty());
+    assert!(!p.track(id).unwrap().mute);
+}

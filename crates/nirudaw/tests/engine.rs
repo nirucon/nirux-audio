@@ -1999,6 +1999,61 @@ fn a_saved_nirusample_project_plays_its_sample() {
     assert_eq!(e.wait_exit(10), Some(0));
 }
 
+/// 1.17 save (the owner's "Saved" with NOT SAVED and a * at once): a
+/// project saved by an older NIRUDAW opens and saves without an edit of
+/// its own. The plugins' states written again by this version (its
+/// version line, new settings at their defaults) are no undo step and do
+/// not make the project unsaved, before or after a save.
+#[test]
+fn an_older_project_opens_and_saves_clean() {
+    let mut e = Engine::start("save-clean", &[("NIRUIO_TEST_INPUT", "silence")]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    let dir = e.root.join("home").join("OLDKICK");
+    std::fs::create_dir_all(&dir).unwrap();
+    let w = e.root.join("Kick.wav");
+    write_kick(&w, 0.14);
+    let text =
+        include_str!("fixtures/nirusample-kick.json").replace("@KICK@", &w.display().to_string());
+    assert!(
+        text.contains("version = \\\"0.36.0\\\""),
+        "the fixture is an old project"
+    );
+    std::fs::write(dir.join("project.json"), text).unwrap();
+    c.send(ToEngine::Open {
+        dir: dir.clone(),
+        autosave: false,
+    });
+    let quiet = |c: &mut Conn, secs: f64, what: &str| {
+        let t = Instant::now();
+        let mut dirty = None;
+        while t.elapsed() < Duration::from_secs_f64(secs) {
+            let _ = c.f.fill(&mut c.s);
+            while let Some(m) = c.f.next::<FromEngine>() {
+                match m.unwrap() {
+                    FromEngine::Applied { op, .. } => panic!("{what}: the engine applied {op:?}"),
+                    FromEngine::Project { dirty: d, .. } => dirty = Some(d),
+                    _ => {}
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        dirty
+    };
+    let dirty = c.wait(20.0, |m| match m {
+        FromEngine::Project { dirty, .. } => Some(*dirty),
+        _ => None,
+    });
+    assert!(!dirty, "opened unsaved");
+    // The engine reads every plugin's state each 2 s: 3.5 s sees it.
+    let _ = quiet(&mut c, 3.5, "after opening");
+    c.send(ToEngine::Save);
+    let d = quiet(&mut c, 3.5, "after the save");
+    assert_eq!(d, Some(false), "the save said it is saved");
+    c.send(ToEngine::Bye { quit: true });
+    assert_eq!(e.wait_exit(10), Some(0));
+}
+
 /// Every instrument (the sample players with their built-in sound or
 /// kit too) sounds from a note played on its selected track, each on a
 /// track of its own as one drum per track in REAPER.
@@ -7981,6 +8036,16 @@ fn the_play_and_record_buffers_run_and_studio_mode_is_asked() {
         "{asked}"
     );
     let _ = std::fs::remove_dir_all(&fake);
+    graph_still_runs(&pw);
+}
+
+/// 1.17: a test on the desktop's PipeWire leaves its graph running
+/// (restored and said loudly when it was stuck; fails when it stays stuck).
+fn graph_still_runs(pw: &str) {
+    match nirudaw::pwgraph::check_after_run_in("engine test", Some(Path::new(pw))) {
+        Ok(line) => eprintln!("{line}"),
+        Err(e) => panic!("{e}"),
+    }
 }
 
 // 1.16.2 quit fix
@@ -8198,6 +8263,7 @@ fn quitting_under_pipewire_after_a_live_buffer_change_exits() {
         assert_eq!(e.wait_exit(10), Some(0), "round {round}: a clean exit");
         assert!(t.elapsed() < Duration::from_secs(8), "{:?}", t.elapsed());
     }
+    graph_still_runs(&pw);
 }
 
 /// 1.17 rate: a sound card at 44.1 kHz (PipeWire's graph after a player

@@ -58,6 +58,15 @@ pub enum AppCmd {
     /// ADD LANE FOR LAST TOUCHED: a lane for the plugin parameter moved
     /// last.
     LaneLastTouched,
+    // 1.17 drums
+    /// BAKE ALL DRUMS and UNBAKE ALL: every drum track of the project.
+    BakeAllDrums,
+    UnbakeAll,
+    // 1.17 mix
+    /// GAIN STAGE: each channel's trim for about -18 dBFS on average.
+    GainStage,
+    /// EXPORT ALL MIX VERSIONS...: the Export panel on ALL MIX VERSIONS.
+    ExportVersions,
 }
 
 /// What an export row of TOOLS opens the Export panel on.
@@ -309,6 +318,9 @@ fn layout() -> Vec<(&'static str, Vec<T>)> {
                 ),
                 Sep,
                 TrackMenu,
+                // 1.17 drums
+                A("BAKE ALL DRUMS", AppCmd::BakeAllDrums),
+                A("UNBAKE ALL", AppCmd::UnbakeAll),
                 K("fx_panel", "FX PANEL"),
                 K("modulators", "MODULATORS..."),
                 Sep,
@@ -342,6 +354,9 @@ fn layout() -> Vec<(&'static str, Vec<T>)> {
                 ),
                 K("ref_ab", "REFERENCE A/B"),
                 P("MASTER PRESETS...", PanelKind::MasterPresets),
+                // 1.17 mix
+                A("GAIN STAGE (TRIMS FOR -18 DBFS)", AppCmd::GainStage),
+                A("EXPORT ALL MIX VERSIONS...", AppCmd::ExportVersions),
                 Sep,
                 // 1.12.0 auto
                 Sub(
@@ -610,6 +625,17 @@ fn app_why_not(a: AppCmd, h: &Here) -> Option<String> {
         AppCmd::Export(ExportAt::Bundle(
             crate::ipc::Bundle::Bandcamp | crate::ipc::Bundle::Demo,
         )) if !crate::mp3::available() => say(crate::mp3::MISSING_HINT),
+        // 1.17 drums
+        AppCmd::BakeAllDrums if crate::drumkit::bake::drum_targets(ctx.project).is_empty() => {
+            say("No drum track to bake: a NIRUDRUMS track with notes")
+        }
+        AppCmd::UnbakeAll if crate::drumkit::bake::all_baked(ctx.project).is_empty() => {
+            say("Nothing is baked")
+        }
+        // 1.17 mix
+        AppCmd::ExportVersions if crate::mixversions::of(ctx.project).versions.is_empty() => {
+            say("No mix versions yet: store one with A, B or C in the Mix header")
+        }
         _ => None,
     }
 }

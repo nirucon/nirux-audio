@@ -135,6 +135,8 @@ pub struct UiState {
     /// 1.5.1 clock: the last GO TO (a count and the beat), so Record
     /// scrolls to show it.
     pub goto: (u64, f64),
+    /// 1.17 session: the SESSION line in the status line.
+    pub session_line: bool,
 }
 
 impl UiState {
@@ -240,6 +242,7 @@ impl Default for UiState {
             clips: Vec::new(),
             edit_clip: None,
             snap: true,
+            session_line: true,
             zero: true,
             grid: 0.25,
             bar: false,

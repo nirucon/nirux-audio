@@ -211,6 +211,41 @@ pub fn text_in(
     c.text(face, size, x, r.cy() - size * 0.62, align, col, a, &t);
 }
 
+// 1.17 hints
+/// A key hint ("Click draws  ·  B DRUMMER  ·  ? all keys") that fits
+/// `room` as measured by `width`: whole parts from the first (the most
+/// used) while they fit, and "? all keys" always last (the full list is
+/// behind `?`). Never a part cut in the middle.
+pub fn fit_hint(text: &str, room: f32, mut width: impl FnMut(&str) -> f32) -> String {
+    const SEP: &str = "  ·  ";
+    const ALL: &str = "? all keys";
+    if width(text) <= room {
+        return text.to_string();
+    }
+    let parts: Vec<&str> = text
+        .split(SEP)
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && *p != ALL)
+        .collect();
+    let mut out = String::new();
+    for p in parts {
+        let next = if out.is_empty() {
+            p.to_string()
+        } else {
+            format!("{out}{SEP}{p}")
+        };
+        if width(&format!("{next}{SEP}{ALL}")) > room {
+            break;
+        }
+        out = next;
+    }
+    if out.is_empty() {
+        ALL.to_string()
+    } else {
+        format!("{out}{SEP}{ALL}")
+    }
+}
+
 /// Spaced capitals in the engraved style.
 pub fn caps(c: &mut Canvas, x: f32, y: f32, align: Align, pal: &Palette, text: &str, size: f32) {
     editor::label(c, x, y, align, pal, text, size);
@@ -1059,6 +1094,28 @@ mod tests {
         assert_eq!(fader_pos(-200.0), 0.0);
         assert_eq!(fader_db(0.0), -144.0);
         assert!((fader_pos(0.0) - 0.8).abs() < 1e-6);
+    }
+
+    /// 1.17 hints: the owner's cut "Shift+D ..." line fits in whole parts.
+    #[test]
+    fn a_long_hint_keeps_whole_parts_and_the_key_list() {
+        let w = |t: &str| t.chars().count() as f32 * 6.0;
+        let h = "Click a hit on or off  ·  Ctrl+drag selects  ·  Alt+click accent  ·  B DRUMMER  ·  Shift+D notes  ·  ? all keys";
+        assert_eq!(fit_hint(h, 2000.0, w), h);
+        let f = fit_hint(h, 60.0 * 6.0, w);
+        assert!(w(&f) <= 60.0 * 6.0, "{f}");
+        assert_eq!(
+            f,
+            "Click a hit on or off  ·  Ctrl+drag selects  ·  ? all keys"
+        );
+        assert_eq!(fit_hint(h, 30.0, w), "? all keys");
+        // A hint without the key list gets it when parts go.
+        let f = fit_hint("One thing  ·  another thing  ·  a third", 30.0 * 6.0, w);
+        assert_eq!(f, "One thing  ·  ? all keys");
+        for room in (10..200).map(|n| n as f32 * 6.0) {
+            let f = fit_hint(h, room, w);
+            assert!(w(&f) <= room || f == "? all keys", "{room}: {f}");
+        }
     }
 
     #[test]

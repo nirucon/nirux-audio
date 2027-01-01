@@ -1,6 +1,109 @@
 # Changelog
 
-## Unreleased
+## 0.67.0 (2027-01-01, NIRUDAW 1.17.0)
+
+### Mix, session and drums
+
+- Mix: folder channels (DRUM FOLDER, KEYS FOLDER) have a tint and a
+  FOLDER tag in their colour in DEFAULT, COMPACT and CONSOLE, and show
+  their name without the trailing "FOLDER". Names shrink before they are
+  cut; the pointer on a name shows it whole (in CONSOLE in the tape's
+  tooltip).
+- Mix: a peak and average meter with a peak hold by every fader, and a
+  clip mark that stays until the meter is clicked (Shift: every meter).
+  The average is the mean power of the engine's meter readings over
+  300 ms, worked out in the window (no new work on the audio thread).
+  Measured with 26 channels: 0.27 ms of a 2.2 ms overlay frame in
+  DEFAULT, 0.23 ms of 3.6 ms in CONSOLE.
+- MIX LEVEL: with no master effect on and the master over -12 LUFS
+  integrated or -3 dBTP, the Mix header says how much to lower the
+  channels ("lower the channels by about 7 dB; master later" for
+  I -8.7 LUFS, TP -1.0). GAIN STAGE sets every channel's trim for an
+  average near -18 dBFS as one undo step; the cross hides the hint for
+  the project. Also in TOOLS > MIX and COMMANDS.
+- Named mix versions A, B, C in the Mix header: store, hear (one undo
+  step), name, note, clear. Export renders every version to its own
+  file (ALL MIX VERSIONS, `nirudaw export DIR --versions all|A,C`);
+  `nirudaw ctl store-mix` and `recall-mix`. Kept in the project's new
+  optional `mixing` field; older projects load unchanged.
+- The SESSION line in the status bar: what is left (ARM, RECORD, COMP,
+  TUNE, EDIT, MIX, MASTER) read from the project; a click goes to the
+  view, a right click marks a step done. Settings > TIME: SESSION LINE.
+- LOADING: while a project opens, a card in the middle of the window
+  with the project's name, what loads now and a thin bar (filled where
+  the total is known: the plugins n of N, a kit's samples; a calm moving
+  light where not). Play and record wait until it is ready and then
+  start; the card fades out; what failed is listed instead of stopping
+  the load. The engine tells the plugins and audio files as it makes
+  them (`FromEngine::Loading`, at most about 20 a second, nothing on the
+  audio thread) and then waits for the plugins' own background loads:
+  `Shared::set_loading` / `end_loading` (niruaudio), told by NIRUDRUMS
+  (its samples counted) and NIRUSAMPLE.
+- BAKE ALL DRUMS and UNBAKE ALL (track menu of drum tracks, TOOLS >
+  TRACKS, COMMANDS, `nirudaw ctl bake-drums [dry]`, `unbake-all`), one
+  undo step each. Deleting a baked track whose source is muted and hidden
+  asks to restore the source (the default) or keep it hidden.
+- KIT OUTPUTS: a NIRUDRUMS 1.x kit gets tracks only for the outputs its
+  notes and kit map use; SHOW ALL OUTPUTS adds the rest. 2.0 packs keep
+  their output list.
+- The track menu leaves out rows that would do nothing (DUPLICATE
+  WITHOUT CLIPS and RENDER / EXPORT without clips, SPLIT CLIPS without
+  drum clips, drum rows without drums).
+- FIT TO KIT is no longer automatic: after a kit change that leaves
+  notes silent the status line asks "N notes have no sound in this kit:
+  FIT TO KIT?"; the FIT TO KIT? chip runs it as its own undo step, a
+  right click dismisses it. LIMB CHECK stays saved per track (1.16).
+
+### Library sync
+
+- The user library on every computer: with NIRUVAULT 0.3 the strip
+  presets, track and project templates, DRUMMER phrases, quantize presets,
+  saved kits and plugin presets, ASSIST recipes, keys and desk settings are
+  kept the same on every computer (NIRUVAULT does the syncing; the
+  audio device, buffers, I/O, MIDI hardware and window places stay per
+  computer). At its start NIRUDAW asks NIRUVAULT to put waiting changes in
+  place before it reads its settings (`niruvault library apply`, at most
+  3 seconds; `NIRUDAW_NIRUVAULT=none` skips it).
+- `nirudaw library [--json]`: where the user library is on this computer.
+
+### Editor
+
+- Saved means saved: a plugin whose state only differs in derived lines
+  (its version after an update, NIRUDRUMS' used outputs after a kit
+  loads) no longer marks the project changed or adds a "Settings of"
+  undo step. Opening an older project and saving it stays SAVED with no
+  `*` in the title. A plugin edit made less than 0.7 s before a save is
+  saved with it instead of arriving after it.
+- A clip named after its track that is copied, pasted or moved to another
+  track takes that track's name ("SAMPLE T1" pasted on SNARE becomes
+  "SNARE T1"). Clips named before keep their names.
+- A looped clip shows its repeats in the editor, dimmed, with "LOOP 2 OF
+  4" over each (lit while playing). A click on a repeat scrolls back to
+  the source, where an edit changes every repeat. The track's other MIDI
+  clips in view show dimmed, and a click opens one.
+- The hint line keeps whole parts and ends with "? all keys" when the
+  window is narrow, instead of being cut mid-word.
+- The MIDI and drum editor's header buttons stand in four labelled
+  groups: VIEW, WRITE, GRID and PLAY. A toggle that is on is filled with
+  the accent colour (text contrast at least 4.5:1 in every NIRUX theme,
+  Jussi included). A narrow Edit puts the groups on two rows.
+- ROWS: USED / ROWS: ALL is one state button (was USED ROWS).
+- A few drum rows fill the height: up to 72 pixels each for up to eight
+  rows, 96 for four or fewer.
+- VEL HUMAN (the new default for new hits): drawn hits and DRUMMER
+  parts get a player's velocities by drum and place in the bar,
+  the same each time for the same clip. Existing notes never change. A
+  click on VEL switches to a fixed velocity (VEL 100). Step input keeps
+  the velocities you play. A track played with FEEL gets plain
+  velocities, so FEEL does not shape them twice.
+- Drum rows say the drum (KICK, SNARE, HAT CLOSED) from DRUMMER's kit
+  map or General MIDI instead of a note name; the note and its number
+  are small beside it. The piano roll keeps note names.
+- The Record split: a clip that opens in the Edit pane gives it the keys,
+  and the strip says KEYS: EDIT with an accent line. Escape gives the
+  keys back to the arrange; a second Escape closes the pane.
+
+### Performance, sample rate and shielding
 
 - **Anticipative rendering (NIRUDAW 1.18, off by default).** Tracks
   nothing live reaches (not armed, not monitored, no live MIDI, not a bus,
@@ -96,6 +199,14 @@
   itself until NIRUDAW quits when studio mode is off, or opens ALSA at
   it, and opens the device again. The CPU popover and the status line
   say it, and `nirux audio check` reports it (`rate_off` in the status).
+- **Perf runs leave PipeWire running.** A perf run on othala left its
+  graph stuck (the Scarlett's driver ran no cycles, no program had
+  sound). After a `--jack` run `nirudaw perf-gate` now plays a second of
+  silence and looks at `pw-top`; a stuck graph is restarted (NIRUX's
+  `fixaudio`, else the systemd user services), looked at again and
+  reported loudly, and one that stays stuck fails the gate. The engine
+  tests on a real PipeWire check the same (`NIRUDAW_NO_GRAPH_CHECK=1`
+  skips it). New `pwgraph` module with unit tests.
 - **`nirudaw perf-gate`: the real-time release gate.** It runs the real
   audio path (`rtbench`, 40 tracks and 8 armed inputs recording) and a
   plain one-thread JACK client with fixed DSP (how REAPER or any program

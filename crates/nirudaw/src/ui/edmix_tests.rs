@@ -367,9 +367,10 @@ fn a_few_drum_rows_grow_and_a_velocity_lane_sits_under_them() {
         let r = R::new(0.0, 41.0, w, h - 65.0);
         let v = edit_on(&mut fx, KICK, w, h);
         let n = v.drum_rows(&fx.ctx()).len();
-        assert_eq!(n, 1, "USED ROWS: the kick's one row");
-        assert_eq!(v.drum_row_h(n), 48.0, "{tag}");
-        assert!(v.drum_row_h(8) <= 48.0 && v.drum_row_h(8) >= 30.0);
+        assert_eq!(n, 1, "ROWS: USED: the kick's one row");
+        // 1.17: a few rows fill the height (96 for up to four rows).
+        assert_eq!(v.drum_row_h(n), 96.0, "{tag}");
+        assert!(v.drum_row_h(8) <= 72.0 && v.drum_row_h(8) >= 30.0);
         assert!(v.drum_row_h(24) <= 30.0);
         let lanes = &v.geo.lanes;
         assert_eq!(lanes.len(), 1, "{tag}");
