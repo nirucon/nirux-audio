@@ -70,6 +70,9 @@ pub struct Opts {
     /// models), eight NIRUSAMPLE drum tracks and `armed` guitar inputs
     /// through NIRURIG (`rig_project`).
     pub rig: bool,
+    /// 1.18 antic: anticipative rendering (the tracks nothing live
+    /// reaches are rendered this many ms ahead; None: off).
+    pub ahead_ms: Option<u32>,
 }
 
 impl Default for Opts {
@@ -89,8 +92,31 @@ impl Default for Opts {
             jack: false,
             cpu_wake: crate::cpuwake::DEFAULT_US,
             rig: false,
+            ahead_ms: None,
         }
     }
+}
+
+/// 1.18 antic: the anticipative renderer over a phase.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct AheadPhase {
+    /// On at all (the rest is zero when not).
+    pub on: bool,
+    /// Tracks rendered ahead at the phase's end.
+    pub tracks: u32,
+    /// Slices the audio thread rendered a ring chunk itself (the ring ran
+    /// empty), slices the tracks ahead were silent for (never expected),
+    /// the ring off the transport's position, primings and the blocks the
+    /// transport waited for them.
+    pub inline_fallbacks: u64,
+    pub underruns: u64,
+    pub resyncs: u64,
+    pub primes: u64,
+    pub holds: u64,
+    /// The shallowest the ring got while playing (ms; -1: not known).
+    pub low_ms: f64,
+    /// The renderer's time (% of one core).
+    pub cpu: f64,
 }
 
 /// Quantiles of the blocks' DSP time (share of the block's time).
@@ -147,6 +173,8 @@ pub struct Phase {
     /// 1.17: heavy slices one thread carried with a pool there, by
     /// reason (`Status::dsp_solo`).
     pub solo: [u64; 6],
+    /// 1.18 antic.
+    pub ahead: AheadPhase,
 }
 
 /// The whole report.
@@ -751,6 +779,8 @@ fn group(name: &str) -> String {
         "audio thread".into()
     } else if name.starts_with("nirudaw-rec") {
         "recorders".into()
+    } else if name.starts_with("nirudaw-ah") {
+        "ahead render".into()
     } else if name.starts_with("nirudaw-prefet") {
         "prefetch".into()
     } else if name == "rtbench-load" {
@@ -1233,6 +1263,12 @@ fn run_in(o: &Opts, dir: &Path) -> Result<Report, String> {
     let workers = o.workers.unwrap_or_else(crate::engine::pool::auto_workers);
     rt.set_pool(crate::engine::pool::Pool::new(workers, 9), false);
     let nworkers = rt.workers();
+    // 1.18 antic
+    rt.set_ahead(
+        o.ahead_ms
+            .and_then(|ms| crate::engine::ahead::Config::from(true, Some(ms), None)),
+        true,
+    );
     let t1 = Instant::now();
     host.sync(&p, dir);
     let load_secs = t1.elapsed().as_secs_f64();
@@ -1357,6 +1393,18 @@ fn run_in(o: &Opts, dir: &Path) -> Result<Report, String> {
             st.dsp_stalls.load(Ordering::Relaxed),
         );
         let solo0: [u64; 6] = std::array::from_fn(|k| st.dsp_solo[k].load(Ordering::Relaxed));
+        let ah = |s: &Status| {
+            [
+                s.ahead_inline.load(Ordering::Relaxed),
+                s.ahead_underruns.load(Ordering::Relaxed),
+                s.ahead_resyncs.load(Ordering::Relaxed),
+                s.ahead_primes.load(Ordering::Relaxed),
+                s.ahead_holds.load(Ordering::Relaxed),
+                s.ahead_work_ns.load(Ordering::Relaxed),
+            ]
+        };
+        let a0 = ah(&st);
+        st.ahead_low.store(u64::MAX, Ordering::Relaxed);
         let w0 = d.blocks.load(Ordering::Relaxed) as usize;
         let ta = tasks();
         let t = Instant::now();
@@ -1385,6 +1433,25 @@ fn run_in(o: &Opts, dir: &Path) -> Result<Report, String> {
             probes: st.dsp_probes.load(Ordering::Relaxed) - pr0,
             stalls: st.dsp_stalls.load(Ordering::Relaxed) - sl0,
             solo: std::array::from_fn(|k| st.dsp_solo[k].load(Ordering::Relaxed) - solo0[k]),
+            ahead: {
+                let a1 = ah(&st);
+                let low = st.ahead_low.load(Ordering::Relaxed);
+                AheadPhase {
+                    on: o.ahead_ms.is_some(),
+                    tracks: st.ahead_tracks.load(Ordering::Relaxed),
+                    inline_fallbacks: a1[0] - a0[0],
+                    underruns: a1[1] - a0[1],
+                    resyncs: a1[2] - a0[2],
+                    primes: a1[3] - a0[3],
+                    holds: a1[4] - a0[4],
+                    low_ms: if low == u64::MAX {
+                        -1.0
+                    } else {
+                        (low as f64 / o.rate as f64 * 10000.0).round() / 10.0
+                    },
+                    cpu: ((a1[5] - a0[5]) as f64 / (el * 1e9) * 1000.0).round() / 10.0,
+                }
+            },
         };
         (ph, (w0, d.blocks.load(Ordering::Relaxed) as usize))
     };
@@ -1601,6 +1668,13 @@ pub fn text(r: &Report) -> String {
             "  process {:.1}% of a core, {:.0} switches/s; {} tracks woken ahead of their sound; {} single-thread probes, {} worker stalls\n",
             ph.process_cpu, ph.process_switches, ph.prewakes, ph.probes, ph.stalls
         );
+        let a = &ph.ahead;
+        if a.on {
+            s += &format!(
+                "  anticipative: {} tracks ahead, renderer {:.1}% of a core, shallowest {:.1} ms; ahead_underruns {} inline_fallbacks {} resyncs {} primes {} hold blocks {}\n",
+                a.tracks, a.cpu, a.low_ms, a.underruns, a.inline_fallbacks, a.resyncs, a.primes, a.holds
+            );
+        }
         for t in &ph.threads {
             s += &format!(
                 "    {:<18} {:>2} threads {:>6.1}% {:>7.0}/s\n",
@@ -1672,7 +1746,7 @@ fn prio(p: i32) -> String {
 
 /// `nirudaw rtbench ...`.
 pub fn cli(args: &[String]) -> i32 {
-    const USAGE: &str = "rtbench [--frames N] [--rate HZ] [--secs S] [--warm S] [--idle S] [--tracks N] [--armed N] [--workers N|auto] [--prio N] [--load N] [--cpu-wake US] [--rig] [--no-record] [--jack] [--json]";
+    const USAGE: &str = "rtbench [--frames N] [--rate HZ] [--secs S] [--warm S] [--idle S] [--tracks N] [--armed N] [--workers N|auto] [--prio N] [--load N] [--cpu-wake US] [--rig] [--no-record] [--jack] [--anticipative] [--ahead-ms MS] [--json]";
     let mut o = Opts::default();
     let mut json = false;
     let mut it = args.iter();
@@ -1701,6 +1775,12 @@ pub fn cli(args: &[String]) -> i32 {
                 o.rig = true;
                 Some(())
             }
+            // 1.18 antic
+            "--anticipative" => {
+                o.ahead_ms = Some(o.ahead_ms.unwrap_or(crate::engine::ahead::DEFAULT_MS));
+                Some(())
+            }
+            "--ahead-ms" => num().map(|v| o.ahead_ms = Some(v as u32)),
             "--no-record" => {
                 o.record = false;
                 Some(())
@@ -1802,6 +1882,36 @@ mod tests {
         assert!(r.recorded_secs > 1.0, "{r:?}");
         assert!(r.plugins_cpu.iter().any(|x| x.0 == "NIRUSTRIP"), "{r:?}");
         assert!(text(&r).contains("PLAYING"));
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    // 1.18 antic
+    #[test]
+    fn a_short_anticipative_run_reports_its_counters() {
+        let base = crate::engine::tests::tmp("rtbench-ahead");
+        let o = Opts {
+            frames: 256,
+            secs: 1.5,
+            warm: 0.5,
+            idle: 1.0,
+            tracks: 6,
+            armed: 1,
+            workers: Some(1),
+            prio: 0,
+            ahead_ms: Some(100),
+            ..Opts::default()
+        };
+        let r = run_at(&o, &base.join("run")).unwrap();
+        let a = &r.playing.ahead;
+        assert!(a.on);
+        assert!(a.tracks >= 6, "{a:?}");
+        assert!(a.cpu > 0.0, "{a:?}");
+        assert!(r.recorded_secs > 1.5, "{r:?}");
+        assert!(text(&r).contains("ahead_underruns"));
+        assert!(
+            r.playing.threads.iter().any(|t| t.name == "ahead render"),
+            "{r:?}"
+        );
         let _ = std::fs::remove_dir_all(base);
     }
 }

@@ -4962,6 +4962,25 @@ the slowest 1 % of blocks went from 113 % to 66 %. The CPU popover shows
 "real time" with the audio thread's priority (PipeWire's, 83 on a tuned
 system) and the workers one under.
 
+### Rendering ahead (anticipative, 1.18, off by default)
+
+NIRUDAW can render the tracks nothing live reaches ahead of the playhead,
+as REAPER does: tracks that are not armed, not monitored and take no live
+MIDI are rendered about 200 ms early by their own threads, and the audio
+thread only mixes them. A heavy project then costs the device block much
+less, and the armed and monitored tracks keep the latency they had. The
+fader, pan, mute, solo, sends and meters still act at once; a plugin knob
+on a track rendered ahead is heard within about 30 ms while you turn it.
+Bounce and export do not use it.
+
+It is off until it has been measured on more machines. To try it, add
+`"anticipative": true` to `settings.json` (or start NIRUDAW with
+`NIRUDAW_ANTICIPATIVE=1`); `"render_ahead_ms"` (200) sets the depth and
+`"ahead_threads"` (2) the threads. Arming a track while playing moves it
+to the live side within the depth, with no click. Busses, tracks with a
+key input or a follower, and tracks through a hardware insert always run
+live. `nirudaw rtbench --anticipative` measures it on this machine.
+
 ### This machine: the performance profile
 
 At the first start NIRUDAW measures the computer it runs on, for about

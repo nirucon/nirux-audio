@@ -332,6 +332,34 @@ pub struct Status {
     /// Every device block's DSP time as a share of the block's real
     /// time ([`CbHist`]): the p99 and the late blocks.
     pub cb: CbHist,
+    // 1.18 antic (`engine::ahead`), counters unless said otherwise
+    /// Tracks rendered ahead now.
+    pub ahead_tracks: AtomicU32,
+    /// The ring's depth at the last block (frames), and the shallowest
+    /// while playing from it since it was last taken (`u64::MAX`: none).
+    pub ahead_depth: AtomicU64,
+    pub ahead_low: AtomicU64,
+    /// Slices whose ring chunk the audio thread rendered itself (the
+    /// producer was late).
+    pub ahead_inline: AtomicU64,
+    /// Slices the tracks ahead were silent for (the producer was inside
+    /// the chunk too long): a dropout of those tracks.
+    pub ahead_underruns: AtomicU64,
+    /// The ring did not hold the transport's position (a loop or the
+    /// position changed under it): primed again or given back.
+    pub ahead_resyncs: AtomicU64,
+    /// Primings, blocks the transport waited for one, and primings that
+    /// timed out.
+    pub ahead_primes: AtomicU64,
+    pub ahead_holds: AtomicU64,
+    pub ahead_timeouts: AtomicU64,
+    /// Chunks rendered, and the time the producer spent in them (ns).
+    pub ahead_chunks: AtomicU64,
+    pub ahead_work_ns: AtomicU64,
+    /// Plugin parameter edits seen on tracks ahead (the ring ran shallow).
+    pub ahead_edits: AtomicU64,
+    /// The producer thread's real-time priority (0: normal class or none).
+    pub ahead_prio: AtomicI32,
 }
 
 /// 1.15 perf: a histogram of the device blocks' DSP load (time spent in
@@ -471,6 +499,19 @@ impl Status {
             audio_prio: AtomicI32::new(-1),
             worker_prio: AtomicI32::new(0),
             cb: CbHist::default(),
+            ahead_tracks: AtomicU32::new(0),
+            ahead_depth: AtomicU64::new(0),
+            ahead_low: AtomicU64::new(u64::MAX),
+            ahead_inline: AtomicU64::new(0),
+            ahead_underruns: AtomicU64::new(0),
+            ahead_resyncs: AtomicU64::new(0),
+            ahead_primes: AtomicU64::new(0),
+            ahead_holds: AtomicU64::new(0),
+            ahead_timeouts: AtomicU64::new(0),
+            ahead_chunks: AtomicU64::new(0),
+            ahead_work_ns: AtomicU64::new(0),
+            ahead_edits: AtomicU64::new(0),
+            ahead_prio: AtomicI32::new(0),
         })
     }
 
@@ -1178,6 +1219,23 @@ pub struct Rt {
     // 1.9.0 hw
     /// A real-time render taking the master.
     capture: Option<Box<Capture>>,
+    // 1.18 antic
+    /// Anticipative rendering (None: off).
+    ahead: Option<Box<super::ahead::Ahead>>,
+    /// A command that waits for the producer's lock (the next block).
+    cmd_pending: Option<Cmd>,
+    /// The audio thread holds the producer's lock (until the block ends),
+    /// and wanted it this block without getting it.
+    ahead_locked: bool,
+    ahead_need: bool,
+}
+
+impl Drop for Rt {
+    fn drop(&mut self) {
+        // The producer thread reads the slots and track states: it stops
+        // before they go.
+        self.ahead = None;
+    }
 }
 
 /// The worker-thread switch: on while one thread would need more than
@@ -1388,6 +1446,10 @@ impl Rt {
             studio: super::monitor::Studio::new(rate),
             mrows: super::modrt::ModRows::new(),
             capture: None,
+            ahead: None,
+            cmd_pending: None,
+            ahead_locked: false,
+            ahead_need: false,
         }
     }
 
@@ -1476,11 +1538,18 @@ impl Rt {
         let _ = self.events.push(e);
     }
 
-    /// Every instrument ends its notes at its next block.
+    /// Every instrument ends its notes at its next block (1.18 antic:
+    /// the tracks rendered ahead end theirs where the producer jumps).
     fn flush_notes(&mut self) {
-        for t in self.tracks.iter_mut().flatten() {
-            t.flush = true;
-            t.chase = true;
+        let ahead = self.ahead.as_deref();
+        for (r, t) in self.tracks.iter_mut().enumerate() {
+            if ahead.is_some_and(|a| a.state[r] == super::ahead::AHEAD) {
+                continue;
+            }
+            if let Some(t) = t.as_deref_mut() {
+                t.flush = true;
+                t.chase = true;
+            }
         }
     }
 
@@ -1488,16 +1557,494 @@ impl Rt {
         if to != self.pos {
             self.pos = to;
             self.flush_notes();
+            if let Some(a) = self.ahead.as_deref_mut() {
+                a.seg_ok = false;
+            }
         }
     }
 
+    // 1.18 antic
+    /// Turn anticipative rendering on (`cfg`) or off, with a producer
+    /// thread (`thread`; tests without one pump it themselves). Made off
+    /// the audio thread, before the device starts.
+    pub fn set_ahead(&mut self, cfg: Option<super::ahead::Config>, thread: bool) {
+        self.ahead = None;
+        self.ahead = cfg.map(|c| {
+            super::ahead::Ahead::new(
+                c,
+                self.rate,
+                self.status.clone(),
+                self.tracks.as_mut_ptr(),
+                self.tracks.len(),
+                self.slots.as_mut_ptr(),
+                self.slots.len(),
+                thread,
+            )
+        });
+    }
+
+    /// The anticipative renderer (tests).
+    pub fn ahead(&self) -> Option<&super::ahead::Ahead> {
+        self.ahead.as_deref()
+    }
+
+    /// Take the producer's lock for the rest of this block (never waits).
+    fn ahead_lock(&mut self) -> bool {
+        if self.ahead_locked {
+            return true;
+        }
+        let Some(a) = self.ahead.as_deref() else {
+            return false;
+        };
+        if a.shared.try_lock() {
+            a.shared.want_lock(false);
+            self.ahead_locked = true;
+            true
+        } else {
+            a.shared.want_lock(true);
+            self.ahead_need = true;
+            false
+        }
+    }
+
+    /// Whether command `c` changes what the producer reads (it waits for
+    /// the lock while tracks are ahead).
+    fn ahead_guards(&self, c: &Cmd) -> bool {
+        self.ahead.as_deref().is_some_and(|a| a.nahead > 0)
+            && matches!(
+                c,
+                Cmd::Program(_)
+                    | Cmd::Slot(..)
+                    | Cmd::DropSlot(_)
+                    | Cmd::Track(..)
+                    | Cmd::DropTrack(_)
+            )
+    }
+
+    /// Track (state index) `r` is live again.
+    fn ahead_release(&mut self, r: usize) {
+        let locked = self.ahead_locked;
+        let Some(a) = self.ahead.as_deref_mut() else {
+            return;
+        };
+        if r < a.state.len() && a.state[r] == super::ahead::AHEAD {
+            a.state[r] = super::ahead::LIVE;
+            a.nahead -= 1;
+            if locked {
+                // SAFETY: the lock is held.
+                unsafe { a.shared.prod().own(r, false) };
+            }
+        }
+    }
+
+    /// Which slots belong to tracks ahead (the audio thread leaves them).
+    fn ahead_slots(&mut self) {
+        let Some(a) = self.ahead.as_deref_mut() else {
+            return;
+        };
+        a.slot_owned.iter_mut().for_each(|x| *x = false);
+        if a.nahead == 0 {
+            return;
+        }
+        if let Some(p) = self.prog.as_deref() {
+            for t in &p.tracks {
+                if t.rt < a.state.len() && a.state[t.rt] == super::ahead::AHEAD {
+                    for &i in t.gens.iter().chain(t.instrument.iter()).chain(t.fx.iter()) {
+                        if let Some(x) = a.slot_owned.get_mut(i) {
+                            *x = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether the transport rolls at this block (the project plays:
+    /// not in a plain count-in).
+    fn rolls(&self) -> bool {
+        let counting = self.rec.is_some() && !self.cued && self.pos < self.cue;
+        let pre_roll = self.prog.as_deref().is_some_and(|p| p.pre_roll);
+        self.playing && (!counting || pre_roll)
+    }
+
+    /// Before the slices of a device block of `n` frames: publish what
+    /// is wanted ahead, give tracks back, prime the ring. True: hold the
+    /// transport this block (the ring primes).
+    fn ahead_prepare(&mut self, n: usize, now: u64) -> bool {
+        use super::ahead::{AHEAD, LIVE, WORDS};
+        let Some(a) = self.ahead.take() else {
+            return false;
+        };
+        let sh = a.shared.clone();
+        sh.blk.store(n.min(BLOCK), Ordering::Relaxed);
+        let global = !self.offline
+            && !self.live_mode
+            && !self.follow
+            && !self.heat_compare
+            && self.prog.as_deref().is_some_and(|p| p.only.is_none());
+        // What may be ahead now (the live MIDI input decides per block).
+        let mut want = [0u64; WORDS];
+        if global {
+            if let Some(p) = self.prog.as_deref() {
+                let by_arm = p.armed_instruments > 0;
+                for t in &p.tracks {
+                    if !t.ahead_ok || t.rt >= MAX_TRACKS {
+                        continue;
+                    }
+                    let root = p.tracks.get(t.ahead_root).unwrap_or(t);
+                    let live = root.kind == TrackKind::Instrument
+                        && if by_arm {
+                            root.live_armed
+                        } else {
+                            root.live_from == self.input_track
+                        };
+                    if !live {
+                        want[t.rt / 64] |= 1 << (t.rt % 64);
+                    }
+                }
+            }
+        }
+        for (w, v) in sh.want.iter().zip(want) {
+            w.store(v, Ordering::Relaxed);
+        }
+        self.ahead = Some(a);
+        if self
+            .ahead
+            .as_deref()
+            .is_some_and(|a| a.nahead > 0 && (a.take_back || !global))
+            && self.ahead_lock()
+        {
+            self.ahead_take_back();
+        }
+        let Some(mut a) = self.ahead.take() else {
+            return false;
+        };
+        if a.nahead == 0 {
+            a.take_back = false;
+        }
+        let recording = self.rec_started && self.rec.is_some();
+        let rolls = self.rolls();
+        let mut hold = false;
+        if global && self.playing && !a.seg_ok && self.prog.is_some() {
+            if recording {
+                // A take never waits: the tracks go on live.
+                if a.nahead > 0 {
+                    a.take_back = true;
+                }
+                a.seg_ok = true;
+            } else {
+                if a.priming == 0 {
+                    self.ahead = Some(a);
+                    let locked = self.ahead_lock();
+                    a = self.ahead.take().expect("ahead");
+                    if locked {
+                        // Where the transport rolls from: the cue in a plain
+                        // count-in, else here.
+                        let pre_roll = self.prog.as_deref().is_some_and(|p| p.pre_roll);
+                        let from =
+                            if self.rec.is_some() && !self.cued && self.pos < self.cue && !pre_roll
+                            {
+                                self.cue
+                            } else {
+                                self.pos
+                            };
+                        // SAFETY: the lock is held.
+                        let pr = unsafe { sh.prod() };
+                        sh.clear();
+                        a.off = 0;
+                        pr.pos = from;
+                        pr.pass = self.pass;
+                        pr.serial = pr.serial.wrapping_add(1);
+                        pr.w = 0;
+                        pr.prog = self
+                            .prog
+                            .as_deref()
+                            .map(|p| p as *const Program)
+                            .unwrap_or(std::ptr::null());
+                        for r in 0..MAX_TRACKS {
+                            let wanted = sh.wants(r);
+                            let has = self.tracks.get(r).is_some_and(|x| x.is_some());
+                            if a.state[r] == LIVE && wanted && has {
+                                a.state[r] = AHEAD;
+                                a.nahead += 1;
+                                pr.own(r, true);
+                            }
+                            if a.state[r] == AHEAD {
+                                if let Some(t) =
+                                    self.tracks.get_mut(r).and_then(|x| x.as_deref_mut())
+                                {
+                                    t.flush = true;
+                                    t.chase = true;
+                                }
+                            }
+                        }
+                        self.status.ahead_primes.fetch_add(1, Ordering::Relaxed);
+                        if a.nahead == 0 {
+                            a.seg_ok = true;
+                        } else {
+                            a.priming = now.max(1);
+                        }
+                    } else {
+                        hold = rolls;
+                    }
+                }
+                if a.priming > 0 {
+                    let k = (4 * n).max(1024).min(sh.target) as u64;
+                    if sh.depth() >= k {
+                        a.seg_ok = true;
+                        a.priming = 0;
+                    } else if now.saturating_sub(a.priming) > super::ahead::PRIME_TIMEOUT_NS {
+                        a.seg_ok = true;
+                        a.priming = 0;
+                        self.status.ahead_timeouts.fetch_add(1, Ordering::Relaxed);
+                    } else {
+                        hold = rolls;
+                    }
+                }
+            }
+        }
+        sh.active
+            .store(a.nahead > 0 && self.playing && global, Ordering::Release);
+        self.ahead = Some(a);
+        self.ahead_slots();
+        if hold {
+            self.status.ahead_holds.fetch_add(1, Ordering::Relaxed);
+        }
+        hold
+    }
+
+    /// A slice may not reach past the ring's head chunk (so a track leaves
+    /// at a chunk's start and the slices line up with the chunks).
+    fn ahead_limit(&self, len: usize) -> usize {
+        let Some(a) = self.ahead.as_deref() else {
+            return len;
+        };
+        if a.nahead == 0 || !self.rolls() {
+            return len;
+        }
+        let s = &*a.shared;
+        let h = s.head.load(Ordering::Relaxed);
+        if h == s.tail.load(Ordering::Acquire) {
+            return len;
+        }
+        let d = s.desc(h);
+        len.min((d.len as usize).saturating_sub(a.off).max(1))
+    }
+
+    /// After the block: the lock back, the counters, wake the producer.
+    fn ahead_end(&mut self) {
+        let locked = std::mem::take(&mut self.ahead_locked);
+        let need = std::mem::take(&mut self.ahead_need);
+        let Some(a) = self.ahead.as_deref() else {
+            return;
+        };
+        let s = &*a.shared;
+        if locked {
+            s.unlock();
+        }
+        s.want_lock(need && !locked);
+        let d = s.depth();
+        self.status.ahead_depth.store(d, Ordering::Relaxed);
+        if a.nahead > 0 && self.playing && a.seg_ok {
+            self.status.ahead_low.fetch_min(d, Ordering::Relaxed);
+        }
+        self.status
+            .ahead_tracks
+            .store(a.nahead as u32, Ordering::Relaxed);
+        a.wake();
+    }
+
+    /// The slice at `pos` (`len` frames, rolling or not): each track's
+    /// mode, the ring's place. Returns (the shared ring, where the slice
+    /// is in it, whether it plays from the ring). Tracks whose chunk no
+    /// longer holds them are live again from here.
+    fn ahead_slice(
+        &mut self,
+        prog: &Program,
+        pos: i64,
+        len: usize,
+        rolling: bool,
+    ) -> (*const super::ahead::Shared, usize, bool) {
+        use super::ahead::{AHEAD, LIVE, MODE_LIVE, MODE_RING, MODE_SILENT};
+        let nahead = self.ahead.as_deref().map(|a| a.nahead).unwrap_or(0);
+        if nahead == 0 {
+            return (std::ptr::null(), 0, false);
+        }
+        let sh = self.ahead.as_deref().expect("ahead").shared.clone();
+        let s = &*sh;
+        let mut head = None;
+        if rolling {
+            let block_ns = len as f64 / self.rate as f64 * 1e9;
+            let wait = self.ahead.as_deref().map_or(0.0, |a| a.cfg.wait);
+            let t0 = mono_ns();
+            let mut tried = false;
+            loop {
+                let h = s.head.load(Ordering::Relaxed);
+                if h != s.tail.load(Ordering::Acquire) {
+                    head = Some(s.desc(h));
+                    break;
+                }
+                // Empty: render it here (the producer was late), or wait a
+                // little for the chunk the producer is inside.
+                if !tried && self.ahead_lock() {
+                    tried = true;
+                    if s.head.load(Ordering::Relaxed) != s.tail.load(Ordering::Acquire) {
+                        // The producer published it while the lock was
+                        // being taken.
+                        continue;
+                    }
+                    // SAFETY: the lock is held.
+                    let pr = unsafe { s.prod() };
+                    if pr.pos == pos && pr.pass == self.pass {
+                        // SAFETY: as above; nothing else renders now.
+                        if unsafe { super::ahead::render_now(s, self.pool.as_ref()) } {
+                            self.status.ahead_inline.fetch_add(1, Ordering::Relaxed);
+                            continue;
+                        }
+                    }
+                    break;
+                }
+                if tried || mono_ns().saturating_sub(t0) as f64 > wait * block_ns {
+                    break;
+                }
+                std::hint::spin_loop();
+            }
+            let off = self.ahead.as_deref().map(|a| a.off).unwrap_or(0);
+            match head {
+                Some(d) if d.pos + off as i64 == pos && d.pass == self.pass => {}
+                Some(_) => {
+                    // The ring went another way (a loop or position
+                    // changed): prime again, or (in a take) go on live.
+                    self.status.ahead_resyncs.fetch_add(1, Ordering::Relaxed);
+                    head = None;
+                    let recording = self.rec_started && self.rec.is_some();
+                    if recording {
+                        if self.ahead_lock() {
+                            self.ahead_take_back();
+                        } else if let Some(a) = self.ahead.as_deref_mut() {
+                            a.take_back = true;
+                        }
+                    } else if let Some(a) = self.ahead.as_deref_mut() {
+                        a.seg_ok = false;
+                    }
+                }
+                None => {
+                    self.status.ahead_underruns.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
+        let Some(mut a) = self.ahead.take() else {
+            return (std::ptr::null(), 0, false);
+        };
+        let mut flipped = false;
+        for t in &prog.tracks {
+            let r = t.rt;
+            if r >= a.state.len() {
+                continue;
+            }
+            a.mode[r] = if a.state[r] != AHEAD {
+                MODE_LIVE
+            } else {
+                match head.as_ref() {
+                    Some(d) if d.has(r) => MODE_RING,
+                    Some(_) => {
+                        // The producer let it go at this chunk: live from
+                        // here, its plugins where the producer left them.
+                        a.state[r] = LIVE;
+                        a.nahead -= 1;
+                        flipped = true;
+                        MODE_LIVE
+                    }
+                    None => MODE_SILENT,
+                }
+            };
+        }
+        let at = head.map(|d| d.at as usize + a.off).unwrap_or(0);
+        let plays = head.is_some();
+        self.ahead = Some(a);
+        if flipped {
+            self.ahead_slots();
+        }
+        (sh.as_ref() as *const super::ahead::Shared, at, plays)
+    }
+
+    /// After a slice played from the ring: move on in it.
+    fn ahead_played(&mut self, len: usize) {
+        let Some(a) = self.ahead.as_deref_mut() else {
+            return;
+        };
+        let s = &*a.shared;
+        let h = s.head.load(Ordering::Relaxed);
+        if h == s.tail.load(Ordering::Acquire) {
+            return;
+        }
+        let d = s.desc(h);
+        a.off += len;
+        s.played.fetch_add(len as u64, Ordering::AcqRel);
+        if a.off >= d.len as usize {
+            a.off = 0;
+            s.consumed.fetch_add(d.cost as u64, Ordering::AcqRel);
+            s.head.store(h.wrapping_add(1), Ordering::Release);
+        }
+    }
+
+    /// Give every track ahead back to the audio thread (the lock held):
+    /// they go on live from where the producer left them.
+    fn ahead_take_back(&mut self) {
+        let Some(a) = self.ahead.as_deref_mut() else {
+            return;
+        };
+        // SAFETY: the caller holds the lock.
+        let pr = unsafe { a.shared.prod() };
+        for r in 0..a.state.len() {
+            if a.state[r] == super::ahead::AHEAD {
+                a.state[r] = super::ahead::LIVE;
+                if let Some(t) = self.tracks.get_mut(r).and_then(|x| x.as_deref_mut()) {
+                    t.flush = true;
+                    t.chase = true;
+                }
+            }
+            pr.own(r, false);
+        }
+        a.nahead = 0;
+        a.shared.clear();
+        a.off = 0;
+        a.seg_ok = false;
+        a.priming = 0;
+        a.take_back = false;
+        a.slot_owned.iter_mut().for_each(|x| *x = false);
+    }
+
     fn commands(&mut self) {
-        while let Some(c) = self.cmds.pop() {
+        let mut slots_moved = false;
+        loop {
+            let c = match self.cmd_pending.take() {
+                Some(c) => c,
+                None => match self.cmds.pop() {
+                    Some(c) => c,
+                    None => break,
+                },
+            };
+            // 1.18 antic: what the producer reads changes only while it
+            // is outside a chunk (else at a later block, in order).
+            if self.ahead_guards(&c) {
+                if !self.ahead_lock() {
+                    self.cmd_pending = Some(c);
+                    break;
+                }
+                slots_moved = true;
+            }
             match c {
                 Cmd::Program(p) => {
                     self.status.program.store(p.serial, Ordering::Release);
                     if let Some(old) = self.prog.replace(p) {
                         self.give_back(Back::Program(old));
+                    }
+                    if self.ahead_locked {
+                        if let (Some(a), Some(p)) = (self.ahead.as_deref(), self.prog.as_deref()) {
+                            // SAFETY: the lock is held.
+                            unsafe { a.shared.prod().prog = p as *const Program };
+                        }
                     }
                 }
                 Cmd::Slot(i, s) => {
@@ -1514,11 +2061,13 @@ impl Rt {
                     }
                 }
                 Cmd::Track(i, t) => {
+                    self.ahead_release(i);
                     if let Some(old) = self.tracks.get_mut(i).and_then(|x| x.replace(t)) {
                         self.give_back(Back::Track(old));
                     }
                 }
                 Cmd::DropTrack(i) => {
+                    self.ahead_release(i);
                     if let Some(old) = self.tracks.get_mut(i).and_then(|x| x.take()) {
                         self.give_back(Back::Track(old));
                     }
@@ -1528,6 +2077,9 @@ impl Rt {
                         self.playing = true;
                         self.pass = 0;
                         self.flush_notes();
+                        if let Some(a) = self.ahead.as_deref_mut() {
+                            a.seg_ok = false;
+                        }
                     }
                 }
                 Cmd::Stop => self.stop(),
@@ -1687,6 +2239,9 @@ impl Rt {
                     }
                 }
                 Cmd::Touch(s, p, on) => {
+                    if let Some(a) = self.ahead.as_deref_mut() {
+                        let _ = a.tx.push(super::ahead::Msg::Touch(s, p, on));
+                    }
                     if on {
                         if !self.touched.contains(&(s, p))
                             && self.touched.len() < self.touched.capacity()
@@ -1697,7 +2252,12 @@ impl Rt {
                         self.touched.retain(|x| *x != (s, p));
                     }
                 }
-                Cmd::Panic => self.panic = true,
+                Cmd::Panic => {
+                    self.panic = true;
+                    if let Some(a) = self.ahead.as_deref_mut() {
+                        let _ = a.tx.push(super::ahead::Msg::Panic);
+                    }
+                }
                 Cmd::Trims(m, c) => {
                     self.master_trim = m;
                     self.click_trim = c;
@@ -1745,6 +2305,9 @@ impl Rt {
                 }
             }
         }
+        if slots_moved {
+            self.ahead_slots();
+        }
     }
 
     fn count_in_samples(&self, start: i64) -> i64 {
@@ -1774,6 +2337,11 @@ impl Rt {
     }
 
     fn stop(&mut self) {
+        if let Some(a) = self.ahead.as_deref_mut() {
+            a.seg_ok = false;
+            a.priming = 0;
+            a.take_back = a.nahead > 0;
+        }
         if self.playing {
             self.playing = false;
             self.flush_notes();
@@ -1895,11 +2463,19 @@ impl Rt {
         }
         self.read_midi();
         self.follow_clock(n, t0);
+        // 1.18 antic: the ring for this block; while it primes the
+        // transport holds (this block plays as stopped, nothing moves).
+        let hold = self.ahead_prepare(n, t0);
+        let playing = self.playing;
+        if hold {
+            self.playing = false;
+        }
         let [o0, o1, o2, o3] = outs;
         let mut done = 0;
         while done < n {
             let mut len = (n - done).min(BLOCK);
             len = self.limit_len(len);
+            len = self.ahead_limit(len);
             let ins: [&[f32]; MAX_INPUTS] = std::array::from_fn(|c| {
                 inputs
                     .get(c)
@@ -1946,6 +2522,8 @@ impl Rt {
             self.live_to.clear();
             done += len;
         }
+        self.playing = playing;
+        self.ahead_end();
         // 1.6.1 outs: CUE 2 to 4 out on their pairs, then the monitor.
         if self.studio.on[1..].iter().any(|x| *x) {
             for (q, pair) in aux.iter_mut().take(crate::cues::MAX_CUES - 1).enumerate() {
@@ -2006,6 +2584,15 @@ impl Rt {
     /// follows at its next `sync`.
     fn latency_check(&mut self) {
         for i in 0..self.slots.len() {
+            // 1.18 antic: the producer's slots are checked once they are
+            // live again.
+            if self
+                .ahead
+                .as_deref()
+                .is_some_and(|a| a.nahead > 0 && a.slot_owned.get(i) == Some(&true))
+            {
+                continue;
+            }
             let Some(s) = self.slots[i].as_deref() else {
                 continue;
             };
@@ -2185,6 +2772,29 @@ impl Rt {
             }
         } else if self.live_to.len() < self.live_to.capacity() {
             self.live_to.push((track, n));
+            self.ahead_note(track, n);
+        }
+    }
+
+    // 1.18 antic
+    /// A note for one track's instrument (`Cmd::MidiTo`) that is rendered
+    /// ahead goes to the producer (heard when it renders it).
+    fn ahead_note(&mut self, track: u32, n: Note) {
+        let Some(a) = self.ahead.as_deref_mut() else {
+            return;
+        };
+        if a.nahead == 0 {
+            return;
+        }
+        let Some(p) = self.prog.as_deref() else {
+            return;
+        };
+        if p.tracks.iter().any(|t| {
+            (t.id == track || t.live_from == track)
+                && t.rt < a.state.len()
+                && a.state[t.rt] == super::ahead::AHEAD
+        }) {
+            let _ = a.tx.push(super::ahead::Msg::Note(track, n));
         }
     }
 
@@ -2198,6 +2808,7 @@ impl Rt {
                 }
             } else if self.live_to.len() < self.live_to.capacity() {
                 self.live_to.push((t, n));
+                self.ahead_note(t, n);
             }
         }
         self.live_defer.clear();
@@ -2356,7 +2967,13 @@ impl Rt {
         let horizon = (PREWAKE_BLOCKS * len as i64).max((PREWAKE_SECS * self.rate) as i64);
         let mut plan = WakePlan::new(self.prewake_since >= (PREWAKE_GAP_SECS * self.rate) as i64);
         let slots = &self.slots;
+        let ahead = self.ahead.as_deref();
         for t in tracks {
+            // 1.18 antic: a track ahead is the producer's (it is never
+            // cold there: it renders every chunk).
+            if ahead.is_some_and(|a| a.state.get(t.rt) == Some(&super::ahead::AHEAD)) {
+                continue;
+            }
             let Some(trt) = self.tracks.get_mut(t.rt).and_then(|x| x.as_deref_mut()) else {
                 continue;
             };
@@ -2441,6 +3058,12 @@ impl Rt {
         let looping = prog.looping.filter(|_| !self.live_mode);
         self.prewake(&prog.tracks, pos, len, rolling && !self.offline, looping);
         self.slice = self.slice.wrapping_add(1);
+        // 1.18 antic: the tracks rendered ahead come from the ring.
+        let (ahead_sh, ahead_off, ahead_plays) = self.ahead_slice(&prog, pos, len, rolling);
+        let amode_p = match self.ahead.as_deref() {
+            Some(a) if !ahead_sh.is_null() => a.mode.as_ptr(),
+            _ => std::ptr::null(),
+        };
         for b in prog.bus_bufs.iter_mut() {
             b[0][..len].fill(0.0);
             b[1][..len].fill(0.0);
@@ -2538,6 +3161,9 @@ impl Rt {
             mrows: &self.mrows,
             mixed: AtomicUsize::new(0),
             work_ns: AtomicU64::new(0),
+            ahead: ahead_sh,
+            amode: amode_p,
+            aoff: ahead_off,
         };
         let master_p: *mut [Vec<f32>; 2] = master;
         let mut rec = self.rec.as_deref_mut();
@@ -2656,6 +3282,9 @@ impl Rt {
         self.switch
             .learn(share, len, self.rate, pool.is_some(), probe);
         self.status.track_work.set(self.switch.work);
+        if ahead_plays {
+            self.ahead_played(len);
+        }
         // The master.
         let [mlb, mrb] = master;
         let (mlb, mrb) = (&mut mlb[..len], &mut mrb[..len]);
@@ -3535,6 +4164,13 @@ struct Ctx<'a> {
     mixed: AtomicUsize,
     /// Time spent processing tracks (all threads, ns).
     work_ns: AtomicU64,
+    // 1.18 antic
+    /// The rings of the tracks rendered ahead (null: none), each track's
+    /// mode this slice (`ahead::MODE_*` by `PTrack::rt`; null: all live)
+    /// and where this slice is in the rings.
+    ahead: *const super::ahead::Shared,
+    amode: *const u8,
+    aoff: usize,
 }
 
 // SAFETY: the raw pointers are only dereferenced as `process_track` and
@@ -3555,15 +4191,19 @@ impl super::pool::Job for Ctx<'_> {
     }
 }
 
-/// Track `t`'s state.
+/// Track `t`'s state as a pointer (1.18 antic: the audio thread and the
+/// producer use different fields of a track rendered ahead, so neither
+/// takes a reference to the whole).
 ///
 /// # Safety
-/// No other reference to that state may be alive.
-unsafe fn trt_of<'a>(c: &Ctx, t: &PTrack) -> Option<&'a mut TrackRt> {
+/// No other thread uses the fields the caller uses.
+unsafe fn trt_ptr(c: &Ctx, t: &PTrack) -> Option<*mut TrackRt> {
     if t.rt >= c.ntrts {
         return None;
     }
-    (*c.trts.add(t.rt)).as_deref_mut()
+    (*c.trts.add(t.rt))
+        .as_deref_mut()
+        .map(|x| x as *mut TrackRt)
 }
 
 /// Slot `i`.
@@ -3689,17 +4329,61 @@ unsafe fn chain_sleeps(
     all
 }
 
-/// `process_track` without the timing.
+/// `process_track` without the timing. 1.18 antic: a track rendered
+/// ahead (`Ctx::amode`) only takes its slice from its ring (or silence
+/// while the transport does not roll) and runs the fader from there.
 ///
 /// # Safety
 /// As `process_track`.
 unsafe fn process_track_timed(c: &Ctx, i: usize) {
     let t = &c.tracks[i];
-    let Some(trt) = trt_of(c, t) else { return };
+    let Some(p) = trt_ptr(c, t) else { return };
+    let len = c.len;
+    let l = &mut (&mut (*p).l)[..len];
+    let r = &mut (&mut (*p).r)[..len];
+    let mode = if c.amode.is_null() || t.rt >= MAX_TRACKS {
+        super::ahead::MODE_LIVE
+    } else {
+        *c.amode.add(t.rt)
+    };
+    match mode {
+        super::ahead::MODE_RING => {
+            let s = &*c.ahead;
+            let b = s.buf(t.rt);
+            if b.is_null() {
+                l.fill(0.0);
+                r.fill(0.0);
+            } else {
+                l.copy_from_slice(std::slice::from_raw_parts(b.add(c.aoff), len));
+                r.copy_from_slice(std::slice::from_raw_parts(b.add(s.frames + c.aoff), len));
+            }
+        }
+        super::ahead::MODE_SILENT => {
+            l.fill(0.0);
+            r.fill(0.0);
+        }
+        _ => {
+            if !pre_fader(c, t, p, l, r) {
+                return;
+            }
+        }
+    }
+    post_fader(c, t, p, l, r);
+}
+
+/// A track up to its fader: its input, notes, plugins and delay
+/// compensation into `l`, `r`. False when its chain slept this slice
+/// (`chain_sleeps`: silence, nothing after the fader to do). 1.18 antic:
+/// the producer renders tracks ahead with this, into their rings. It
+/// touches only the state before the fader (the flags, notes, HEAT, the
+/// delay line), the audio thread only the state after it.
+///
+/// # Safety
+/// As `process_track`; `p` is `t`'s state.
+unsafe fn pre_fader(c: &Ctx, t: &PTrack, p: *mut TrackRt, l: &mut [f32], r: &mut [f32]) -> bool {
     let (len, pos, rolling, transport) = (c.len, c.pos, c.rolling, c.transport);
     let (mcur, mdirty) = (c.mcur, c.mdirty);
-    let quiet = (trt.flush, trt.quiet, trt.heat.resting());
-    let (l, r) = (&mut trt.l[..len], &mut trt.r[..len]);
+    let quiet = ((*p).flush, (*p).quiet, (*p).heat.resting());
     match t.bus {
         Some(b) => {
             let (bl, br) = bus_of(c, b);
@@ -3721,24 +4405,24 @@ unsafe fn process_track_timed(c: &Ctx, i: usize) {
             c.mrows.follow(f, l, r);
         }
         if t.sends.iter().any(|s| s.2) || t.cue_any {
-            trt.pl[..len].fill(0.0);
-            trt.pr[..len].fill(0.0);
+            (&mut (*p).pl)[..len].fill(0.0);
+            (&mut (*p).pr)[..len].fill(0.0);
         }
         if t.key_tap {
-            trt.kl[..len].fill(0.0);
-            trt.kr[..len].fill(0.0);
+            (&mut (*p).kl)[..len].fill(0.0);
+            (&mut (*p).kr)[..len].fill(0.0);
         }
-        return;
+        return false;
     }
-    let notes = &mut trt.notes;
-    let events = &mut trt.events;
+    let notes = &mut (*p).notes;
+    let events = &mut (*p).events;
     // Instruments: notes from the clips and the keyboard.
     if t.kind == TrackKind::Instrument {
         notes.clear();
-        if trt.flush || c.panic {
+        if (*p).flush || c.panic {
             let sound = c.panic;
             for ch in 0..16u8 {
-                if trt.held[ch as usize] != 0 || ch == 0 {
+                if (*p).held[ch as usize] != 0 || ch == 0 {
                     notes.push(Note {
                         offset: 0,
                         kind: NoteKind::AllOff { sound },
@@ -3746,22 +4430,22 @@ unsafe fn process_track_timed(c: &Ctx, i: usize) {
                     });
                 }
             }
-            trt.held = [0; 16];
-            trt.flush = false;
+            (*p).held = [0; 16];
+            (*p).flush = false;
         }
-        if rolling && trt.chase {
-            trt.chase = false;
-            chase(&t.midi, &t.gated, c.pass, pos, &mut trt.held, notes);
+        if rolling && (*p).chase {
+            (*p).chase = false;
+            chase(&t.midi, &t.gated, c.pass, pos, &mut (*p).held, notes);
         }
         if rolling {
             let mut take = |s: i64, d: [u8; 3]| {
                 if let Some(n) = Note::from_midi((s - pos) as u32, d) {
                     match n.kind {
                         NoteKind::On { key, .. } => {
-                            trt.held[(d[0] & 15) as usize] |= 1u128 << (key & 127)
+                            (*p).held[(d[0] & 15) as usize] |= 1u128 << (key & 127)
                         }
                         NoteKind::Off { key, .. } => {
-                            trt.held[(d[0] & 15) as usize] &= !(1u128 << (key & 127))
+                            (*p).held[(d[0] & 15) as usize] &= !(1u128 << (key & 127))
                         }
                         _ => {}
                     }
@@ -3924,7 +4608,7 @@ unsafe fn process_track_timed(c: &Ctx, i: usize) {
     // HEAT: the channel's preamp and transformer, before its effects
     // (busses are summing amps: the master's stage).
     if c.heat_on && t.bus.is_none() {
-        trt.heat.process(c.heat, c.desk, l, r, c.compare, false);
+        (*p).heat.process(c.heat, c.desk, l, r, c.compare, false);
     }
     // 1.6.5 ui: each effect's time (with its automation), one clock
     // read per effect.
@@ -3967,70 +4651,84 @@ unsafe fn process_track_timed(c: &Ctx, i: usize) {
     }
     // 1.6.1 route: the key other tracks' effects hear.
     if t.key_tap {
-        trt.kl[..len].copy_from_slice(l);
-        trt.kr[..len].copy_from_slice(r);
+        (&mut (*p).kl)[..len].copy_from_slice(l);
+        (&mut (*p).kr)[..len].copy_from_slice(r);
     }
     // Exact silence out of the chain while stopped (`chain_sleeps`).
     if !rolling && l.iter().chain(r.iter()).all(|x| *x == 0.0) {
-        trt.quiet = trt.quiet.saturating_add(len);
+        (*p).quiet = (*p).quiet.saturating_add(len);
     } else {
-        trt.quiet = 0;
+        (*p).quiet = 0;
     }
     // Plugin delay compensation. 1.9.0 hw: the line is always written, so
     // a delay that changes while playing crossfades from the old one.
     let d = t.delay.min(MAX_DELAY - 1);
-    if d != trt.dcur {
-        if trt.dset && !c.transport.offline {
-            trt.dfrom = trt.dcur;
-            trt.dleft = PDC_XF;
+    if d != (*p).dcur {
+        if (*p).dset && !c.transport.offline {
+            (*p).dfrom = (*p).dcur;
+            (*p).dleft = PDC_XF;
         } else {
-            trt.dleft = 0;
+            (*p).dleft = 0;
         }
-        trt.dcur = d;
+        (*p).dcur = d;
     }
-    trt.dset = true;
+    (*p).dset = true;
     let mask = MAX_DELAY - 1;
-    if trt.dleft > 0 {
-        let df = trt.dfrom;
+    let dl = &mut (*p).dl;
+    let dr = &mut (*p).dr;
+    if (*p).dleft > 0 {
+        let df = (*p).dfrom;
         for k in 0..len {
-            let w = trt.dpos;
-            trt.dl[w] = l[k];
-            trt.dr[w] = r[k];
+            let w = (*p).dpos;
+            dl[w] = l[k];
+            dr[w] = r[k];
             let (rd, ro) = ((w + MAX_DELAY - d) & mask, (w + MAX_DELAY - df) & mask);
-            if trt.dleft > 0 {
-                let f = trt.dleft as f32 / PDC_XF as f32;
-                l[k] = trt.dl[rd] * (1.0 - f) + trt.dl[ro] * f;
-                r[k] = trt.dr[rd] * (1.0 - f) + trt.dr[ro] * f;
-                trt.dleft -= 1;
+            if (*p).dleft > 0 {
+                let f = (*p).dleft as f32 / PDC_XF as f32;
+                l[k] = dl[rd] * (1.0 - f) + dl[ro] * f;
+                r[k] = dr[rd] * (1.0 - f) + dr[ro] * f;
+                (*p).dleft -= 1;
             } else {
-                l[k] = trt.dl[rd];
-                r[k] = trt.dr[rd];
+                l[k] = dl[rd];
+                r[k] = dr[rd];
             }
-            trt.dpos = (w + 1) & mask;
+            (*p).dpos = (w + 1) & mask;
         }
     } else if d > 0 {
         for k in 0..len {
-            let w = trt.dpos;
+            let w = (*p).dpos;
             let rd = (w + MAX_DELAY - d) & mask;
-            trt.dl[w] = l[k];
-            trt.dr[w] = r[k];
-            l[k] = trt.dl[rd];
-            r[k] = trt.dr[rd];
-            trt.dpos = (w + 1) & mask;
+            dl[w] = l[k];
+            dr[w] = r[k];
+            l[k] = dl[rd];
+            r[k] = dr[rd];
+            (*p).dpos = (w + 1) & mask;
         }
     } else {
         // No delay: only the line is kept (for a later change).
-        let w = trt.dpos;
+        let w = (*p).dpos;
         let first = (MAX_DELAY - w).min(len);
-        trt.dl[w..w + first].copy_from_slice(&l[..first]);
-        trt.dr[w..w + first].copy_from_slice(&r[..first]);
+        dl[w..w + first].copy_from_slice(&l[..first]);
+        dr[w..w + first].copy_from_slice(&r[..first]);
         if first < len {
             let rest = (len - first).min(MAX_DELAY);
-            trt.dl[..rest].copy_from_slice(&l[first..first + rest]);
-            trt.dr[..rest].copy_from_slice(&r[first..first + rest]);
+            dl[..rest].copy_from_slice(&l[first..first + rest]);
+            dr[..rest].copy_from_slice(&r[first..first + rest]);
         }
-        trt.dpos = (w + len) & mask;
+        (*p).dpos = (w + len) & mask;
     }
+    true
+}
+
+/// A track from its fader on: followers, the copy for pre-fader sends,
+/// fader and pan (automation, morphing, VCAs, modulation), meters. On
+/// the audio thread (or its workers) at play time, for every track.
+///
+/// # Safety
+/// As `process_track`; `p` is `t`'s state.
+unsafe fn post_fader(c: &Ctx, t: &PTrack, p: *mut TrackRt, l: &mut [f32], r: &mut [f32]) {
+    let (len, pos, rolling) = (c.len, c.pos, c.rolling);
+    let mcur = c.mcur;
     // 1.6.1 mod: the followers this track drives hear it here (after its
     // effects, before its fader: a muted track still drives them).
     for f in &t.follows {
@@ -4038,8 +4736,8 @@ unsafe fn process_track_timed(c: &Ctx, i: usize) {
     }
     // Pre-fader sends are mixed later, from this copy.
     if (t.audible && t.sends.iter().any(|s| s.2)) || (t.cue_any && !c.cue_mix.is_null()) {
-        trt.pl[..len].copy_from_slice(l);
-        trt.pr[..len].copy_from_slice(r);
+        (&mut (*p).pl)[..len].copy_from_slice(l);
+        (&mut (*p).pr)[..len].copy_from_slice(r);
     }
     // Part morphing holds the fader and pan like automation does.
     let mv = |k: Option<usize>| {
@@ -4132,10 +4830,10 @@ unsafe fn process_track_timed(c: &Ctx, i: usize) {
         let vol = vol * t.vca;
         tl = vol * pl * sign * audible;
         tr = vol * pr * sign * audible;
-        let (sl, sr) = if trt.gl < 0.0 {
+        let (sl, sr) = if (*p).gl < 0.0 {
             (tl, tr)
         } else {
-            (trt.gl, trt.gr)
+            ((*p).gl, (*p).gr)
         };
         let inv = 1.0 / len as f32;
         for k in 0..len {
@@ -4154,8 +4852,8 @@ unsafe fn process_track_timed(c: &Ctx, i: usize) {
             pk[1] = pk[1].max(r[k].abs());
         }
     }
-    trt.gl = tl;
-    trt.gr = tr;
+    (*p).gl = tl;
+    (*p).gr = tr;
     let m = &c.status.peaks[t.meter.min(MAX_TRACKS - 1)];
     m[0].raise(pk[0]);
     m[1].raise(pk[1]);
@@ -4186,7 +4884,7 @@ unsafe fn mix_track(
     mut live_rec: Option<&mut RecordSet>,
 ) {
     let t = &c.tracks[i];
-    let Some(trt) = trt_of(c, t) else { return };
+    let Some(p) = trt_ptr(c, t) else { return };
     let (len, pos) = (c.len, c.pos);
     if t.kind == TrackKind::Audio && c.recording && t.armed {
         if let (Some((a, b)), Some(rec)) = (t.input, rec) {
@@ -4265,14 +4963,14 @@ unsafe fn mix_track(
                 if smod(k, &mut spts) {
                     for i in 0..len {
                         let g = g * rows.line(&spts, i);
-                        bl[i] += trt.pl[i] * g;
-                        br[i] += trt.pr[i] * g;
+                        bl[i] += (&(*p).pl)[i] * g;
+                        br[i] += (&(*p).pr)[i] * g;
                     }
                     continue;
                 }
                 for i in 0..len {
-                    bl[i] += trt.pl[i] * g;
-                    br[i] += trt.pr[i] * g;
+                    bl[i] += (&(*p).pl)[i] * g;
+                    br[i] += (&(*p).pr)[i] * g;
                 }
             }
         }
@@ -4281,14 +4979,14 @@ unsafe fn mix_track(
     if t.cue_any && !c.cue_mix.is_null() {
         let cm = &mut *c.cue_mix;
         for (q, &(a, b)) in t.cue.iter().enumerate() {
-            let (sa, sb) = if trt.cue_g[q].0 < 0.0 {
+            let (sa, sb) = if (*p).cue_g[q].0 < 0.0 {
                 (a, b)
             } else {
-                trt.cue_g[q]
+                (*p).cue_g[q]
             };
             // Out of this cue and already faded out: nothing to add.
             if a == 0.0 && b == 0.0 && sa == 0.0 && sb == 0.0 {
-                trt.cue_g[q] = (0.0, 0.0);
+                (*p).cue_g[q] = (0.0, 0.0);
                 continue;
             }
             let inv = 1.0 / len as f32;
@@ -4297,20 +4995,20 @@ unsafe fn mix_track(
                 let f = (i + 1) as f32 * inv;
                 let (ga, gb) = (sa + (a - sa) * f, sb + (b - sb) * f);
                 let (x, y) = if t.mono {
-                    (trt.pl[i], trt.pl[i])
+                    ((&(*p).pl)[i], (&(*p).pl)[i])
                 } else {
-                    (trt.pl[i], trt.pr[i])
+                    ((&(*p).pl)[i], (&(*p).pr)[i])
                 };
                 ol[i] += x * ga;
                 or[i] += y * gb;
             }
-            trt.cue_g[q] = (a, b);
+            (*p).cue_g[q] = (a, b);
         }
     } else if t.cue_any {
         // No cue plays: the next one fades in from silence.
-        trt.cue_g = [(0.0, 0.0); crate::cues::MAX_CUES];
+        (*p).cue_g = [(0.0, 0.0); crate::cues::MAX_CUES];
     }
-    let (l, r) = (&trt.l[..len], &trt.r[..len]);
+    let (l, r) = (&(&(*p).l)[..len], &(&(*p).r)[..len]);
     for (k, &(b, g, pre)) in t.sends.iter().enumerate() {
         if !pre {
             let g = gain(k, g);
@@ -4354,4 +5052,289 @@ unsafe fn mix_track(
             }
         }
     }
+}
+
+// 1.18 antic
+/// One ring chunk's tracks for the pool (`ahead_render`): task `k` is the
+/// chunk's `k`-th track; a kit output waits for its instrument track.
+struct AheadJob<'a> {
+    c: &'a Ctx<'a>,
+    tasks: &'a [usize],
+    done: &'a [AtomicBool],
+    s: &'a super::ahead::Shared,
+    at: usize,
+}
+
+impl super::pool::Job for AheadJob<'_> {
+    fn tasks(&self) -> usize {
+        self.tasks.len()
+    }
+    fn ready(&self, k: usize) -> bool {
+        let i = self.tasks[k];
+        let root = self.c.tracks[i].ahead_root;
+        root == i
+            || match self.tasks.iter().position(|&j| j == root) {
+                Some(j) => self.done[j].load(Ordering::Acquire),
+                None => true,
+            }
+    }
+    fn run(&self, k: usize) {
+        // SAFETY: each task once per chunk, its track the producer's.
+        unsafe { ahead_task(self.c, self.s, self.tasks[k], self.at) };
+        self.done[k].store(true, Ordering::Release);
+    }
+}
+
+/// Render track `i` of a chunk into its ring at `at`.
+///
+/// # Safety
+/// The lock is held and the track is the producer's.
+unsafe fn ahead_task(c: &Ctx, s: &super::ahead::Shared, i: usize, at: usize) {
+    let t0 = mono_ns();
+    let t = &c.tracks[i];
+    let Some(p) = trt_ptr(c, t) else { return };
+    let b = s.buf(t.rt);
+    if b.is_null() {
+        return;
+    }
+    let len = c.len;
+    let l = std::slice::from_raw_parts_mut(b.add(at), len);
+    let r = std::slice::from_raw_parts_mut(b.add(s.frames + at), len);
+    if !pre_fader(c, t, p, l, r) {
+        l.fill(0.0);
+        r.fill(0.0);
+    }
+    let dt = mono_ns().saturating_sub(t0);
+    c.work_ns.fetch_add(dt, Ordering::Relaxed);
+    if let Some(a) = c.status.track_ns.get(t.meter) {
+        a.fetch_add(dt, Ordering::Relaxed);
+    }
+}
+
+/// The parameter generations of track `t`'s plugins (an edit changes them).
+///
+/// # Safety
+/// The slots are the producer's.
+unsafe fn ahead_gens(c: &Ctx, t: &PTrack) -> u64 {
+    let mut g = 0u64;
+    for &i in t.gens.iter().chain(t.instrument.iter()).chain(t.fx.iter()) {
+        if i < c.nslots {
+            if let Some(x) = (*c.slots.add(i)).as_deref() {
+                g = g.wrapping_add(x.shared().generation()).wrapping_mul(31);
+            }
+        }
+    }
+    g
+}
+
+/// Render the producer's next chunk: one slice of every track it owns
+/// that is still wanted ahead, at its position, the length the audio
+/// thread's slices have (the device block, cut at the loop end). A track
+/// it owns that is no longer wanted (or gone) it lets go: the chunk is
+/// published without it (the audio thread runs it live from there).
+/// Whether a chunk was made (false: no room).
+///
+/// # Safety
+/// The caller holds the lock; `p.prog` is the audio thread's program.
+pub(super) unsafe fn ahead_render(
+    s: &super::ahead::Shared,
+    p: &mut super::ahead::Producer,
+    pool: Option<&super::pool::Pool>,
+) -> bool {
+    use super::ahead::{Msg, WORDS};
+    let prog = &*p.prog;
+    while let Some(m) = p.msgs.pop() {
+        match m {
+            Msg::Touch(sl, pa, on) => {
+                if on {
+                    if !p.touched.contains(&(sl, pa)) && p.touched.len() < p.touched.capacity() {
+                        p.touched.push((sl, pa));
+                    }
+                } else {
+                    p.touched.retain(|x| *x != (sl, pa));
+                }
+            }
+            Msg::Note(id, n) => {
+                if p.notes.len() < p.notes.capacity() {
+                    p.notes.push((id, n));
+                }
+            }
+            Msg::Panic => p.panic = true,
+        }
+    }
+    let pos = p.pos;
+    let mut len = s.blk.load(Ordering::Relaxed).clamp(1, BLOCK) as i64;
+    if let Some((_, e)) = prog.looping {
+        if pos < e && pos + len > e {
+            len = e - pos;
+        }
+    }
+    let len = len.max(1) as usize;
+    let Some((at, skip)) = super::ahead::place(s, p.w, len) else {
+        return false;
+    };
+    // The chunk's tracks (in program order: a kit output after its
+    // instrument track).
+    p.tasks.clear();
+    let mut set = [0u64; WORDS];
+    for (i, t) in prog.tracks.iter().enumerate() {
+        let r = t.rt;
+        if !p.owns(r) {
+            continue;
+        }
+        let ok = t.ahead_ok
+            && s.wants(r)
+            && r < p.ntrts
+            && (*p.trts.add(r)).is_some()
+            && super::ahead::buf_for(s, r, p.may_alloc).is_some();
+        // A kit output goes only with its instrument track.
+        let ok = ok
+            && (t.ahead_root == i
+                || set[prog.tracks[t.ahead_root].rt / 64] >> (prog.tracks[t.ahead_root].rt % 64)
+                    & 1
+                    == 1);
+        if ok {
+            p.tasks.push(i);
+            set[r / 64] |= 1 << (r % 64);
+        }
+    }
+    for w in 0..WORDS {
+        let gone = p.owned[w] & !set[w];
+        for b in 0..64 {
+            if gone >> b & 1 == 1 {
+                p.own(w * 64 + b, false);
+            }
+        }
+    }
+    let heat = prog.heat;
+    let beat = prog.tempo.sample_to_beat(pos.max(0) as f64);
+    let (num, den) = prog.tempo.meter_at(beat);
+    let (bar, _, _) = prog.tempo.bar_of(beat);
+    let transport = Transport {
+        offline: false,
+        playing: true,
+        tempo: prog.tempo.bpm_at(beat),
+        beats: Some(beat),
+        tsig: Some((num, den)),
+        bar_start: Some(prog.tempo.bar_start(bar)),
+    };
+    let ctx = Ctx {
+        tracks: prog.tracks.as_slice(),
+        trts: p.trts,
+        ntrts: p.ntrts,
+        slots: p.slots,
+        nslots: p.nslots,
+        bus_bufs: std::ptr::null_mut(),
+        nbus: 0,
+        ins: &[],
+        live: &[],
+        live_to: &p.notes,
+        touched: &p.touched,
+        status: &s.status,
+        input_track: u32::MAX,
+        slice: p.slice,
+        pos,
+        pass: p.pass,
+        len,
+        rolling: true,
+        recording: false,
+        punch: None,
+        panic: p.panic,
+        input_by_arm: prog.armed_instruments > 0,
+        xf: None,
+        heat: &heat,
+        desk: prog.desk,
+        heat_on: heat.on(),
+        compare: false,
+        transport,
+        mcur: &[],
+        mdirty: false,
+        cue_mix: std::ptr::null_mut(),
+        mrows: &p.mrows,
+        mixed: AtomicUsize::new(0),
+        work_ns: AtomicU64::new(0),
+        ahead: std::ptr::null(),
+        amode: std::ptr::null(),
+        aoff: 0,
+    };
+    // An edit of a plugin parameter since the last chunk: the ring runs
+    // shallow for a while, so the next edits are heard soon.
+    let mut edited = false;
+    for &i in &p.tasks {
+        let t = &prog.tracks[i];
+        let g = ahead_gens(&ctx, t);
+        if p.gens[t.rt] != 0 && p.gens[t.rt] != g {
+            edited = true;
+        }
+    }
+    let n = p.tasks.len();
+    match pool.filter(|_| n > 1) {
+        Some(pl) => {
+            let done: [AtomicBool; MAX_TRACKS] = std::array::from_fn(|_| AtomicBool::new(false));
+            let job = AheadJob {
+                c: &ctx,
+                tasks: &p.tasks,
+                done: &done[..n],
+                s,
+                at,
+            };
+            pl.run(&job, |lane| {
+                for k in 0..n {
+                    lane.finish(k, true);
+                }
+            });
+        }
+        None => {
+            for &i in &p.tasks {
+                ahead_task(&ctx, s, i, at);
+            }
+        }
+    }
+    let work = ctx.work_ns.load(Ordering::Relaxed);
+    for &i in &p.tasks {
+        let t = &prog.tracks[i];
+        p.gens[t.rt] = ahead_gens(&ctx, t);
+    }
+    if edited {
+        p.edit_until = mono_ns() + super::ahead::EDIT_HOLD_NS;
+        s.status.ahead_edits.fetch_add(1, Ordering::Relaxed);
+    }
+    p.notes.clear();
+    p.panic = false;
+    super::ahead::publish(
+        s,
+        super::ahead::Desc {
+            pos,
+            len: len as u32,
+            pass: p.pass,
+            at: at as u32,
+            cost: (skip + len) as u32,
+            set,
+            serial: p.serial,
+        },
+        skip,
+    );
+    p.w = at + len;
+    p.slice = p.slice.wrapping_add(1);
+    let mut next = pos + len as i64;
+    if let Some((ls, e)) = prog.looping {
+        if pos < e && next >= e {
+            next = ls;
+            p.pass = p.pass.wrapping_add(1);
+            for w in 0..WORDS {
+                for b in 0..64 {
+                    if p.owned[w] >> b & 1 == 1 && w * 64 + b < p.ntrts {
+                        if let Some(t) = (*p.trts.add(w * 64 + b)).as_deref_mut() {
+                            t.flush = true;
+                            t.chase = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    p.pos = next;
+    s.status.ahead_chunks.fetch_add(1, Ordering::Relaxed);
+    s.status.ahead_work_ns.fetch_add(work, Ordering::Relaxed);
+    true
 }

@@ -238,6 +238,16 @@ pub struct PTrack {
     pub mods: Vec<super::modrt::PModT>,
     /// The followers this track drives (its level after its effects).
     pub follows: Vec<super::modrt::PFollow>,
+    // 1.18 antic
+    /// The track may be rendered ahead of the playhead (`engine::ahead`):
+    /// nothing live reaches it (not armed or monitored, not a bus, no key
+    /// in or out, no modulated plugin parameter, no follower, no part
+    /// morphing of its plugins, no hardware insert), and for a kit output
+    /// its instrument track may be too (and the other way round).
+    pub ahead_ok: bool,
+    /// The track whose live MIDI decides whether it is live now: its
+    /// instrument track for a kit output, else itself (its place).
+    pub ahead_root: usize,
 }
 
 // 1.6.1 route
@@ -909,6 +919,8 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
             vca_lanes: vca_lanes(p, t, &tm),
             mods: Vec::new(),
             follows: Vec::new(),
+            ahead_ok: false,
+            ahead_root: 0,
         });
         key_before.push(pkeys.iter().map(|(_, b)| *b).collect());
     }
@@ -1038,6 +1050,8 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
     let morph = compile_morph(p, &tm, &mut tracks, r);
     let cues = cue_program(p);
     let voice = super::voice::compile(p, &tm, rate);
+    let hw = hw_slots(p, r);
+    mark_ahead(&mut tracks, &hw);
     let buf = || [vec![0.0f32; BLOCK], vec![0.0f32; BLOCK]];
     // 1.16 feel: the click follows the band's tempo breathing.
     let click_warp = feel.as_ref().filter(|f| !f.warp.is_empty()).map(|f| PLane {
@@ -1080,8 +1094,55 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
         mix_delay,
         cues,
         mods,
-        hw: hw_slots(p, r),
+        hw,
         click_warp,
+    }
+}
+
+// 1.18 antic
+/// Which tracks may be rendered ahead (`PTrack::ahead_ok`, `ahead_root`).
+/// A kit output and its instrument track are rendered together (the
+/// output reads the instrument's extra outputs in the same slice), so
+/// either both may or neither does.
+pub fn mark_ahead(tracks: &mut [PTrack], hw: &[usize]) {
+    let n = tracks.len();
+    for i in 0..n {
+        let t = &tracks[i];
+        let chain = || t.gens.iter().chain(t.instrument.iter()).chain(t.fx.iter());
+        let ok = matches!(t.kind, TrackKind::Audio | TrackKind::Instrument)
+            && t.bus.is_none()
+            && !t.armed
+            && !t.monitor
+            && !t.live_armed
+            && t.keys.is_empty()
+            && !t.key_tap
+            && t.follows.is_empty()
+            && t.morph_params.is_empty()
+            && !t
+                .mods
+                .iter()
+                .any(|m| matches!(m.target, PTarget::Param(..)))
+            && !chain().any(|s| hw.contains(s));
+        let root = t
+            .aux_src
+            .and_then(|(si, _)| (0..i).find(|&j| tracks[j].instrument == Some(si)))
+            .unwrap_or(i);
+        tracks[i].ahead_ok = ok;
+        tracks[i].ahead_root = root;
+    }
+    // A kit output without its instrument track (or the other way) and
+    // every output of an instrument that must stay live stay live.
+    for _ in 0..2 {
+        for i in 0..n {
+            let root = tracks[i].ahead_root;
+            if root != i && tracks[i].aux_src.is_some() {
+                let both = tracks[i].ahead_ok && tracks[root].ahead_ok;
+                tracks[i].ahead_ok = both;
+                tracks[root].ahead_ok = both;
+            } else if tracks[i].aux_src.is_some() && root == i {
+                tracks[i].ahead_ok = false;
+            }
+        }
     }
 }
 

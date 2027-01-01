@@ -776,8 +776,21 @@ fn the_audio_thread_and_its_workers_never_allocate() {
     never_allocates(3);
 }
 
+// 1.18 antic
+/// The same with anticipative rendering on (the producer thread may
+/// allocate; the audio thread, rendering a chunk itself when the ring
+/// runs short, never does).
+#[test]
+fn the_audio_thread_never_allocates_with_anticipative_rendering() {
+    never_allocates_with(3, true);
+}
+
 fn never_allocates(workers: usize) {
-    let d = tmp(&format!("alloc{workers}"));
+    never_allocates_with(workers, false);
+}
+
+fn never_allocates_with(workers: usize, ahead: bool) {
+    let d = tmp(&format!("alloc{workers}{}", if ahead { "a" } else { "" }));
     let mut p = plain_project(&d);
     op(
         &mut p,
@@ -1100,6 +1113,9 @@ fn never_allocates(workers: usize) {
     let (mut host, mut rt) = pair(48000.0, None);
     rt.set_pool(super::pool::Pool::new(workers, 0), true);
     assert_eq!(rt.workers(), workers);
+    if ahead {
+        rt.set_ahead(Some(super::ahead::Config::default()), true);
+    }
     host.sync(&p, &d);
     let n = 256;
     let input = vec![0.1f32; n];

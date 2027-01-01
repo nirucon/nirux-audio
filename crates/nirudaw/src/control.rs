@@ -1400,6 +1400,19 @@ impl Engine {
             false,
         );
         self.dsp_workers = rt.workers();
+        // 1.18 antic: off unless turned on (settings.json `anticipative`
+        // or NIRUDAW_ANTICIPATIVE=1).
+        let ahead = self.settings.ahead();
+        if let Some(c) = ahead.as_ref() {
+            eprintln!(
+                "nirudaw engine: anticipative rendering on: {} ms ahead, {} thread{}, priority {}",
+                c.ms,
+                c.threads,
+                if c.threads == 1 { "" } else { "s" },
+                c.prio
+            );
+        }
+        rt.set_ahead(ahead, true);
         self.perf.prio_logged = false;
         // 1.5.2 perf-dsp: the layout, once per device.
         eprintln!(

@@ -377,6 +377,18 @@ pub struct Settings {
     /// system allows it); absent: 50; 0: off (`cpuwake`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu_wake_us: Option<u32>,
+    // 1.18 antic
+    /// Anticipative rendering: tracks nothing live reaches are rendered
+    /// ahead of the playhead on a thread of their own (`engine::ahead`).
+    /// Off by default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub anticipative: bool,
+    /// How far ahead (ms; absent: 200).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub render_ahead_ms: Option<u32>,
+    /// Threads that render ahead (absent: 2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ahead_threads: Option<u32>,
     // 1.6.0 assist
     /// ASSIST, the optional AI module: off until turned on.
     #[serde(
@@ -416,6 +428,9 @@ impl Default for Settings {
             retro_secs: retro_secs(),
             dsp_threads: None,
             cpu_wake_us: None,
+            anticipative: false,
+            render_ahead_ms: None,
+            ahead_threads: None,
             assist: Default::default(),
             machine: None,
         }
@@ -451,6 +466,17 @@ impl Settings {
                 .unwrap_or(crate::cpuwake::DEFAULT_US),
         )
         .filter(|us| *us > 0)
+    }
+
+    // 1.18 antic
+    /// Anticipative rendering as set (`NIRUDAW_ANTICIPATIVE` and the
+    /// `NIRUDAW_AHEAD_*` variables win): None when off.
+    pub fn ahead(&self) -> Option<crate::engine::ahead::Config> {
+        crate::engine::ahead::Config::from(
+            self.anticipative,
+            self.render_ahead_ms,
+            self.ahead_threads,
+        )
     }
 
     pub fn path() -> PathBuf {

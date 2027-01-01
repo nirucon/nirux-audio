@@ -1,5 +1,6 @@
 //! The sound: the compiled program, the audio thread, media, recording
 //! and the engine's own DSP. See docs/NIRUDAW-DESIGN.md, 4.
+pub mod ahead; // 1.18 antic
 pub mod bench; // 1.15 perf
 pub mod dsp;
 pub mod heat;
@@ -37,6 +38,9 @@ mod groove_tests;
 // 1.5.2 perf-ahead
 #[cfg(test)]
 mod ahead_tests;
+// 1.18 antic
+#[cfg(test)]
+mod antic_tests;
 // 1.6.1 route
 #[cfg(test)]
 mod route_tests;

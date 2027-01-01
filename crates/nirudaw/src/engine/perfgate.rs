@@ -70,6 +70,13 @@ pub struct Run {
     /// The driver woke this late (us), p99 and max (built-in driver).
     pub wake_p99_us: f64,
     pub wake_max_us: f64,
+    // 1.18 antic
+    /// The engine rendered tracks ahead (`--anticipative`): slices the
+    /// tracks ahead were silent for (the ring ran empty and the audio
+    /// thread could not render it) and slices it rendered itself.
+    pub anticipative: bool,
+    pub ahead_underruns: u64,
+    pub inline_fallbacks: u64,
     /// Threshold lines this run broke (empty: it passed).
     pub failed: Vec<String>,
 }
@@ -175,7 +182,15 @@ pub fn parse_gate(text: &str) -> Result<Vec<Limit>, String> {
         }
         if !matches!(
             key,
-            "p50" | "p99" | "p999" | "max" | "over" | "misses" | "wake_p99_us"
+            "p50"
+                | "p99"
+                | "p999"
+                | "max"
+                | "over"
+                | "misses"
+                | "wake_p99_us"
+                | "ahead_underruns"
+                | "inline_fallbacks"
         ) {
             return Err(bad("unknown NAME"));
         }
@@ -233,6 +248,15 @@ pub fn judge_as(run: &Run, limits: &[Limit], class: &str) -> Vec<String> {
                 format!("{:.1}/min", per_min(run.misses)),
             ),
             "wake_p99_us" => (run.wake_p99_us, format!("{:.0} us", run.wake_p99_us)),
+            // 1.18 antic: judged only for runs that render ahead.
+            "ahead_underruns" if run.anticipative => (
+                per_min(run.ahead_underruns),
+                format!("{:.1}/min", per_min(run.ahead_underruns)),
+            ),
+            "inline_fallbacks" if run.anticipative => (
+                per_min(run.inline_fallbacks),
+                format!("{:.1}/min", per_min(run.inline_fallbacks)),
+            ),
             _ => continue,
         };
         if have > l.value + 1e-9 {
@@ -690,6 +714,9 @@ pub fn engine_run(json: &str) -> Result<Run, String> {
         misses: u(&p["misses"]),
         wake_p99_us: w(1),
         wake_max_us: w(2),
+        anticipative: p["ahead"]["on"].as_bool().unwrap_or(false),
+        ahead_underruns: u(&p["ahead"]["underruns"]),
+        inline_fallbacks: u(&p["ahead"]["inline_fallbacks"]),
         ..Run::default()
     })
 }
@@ -716,6 +743,8 @@ pub struct Opts {
     pub label: String,
     pub prio: i32,
     pub seed: u64,
+    /// 1.18 antic: the engine runs render ahead this many ms (None: off).
+    pub ahead_ms: Option<u32>,
 }
 
 impl Default for Opts {
@@ -737,6 +766,7 @@ impl Default for Opts {
             label: String::new(),
             prio: 83,
             seed: 1,
+            ahead_ms: None,
         }
     }
 }
@@ -820,6 +850,9 @@ fn one(
             .args(["--idle", "1", "--prio", &o.prio.to_string()]);
         if o.jack {
             c.arg("--jack");
+        }
+        if let Some(ms) = o.ahead_ms {
+            c.args(["--ahead-ms", &ms.to_string()]);
         }
     } else {
         c.args([
@@ -975,8 +1008,13 @@ pub fn run(o: &Opts, limits: &[Limit]) -> Result<Report, String> {
 pub fn line(r: &Run) -> String {
     let pc = |x: f64| format!("{:5.1}%", x * 100.0);
     format!(
-        "{:<6} {:>4} load {:<7}{} p50 {} p99 {} p99.9 {} max {} over {:>3} misses {:>3} prio {:>2} {}{}",
+        "{:<6}{} {:>4} load {:<7}{} p50 {} p99 {} p99.9 {} max {} over {:>3} misses {:>3} prio {:>2} {}{}",
         r.mode,
+        if r.anticipative {
+            format!(" ahead(underruns {} inline {})", r.ahead_underruns, r.inline_fallbacks)
+        } else {
+            String::new()
+        },
         r.frames,
         r.load,
         if r.shield { " shield" } else { "       " },
@@ -1028,7 +1066,7 @@ pub fn text(r: &Report) -> String {
 
 /// `nirudaw perf-gate ...`.
 pub fn cli(args: &[String]) -> i32 {
-    const USAGE: &str = "perf-gate [--frames 128,256] [--mode engine|plain|both] [--secs S] [--warm S] [--jack] [--no-load] [--baseline] [--io] [--shield] [--niructl PATH] [--plain-share X] [--prio N] [--gate FILE] [--json FILE] [--label TEXT]";
+    const USAGE: &str = "perf-gate [--frames 128,256] [--mode engine|plain|both] [--secs S] [--warm S] [--jack] [--anticipative] [--ahead-ms MS] [--no-load] [--baseline] [--io] [--shield] [--niructl PATH] [--plain-share X] [--prio N] [--gate FILE] [--json FILE] [--label TEXT]";
     if args.first().map(String::as_str) == Some("--child-load") {
         return child_load(&args[1..]);
     }
@@ -1098,6 +1136,14 @@ pub fn cli(args: &[String]) -> i32 {
                 o.jack = true;
                 Some(())
             }
+            // 1.18 antic
+            "--anticipative" => {
+                o.ahead_ms = Some(o.ahead_ms.unwrap_or(crate::engine::ahead::DEFAULT_MS));
+                Some(())
+            }
+            "--ahead-ms" => val()
+                .and_then(|v| v.parse::<u32>().ok())
+                .map(|v| o.ahead_ms = Some(v.clamp(10, 1000))),
             "--no-load" => {
                 o.load = false;
                 Some(())

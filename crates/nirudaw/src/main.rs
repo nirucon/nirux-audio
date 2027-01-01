@@ -70,11 +70,12 @@ const HELP: &str = "nirudaw: the lean DAW of the NIRUX audio suite
                              (exit 0 PASS, 1 FAIL, 3 nothing came back, 2 cannot run)
   nirudaw rtbench [--frames N] [--secs S] [--tracks N] [--armed N] [--load N]
                   [--workers N|auto] [--prio N] [--cpu-wake US] [--no-record] [--jack] [--json]
+                  [--anticipative] [--ahead-ms MS]
                              the real-time path on a generated heavy project:
                              block DSP p50/p99/max, deadline misses, CPU and
                              wakeups playing and stopped, heaviest plugins
   nirudaw perf-gate [--frames 128,256] [--mode engine|plain|both] [--jack]
-                  [--shield] [--baseline] [--gate FILE] [--json FILE]
+                  [--shield] [--baseline] [--gate FILE] [--json FILE] [--anticipative]
                              the release gate: rtbench and a plain one-thread
                              client at each buffer with a synthetic desktop
                              load beside them, against gate/perf-gate.txt

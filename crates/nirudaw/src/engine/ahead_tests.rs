@@ -31,7 +31,7 @@ fn env(k: &str, d: usize) -> usize {
 /// 32 tracks: 8 instruments with an effect each, 23 audio tracks playing
 /// noise through NIRUSTRIP, one armed audio track monitoring its input,
 /// and a bus every track sends to.
-fn big(dir: &std::path::Path) -> Project {
+pub(super) fn big(dir: &std::path::Path) -> Project {
     let mut seed = 7u32;
     let x: Vec<f32> = (0..48_000 * 4)
         .map(|_| {

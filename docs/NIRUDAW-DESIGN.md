@@ -2967,3 +2967,89 @@ Owner decisions for 1.16.0:
 - Tests: `drummer/tests.rs` (the flag through JSON and a project, the
   fit with its undo step, the missing role, the no-change cases) and
   `ui/edit_drummer_tests.rs` (`Shift+B` kept with the track).
+
+## 37. Anticipative rendering (1.18, off by default)
+
+REAPER renders the tracks nothing live reaches about 200 ms ahead of the
+playhead on worker threads, so the audio thread only mixes them and a
+heavy project costs the device block little. NIRUDAW 1.18 does the same
+(`engine/ahead.rs`). It is opt-in (`"anticipative": true` in
+`settings.json`, or `NIRUDAW_ANTICIPATIVE=1`) until its hardware runs pass.
+
+**What is rendered ahead.** `program::mark_ahead` sets `PTrack::ahead_ok`
+for audio and instrument tracks that are not a bus, not armed, not
+monitored, not live armed, have no key input or key tap, no follower, no
+morph parameters, no Param modulators and no hardware insert. A kit output
+(`aux_src`) goes with its root instrument (`ahead_root`). At play time the
+audio thread also keeps an instrument live while it takes live MIDI. The
+feature is off as a whole offline (bounce and export are unchanged), in
+live mode, while following a MIDI clock, during heat compare and with
+`prog.only`.
+
+**What is rendered where.** The producer renders a track up to its fader:
+input, clips, notes, plugins and delay compensation (`rt::pre_fader`). The
+audio thread does the rest at play time (`rt::post_fader`, `mix_track`):
+fader, pan, automation of both, mute, solo, meters, sends and the mix. A
+mix edit therefore acts at once and exactly as live, and the meters show
+what plays now.
+
+**The ring.** One lockstep ring of chunks (`Desc`: position, length, loop
+pass, set of tracks, serial) and per track a frame buffer the producer
+allocates on its thread the first time. A chunk is one device block long
+(cut at the loop end), so the plugins see the same block lengths and the
+same transport as live and a track ahead nulls with the engine without it
+(`antic_tests`). The depth is `render_ahead_ms` (200 by default).
+
+**Ownership.** A track's plugins and pre-fader state belong to the
+producer while it is ahead and to the audio thread while it is live,
+never both. Whoever renders a chunk holds `Shared::lock` (a compare and
+swap; the audio thread only ever tries it). Structural commands
+(a program, a slot, a track) wait in `cmd_pending` while the producer is
+inside a chunk and tracks are ahead, and are applied at the next block
+the audio thread gets the lock.
+
+- **Joining** happens only at priming: play, locate, or the start of a
+  recording pass before it rolls. The audio thread holds the transport
+  (runs the block stopped) until the ring is deep enough
+  (`min(target, max(4 blocks, 1024 frames))`), at most 250 ms. A track is
+  never added during a take.
+- **Leaving** (armed, monitored, a key added) happens by drain: the
+  producer stops rendering the track, the audio thread plays the chunks
+  that still hold it and runs it live from the first chunk without it.
+  Its plugins go on from where the producer left them, with no seam and
+  nothing played twice.
+- **Stop** gives every track back (under the lock). A chunk that does not
+  match the transport (a jump the producer did not see) makes the audio
+  thread prime again, or give the tracks back while recording.
+- **Underrun.** The ring ran empty: the audio thread renders the chunk
+  itself with its worker pool (`render_now`, counted as
+  `ahead_inline`). If the producer is inside exactly that chunk it waits a
+  third of a block for it; otherwise those tracks are silent for the slice
+  (`ahead_underruns`, never expected; the perf gate fails on it).
+- **Plugin edits** are seen as a change of the plugins' parameter
+  generation between chunks. The producer then keeps the ring at
+  `edit_ms` (30 ms) for 1.5 s, so a turned knob follows within that. Live
+  MIDI notes to a track ahead, touch and panic go to the producer through
+  a queue.
+
+**Threads.** One producer thread (`nirudaw-ahead`, SCHED_FIFO 20 by
+default, under the audio thread's workers) plus `ahead_threads - 1`
+helpers (`nirudaw-ahd`) that render the tracks of a chunk in parallel. The
+audio thread never allocates for it (`tests::the_audio_thread_never_
+allocates_with_anticipative_rendering`).
+
+**Limits.** After a locate or stop a plugin's tail may hold up to one
+depth of sound not heard. A track disarmed while playing rejoins at the
+next start. Busses are always live (their subtree is not pre-rendered);
+a track with a key, a follower, morph parameters, Param modulators or a
+hardware insert stays live.
+
+**Measuring.** `nirudaw rtbench --anticipative [--ahead-ms MS]` and
+`nirudaw perf-gate --anticipative` print the tracks ahead, the renderer's
+CPU, the shallowest depth and the counters `ahead_underruns` and
+`inline_fallbacks` (also in the JSON, `playing.ahead`).
+`gate/perf-gate.txt` has `engine.*.ahead_underruns = 0`.
+
+**Settings.** `settings.json`: `anticipative` (false), `render_ahead_ms`
+(200), `ahead_threads` (2). Environment for one run: `NIRUDAW_ANTICIPATIVE`,
+`NIRUDAW_AHEAD_MS`, `NIRUDAW_AHEAD_THREADS`, `NIRUDAW_AHEAD_PRIO`.

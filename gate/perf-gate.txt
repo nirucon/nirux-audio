@@ -47,3 +47,9 @@ nosmt:engine.256.p999 = 0.45
 # studio's 35 %).
 smt:engine.128.p99 = 0.50
 smt:engine.128.p999 = 0.65
+
+# 1.18 antic: with --anticipative the tracks rendered ahead must never go
+# silent (the ring ran empty and the audio thread could not render the
+# chunk itself). Inline fallbacks (the audio thread rendered a chunk) are
+# allowed: they cost that block what the engine without it costs.
+engine.*.ahead_underruns = 0

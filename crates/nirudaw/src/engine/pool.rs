@@ -170,6 +170,12 @@ impl Pool {
     /// follow the audio thread's priority from its first block
     /// ([`Pool::follow`]) unless `NIRUDAW_DSP_PRIO` fixes it.
     pub fn new(n: usize, priority: i32) -> Option<Pool> {
+        Pool::named(n, priority, "nirudaw-dsp")
+    }
+
+    /// `new` with the threads named `name` and a number (1.18 antic: the
+    /// anticipative renderer's helpers, `nirudaw-ahd`).
+    pub fn named(n: usize, priority: i32, name: &str) -> Option<Pool> {
         let fixed = fixed_priority();
         let priority = fixed.unwrap_or(priority);
         let n = n.min(MAX_WORKERS);
@@ -210,7 +216,7 @@ impl Pool {
                 .and_then(|w| super::topo::Mask::new(w));
             let group = plan.as_ref().and_then(|p| super::topo::Mask::new(&p.audio));
             let h = std::thread::Builder::new()
-                .name(format!("nirudaw-dsp{}", k + 1))
+                .name(format!("{name}{}", k + 1))
                 .spawn(move || {
                     let rt = realtime(priority);
                     s.prio[k].store(if rt { priority } else { 0 }, Ordering::SeqCst);
