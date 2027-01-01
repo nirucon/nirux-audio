@@ -2965,6 +2965,11 @@ impl App {
                 super::panels::save_template_next();
                 self.open_panel(PanelKind::Project);
             }
+            // 1.17 rate
+            Run::App(AppCmd::FixRate) => {
+                self.conn.send(&ToEngine::FixRate);
+                self.say("FIX RATE: the sound card to the project's rate ...", false);
+            }
             Run::App(AppCmd::RaiseBuffer) => match self.conn.st.status.raise_buffer {
                 0 => self.say(
                     "No buffer advice now: it comes after dropouts from the device",

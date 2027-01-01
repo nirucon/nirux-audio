@@ -48,6 +48,8 @@ pub enum AppCmd {
     SaveTemplate,
     /// RAISE BUFFER: the CPU popover's advice for this device.
     RaiseBuffer,
+    /// 1.17 rate: FIX RATE, the sound card to the project's sample rate.
+    FixRate,
     /// The CPU popover pinned (load, xruns, the buffer advice).
     CpuBuffer,
     /// The Export panel on a RANGE, or a QUICK MASTER bundle run.
@@ -175,6 +177,10 @@ fn layout() -> Vec<(&'static str, Vec<T>)> {
                 K("monitor", "INPUT MONITORING"),
                 K("low_latency", "LOW LATENCY"),
                 A("RAISE BUFFER FOR THIS DEVICE", AppCmd::RaiseBuffer),
+                A(
+                    "FIX RATE (SOUND CARD TO THE PROJECT'S RATE)",
+                    AppCmd::FixRate,
+                ),
                 A("CPU, DROPOUTS AND BUFFER...", AppCmd::CpuBuffer),
                 K("soundcheck", "SOUNDCHECK..."),
                 Sep,
@@ -378,6 +384,10 @@ fn layout() -> Vec<(&'static str, Vec<T>)> {
                 Sep,
                 A("AUDIO DEVICE AND I/O...", AppCmd::IoSettings),
                 A("RAISE BUFFER FOR THIS DEVICE", AppCmd::RaiseBuffer),
+                A(
+                    "FIX RATE (SOUND CARD TO THE PROJECT'S RATE)",
+                    AppCmd::FixRate,
+                ),
                 P("SETTINGS...", PanelKind::Settings),
                 Sep,
                 K("show_mode", "SHOW MODE"),
@@ -587,6 +597,9 @@ fn app_why_not(a: AppCmd, h: &Here) -> Option<String> {
     match a {
         AppCmd::RaiseBuffer if ctx.status.raise_buffer == 0 => {
             say("No buffer advice now: it comes after dropouts from the device")
+        }
+        AppCmd::FixRate if ctx.status.rate_off == 0 => {
+            say("The sound card runs at the project's rate")
         }
         AppCmd::Export(ExportAt::Songs) if ctx.project.songs.is_empty() => {
             say("No songs: mark them in Record's SONG row first")
@@ -1177,6 +1190,7 @@ mod tests {
         let mut wanted = vec![
             Run::App(AppCmd::SaveTemplate),
             Run::App(AppCmd::RaiseBuffer),
+            Run::App(AppCmd::FixRate),
             Run::App(AppCmd::CpuBuffer),
             Run::App(AppCmd::Export(ExportAt::Selection)),
             Run::App(AppCmd::Export(ExportAt::Songs)),

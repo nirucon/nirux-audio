@@ -41,6 +41,11 @@ impl BufWant {
         }
     }
 
+    /// 1.17 rate: the same words, for FIX RATE.
+    pub(super) fn studio_args_pub(self) -> Vec<String> {
+        self.studio_args()
+    }
+
     /// `niructl studio buffer` words for it.
     fn studio_args(self) -> Vec<String> {
         let mut v = vec!["studio".to_string(), "buffer".to_string()];
@@ -108,6 +113,12 @@ fn ask_studio(args: &[String]) -> StudioAnswer {
     // when it is gone (killed before it let go). Older NIRUWM ignores it.
     cmd.args(args)
         .env("NIRUX_BUFFER_PID", std::process::id().to_string())
+        // 1.17 rate: the project's rate; NIRUWM 0.60 forces PipeWire's
+        // rate to it while NIRUDAW holds the buffer (older ones ignore it).
+        .env(
+            super::rate_engine::RATE_ENV,
+            super::rate_engine::want().to_string(),
+        )
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
@@ -122,6 +133,11 @@ fn ask_studio(args: &[String]) -> StudioAnswer {
         ),
         Err(_) => StudioAnswer::Off,
     }
+}
+
+/// 1.17 rate: `ask_studio` for FIX RATE.
+pub(super) fn ask_studio_pub(args: &[String]) -> StudioAnswer {
+    ask_studio(args)
 }
 
 /// 1.16.2 quit fix: give studio mode its size back at once, waiting at

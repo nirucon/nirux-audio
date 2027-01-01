@@ -8199,3 +8199,134 @@ fn quitting_under_pipewire_after_a_live_buffer_change_exits() {
         assert!(t.elapsed() < Duration::from_secs(8), "{:?}", t.elapsed());
     }
 }
+
+/// 1.17 rate: a sound card at 44.1 kHz (PipeWire's graph after a player
+/// with a 44.1 kHz file) under a 48 kHz project. Audio would play one
+/// file frame per device frame, slower than the MIDI beside it: the
+/// engine refuses to play or record audio, says why, and FIX RATE opens
+/// the device at the project's rate again.
+#[test]
+fn a_sound_card_at_another_rate_never_plays_audio_out_of_time() {
+    let e = Engine::start("rate", &[("NIRUDAW_NO_STUDIO", "1")]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "RATE".into(),
+        template: Template::SynthAndAudio,
+    });
+    let (mut p, _dir) = c.project();
+    assert_eq!(p.sample_rate, 48_000);
+    c.send(ToEngine::Devices);
+    let id = c.wait(10.0, |m| match m {
+        FromEngine::Devices { list, .. } => list.first().map(|d| d.id.clone()),
+        _ => None,
+    });
+    let at = |c: &mut Conn, rate: u32| {
+        c.send(ToEngine::OpenDevice {
+            choice: DeviceChoice {
+                id: id.clone(),
+                rate: Some(rate),
+                buffer: None,
+                input: None,
+            },
+        });
+        let t = Instant::now();
+        loop {
+            let st = c.status();
+            if st.rate == rate {
+                return st;
+            }
+            assert!(t.elapsed() < Duration::from_secs(10), "rate {}", st.rate);
+        }
+    };
+    let st = at(&mut c, 44_100);
+    assert_eq!(st.rate_off, 44_100, "the gap is in the status");
+    let words = "The sound card runs at 44.1 kHz, the project is 48 kHz. Stop other players or press FIX RATE.";
+    let refused = |c: &mut Conn| {
+        c.wait(5.0, |m| match m {
+            FromEngine::Message { text, error: true } if text == words => Some(()),
+            _ => None,
+        })
+    };
+
+    // MIDI only: it plays (notes are in beats).
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Play,
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(c.status().playing, "a MIDI-only project plays");
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Stop,
+    });
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Start,
+    });
+
+    // An armed audio track: RECORD refuses, with the banner.
+    let audio = track(&p, "AUDIO");
+    let mut click = p.click.clone();
+    click.count_in = 0;
+    for op in [
+        Op::SetClick { click },
+        Op::SetTrack {
+            id: audio,
+            field: TrackField::Arm(true),
+        },
+    ] {
+        let o = c.op(op);
+        follow(&mut p, &o);
+    }
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Record,
+    });
+    refused(&mut c);
+    std::thread::sleep(Duration::from_millis(300));
+    let st = c.status();
+    assert!(!st.recording && !st.playing, "nothing records at 44.1 kHz");
+
+    // FIX RATE: the device at the project's rate; now it records.
+    c.send(ToEngine::FixRate);
+    c.wait(10.0, |m| match m {
+        FromEngine::Message { text, error: false } if text.contains("project's 48 kHz") => Some(()),
+        FromEngine::Message { text, error: true } => panic!("FIX RATE: {text}"),
+        _ => None,
+    });
+    let st = c.status();
+    assert_eq!((st.rate, st.rate_off), (48_000, 0));
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Record,
+    });
+    std::thread::sleep(Duration::from_millis(1200));
+    assert!(c.status().recording);
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Stop,
+    });
+    let op = c.applied();
+    assert!(matches!(op, Op::AddClip { .. }), "{op:?}");
+    follow(&mut p, &op);
+    let o = c.op(Op::SetTrack {
+        id: audio,
+        field: TrackField::Arm(false),
+    });
+    follow(&mut p, &o);
+
+    // The device at 44.1 kHz again: the recorded clip would drift, so
+    // PLAY refuses too; at 48 kHz it plays.
+    at(&mut c, 44_100);
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Play,
+    });
+    refused(&mut c);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!c.status().playing, "audio never plays out of time");
+    at(&mut c, 48_000);
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Play,
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let st = c.status();
+    assert!(
+        st.playing && st.beat > 0.1,
+        "at the project's rate it plays"
+    );
+}

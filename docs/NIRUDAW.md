@@ -4927,6 +4927,31 @@ recording through NIRURIG, with the guitars resting every other 8
 seconds). It needs no audio device and touches none of your projects. Run it with the same rights as NIRUDAW (in your session)
 to see what NIRUDAW gets.
 
+**The sample rate.** Audio clips are frames of their files at the
+project's rate, so the sound card has to run at it. Under PipeWire
+NIRUDAW asks for the project's rate when it opens the device, and while
+studio mode is on it holds it (NIRUWM 0.60 forces PipeWire's rate while
+NIRUDAW holds the buffer and puts it back at quit). A player that plays
+a 44.1 kHz file can still keep the card at 44.1 kHz: then NIRUDAW says
+"The sound card runs at 44.1 kHz, the project is 48 kHz. Stop other
+players or press FIX RATE." and does not play the project's audio or
+record it (it would drift against the MIDI); a project with only MIDI
+plays. FIX RATE (TOOLS, or Ctrl+K) forces the project's rate and opens
+the device again; `nirudaw ctl fix-rate` does the same from a terminal.
+
+**The perf gate.** `nirudaw perf-gate` is the same measurement as a
+pass or fail: it runs `rtbench` and a plain one-thread client (how
+REAPER looks to the system) at 128 and 256 frames with a busy desktop
+beside them (a separate program that bursts memory traffic on every
+CPU, as a browser and a mail program at their worst), and compares the
+slowest blocks and the dropouts with `gate/perf-gate.txt`: no dropout
+at all, the slowest 0.1 % of NIRUDAW's blocks under 85 %. `--jack`
+plays through PipeWire at exactly that size, `--baseline` adds runs
+without the busy desktop, `--shield` lets studio mode's shield (NIRUWM
+0.60) lower the busy program, and `--json FILE` keeps the numbers. It
+prints the CPU's power setting too: without `performance` the CPU
+clocks down between blocks (studio mode selects it while a DAW is open).
+
 Measured on an i7-11700K at 128 frames with 8 inputs recording: the
 slowest 1 % of blocks went from 67 % to 59 % of the block and the worst
 from 139 % (a dropout) to 77 %; with other real-time work on every core,

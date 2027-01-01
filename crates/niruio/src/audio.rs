@@ -1011,6 +1011,7 @@ fn open_jack_with(
 /// `PIPEWIRE_LATENCY` ("frames/rate"), read when the client opens. A value
 /// the user set in the environment wins.
 fn request_pipewire_latency(opts: &Options) {
+    request_pipewire_rate(opts);
     let Some(frames) = opts.buffer_frames else {
         return;
     };
@@ -1023,6 +1024,28 @@ fn request_pipewire_latency(opts: &Options) {
     // The rate in the fraction only scales the request; PipeWire converts
     // it to the graph rate.
     std::env::set_var("PIPEWIRE_LATENCY", format!("{frames}/{}", want_rate(opts)));
+}
+
+/// Asks PipeWire's JACK to run the graph at `opts.rate` (`PIPEWIRE_RATE`,
+/// the client's `node.rate` "1/rate"): PipeWire switches the device to it
+/// when no other stream holds another rate (an allowed rate in
+/// `clock.allowed-rates`). A player that keeps a 44.1 kHz file running
+/// keeps the graph at 44.1 kHz: the app then reads the rate it got from
+/// the client (`rate()`). A value the user set in the environment wins.
+fn request_pipewire_rate(opts: &Options) {
+    if opts.rate == 0 {
+        return;
+    }
+    static USER_SET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *USER_SET.get_or_init(|| std::env::var_os("PIPEWIRE_RATE").is_some()) {
+        return;
+    }
+    std::env::set_var("PIPEWIRE_RATE", pipewire_rate_words(want_rate(opts)));
+}
+
+/// `PIPEWIRE_RATE`'s value for a rate: "1/48000".
+pub fn pipewire_rate_words(rate: u32) -> String {
+    format!("1/{rate}")
 }
 
 /// The playback port names of a JACK client list (`jack_get_ports`), freed.
@@ -2756,6 +2779,13 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn the_rate_request_reads_as_node_rate() {
+        // 1.17 rate (NIRUDAW): PipeWire's JACK reads "1/RATE".
+        assert_eq!(pipewire_rate_words(48_000), "1/48000");
+        assert_eq!(pipewire_rate_words(44_100), "1/44100");
+    }
     use std::sync::atomic::AtomicUsize;
 
     struct Counter {

@@ -53,6 +53,7 @@ mod hw_engine;
 mod import_engine; // 1.11.0 proj
 mod outs_engine; // 1.6.1 outs // 1.9.0 hw
 mod proj_engine; // 1.11.0 proj
+mod rate_engine; // 1.17 rate
 mod trigger_engine; // 1.13.0 trigger
 mod warp_engine; // 1.10.0 quant
 pub use warp_engine::{render_offline, WarpJob}; // 1.11.0 quant2
@@ -668,6 +669,8 @@ pub struct Engine {
     cpu_wake: crate::cpuwake::CpuWake,
     // 1.16.1 buffer
     buf: buffer_engine::BufCtl,
+    // 1.17 rate
+    rate: rate_engine::RateCtl,
     pending_states: HashMap<u32, (String, Instant)>,
     last_state_poll: Instant,
     last_full_poll: Instant,
@@ -937,6 +940,7 @@ impl Engine {
             perf: Perf::new(),
             cpu_wake: Default::default(),
             buf: Default::default(),
+            rate: Default::default(),
             pending_states: HashMap::new(),
             last_state_poll: Instant::now(),
             last_full_poll: Instant::now(),
@@ -1125,6 +1129,8 @@ impl Engine {
             aux: profile.as_ref().map(|p| p.aux()).unwrap_or_default(),
             jack_lib: devices::jack_lib_from_env(),
         };
+        // 1.17 rate: under JACK, ask for the project's rate.
+        opts.rate = self.rate_for_open(opts.backend, opts.rate);
         let mut rate = opts.rate;
         let mut opened = None;
         for attempt in 0..3 {
@@ -1240,6 +1246,8 @@ impl Engine {
         self.follow_input_names();
         // 1.16.1 buffer: the chosen size is applied again.
         self.buffer_reset();
+        // 1.17 rate: the device against the project's rate.
+        self.rate_opened();
     }
 
     // 1.6.5 io
@@ -2601,6 +2609,10 @@ impl Engine {
     }
 
     fn play(&mut self) {
+        // 1.17 rate: never out of time.
+        if !self.playing() && self.rate_refuses(false) {
+            return;
+        }
         if !self.playing() {
             self.hops.clear();
             self.hops_seen = 0;
@@ -2672,6 +2684,10 @@ impl Engine {
         };
         if self.audio.out.is_none() {
             self.message("No audio device: nothing can record", true);
+            return;
+        }
+        // 1.17 rate: a take at another rate would not fit the project.
+        if self.rate_refuses(true) {
             return;
         }
         // 1.16.1 buffer: the take runs at the record buffer from its
@@ -5093,6 +5109,7 @@ impl Engine {
             xrun_at: self.perf.xrun_at,
             xrun_cause: self.perf.xrun_cause.clone(),
             // 1.11.0 proj
+            rate_off: self.rate_gap(), // 1.17 rate
             raise_buffer: self
                 .perf
                 .xrun_kind
@@ -6108,6 +6125,7 @@ impl Engine {
                 self.new_from_template(&name, &template)
             }
             ToEngine::RaiseBuffer { buffer } => self.raise_buffer(buffer),
+            ToEngine::FixRate => self.fix_rate(), // 1.17 rate
             ToEngine::ImportFiles {
                 paths,
                 track,
@@ -9485,6 +9503,7 @@ impl Engine {
     fn housekeeping(&mut self) {
         self.vault_tick();
         self.buffer_tick(); // 1.16.1 buffer
+        self.rate_tick(); // 1.17 rate
         self.update_ports();
         self.clock_in_tick();
         self.clock_map_tick();
@@ -9692,6 +9711,7 @@ impl Engine {
                 if studio {
                     release_studio_now();
                 }
+                rate_engine::let_go_now();
             },
         );
         if std::env::var_os("NIRUDAW_TEST_QUIT_HANG").is_some() {
@@ -9704,6 +9724,8 @@ impl Engine {
         drop(dog);
         // 1.16.1 buffer: studio mode gets its own size back.
         self.buffer_release();
+        // 1.17 rate: and PipeWire its rate, when FIX RATE forced it.
+        rate_engine::let_go_now();
         // The project is no longer open here (the vault lifts the lock).
         if let Some(d) = self.vault_dir.take() {
             crate::vault::notify("close", &d);
@@ -10602,6 +10624,7 @@ pub fn run_engine(args: &[String]) -> i32 {
             if studio {
                 release_studio_now();
             }
+            rate_engine::let_go_now();
         },
     );
     e.shutdown();
@@ -10750,6 +10773,7 @@ pub fn ctl(args: &[String]) -> i32 {
         ),
         ["projects"] => (Some(ToEngine::ListProjects), "projects"),
         ["devices"] => (Some(ToEngine::Devices), "devices"),
+        ["fix-rate"] => (Some(ToEngine::FixRate), "message"), // 1.17 rate
         ["capture"] => (Some(ToEngine::CaptureMidi), "message"),
         ["import-midi", path] => (
             Some(ToEngine::ImportMidi {
