@@ -91,6 +91,54 @@
   and the strip says KEYS: EDIT with an accent line. Escape gives the
   keys back to the arrange; a second Escape closes the pane.
 
+### Performance, sample rate and shielding
+
+- **NIRUDAW never plays audio out of time at another sample rate.** A
+  player with a 44.1 kHz file had switched PipeWire's graph to 44.1 kHz,
+  NIRUDAW opened at it ("Scarlett 4i4 USB Pro 44.1 kHz 128") with a
+  48 kHz project, and its audio clips played slower than the MIDI
+  tracks: the guitars drifted against the drums. Now under JACK the
+  engine asks for the project's rate (`PIPEWIRE_RATE`, the client's
+  `node.rate`) and, while studio mode is on, names it when it holds the
+  buffer (`NIRUX_BUFFER_RATE`; NIRUWM 0.60 forces PipeWire's rate to it
+  and gives it back at quit). A device whose rate changes under the
+  engine opens again. When the sound card still runs at another rate,
+  PLAY refuses while the project has audio and RECORD while an audio
+  track is armed, with "The sound card runs at 44.1 kHz, the project is
+  48 kHz. Stop other players or press FIX RATE." (a MIDI-only project
+  plays: its notes are in beats). FIX RATE (TOOLS and COMMANDS, `nirudaw
+  ctl fix-rate`) forces the project's rate through studio mode, or by
+  itself until NIRUDAW quits when studio mode is off, or opens ALSA at
+  it, and opens the device again. The CPU popover and the status line
+  say it, and `nirux audio check` reports it (`rate_off` in the status).
+- **`nirudaw perf-gate`: the real-time release gate.** It runs the real
+  audio path (`rtbench`, 40 tracks and 8 armed inputs recording) and a
+  plain one-thread JACK client with fixed DSP (how REAPER or any program
+  on PipeWire's JACK looks to the system) at 128 frames (recording) and
+  256 (mixing), with a synthetic desktop load beside them: a separate
+  normal-class process with one thread per CPU in bursts of random
+  memory traffic through 64 MB, page-fault storms and, with `--io`,
+  file writes. It reports the callback's p50, p99, p99.9 and max, the
+  callbacks longer than the block and the dropouts (deadline misses or
+  the device's xruns), compares them with `gate/perf-gate.txt` and
+  exits 0 (pass) or 1 (fail); `--json` writes everything. `--jack`
+  plays through PipeWire's JACK at exactly the size asked for,
+  `--baseline` also runs without the load and `--shield` lowers the
+  load with NIRUWM 0.60's studio mode shield (`niructl studio shield`),
+  for this run's processes only. Measured with the load (20 s runs,
+  PipeWire's JACK): othala (Scarlett 4i4, 6 cores / 12 threads) went
+  from 35 dropouts in two rounds to 9 with the shield, the plain client
+  from 18 to 0 (at 256 frames its slowest 0.1 % went from 132 and 109 %
+  of the block to 40 %); studio (UMC1820, 6 cores without SMT) was unchanged, and its
+  engine drops out at 128 frames without any load too (the slowest
+  0.1 % of blocks at 75 %, 12 dropouts in 20 s, the plain client none).
+- `rtbench --jack` is silent: the outputs are zeroed after the engine
+  ran, so a benchmark never plays through the speakers.
+- NIRUDAW started from a program the shield lowered (a terminal, the
+  launcher) takes every CPU and a normal priority back at start
+  (`$XDG_RUNTIME_DIR/nirux-shield`), so its thread plan sees the whole
+  machine.
+
 ## 0.66.2 (2027-01-01)
 
 nirux-audio 0.66.2: NIRUDAW 1.16.2. Quitting always ends the engine.

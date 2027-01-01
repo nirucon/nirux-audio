@@ -297,6 +297,16 @@ fn lines(st: &Status, p: &Project, connected: bool, ui_cpu: f32, pin: bool) -> V
         }
     }
     v.push(("XRUNS".to_string(), Line::Title));
+    // 1.17 rate: the sound card at another rate than the project.
+    if st.rate_off > 0 {
+        let say = format!(
+            "The sound card runs at {} kHz, not the project's rate: TOOLS > FIX RATE",
+            st.rate_off as f32 / 1000.0
+        );
+        for l in wrap(&say, 56) {
+            v.push((l, Line::Warn));
+        }
+    }
     if st.xruns == 0 {
         v.push((
             "None since the device opened or the last reset.".into(),

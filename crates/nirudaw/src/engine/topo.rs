@@ -307,6 +307,47 @@ pub fn allowed() -> Option<Vec<usize>> {
     }
 }
 
+/// 1.17: studio mode's shield (NIRUWM 0.60) gives desktop programs nice
+/// 10 and keeps them off the audio core; it writes what it gives them to
+/// `$XDG_RUNTIME_DIR/nirux-shield` (`nice=`, `desktop=` CPU list). NIRUDAW
+/// started from a shielded program (a terminal, the launcher) inherited
+/// both and would plan its threads on the desktop's CPUs only: it takes
+/// the whole machine and a normal nice back, before any thread starts.
+/// Called first in `main`; a no-op without the file.
+pub fn leave_shield() {
+    let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") else {
+        return;
+    };
+    let Ok(text) = std::fs::read_to_string(Path::new(&dir).join("nirux-shield")) else {
+        return;
+    };
+    let val = |k: &str| {
+        text.lines()
+            .find_map(|l| l.strip_prefix(k))
+            .map(str::trim)
+            .unwrap_or("")
+    };
+    let desktop = parse_list(val("desktop="));
+    if !desktop.is_empty() && allowed().is_some_and(|a| a == desktop) {
+        let online = std::fs::read_to_string("/sys/devices/system/cpu/online")
+            .map(|s| parse_list(&s))
+            .unwrap_or_default();
+        if let Some(m) = Mask::new(&online) {
+            m.apply();
+        }
+    }
+    if let Ok(nice) = val("nice=").parse::<i32>() {
+        // SAFETY: plain queries and a change of this process's priority.
+        unsafe {
+            *libc::__errno_location() = 0;
+            let now = libc::getpriority(libc::PRIO_PROCESS, 0);
+            if now == nice && nice > 0 && *libc::__errno_location() == 0 {
+                libc::setpriority(libc::PRIO_PROCESS, 0, 0);
+            }
+        }
+    }
+}
+
 /// Whether pinning is on (`NIRUDAW_PIN=0` turns it off).
 pub fn pinning() -> bool {
     std::env::var("NIRUDAW_PIN").map_or(true, |v| v.trim() != "0")

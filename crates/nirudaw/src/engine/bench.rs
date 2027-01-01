@@ -8,7 +8,8 @@
 //! calls the real audio path (`Rt::process_io`) with the worker pool
 //! the DAW makes. With `--jack` the same engine runs as a JACK client
 //! instead (PipeWire's JACK or a JACK server), and the device decides
-//! the block. It records the armed inputs to disk through the real
+//! the block (its output is silence: nothing plays through the
+//! speakers). It records the armed inputs to disk through the real
 //! recording path while it plays, then stops and measures the engine
 //! at rest.
 //!
@@ -1101,7 +1102,17 @@ impl niruio::multi::MultiSource for JackSource {
         self.d.blocks.fetch_add(1, Ordering::Release);
         let mut aux: niruio::multi::Aux = Default::default();
         let mut hw: niruio::multi::Hw = Default::default();
-        self.rt.process_io(inputs, outputs, &mut aux, &mut hw);
+        let [a, b, c, e] = outputs;
+        self.rt.process_io(
+            inputs,
+            [&mut *a, &mut *b, &mut *c, &mut *e],
+            &mut aux,
+            &mut hw,
+        );
+        // 1.17: silent, a benchmark never plays through the speakers.
+        for o in [a, b, c, e] {
+            o.fill(0.0);
+        }
     }
 }
 

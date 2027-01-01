@@ -7,6 +7,7 @@ pub mod host;
 pub mod media;
 pub mod modrt; // 1.6.1 mod
 pub mod monitor; // 1.6.1 outs
+pub mod perfgate; // 1.17 perf gate
 pub mod pool;
 pub mod prefetch; // 1.10.1
 pub mod program;

@@ -1031,6 +1031,10 @@ pub enum ToEngine {
     RaiseBuffer {
         buffer: u32,
     },
+    /// 1.17 rate: FIX RATE, the sound card to the project's sample rate
+    /// (studio mode, or PipeWire's forced rate until NIRUDAW quits), then
+    /// the device opens again.
+    FixRate,
     /// 1.16.1 buffer: the device's RECORD buffer (0: AUTO).
     SetRecBuffer {
         buffer: u32,
@@ -1488,6 +1492,12 @@ pub struct Status {
     /// the buffer to raise to (0: no advice).
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub raise_buffer: u32,
+    // 1.17 rate
+    /// The device's sample rate when it differs from the project's (0:
+    /// the same): PLAY refuses while the project has audio, and FIX RATE
+    /// helps.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub rate_off: u32,
     // 1.16.1 buffer
     /// What runs and the device's two sizes ("Buffer 256 (5.3 ms), play
     /// size  ·  PLAY 256  ·  RECORD AUTO (128, studio mode)").

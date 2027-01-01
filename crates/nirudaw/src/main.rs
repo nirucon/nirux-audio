@@ -74,6 +74,11 @@ const HELP: &str = "nirudaw: the lean DAW of the NIRUX audio suite
                              the real-time path on a generated heavy project:
                              block DSP p50/p99/max, deadline misses, CPU and
                              wakeups playing and stopped, heaviest plugins
+  nirudaw perf-gate [--frames 128,256] [--mode engine|plain|both] [--jack]
+                  [--shield] [--baseline] [--gate FILE] [--json FILE]
+                             the release gate: rtbench and a plain one-thread
+                             client at each buffer with a synthetic desktop
+                             load beside them, against gate/perf-gate.txt
   nirudaw pack-check DIR     a layered drum pack (NIRU-DS layered drum pack v1): its
                              pieces, layers and round robins, articulations, kit
                              maps, gaps, rates and channels, names it cannot read
@@ -101,6 +106,7 @@ const HELP: &str = "nirudaw: the lean DAW of the NIRUX audio suite
 
 fn main() {
     start_v3();
+    nirudaw::engine::topo::leave_shield(); // 1.17 perf gate
     let args: Vec<String> = std::env::args().skip(1).collect();
     let rest = args.get(1..).unwrap_or(&[]).to_vec();
     let code = match args.first().map(String::as_str) {
@@ -139,6 +145,7 @@ fn main() {
         Some("assist") => nirudaw::assist::cli::run(&rest), // 1.6.0 core
         Some("loopback-test") => control::loopback::cli(&rest),
         Some("rtbench") => nirudaw::engine::bench::cli(&rest), // 1.15 perf
+        Some("perf-gate") => nirudaw::engine::perfgate::cli(&rest), // 1.17 perf gate
         Some("pack-check") => cmd_pack_check(&rest),           // 1.16 drumlayers
         Some(a) if a.starts_with('-') => nirudaw::ui::run(&args),
         Some(a) => {

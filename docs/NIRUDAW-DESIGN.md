@@ -2396,6 +2396,106 @@ against typical), the engine time outside the tracks and the commonest
 gaps between slow blocks: a gap of 25 is the sleep check below.
 The driver sets `SCHED_FIFO|SCHED_RESET_ON_FORK`, as PipeWire does.
 
+### The sample rate guard (1.17)
+
+`control::rate_engine`. The engine reads one file frame of an audio
+clip per device frame, and its Rt, plugins and tempo map run at the
+device's rate (`host.rate`); MIDI is in beats and stays in time at any
+rate. A device at another rate than `project.sample_rate` therefore
+plays audio clips slower or faster than the MIDI beside them (seen on
+othala: NPLAY left PipeWire's graph at 44.1 kHz, `clock.allowed-rates`
+is `[48000, 44100]`, and the engine's JACK client opened at 44.1 kHz
+under a 48 kHz project). The engine does not resample the timeline;
+it keeps the device at the project's rate or refuses:
+
+- `open_audio` opens JACK at the project's rate (`rate_for_open`);
+  niruio sets `PIPEWIRE_RATE=1/RATE` (`node.rate`) next to
+  `PIPEWIRE_LATENCY`, so PipeWire switches the graph when nothing holds
+  another rate. The first open still takes the server's rate when it
+  differs (the old "start over at it" rule);
+- every `niructl studio buffer` ask carries `NIRUX_BUFFER_RATE` (the
+  project's rate); NIRUWM 0.60 forces `clock.force-rate` while NIRUDAW
+  holds the buffer and restores it on release, when the holder's
+  process is gone, at studio off and at logout;
+- `rate_tick` (housekeeping): the JACK client's rate (live, from the
+  sample-rate callback) differs from `host.rate`: the DSP runs at the
+  wrong rate, so the transport stops and the device opens again (at
+  most every 3 s). A project with another rate under JACK opens the
+  device again once to ask for it;
+- `rate_refuses`: PLAY refuses while the project has audio (an unmuted
+  audio clip or a frozen track), RECORD while an audio track is armed,
+  with `gap_words` as an error message. `Status::rate_off` carries the
+  device's rate (0: the same) for the CPU popover, TOOLS and `nirux audio
+  check`; the status line gets "(project 48 kHz: FIX RATE)";
+- `ToEngine::FixRate` (`nirudaw ctl fix-rate`): under JACK studio mode's
+  hold with the rate, else `pw-metadata -n settings 0 clock.force-rate`
+  by the engine itself, the value before kept in a static and put back
+  at quit (also by the quit watchdogs, `let_go_now`) unless someone
+  changed it; ALSA and the null device open again at the project's rate
+  and keep it in the profile.
+
+Tests: the unit tests in `rate_engine` and the e2e test
+`a_sound_card_at_another_rate_never_plays_audio_out_of_time` (the null
+device at 44.1 kHz under a 48 kHz project: MIDI plays, RECORD and then
+PLAY with a recorded clip refuse with the banner, FIX RATE brings 48 kHz
+and recording and playing work).
+
+### The perf gate (1.17)
+
+`engine::perfgate` (`nirudaw perf-gate`) is the release gate on top of
+`rtbench`: recording must stay free of dropouts while the desktop is
+busy, for NIRUDAW and for a REAPER-like client, at 128 frames
+(recording) and 256 (mixing). Each case is a child process, so each
+JACK client opens with its own `PIPEWIRE_LATENCY` and `PIPEWIRE_QUANTUM`
+(the graph runs exactly that size while it plays, as studio mode forces
+it) and nothing of one run is left in the next:
+
+- `engine`: `rtbench --json` (the 40 track project, 8 armed inputs
+  recording), on the built-in driver or with `--jack`;
+- `plain` (`--child-plain`): one callback thread with fixed plain DSP
+  (16 channels of biquad stages), the way REAPER or any JACK program on
+  PipeWire's JACK looks to the system. The stage count is calibrated in
+  the gate process before any load runs, to `--plain-share` (35 %) of
+  the block at each size, so its tail is what the system and the
+  desktop add. Both modes report the same numbers.
+
+The desktop load (`--child-load`, started with argv[0]
+`nirux-deskload` so NIRUWM's shield sees a desktop program, not
+NIRUDAW) is a separate normal-class process: one thread per CPU, bursts
+of 30 to 250 ms busy and 20 to 300 ms idle from a seeded generator,
+random reads and writes through a shared 64 MB buffer (the last-level
+cache is thrashed), a 16 MB page-fault storm in 30 % of the bursts and,
+with `--io`, a thread writing, syncing and reading 32 MB files. It is
+harsher than a browser and a mail program together, on purpose.
+`--baseline` also runs every case without it; `--shield` runs `niructl
+studio shield apply` on it (limited to the gate's own children with
+`NIRUWM_SHIELD_ONLY_UNDER`) and `restore` after, so the shield is
+measured with its real code and no other process is touched.
+
+Each run reports the callback's p50, p99, p99.9 and max (shares of the
+block), the callbacks longer than the block, the misses (the built-in
+driver's late blocks, or the JACK client's xruns, which include the
+driver's), the audio thread's real-time priority and, with the built-in
+driver, the wake latency. `gate/perf-gate.txt` (built in, `--gate FILE`
+for another) holds the limits as `MODE.FRAMES.NAME = VALUE` lines; the
+most specific line wins and counts are per minute of playing. The text
+report ends with `perf gate: PASS` or `FAIL` and the broken limits per
+run; `--json FILE` writes everything, with the host, the CPU plan and the
+governor and energy preference (a CPU that clocks down makes a run
+without the load look worse than one with it). Exit 0 passes, 1 fails,
+2 is a usage error. Run it on the computers that record: binaries in
+`/dev/shm` and a private `HOME` are enough, and over SSH `systemd-run
+--user --wait --pipe` gives it the session's real-time limits where the
+SSH login has none (othala).
+
+1.17 also makes `rtbench --jack` silent (the outputs are zeroed after
+the engine ran): a benchmark never plays through the speakers. And
+`topo::leave_shield`, first in `main`: a NIRUDAW started from a
+shielded program (a terminal, the launcher) inherited nice 10 and the
+desktop's CPUs; when `$XDG_RUNTIME_DIR/nirux-shield` says those are the
+shield's values, it takes every online CPU and nice 0 back before any
+thread starts, so its plan sees the whole machine.
+
 ### Sleeping plugins and their checks (1.15.1)
 
 A plugin that says it is silent sleeps: it is not called while its
