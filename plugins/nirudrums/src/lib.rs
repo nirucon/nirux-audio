@@ -72,7 +72,7 @@ pub const INFO: PluginInfo = PluginInfo {
 };
 
 /// The NIRUDRUMS product version (the plugin binary carries the suite's).
-pub const DRUMS_VERSION: &str = "2.0.0";
+pub const DRUMS_VERSION: &str = "2.0.1";
 
 /// Text slots: the kit (a file or a folder; 2.0: a NIRU-DS pack relative
 /// to the sample root), the pack's kit map ("BLACK-DOOM", "AUTO KIT"), its

@@ -256,6 +256,13 @@ impl Engine {
     /// in a thread; the answer comes back to `buffer_tick`.
     fn buffer_apply(&mut self, want: BufWant) {
         self.buf.last_try = Some(Instant::now());
+        // ALSA direct, the null device: studio mode's PipeWire buffer does
+        // not reach them, and their buffer is the one they were opened
+        // with (a PLAY change opens them again through OpenDevice).
+        if !self.audio.out.as_ref().is_some_and(|o| o.live_buffer()) {
+            self.buffer_answer(want, StudioAnswer::Off);
+            return;
+        }
         let args = want.studio_args();
         let (tx, rx) = mpsc::channel();
         let spawned = std::thread::Builder::new()
@@ -310,25 +317,11 @@ impl Engine {
                     Some(Ok(true)) => own,
                     _ if live => own,
                     _ => {
-                        let running = self
-                            .audio
-                            .out
-                            .as_ref()
-                            .map(|o| o.buffer_frames())
-                            .unwrap_or(0);
-                        if matches!(want, BufWant::Play(_)) && running != own && !self.moving() {
-                            // ALSA: open the device again with it.
-                            if let Some(d) = self.audio.device.clone() {
-                                self.buf.applied = Some((want, a.clone()));
-                                self.open_audio(Some(DeviceChoice {
-                                    id: d.id.clone(),
-                                    rate: None,
-                                    buffer: Some(own),
-                                    input: None,
-                                }));
-                                self.buf.applied = Some((want, StudioAnswer::Off));
-                            }
-                        } else if matches!(want, BufWant::Record(f) if f > 0 && f != play) {
+                        // Not live (ALSA direct): it keeps the buffer it was
+                        // opened with; never opened again from here, so a
+                        // device change, a loopback test or a take is never
+                        // interrupted.
+                        if matches!(want, BufWant::Record(f) if f > 0 && f != play) {
                             note = "The RECORD buffer needs JACK (PipeWire); this device keeps its buffer".into();
                         }
                         self.audio

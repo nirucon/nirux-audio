@@ -1,5 +1,59 @@
 # Changelog
 
+## 0.66.1 (2027-01-01)
+
+nirux-audio 0.66.1: NIRUDAW 1.16.1, NIRUDRUMS 2.0.1. Recording at 128
+and mixing at 256 work as chosen, and crackles at 128 found and fixed.
+
+- Crackles at 128 frames (othala, Scarlett 4i4): the cause was NIRUDAW
+  itself. The worker threads joined only when one thread needed 65 % of
+  the block on average, but under PipeWire a USB interface's driver
+  writes the block when the graph is done and the hardware then holds
+  little more than one block: at 128 frames the tracks must be done in
+  about 75 % of it. A project at 40 % on one thread, with its slowest
+  blocks at 70 to 100 %, underran the device (the Scarlett's ERR in
+  pw-top, NIRUDAW's own node in time). The workers now come on at 28 %
+  of a 128-frame block (22 % at 64, 45 % at 256; 65 % from 512 as
+  before), and one block over 60 % on one thread brings them in for 10
+  seconds. `nirudaw rtbench --jack --frames 128` on othala with the
+  Scarlett: DSP mean 40 % to 14 %, slowest 1 % 55 % to 21 %, 10 driver
+  xruns in 100 s to none. `NIRUDAW_DSP_PARALLEL=always|never` for tests.
+- PLAY and RECORD buffer: the buffer NIRUDAW chooses is the one that
+  runs. Settings > Audio has PLAY BUFFER (listening and mixing; RAISE
+  BUFFER in the CPU popover raises it) and RECORD (AUTO, 64, 128, 256,
+  512), both kept per device. RECORD runs while a track is armed or a
+  take records, PLAY otherwise; AUTO is studio mode's record size
+  (`[studio] pipewire_quantum`), else the play buffer. The size changes
+  only while the transport stands still: arming during playback switches
+  at the stop, and a take never changes size. Under PipeWire the change
+  is live (no reopen); while NIRUWM's studio mode forces PipeWire's
+  buffer NIRUDAW asks it (`niructl studio buffer N --by nirudaw`, NIRUWM
+  0.59), so the two never fight, and gives it back at quit. Before, a
+  buffer chosen in Settings or with RAISE BUFFER was only a request that
+  studio mode's forced 128 overrode. The CPU popover's BUFFER section
+  shows the size that runs, its milliseconds, PLAY and RECORD, and who
+  holds it when it is not ours (another program recording through studio
+  mode, a forced PipeWire setting); the top bar shows the running size.
+  ALSA keeps the size the device opened with (PLAY opens it again;
+  RECORD needs JACK).
+- niruio: `MultiOutput::set_buffer_frames` and `Output::set_buffer_frames`
+  change the block of a running JACK client under PipeWire
+  (`jack_set_buffer_size`, the client's own `node.force-quantum`); a JACK2
+  server is left alone.
+- Drum editor: the mouse wheel and touchpad scroll the drum rows (3 rows
+  per wheel click; before, smooth scrolling moved the hidden piano roll),
+  also in the Record + Edit split pane. PgUp/PgDn move a page of rows,
+  Up/Down one row when no hits are selected (with hits selected they
+  still move the hits). Kits taller than the editor (MORBID, about 70
+  rows) get a scroll bar at the right: drag it, or click beside the thumb
+  for a page.
+- NIRUDRUMS 2.0.1: MATCH LEVEL is saved with the project (2.0.0 projects
+  open with it on, as before). Another character keeps your swaps and
+  your level, tune, pan and curve; drums you did not swap take the new
+  character's mic levels unless you changed them; Ctrl+Z undoes it. The
+  missing-pack warning under the kit name no longer runs words together
+  (drawn at 10 px instead of 9).
+
 ## 0.66.0 (2026-12-31)
 
 nirux-audio 0.66.0: NIRUDAW 1.16.0, NIRUDRUMS 2.0.0 (drums 2).

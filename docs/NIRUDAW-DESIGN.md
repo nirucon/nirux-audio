@@ -301,7 +301,13 @@ parks; the RT thread unparks only parked workers. No locks, no allocation
 The switch (`rt::ParSwitch`): the workers take part only while one thread
 would need more than 65 % of the block for the tracks (`PAR_ON`), and stop
 under 40 % (`PAR_OFF`), with a program of two or more tracks with
-plugins. The estimate is single-thread time, smoothed over about half a
+plugins. 1.16.1: at blocks up to 256 frames the limits are lower (`par_on`:
+22 % at 64, 28 % at 128, 45 % at 256; `par_off` 0.6 of that), and one
+single-thread slice over `PAR_PEAK` (60 %) holds them on for 10 s. Under
+PipeWire a USB device's driver writes the graph's block when the graph
+is done, with about one block plus a USB frame left in the hardware, so
+at 128 frames the tracks have about 75 % of the block, not 100 %.
+`NIRUDAW_DSP_PARALLEL=always|never` overrides the switch. The estimate is single-thread time, smoothed over about half a
 second: measured directly while one thread works, and while the workers
 work by a single-thread probe slice about once a second. The workers'
 summed time runs long (contention, wake-ups, cold caches), which kept a

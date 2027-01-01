@@ -4430,22 +4430,45 @@ zero again) and AUDIO SETTINGS; Escape or a click elsewhere closes it.
 **RAISE BUFFER.** When the device or the system was late (not the DSP),
 or the blocks were short with the DSP in time, the pinned popover offers
 **RAISE BUFFER TO 512 FOR THIS DEVICE** (the next size up: 128, 256, 512,
-1024). The device opens again with it and the xruns count from zero.
-NIRUDAW keeps the buffer you choose for each device (here or in
-Settings, BUFFER) by its name, and uses it whenever that device is picked
-again: a USB dock that needs 512 gets 512, an interface that runs at 128
-keeps 128, even when the dock's ALSA card number changes. Only NIRUDAW's
-own request changes, never the system's PipeWire settings. PipeWire runs
-the smallest size any program asks for, and its JACK reads NIRUDAW's
-request when NIRUDAW starts: when the device still runs smaller, the
-status line says so and the size applies at the next start.
+1024). It raises the PLAY buffer (below) and the xruns count from zero.
+
+**PLAY and RECORD buffer (1.16.1).** Each device keeps two sizes, by its
+name (a USB dock that needs 512 gets 512 even when its ALSA card number
+changes): PLAY BUFFER (Settings > Audio; listening and mixing) and RECORD
+(AUTO, 64, 128, 256, 512). RECORD runs while a track is armed or a take
+records, PLAY otherwise. AUTO is studio mode's record size (`[studio]
+pipewire_quantum` in NIRUWM), else the PLAY buffer. The size changes only
+while the transport stands still: arming during playback switches at the
+stop ("The buffer changes to 128 when you stop"), and a take keeps one
+size from its first block. A typical setup: RECORD AUTO with
+`pipewire_quantum = 128` on the computer that records, PLAY 256 for
+plugin-heavy mixes.
+
+The size you choose is the size that runs. Under PipeWire's JACK
+NIRUDAW changes its own quantum while it plays (no reopen). While
+NIRUWM's studio mode forces PipeWire's buffer (`clock.force-quantum`,
+which wins over every program) NIRUDAW asks studio mode for it instead
+(`niructl studio buffer 256 --by nirudaw`, and `record --recording` while
+armed), so the two never fight, and at quit studio mode gets its own size
+back. When another program records through studio mode it holds the
+buffer ("whoever records wins") and the popover says so; a by-hand
+`niructl studio buffer` always wins. The CPU popover's BUFFER section
+shows what runs ("Buffer 256 (5.3 ms), play size, set through studio
+mode · PLAY 256 · RECORD AUTO (128, studio mode)") and why it differs when
+it does; the top bar's device line shows the running size. With ALSA
+(no PipeWire) the device keeps the size it opened with: a new PLAY
+buffer opens it again, and RECORD needs JACK.
 
 **One core or more.** A project that one core handles easily runs on one
 core on purpose: handing work to other cores costs wake-ups and waiting,
 so below about 65 % of the block one core is quicker and safer from
 dropouts. The popover says how many worker threads wait (on a 12 core
 machine, 7) and that they join above 65 %; they leave again under 40 %.
-At 30 % the DSP load means 70 % of the block is still free.
+At 30 % the DSP load means 70 % of the block is still free. From 1.16.1 small blocks bring the workers in earlier: at 128 frames
+from 28 % of the block (22 % at 64, 45 % at 256), and a single block
+over 60 % on one core brings them in for 10 seconds. Under PipeWire a
+USB interface needs the graph done in about 75 % of a 128-frame block,
+so one core's slowest blocks were already too late there.
 
 **The big stage view** (`V` in Live) leaves out the tiles and buttons and
 shows only what you read from a distance: the part in huge letters, bar
