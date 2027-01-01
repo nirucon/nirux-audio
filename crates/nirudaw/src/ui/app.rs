@@ -2265,8 +2265,18 @@ impl App {
             (Some(Key::Escape), _) => {
                 if self.panels.is_open() {
                     self.panels.close();
-                } else if self.split_on() {
-                    self.split = false;
+                } else if let Some(esc) = split_escape(self.split_on(), self.ui.view) {
+                    // 1.17 split focus: Escape gives the keys back to the
+                    // arrange; a second Escape closes the editor.
+                    if esc == SplitEsc::KeysToArrange {
+                        self.ui.view = ViewId::Record;
+                        self.say(
+                            "Keys: arrange (click the editor for its keys, Escape closes it)",
+                            false,
+                        );
+                    } else {
+                        self.split = false;
+                    }
                 } else if !self.ui.clips.is_empty() {
                     self.ui.clips.clear();
                 }
@@ -5512,6 +5522,41 @@ fn draw_keys_card(
     );
 }
 
+// 1.17 split focus
+/// What Escape does in the Record and Edit split.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SplitEsc {
+    /// The editor had the keys: they go back to the arrange.
+    KeysToArrange,
+    /// The arrange had them: the editor closes.
+    Close,
+}
+
+fn split_escape(split_on: bool, view: ViewId) -> Option<SplitEsc> {
+    match (split_on, view) {
+        (false, _) => None,
+        (true, ViewId::Edit) => Some(SplitEsc::KeysToArrange),
+        (true, _) => Some(SplitEsc::Close),
+    }
+}
+
+#[cfg(test)]
+mod split_focus_tests {
+    use super::*;
+
+    /// 1.17 split focus: the first Escape gives the keys back to the
+    /// arrange, the second closes the editor; no split, no change.
+    #[test]
+    fn escape_in_the_split_gives_the_keys_back_then_closes() {
+        assert_eq!(
+            split_escape(true, ViewId::Edit),
+            Some(SplitEsc::KeysToArrange)
+        );
+        assert_eq!(split_escape(true, ViewId::Record), Some(SplitEsc::Close));
+        assert_eq!(split_escape(false, ViewId::Edit), None);
+    }
+}
+
 fn draw_divider(c: &mut Canvas, r: R, conn: &Conn, pal: &Palette, ui: &UiState) {
     c.gradient(r, 0.0, pal.chassis_hi, pal.chassis);
     c.rect(R::new(r.x, r.y, r.w, 1.0), Rgb::BLACK, 0.5);
@@ -5538,6 +5583,28 @@ fn draw_divider(c: &mut Canvas, r: R, conn: &Conn, pal: &Palette, ui: &UiState) 
         &name.to_uppercase(),
         1.0,
     );
+    // 1.17 split focus: which pane has the keys, in the accent when it
+    // is the editor (a line under the strip marks the pane as well).
+    let edit_keys = ui.view == ViewId::Edit;
+    let (tag, col) = if edit_keys {
+        ("KEYS: EDIT", pal.accent)
+    } else {
+        ("KEYS: ARRANGE", pal.label)
+    };
+    c.text_spaced(
+        Face::Sans,
+        8.5,
+        r.right() - 230.0,
+        r.y + 3.5,
+        Align::Right,
+        col,
+        1.0,
+        tag,
+        1.0,
+    );
+    if edit_keys {
+        c.rect(R::new(r.x, r.bottom() - 2.0, r.w, 2.0), pal.accent, 0.9);
+    }
     c.text(
         Face::Sans,
         8.5,
@@ -5586,14 +5653,21 @@ fn draw_status(
     c.rect(R::new(r.x, r.y, r.w, 1.0), Rgb::BLACK, 0.5);
     let err = conn.st.message.as_ref().is_some_and(|m| m.1);
     let fresh = msg_at.is_some_and(|t| t.elapsed() < msg_life(err));
-    let (text, col) = match (&conn.st.message, fresh || !conn.connected()) {
-        (Some((m, err)), true) => (m.clone(), if *err { pal.warn } else { pal.text }),
-        _ => (hint.to_string(), pal.label),
+    let (text, col, is_hint) = match (&conn.st.message, fresh || !conn.connected()) {
+        (Some((m, err)), true) => (m.clone(), if *err { pal.warn } else { pal.text }, false),
+        _ => (hint.to_string(), pal.label, true),
     };
     let right = (r.w * 0.5).clamp(330.0, 760.0);
+    let room = r.w - right - 20.0;
+    // 1.17 hints: a long key hint keeps whole parts and "? all keys".
+    let text = if is_hint {
+        w::fit_hint(&text, room, |t| c.text_width(Face::Sans, 10.0, t, 0.0))
+    } else {
+        text
+    };
     w::text_in(
         c,
-        R::new(r.x + 10.0, r.y + 1.0, r.w - right - 20.0, r.h - 2.0),
+        R::new(r.x + 10.0, r.y + 1.0, room, r.h - 2.0),
         Face::Sans,
         10.0,
         Align::Left,

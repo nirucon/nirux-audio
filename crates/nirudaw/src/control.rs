@@ -2015,7 +2015,33 @@ impl Engine {
                 s.state = st;
             }
         }
-        self.pending_states.clear();
+        // 1.17 save: a plugin edit still waiting to become an undo step
+        // is saved too (it was lost before, or came after the save).
+        for (id, (st, _)) in std::mem::take(&mut self.pending_states) {
+            if let Some(s) = self.project.slot_mut(id) {
+                s.state = st;
+            }
+        }
+    }
+
+    // 1.17 save
+    /// Whether a plugin's new state text `now` says only what the
+    /// project's `saved` text says: the same after loading (a newer
+    /// plugin version writes its version and new settings at their
+    /// defaults), or apart from what the plugin works out by itself (the
+    /// outputs a NIRUDRUMS kit plays). Such a change is no edit: no undo
+    /// step and the project stays saved.
+    fn same_settings(&self, id: u32, now: &str) -> bool {
+        let Some(slot) = self.project.slot(id) else {
+            return false;
+        };
+        if slot.state.is_empty() {
+            return false;
+        }
+        let Some(e) = crate::plugins::find(&slot.plugin) else {
+            return false;
+        };
+        same_state_text(&e.with_values(&slot.state, |v| v.to_vec()), now)
     }
 
     /// Plugin edits become undo steps when they have been still 700 ms.
@@ -2057,7 +2083,14 @@ impl Engine {
         for id in ready {
             if let Some((state, _)) = self.pending_states.remove(&id) {
                 if self.project.slot(id).is_some_and(|s| s.state != state) {
-                    self.apply(Op::SetSlotState { id, state }, None);
+                    if self.same_settings(id, &state) {
+                        // 1.17 save: kept quietly (saved with the project).
+                        if let Some(s) = self.project.slot_mut(id) {
+                            s.state = state;
+                        }
+                    } else {
+                        self.apply(Op::SetSlotState { id, state }, None);
+                    }
                 }
             }
         }
@@ -11296,9 +11329,41 @@ fn control_target(op: &Op) -> Option<(u32, Target)> {
     }
 }
 
+// 1.17 save
+/// Two plugin state texts say the same, apart from what a plugin works
+/// out by itself and writes along (NIRUDRUMS' `outputs_used`).
+pub fn same_state_text(a: &str, b: &str) -> bool {
+    const DERIVED: [&str; 2] = ["version = ", "string.outputs_used = "];
+    let keep = |l: &&str| !DERIVED.iter().any(|d| l.starts_with(d));
+    a.lines().filter(keep).eq(b.lines().filter(keep))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 1.17 save: a newer plugin's version line and a kit's outputs are
+    /// no edit; a setting is.
+    #[test]
+    fn derived_state_lines_are_no_edit() {
+        let a = "format = \"nirux-audio-state 1\"\nversion = \"0.66.1\"\nstring.kit = \"K\"\nstring.outputs_used = \"0,2\"\n\n[params]\ngain = 0\n";
+        let b = a
+            .replace("0.66.1", "0.67.0")
+            .replace("\"0,2\"", "\"0,2,4\"");
+        assert!(same_state_text(a, &b));
+        assert!(!same_state_text(a, &b.replace("gain = 0", "gain = 1")));
+        assert!(!same_state_text(a, &b.replace("\"K\"", "\"L\"")));
+        // Every plugin: its default state, loaded and saved again, is the
+        // same settings (the quiet path is taken for an upgrade only).
+        for e in crate::plugins::all() {
+            let d = e.default_state();
+            assert!(
+                same_state_text(&d, &e.with_values(&d, |v| v.to_vec())),
+                "{}",
+                e.slug
+            );
+        }
+    }
 
     fn rec(start: i64) -> Recording {
         Recording {

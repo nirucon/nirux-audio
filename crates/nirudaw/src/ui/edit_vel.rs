@@ -263,6 +263,7 @@ impl EditView {
             self.last_vel = v;
             if self.geo.hits {
                 self.hit_vel = v;
+                self.vel_human = false;
             }
         }
         if *kit {
@@ -327,6 +328,7 @@ impl EditView {
         *last = (b, v);
         self.last_vel = vel_of(v);
         self.hit_vel = self.last_vel;
+        self.vel_human = false;
         self.drum_work = clips;
     }
 
@@ -767,6 +769,7 @@ impl EditView {
         self.last_vel = v.clamp(1, 127);
         if self.geo.hits {
             self.hit_vel = self.last_vel;
+            self.vel_human = false;
         }
         self.commit(c, ctx, out);
         out.push(Action::Say(format!(

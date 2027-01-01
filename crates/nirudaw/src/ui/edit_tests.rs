@@ -2026,6 +2026,7 @@ fn drum_tracks_open_in_hits_by_themselves() {
 #[test]
 fn a_click_draws_a_hit_one_grid_long_and_a_click_on_it_deletes_it() {
     let (mut fx, mut v) = beat_fx("drum-click");
+    v.vel_human = false; // 1.17: a fixed VEL (HUMAN is tested on its own)
     let grid = fx.ui.grid;
     assert!(hits_of(&fx, BEAT, 37).is_empty());
     let (x, y) = cell(&v, &fx, 3, 37, 17.0);
@@ -2093,6 +2094,7 @@ fn alt_click_accents_a_hit() {
     assert_eq!(hits_of(&fx, BEAT, 37)[0].3, super::drum::ACCENT_VEL);
     // Alt+click on it: plain again; on a plain kick: accented.
     let mut v = view(&fx);
+    v.vel_human = false; // 1.17: plain is the fixed VEL
     gesture!(v, fx, with(down(x, y), false, false, true), (x, y), alt);
     assert_eq!(hits_of(&fx, BEAT, 37)[0].3, super::drum::HIT_VEL);
     let k = hits_of(&fx, BEAT, 36)[0];
@@ -2444,6 +2446,104 @@ fn assert_header_fits(v: &EditView, r: R, what: &str) {
             assert!(!a.intersects(b), "{what}: {ha:?} {a:?} on {hb:?} {b:?}");
         }
     }
+}
+
+// 1.17 loop ghosts
+/// A looped clip: the editor draws its repeats (no panic, nothing
+/// edited), and a click on a repeat scrolls back to the source and says
+/// which pass it was, with no edit.
+#[test]
+fn a_click_on_a_loop_repeat_goes_back_to_the_source() {
+    let d = tmpdir("loopghost");
+    let mut fx = demo(&d);
+    {
+        let t = Arc::make_mut(&mut fx.p.tracks[1]);
+        let c = Arc::make_mut(&mut t.clips[0]);
+        assert_eq!(c.id, MELODY);
+        if let ClipData::Midi { looped, .. } = &mut c.data {
+            *looped = Some(8.0);
+        }
+    }
+    fx.ui.edit_clip = Some(MELODY);
+    fx.ui.track = Some(2);
+    let before = notes(&fx);
+    let (w, h) = (1600.0f32, 900.0f32);
+    let mut pm = tiny_skia::Pixmap::new(w as u32, h as u32).unwrap();
+    let mut fonts = Fonts::new();
+    let mut c = Canvas::new(&mut pm, 1.0, &mut fonts);
+    let mut v = EditView::new();
+    let r = R::new(0.0, 0.0, w, h);
+    v.draw(&mut c, r, &fx.ctx());
+    v.scroll_b = 8.0;
+    v.draw(&mut c, r, &fx.ctx());
+    let roll = v.geo.roll;
+    let x = v.x_of(12.0);
+    assert!(x > roll.x && x < roll.right(), "beat 12 in view");
+    let mut out = Vec::new();
+    v.mouse(&down(x, roll.cy()), VIEW, &fx.ctx(), &mut out);
+    assert!(ops(&out).is_empty(), "a repeat is not edited: {out:?}");
+    assert!(
+        (v.scroll_b - 0.0).abs() < 1e-9,
+        "back to the source: {}",
+        v.scroll_b
+    );
+    assert!(
+        out.iter()
+            .any(|a| matches!(a, Action::Say(t) if t.starts_with("LOOP 2 OF 4"))),
+        "{out:?}"
+    );
+    assert_eq!(notes(&fx), before);
+    let _ = std::fs::remove_dir_all(d);
+}
+
+// 1.17 toolbar
+/// The header's groups: VIEW, WRITE, GRID and PLAY in that order under
+/// their labels, each button on its group's plate, the plates apart; a
+/// narrow Edit puts them on two rows and everything still fits.
+#[test]
+fn the_header_groups_fit_and_wrap_when_narrow() {
+    let d = tmpdir("hdrgroups");
+    let mut fx = demo(&d);
+    for (clip, track, hits) in [(MELODY, 2, false), (BEAT, 3, true)] {
+        fx.ui.edit_clip = Some(clip);
+        fx.ui.track = Some(track);
+        for wd in [1920.0f32, 1280.0, 1000.0, 800.0, 700.0] {
+            let r = R::new(0.0, 0.0, wd - 14.0, 600.0);
+            let mut v = view(&fx);
+            v.geo = v.layout(r, &fx.ctx());
+            assert_eq!(v.geo.hits, hits);
+            let what = format!("{} {wd}", if hits { "hits" } else { "notes" });
+            assert_header_fits(&v, r, &what);
+            let g = &v.geo;
+            let names: Vec<&str> = g.groups.iter().map(|p| p.0).collect();
+            assert_eq!(names, ["VIEW", "WRITE", "GRID", "PLAY"], "{what}");
+            for (i, (_, a)) in g.groups.iter().enumerate() {
+                assert!(
+                    a.bottom() <= g.header.bottom() + 0.5,
+                    "{what}: a plate below"
+                );
+                for (_, b) in g.groups.iter().skip(i + 1) {
+                    let apart = a.right() <= b.x + 1.0
+                        || b.right() <= a.x + 1.0
+                        || a.bottom() <= b.y + 1.0
+                        || b.bottom() <= a.y + 1.0;
+                    assert!(apart, "{what}: plates on each other {a:?} {b:?}");
+                }
+            }
+            for (hw, b) in g.items.iter().filter(|(hw, _)| *hw != Hw::AddLane) {
+                assert!(
+                    g.groups.iter().any(|(_, p)| p.x <= b.x + 0.5
+                        && b.right() <= p.right() + 0.5
+                        && p.y <= b.y
+                        && b.bottom() <= p.bottom() + 0.5),
+                    "{what}: {hw:?} {b:?} on no plate"
+                );
+            }
+            let two = g.header.h > super::edit::HEADER_H_GROUPS + 1.0;
+            assert_eq!(two, wd <= 1000.0, "{what}: two rows only when narrow");
+        }
+    }
+    let _ = std::fs::remove_dir_all(d);
 }
 
 #[test]

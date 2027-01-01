@@ -31,8 +31,11 @@ const SLICE_KEY: u8 = 24;
 /// Row heights (logical pixels).
 const ROW_MIN: f32 = 18.0;
 const ROW_MAX: f32 = 30.0;
-/// A few rows (up to `FEW`) stand taller (1.6.3 edmix: 48, was 42).
-pub(super) const ROW_MAX_FEW: f32 = 48.0;
+/// A few rows (up to `FEW`) stand taller (1.6.3 edmix: 48, was 42;
+/// 1.17: 72, and up to `ROW_MAX_VERY_FEW` for four rows or fewer, so a
+/// few drums fill the height instead of leaving most of it empty).
+pub(super) const ROW_MAX_FEW: f32 = 72.0;
+const ROW_MAX_VERY_FEW: f32 = 96.0;
 const FEW: usize = 8;
 /// Rows a wheel click (or a smooth scroll of the same size) moves.
 pub(super) const WHEEL_ROWS: f32 = 3.0;
@@ -72,6 +75,15 @@ fn row_name(t: &Track, key: u8) -> String {
     if let Some(n) = t.drum.names.get(&key) {
         return n.clone();
     }
+    // 1.17 roles: the kit map DRUMMER keeps names the drum.
+    if let Some(slot) = t
+        .drum
+        .roles
+        .get(&key)
+        .and_then(|s| crate::drummer::Slot::parse(s))
+    {
+        return slot.label();
+    }
     let entry = t
         .instrument
         .as_ref()
@@ -92,7 +104,24 @@ fn row_name(t: &Track, key: u8) -> String {
             _ => name,
         };
     }
-    key_name(key)
+    // 1.17 roles: a drum kit's row says the drum (General MIDI), not a
+    // note name; the note and its number are in the row's corner.
+    role_name(t, key).unwrap_or_else(|| key_name(key))
+}
+
+// 1.17 roles
+/// The General MIDI drum of `key` on a kit's rows ("KICK", "SNARE",
+/// "HAT CLOSED"); None for pad machines, slices and other instruments.
+pub(super) fn role_name(t: &Track, key: u8) -> Option<String> {
+    if !limb_rows(t) {
+        return None;
+    }
+    crate::drummer::gm_slot(key).map(|s| s.label())
+}
+
+/// The row's small corner text: the note name and its number ("C2 36").
+pub(super) fn key_tag(key: u8) -> String {
+    format!("{} {key}", key_name(key))
 }
 
 /// NIRUSAMPLE's sample (its file name, upper case) and the key it plays
@@ -502,11 +531,46 @@ impl EditView {
         rows
     }
 
+    // 1.17 loop ghosts
+    /// The hits drawn dimmed around the shown clip: its loop's repeats
+    /// (the source's hits again) and the track's other clips in view, as
+    /// (where the notes start, the note, how strong).
+    fn drum_ghosts(&self, ctx: &Ctx, shown: &Clip) -> Vec<(f64, Note, f32)> {
+        let mut v = Vec::new();
+        if self.kit {
+            return v;
+        }
+        if let (Some(src), Some(t)) = (shown.loop_len(), shown.midi()) {
+            for p in super::edit::loopghost::passes(shown)
+                .iter()
+                .filter(|p| p.k > 1)
+            {
+                for n in t.notes.iter().filter(|n| n.0 < src && p.from + n.0 < p.to) {
+                    v.push((p.from, *n, 0.55));
+                }
+            }
+        }
+        let roll = self.geo.roll;
+        let (b0, b1) = (self.beat_at(roll.x), self.beat_at(roll.right()));
+        for gc in super::edit::loopghost::neighbours(self, ctx, b0, b1) {
+            if let Some(t) = gc.played_midi() {
+                v.extend(t.notes.into_iter().map(|n| (gc.start, n, 0.4)));
+            }
+        }
+        v
+    }
+
     // ----- geometry -----
 
     pub(super) fn drum_row_h(&self, n: usize) -> f32 {
         // A few rows (USED ROWS of a one-sound drum) may stand taller.
-        let max = if n <= FEW { ROW_MAX_FEW } else { ROW_MAX };
+        let max = if n <= 4 {
+            ROW_MAX_VERY_FEW
+        } else if n <= FEW {
+            ROW_MAX_FEW
+        } else {
+            ROW_MAX
+        };
         (self.geo.roll.h / n.max(1) as f32).clamp(ROW_MIN, max)
     }
 
@@ -585,7 +649,28 @@ impl EditView {
             return false;
         };
         let at = self.hit_in(&self.drum_work[w].1, row.key, b, grid);
-        let vel = if accent { ACCENT_VEL } else { self.hit_vel };
+        // 1.17 human velocities: a player's velocity for a plain hit
+        // (VEL 100 or another fixed one when HUMAN is off).
+        let human = (!accent && self.vel_human)
+            .then(|| ctx.project.track(row.track))
+            .flatten()
+            .map(|t| {
+                let seed = self.drum_work[w].1.id as u64 ^ (row.track as u64) << 32;
+                crate::humanvel::for_hit(
+                    ctx.project,
+                    ctx.tm,
+                    t,
+                    row.key,
+                    b,
+                    crate::humanvel::Class::Normal,
+                    seed,
+                )
+            });
+        let vel = if accent {
+            ACCENT_VEL
+        } else {
+            human.unwrap_or(self.hit_vel)
+        };
         let c = &mut self.drum_work[w].1;
         let start = c.start;
         let src = match &c.data {
@@ -791,7 +876,26 @@ impl EditView {
         let Some(w) = self.work_clip(ctx, row) else {
             return;
         };
-        let hv = self.hit_vel;
+        let mut hv = self.hit_vel;
+        // 1.17 human velocities: plain again is what a player would play.
+        if self.vel_human {
+            let c = &self.drum_work[w].1;
+            if let (Some(t), Some(at)) = (
+                ctx.project.track(row.track),
+                c.midi().and_then(|m| m.notes.get(n)).map(|x| c.start + x.0),
+            ) {
+                let seed = c.id as u64 ^ (row.track as u64) << 32;
+                hv = crate::humanvel::for_hit(
+                    ctx.project,
+                    ctx.tm,
+                    t,
+                    row.key,
+                    at,
+                    crate::humanvel::Class::Normal,
+                    seed,
+                );
+            }
+        }
         if let Some(note) = self.drum_work[w]
             .1
             .midi_mut()
@@ -1198,7 +1302,7 @@ impl EditView {
                     R::new(
                         lr.x + 10.0,
                         y + (rh - size * 1.3) / 2.0,
-                        lr.w - 44.0,
+                        lr.w - 52.0,
                         size * 1.3,
                     ),
                     Face::Sans,
@@ -1216,7 +1320,7 @@ impl EditView {
                     Align::Right,
                     pal.label,
                     0.9,
-                    &key_name(row.key),
+                    &key_tag(row.key),
                 );
             }
             c.clip = keep;
@@ -1254,10 +1358,33 @@ impl EditView {
         let me = self.track(ctx).map(|t| t.id);
         c.clip = Some(roll);
         let mut cache: Vec<(u32, Option<u32>, Option<Clip>)> = Vec::new();
+        // 1.17 loop ghosts: the shown clip's repeats and the track's
+        // other clips, as hollow dimmed hits (read-only).
+        let ghosts = self.drum_ghosts(ctx, shown);
         for (i, row) in rows.iter().enumerate() {
             let y = self.drum_row_y(i, n);
             if y + rh < roll.y || y > roll.bottom() {
                 continue;
+            }
+            if Some(row.track) == me {
+                let gcol = track_color(row.color, pal);
+                let cy = y + rh / 2.0 - 0.5;
+                let gh = half * 0.8;
+                for (at, nt, a) in ghosts.iter().filter(|g| g.1 .2 == row.key) {
+                    let x = self.x_of(at + nt.0);
+                    if x + half < roll.x || x - half > roll.right() {
+                        continue;
+                    }
+                    let ring = [
+                        (x, cy - gh),
+                        (x + gh, cy),
+                        (x, cy + gh),
+                        (x - gh, cy),
+                        (x, cy - gh),
+                    ];
+                    c.polygon(&ring[..4], gcol, a * 0.45);
+                    c.polyline(&ring, gcol, *a, 1.0);
+                }
             }
             let clip = match cache.iter().find(|e| e.0 == row.track && e.1 == row.clip) {
                 Some(e) => e.2.clone(),
@@ -1357,6 +1484,9 @@ impl EditView {
                 c.circle(x, roll.y + 5.0, 3.5, warn, 0.95);
             }
         }
+        if !self.kit {
+            self.draw_loop_labels(c, ctx, shown);
+        }
         // 1.7.0 edit: the band of a Ctrl+drag.
         if let Some(Drag::HitBand {
             x0,
@@ -1383,8 +1513,8 @@ impl EditView {
                 below + 28.0,
                 Align::Center,
                 pal.label,
-                0.7,
-                "Only the rows with hits show: USED ROWS shows every row",
+                0.55,
+                "ROWS: USED shows the drums with hits. Click it for every drum (ROWS: ALL)",
             );
         }
         c.clip = keep;
@@ -1503,5 +1633,38 @@ mod tests {
         assert_eq!(back.drum, t.drum);
         let old: Track = serde_json::from_str(&plain).unwrap();
         assert!(old.drum.is_default());
+    }
+
+    /// 1.17 roles: a kit's rows say the drum (the kit map, else General
+    /// MIDI), the note is only in the corner; pad machines keep theirs.
+    #[test]
+    fn drum_rows_name_the_drum_not_the_note() {
+        let mut t = Track::new(1, "DRUMS", TrackKind::Instrument);
+        t.drum.mode = HitsMode::Hits;
+        assert!(limb_rows(&t));
+        assert_eq!(row_name(&t, 36), "KICK");
+        assert_eq!(row_name(&t, 38), "SNARE");
+        assert_eq!(row_name(&t, 42), "HAT CLOSED");
+        assert_eq!(key_tag(36), format!("{} 36", key_name(36)));
+        // The kit map wins over General MIDI.
+        t.drum.roles.insert(
+            40,
+            crate::drummer::Slot::new(crate::drummer::Drum::Tom, crate::drummer::Art::Hit, 2)
+                .text(),
+        );
+        assert_eq!(row_name(&t, 40), "TOM 3");
+        // A name you give wins over both.
+        t.drum.names.insert(36, "BOOM".into());
+        assert_eq!(row_name(&t, 36), "BOOM");
+        // A pad machine keeps its own names or the note.
+        t.instrument = Some(crate::model::Slot {
+            id: 2,
+            plugin: "nirusynth".into(),
+            state: String::new(),
+            bypass: false,
+        });
+        t.drum.roles.clear();
+        assert!(!limb_rows(&t));
+        assert_eq!(row_name(&t, 38), key_name(38));
     }
 }

@@ -730,7 +730,10 @@ elsewhere keeps what you typed.
 Clips still named after their track follow a rename: "AUDIO 1 T1" on the
 track AUDIO 1 becomes "GIT AMBIENT L T1" when the track is renamed GIT
 AMBIENT L (also a clip named just "AUDIO 1"). Names you typed yourself
-stay. The rename and the clips are one undo step.
+stay. The rename and the clips are one undo step. A clip named after
+its track that is copied, pasted or moved to another track takes that
+track's name (1.17): "SAMPLE T1" pasted on SNARE becomes "SNARE T1".
+Clips named before 1.17 keep their names; rename one to fix it.
 
 ### Picking several tracks
 
@@ -1714,6 +1717,31 @@ a ghost note (GHOSTS on) edits that track's clip and keeps the zoom, so
 you can move between the parts of an arrangement without losing your
 place.
 
+**The header's groups** (1.17): the buttons stand in four groups, each
+under a small label. **VIEW** is what shows (HITS, the key and scale or
+the drum rows, the velocity and CC4 lanes, GHOSTS), **WRITE** is how new
+notes go in (DRAW, STEP, VEL, DRUMMER or GENERATE), **GRID** is the grid,
+triplets, SNAP and QUANTIZE, and **PLAY** is HEAR and FOLLOW. A toggle
+that is on is filled with the theme's accent colour. In a narrow Edit
+(the Record split, a small window) the groups go on two rows: VIEW and
+WRITE above, GRID and PLAY below. The hint line under the view keeps
+whole parts and ends with "? all keys" when it must be short; `?` shows
+every key.
+
+**A looped clip** (1.17): past its own length the editor shows the
+repeats the loop plays, dimmed, with "LOOP 2 OF 4" over each (lit while
+the playhead is in it). The repeats are the source played again: they
+cannot be edited on their own. A click on a repeat scrolls back to the
+source, and an edit there changes every repeat. The track's other MIDI
+clips in view show as dimmed notes too, named "NAME: CLICK TO EDIT";
+a click opens that clip.
+
+**The Record split** (1.17): when a clip opens in the Edit pane under
+Record, the pane takes the keys, and the strip over it says **KEYS:
+EDIT** with a line in the accent colour. `Escape` gives the keys back to
+the arrange (KEYS: ARRANGE), and a second `Escape` closes the pane; a
+click in either pane gives it the keys.
+
 **The note menu**: right click a note (it is selected, or the selection
 it is in stays) for CUT, COPY, PASTE, DUPLICATE, DELETE, MUTE (a muted
 note stays where it is, drawn as an outline, and is never played or
@@ -2048,22 +2076,35 @@ NIRUPULSE, NIRUDRUMS and NIRUBEAT, and NIRUSAMPLE in Slice mode or with
 the trigger Drum. `Shift+D` (or HITS in the header) switches any track
 between notes and hits; the choice is saved with the track.
 
-- A row per drum: the kit's pad names, the slice numbers, a NIRUSAMPLE
-  drum's sample name (with the semitones from its root on other keys,
-  "SNAR -4"), or names you give (double-click a row name, Enter keeps it,
-  an empty name gives the default back). USED ROWS shows only the rows
-  with hits. A one-sound drum (NIRUSAMPLE with one sample) whose clip
-  already has hits opens with USED ROWS on; an empty clip shows every row
-  and keeps them while you draw. Drum machines and slices always show the
+- A row per drum: the kit's pad names, the drum from DRUMMER's kit map,
+  the slice numbers, a NIRUSAMPLE drum's sample name (with the semitones
+  from its root on other keys, "SNAR -4"), or names you give
+  (double-click a row name, Enter keeps it, an empty name gives the
+  default back). A kit with no names of its own shows the drum each key
+  plays in General MIDI (KICK, SNARE, HAT CLOSED, TOM 2) rather than a
+  note name (1.17); the note and its number ("C1 36") are small at the
+  right of the row name. The piano roll keeps note names.
+- **ROWS: USED** / **ROWS: ALL** (one button, 1.17) says what shows: the
+  drums with hits or every drum; a click switches. A one-sound drum
+  (NIRUSAMPLE with one sample) whose clip already has hits opens with
+  ROWS: USED; an empty clip shows every row and keeps them while you
+  draw. Drum machines and slices always show the
   whole kit until you choose. The grid starts at the clip's start (no
   empty column before it).
 - Click an empty cell to draw a hit, click a hit to delete it, drag along
   a row to draw a run on the grid (right-drag deletes), `Alt+click` to
   accent a hit (velocity 127) or take the accent away. Diamonds are
   shaded by velocity; accents have a ring. **VEL** in the header is the
-  velocity of a new hit (100 at the start): the wheel steps it by 4
-  (`Shift`: 1), or drag it up and down. The last velocity you set in the
-  velocity lane becomes the new hits' velocity too.
+  velocity of a new hit. It starts at **VEL HUMAN** (1.17): each new hit
+  gets a player's velocity for its drum and place in the bar (a firm
+  backbeat snare, a steady kick, closed hats softer off the beat, a small
+  variation that is the same every time for the same clip). A click on
+  VEL switches between HUMAN and a fixed velocity (**VEL 100**); the
+  wheel steps a fixed velocity by 4 (`Shift`: 1), or drag it up and
+  down. The last velocity you set in the velocity lane becomes the new
+  hits' velocity too. HUMAN only gives new hits their velocity: hits
+  already written never change. When FEEL plays the track, new hits get
+  plain velocities (100, accents 124) so FEEL does not shape them twice.
 - **Selecting hits**: `Ctrl`+drag over the grid selects the hits in the
   rows and cells it covers (`Ctrl+Shift` adds), `Ctrl`+click a hit selects
   it or takes it out, and `Ctrl+A` and `Tab` work as in the piano roll.
@@ -2096,8 +2137,9 @@ between notes and hits; the choice is saved with the track.
   the row's key (C4 when the clip is empty); a track with no clip there
   gets one as long as the shown clip. A stroke down the rows draws a hit
   on each, and one undo takes the whole stroke back.
-- With a few rows (up to eight) each row grows up to 48 pixels high; with
-  USED ROWS on, a line under them says that the other rows are hidden.
+- With a few rows each row grows to fill the height: up to 72 pixels for
+  up to eight rows and 96 pixels for four or fewer (1.17). With ROWS:
+  USED, a line under them says that the other drums are hidden.
 - **VELOCITY** (in the header, on by default) shows the velocity lane
   under the rows: a bar per hit. Drag across it to set the hits you pass
   (only the selected ones when hits are selected), `Shift+drag` for a
@@ -2120,7 +2162,7 @@ the right drums of any kit, and a part follows its drums when you switch
 kit or pack.
 
 - **The first step**: open a drum clip (HITS) and press `B`, or click
-  **DRUMMER  B** in the header (the first button after HITS). The menu's
+  **DRUMMER  B** in the header (in the WRITE group, after VEL). The menu's
   title says where the kit's keys come from: THE PIECE TRACKS (ONE MIDI
   TRACK with NIRUSAMPLE piece tracks), THE DRUM PACK (a NIRUDRUMS pack
   kit, its kit map and character), THE ROW NAMES, or GENERAL MIDI.
@@ -2131,8 +2173,8 @@ kit or pack.
   bottom. The rows have the kit's own names. A whole kit shows its main
   rows: the rare ways to play (chokes, flams, tight or half closed hat,
   foot splash, edges, a second key of the same drum) show when they have
-  hits or a name, or when you choose every row (USED ROWS off). After
-  DRUMMER writes, USED ROWS shows the rows with hits. NIRUDRUMS without
+  hits or a name, or when you choose every row (ROWS: ALL). After
+  DRUMMER writes, ROWS: USED shows the rows with hits. NIRUDRUMS without
   a pack uses its own keys for those articulations (21 to 34). Pad
   machines (NIRUPULSE, NIRUBEAT), slices and one-sample tracks keep their
   own order.

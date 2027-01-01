@@ -36,6 +36,10 @@ mod vel;
 #[path = "edit_drummer.rs"]
 pub(super) mod drummer;
 
+// 1.17 loop ghosts
+#[path = "edit_loop.rs"]
+pub(super) mod loopghost;
+
 /// 1.9.0 edit: lane heights sent to a track (`EditView::lanes_wait`).
 pub(super) type LanesWait = (u32, u16, Vec<(u8, u16)>, u64);
 
@@ -77,6 +81,19 @@ pub(super) fn fit_row(v: &mut [(Hw, R)], min_x: f32, right: f32) -> f32 {
     }
     v.last().map(|i| i.1.right() + 4.0).unwrap_or(min_x)
 }
+// 1.17 toolbar
+/// The MIDI and drum header: the buttons in groups (VIEW, WRITE, GRID,
+/// PLAY) under small labels.
+pub(super) const HEADER_H_GROUPS: f32 = 44.0;
+/// A narrow Edit: the groups on two rows (VIEW and WRITE, GRID and PLAY).
+pub(super) const HEADER_H_TWO: f32 = 80.0;
+/// Room between two groups.
+const GROUP_GAP: f32 = 14.0;
+/// Where a group row's buttons start below its labels, and their height.
+const GROUP_TOP: f32 = 15.0;
+const GROUP_BH: f32 = 23.0;
+/// The buttons narrow at most this much before the groups wrap.
+const GROUP_SQUEEZE: f32 = 0.82;
 pub(super) const QSTRIP_H: f32 = 28.0;
 pub(super) const RULER_H: f32 = 22.0;
 pub(super) const KEYS_W: f32 = 76.0;
@@ -321,6 +338,9 @@ pub struct Geo {
     /// (lane, label cell, area).
     pub lanes: Vec<(u8, R, R)>,
     pub items: Vec<(Hw, R)>,
+    // 1.17 toolbar
+    /// The header's button groups: (label, the plate around them).
+    pub groups: Vec<(&'static str, R)>,
 }
 
 #[derive(Clone, Debug)]
@@ -632,6 +652,11 @@ pub struct EditView {
     pub(super) drum_rename: Option<(u32, u8, niruaudio::gui::textfield::TextEdit, R)>,
     /// Drum mode: a plain hit's velocity.
     pub(super) hit_vel: u8,
+    // 1.17 human velocities
+    /// New hits get a player's velocities (VEL HUMAN); off: `hit_vel`.
+    pub(super) vel_human: bool,
+    /// The VEL chip was dragged (a click without a drag toggles HUMAN).
+    vel_moved: bool,
     // 1.7.0 edit
     /// The lanes' height while (and after) the line over them is dragged,
     /// until the track has it: (track, pixels).
@@ -742,6 +767,8 @@ impl EditView {
             drum_pending: None,
             drum_rename: None,
             hit_vel: super::drum::HIT_VEL,
+            vel_human: true,
+            vel_moved: false,
             lanes_live: None,
             lane_live: None,
             lanes_wait: None,
@@ -935,8 +962,16 @@ impl EditView {
     pub fn layout(&self, r: R, ctx: &Ctx) -> Geo {
         let audio = self.clip(ctx).is_some_and(|c| !c.is_midi());
         let hits = !audio && self.hits_on(ctx);
-        let header = R::new(r.x, r.y, r.w, HEADER_H);
-        let mut y = r.y + HEADER_H;
+        // 1.17 toolbar: groups under labels, on two rows when narrow.
+        let hh = if audio {
+            HEADER_H
+        } else if self.group_rows(r.w, hits, ctx) > 1 {
+            HEADER_H_TWO
+        } else {
+            HEADER_H_GROUPS
+        };
+        let header = R::new(r.x, r.y, r.w, hh);
+        let mut y = r.y + hh;
         let qstrip = if self.qstrip && !audio {
             y += QSTRIP_H;
             Some(R::new(r.x, y - QSTRIP_H, r.w, QSTRIP_H))
@@ -1043,8 +1078,9 @@ impl EditView {
             roll,
             lanes,
             items: Vec::new(),
+            groups: Vec::new(),
         };
-        g.items = self.items(&g, ctx);
+        (g.items, g.groups) = self.items(&g, ctx);
         g
     }
 
@@ -1171,12 +1207,91 @@ impl EditView {
             })
     }
 
+    // 1.17 toolbar
+    /// The header's button groups with their buttons' widths: VIEW (what
+    /// shows), WRITE (how new notes go in), GRID and PLAY.
+    fn group_plan(&self, hits: bool) -> Vec<(&'static str, Vec<(Hw, f32)>)> {
+        let view = if hits {
+            vec![
+                (Hw::Hits, 58.0),
+                (Hw::Used, 92.0),
+                (Hw::Kit, 86.0),
+                (Hw::VelLane, 78.0),
+                (Hw::HatLane, 74.0),
+                (Hw::Ghosts, 64.0),
+            ]
+        } else {
+            vec![
+                (Hw::Hits, 58.0),
+                (Hw::Root, 66.0),
+                (Hw::Scale, 120.0),
+                (Hw::Lock, 48.0),
+                (Hw::Ghosts, 64.0),
+            ]
+        };
+        let write = if hits {
+            vec![
+                (Hw::Draw, 52.0),
+                (Hw::Step, 50.0),
+                (Hw::HitVel, 84.0),
+                (Hw::Drummer, 92.0),
+            ]
+        } else {
+            vec![(Hw::Draw, 52.0), (Hw::Step, 50.0), (Hw::Gen, 78.0)]
+        };
+        vec![
+            ("VIEW", view),
+            ("WRITE", write),
+            (
+                "GRID",
+                vec![
+                    (Hw::Grid, 54.0),
+                    (Hw::Triplet, 70.0),
+                    (Hw::Snap, 52.0),
+                    (Hw::QToggle, 74.0),
+                ],
+            ),
+            ("PLAY", vec![(Hw::Hear, 50.0), (Hw::Follow, 64.0)]),
+        ]
+    }
+
+    /// One row of groups, or two when one would squeeze the buttons too
+    /// much (a narrow Edit, the split's pane, takes).
+    pub(super) fn group_rows(&self, w: f32, hits: bool, ctx: &Ctx) -> usize {
+        let plan = self.group_plan(hits);
+        let n: usize = plan.iter().map(|g| g.1.len()).sum();
+        let natural: f32 = plan
+            .iter()
+            .flat_map(|g| g.1.iter().map(|b| b.1))
+            .sum::<f32>()
+            + 4.0 * (n - 1) as f32
+            + GROUP_GAP * (plan.len() - 1) as f32;
+        let takes = if self.clip(ctx).is_some_and(|c| c.takes() > 1) {
+            108.0
+        } else {
+            0.0
+        };
+        let lane = if hits { 0.0 } else { 78.0 };
+        let room = w - 16.0 - TITLE_MIN - takes - lane;
+        if natural * GROUP_SQUEEZE <= room {
+            1
+        } else {
+            2
+        }
+    }
+
     /// The header's controls (fixed widths, so events and drawing agree
-    /// without measuring text).
-    fn items(&self, g: &Geo, ctx: &Ctx) -> Vec<(Hw, R)> {
+    /// without measuring text), and the groups' plates.
+    #[allow(clippy::type_complexity)]
+    fn items(&self, g: &Geo, ctx: &Ctx) -> (Vec<(Hw, R)>, Vec<(&'static str, R)>) {
         let mut v = Vec::new();
+        let mut plates = Vec::new();
         let h = g.header;
-        let (y, bh) = (h.y + 4.0, h.h - 8.0);
+        let (y, bh) = if g.audio {
+            (h.y + 4.0, h.h - 8.0)
+        } else {
+            (h.y + GROUP_TOP, GROUP_BH)
+        };
         let mut x = h.x + 8.0 + TITLE_W;
         let put = |v: &mut Vec<(Hw, R)>, x: &mut f32, hw: Hw, w: f32| {
             v.push((hw, R::new(*x, y, w, bh)));
@@ -1200,40 +1315,59 @@ impl EditView {
             put(&mut v, &mut x, Hw::VZoom, 70.0);
             put(&mut v, &mut x, Hw::Warp, 52.0); // 1.10.0 quant
             fit_row(&mut v, h.x + 8.0 + TITLE_MIN, h.right() - 8.0);
-            return v;
+            return (v, plates);
         }
-        put(&mut v, &mut x, Hw::Hits, 58.0);
-        if g.hits {
-            put(&mut v, &mut x, Hw::Drummer, 92.0); // 1.16 drummer
-            put(&mut v, &mut x, Hw::Used, 86.0);
-            put(&mut v, &mut x, Hw::Kit, 86.0);
-            put(&mut v, &mut x, Hw::VelLane, 78.0);
-            put(&mut v, &mut x, Hw::HatLane, 74.0); // 1.16 drummer
-            put(&mut v, &mut x, Hw::HitVel, 62.0);
+        // 1.17 toolbar: the groups, on one row or two.
+        let plan = self.group_plan(g.hits);
+        let two = h.h > HEADER_H_GROUPS + 1.0;
+        let rows: Vec<&[(&'static str, Vec<(Hw, f32)>)]> = if two {
+            vec![&plan[..2], &plan[2..]]
         } else {
-            put(&mut v, &mut x, Hw::Root, 66.0);
-            put(&mut v, &mut x, Hw::Scale, 120.0);
-            put(&mut v, &mut x, Hw::Lock, 48.0);
+            vec![&plan[..]]
+        };
+        let x0 = x;
+        let lane = if g.hits { 0.0 } else { 78.0 };
+        let mut first_end = x;
+        for (ri, row_groups) in rows.iter().enumerate() {
+            let ry = y + ri as f32 * (GROUP_TOP + GROUP_BH);
+            let mut row: Vec<(Hw, R)> = if ri == 0 {
+                std::mem::take(&mut v)
+            } else {
+                Vec::new()
+            };
+            let mut x = if ri == 0 { x0 } else { h.x + 8.0 + TITLE_W };
+            let mut ranges = Vec::new();
+            for (label, buttons) in row_groups.iter() {
+                let a = row.len();
+                for (hw, w) in buttons {
+                    row.push((*hw, R::new(x, ry, *w, bh)));
+                    x += w + 4.0;
+                }
+                ranges.push((*label, a, row.len()));
+                x += GROUP_GAP - 4.0;
+            }
+            let right = h.right() - 8.0 - if ri == 0 { lane } else { 0.0 };
+            let end = fit_row(&mut row, h.x + 8.0 + TITLE_MIN, right);
+            if ri == 0 {
+                first_end = end;
+            }
+            for (label, a, b) in ranges {
+                if let (Some(f), Some(l)) = (row.get(a), row.get(b.max(1) - 1)) {
+                    plates.push((
+                        label,
+                        R::new(
+                            f.1.x - 4.0,
+                            ry - GROUP_TOP + 2.0,
+                            l.1.right() - f.1.x + 8.0,
+                            GROUP_TOP + bh,
+                        ),
+                    ));
+                }
+            }
+            v.extend(row);
         }
-        x += 8.0;
-        put(&mut v, &mut x, Hw::Grid, 54.0);
-        put(&mut v, &mut x, Hw::Triplet, 70.0);
-        put(&mut v, &mut x, Hw::Snap, 52.0);
-        x += 8.0;
-        put(&mut v, &mut x, Hw::Draw, 52.0);
-        put(&mut v, &mut x, Hw::Hear, 50.0);
-        put(&mut v, &mut x, Hw::Step, 50.0);
-        put(&mut v, &mut x, Hw::Ghosts, 64.0);
-        put(&mut v, &mut x, Hw::Follow, 64.0);
-        put(&mut v, &mut x, Hw::QToggle, 74.0);
-        if !g.hits {
-            put(&mut v, &mut x, Hw::Gen, 78.0);
-        }
-        // Too wide (a small window, a narrow Edit, takes): the title gives
-        // up room first, then the buttons narrow together.
-        let x = fit_row(&mut v, h.x + 8.0 + TITLE_MIN, h.right() - 8.0);
         let add = R::new(h.right() - 78.0, y, 70.0, bh);
-        if add.x > x && !g.hits {
+        if add.x > first_end && !g.hits {
             v.push((Hw::AddLane, add));
         }
         if let Some(q) = g.gstrip {
@@ -1276,7 +1410,7 @@ impl EditView {
         if let Some(q) = g.istrip {
             v.extend(self.inspector_items(q));
         }
-        v
+        (v, plates)
     }
 
     pub(super) fn x_of(&self, beat: f64) -> f32 {
@@ -1837,7 +1971,9 @@ impl EditView {
             Hw::VelLane => self.drum_vel = !self.drum_vel,
             Hw::HitVel => {
                 let by = if m.mods.shift { 1 } else { 4 };
+                // 1.17: a step sets a fixed velocity (HUMAN off).
                 self.hit_vel = (self.hit_vel as i32 + by * d).clamp(1, 127) as u8;
+                self.vel_human = false;
                 out.push(Action::Say(format!("New hits: velocity {}", self.hit_vel)));
             }
             Hw::Gen => self.gstrip = !self.gstrip,
@@ -2148,6 +2284,13 @@ impl View for EditView {
                 return true;
             }
         }
+        // 1.17 loop ghosts: a repeat goes to its source, another clip
+        // of the track opens.
+        if self.drag.is_none() {
+            if let Some(t) = self.loop_mouse(m, ctx, out) {
+                return t;
+            }
+        }
         if self.geo.hits {
             if let Some(t) = super::drum::drum_mouse(self, m, ctx, out) {
                 return t;
@@ -2251,7 +2394,9 @@ impl View for EditView {
             return "The kit changed since DRUMMER wrote this part: B, FIT TO KIT moves every hit to its drum in this kit (Ctrl+Z undoes)".into();
         }
         if self.geo.hits {
-            return "Click a hit on or off  ·  Ctrl+drag selects (Ctrl+click one)  ·  drag selected hits to move (Alt copies)  ·  Alt+click accent  ·  B DRUMMER (grooves, fills)  ·  Shift+D notes"
+            // 1.17: short, whole parts; the rest is behind ? (the status
+            // line keeps whole parts and "? all keys" when narrow).
+            return "Click a hit on or off  ·  Alt+click accent  ·  Ctrl+drag selects  ·  drag selected hits to move (Alt copies)  ·  B DRUMMER  ·  Shift+D notes  ·  ? all keys"
                 .into();
         }
         if self.draw_mode {
@@ -2319,7 +2464,20 @@ impl View for EditView {
         }
         if self.geo.hits {
             return vec![
-                ("Click", "A hit on or off (VEL sets a new hit's velocity)"),
+                (
+                    "Click",
+                    "A hit on or off (VEL HUMAN: a player's velocity; VEL n: that one)",
+                ),
+                // 1.17
+                (
+                    "Click VEL",
+                    "HUMAN or a fixed velocity (drag or wheel sets the value)",
+                ),
+                ("ROWS: USED / ALL", "The drums with hits, or every drum"),
+                (
+                    "Click a loop repeat",
+                    "Back to the source (the repeats play it, edit it there)",
+                ),
                 ("Drag along a row", "A run of hits (right drag deletes)"),
                 ("Alt+click", "Accent on or off"),
                 (
@@ -2585,6 +2743,7 @@ impl EditView {
                     Hw::HitVel => (self.hit_vel as f32 - 1.0) / 126.0,
                     _ => self.human,
                 };
+                self.vel_moved = false;
                 self.drag = Some(Drag::Value { hw, y0: y, v0 });
                 return true;
             }
@@ -2992,6 +3151,7 @@ impl EditView {
             // 1.7.0 edit: in HITS the next new hit takes it too.
             if self.geo.hits {
                 self.hit_vel = self.last_vel;
+                self.vel_human = false;
             }
         } else if cc == crate::model::CC_POLY {
             // Poly aftertouch: the lane of the chosen note's key.
@@ -3206,7 +3366,12 @@ impl EditView {
                 } else if *hw == Hw::GDensity {
                     self.gen.density = (v * 100.0).round() / 100.0;
                 } else if *hw == Hw::HitVel {
-                    self.hit_vel = (1.0 + v * 126.0).round() as u8;
+                    // 1.17: a drag sets a fixed velocity (HUMAN off).
+                    if self.vel_moved || (*y0 - y).abs() >= 3.0 {
+                        self.hit_vel = (1.0 + v * 126.0).round() as u8;
+                        self.vel_human = false;
+                        self.vel_moved = true;
+                    }
                 } else {
                     self.human = (v * 100.0).round() / 100.0;
                 }
@@ -3272,6 +3437,18 @@ impl EditView {
     fn midi_up(&mut self, ctx: &Ctx, out: &mut Vec<Action>) {
         let d = self.drag.take();
         let preview = self.preview.take();
+        // 1.17 human velocities: a click on VEL swaps HUMAN and fixed.
+        if matches!(d, Some(Drag::Value { hw: Hw::HitVel, .. })) && !self.vel_moved {
+            self.vel_human = !self.vel_human;
+            out.push(Action::Say(if self.vel_human {
+                "New hits: HUMAN velocities (accents on the beat, softer off-beat hats)".into()
+            } else {
+                format!(
+                    "New hits: velocity {} (drag or wheel to change)",
+                    self.hit_vel
+                )
+            }));
+        }
         match d {
             Some(Drag::Piano { key }) => self.piano_key(key, false, ctx, out),
             Some(Drag::Move {
