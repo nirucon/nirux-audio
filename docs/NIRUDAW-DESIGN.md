@@ -344,11 +344,24 @@ calling thread (never a system or PipeWire setting): the audio thread
 keeps to the chosen group (applied once, at the first block of a live
 device; the mask is made off the audio thread), a real-time worker to its
 own physical core with its SMT sibling, a worker without the real-time
-class to the group. `NIRUDAW_PIN=0` turns pinning off. Every thread that
+class to the group. From 1.16.2 the audio thread keeps to the group's
+CPUs less the cores the workers are pinned to (the whole group only if
+that leaves none): a worker runs one priority under the audio thread,
+and on a shared core the audio thread waiting for that worker's track
+kept it from running at all (NIRUDAW 1.16.1 hung at quit on a 6-core
+i5 with 5 workers and the audio thread allowed on all 6). Every wait of
+the audio thread on a worker is also bounded: after 1 ms of spinning it
+naps 20 us between looks, which gives a held-up worker its core. A
+worker whose CPU time barely moved meanwhile counts as a stall (logged;
+a busy worker never does), and with a real-time audio thread the
+workers then stay off for 10 s. At quit the
+workers stop taking slices before the device closes
+(`Status::workers_off`), and a watchdog ends an engine that cannot close
+its device. `NIRUDAW_PIN=0` turns pinning off. Every thread that
 renders (the audio thread, the workers, offline export through
 `Rt::process`) runs with FTZ and DAZ set (`dsp::DenormalGuard`). The
 engine logs the layout once per device, for example `cpu: 6 cores / 12
-threads, 6 fast cores in one cache group, audio on cpus 0-11, 5
+threads, 6 fast cores in one cache group, audio on cpus 0,6, 5
 workers; 5 dsp workers, pinned; simd avx2`.
 
 Vector code: the release builds the x86-64 baseline (SSE2), so it runs on

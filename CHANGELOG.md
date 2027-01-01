@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.66.2 (2027-01-01)
+
+nirux-audio 0.66.2: NIRUDAW 1.16.2. Quitting always ends the engine.
+
+- NIRUDAW hung at quit (studio: i5-8500, 6 cores, UMC1820 under
+  PipeWire, 5 worker threads). The engine never exited and sat at about
+  90 % of one core, and the next window attached to it and showed no
+  project and no audio device. The cause: each worker is pinned to its
+  own core and runs one real-time priority under the audio thread, but
+  the audio thread (PipeWire's data loop) could run on any core. When it
+  waited for a track a worker on its own core had started, it spun there
+  at the higher priority and the worker could never finish: the callback
+  never returned, and `jack_deactivate` waited for it for ever. The same
+  inversion reproduces with real-time threads on one CPU (a test, run as
+  root). Now the audio thread keeps off the workers' cores, every wait
+  on a worker is bounded (after 1 ms it naps 20 us between looks, which
+  gives the worker its core; a worker that did not run meanwhile counts
+  as a stall, which is logged, and with a real-time audio thread one
+  thread does the tracks for 10 s), the workers stop taking slices before the device
+  closes, and studio mode gets its buffer back after the close instead
+  of before it.
+- A quitting engine closes its socket first, so no window attaches to
+  it; a new engine waits up to 15 s for the old one to exit. A watchdog
+  ends an engine that cannot close its device within 6 s (60 s for the
+  whole quit) after giving studio mode its buffer back (exit code 3).
+- NIRUDAW names its process to studio mode (`NIRUX_BUFFER_PID`), so
+  NIRUWM 0.59.1 ends NIRUDAW's buffer hold by itself if NIRUDAW is
+  killed before it lets go.
+
 ## 0.66.1 (2027-01-01)
 
 nirux-audio 0.66.1: NIRUDAW 1.16.1, NIRUDRUMS 2.0.1. Recording at 128

@@ -7982,3 +7982,220 @@ fn the_play_and_record_buffers_run_and_studio_mode_is_asked() {
     );
     let _ = std::fs::remove_dir_all(&fake);
 }
+
+// 1.16.2 quit fix
+/// Two instruments playing notes and a bus with an effect: work the
+/// worker threads take (at least two heavy tracks).
+fn busy_project(c: &mut Conn, name: &str) -> Project {
+    c.send(ToEngine::New {
+        name: name.into(),
+        template: Template::Empty,
+    });
+    let (mut p, _) = c.project();
+    for (k, entry) in nirudaw::plugins::instruments().take(3).enumerate() {
+        let op = c.op(Op::AddTrack {
+            kind: TrackKind::Instrument,
+            name: format!("I{k}"),
+            plugin: Some(entry.slug.into()),
+            index: None,
+        });
+        follow(&mut p, &op);
+    }
+    let op = c.op(Op::AddTrack {
+        kind: TrackKind::Bus,
+        name: "VERB".into(),
+        plugin: Some("niruverb".into()),
+        index: None,
+    });
+    follow(&mut p, &op);
+    p
+}
+
+/// Play, hold notes on each instrument, and wait a little.
+fn play_busy(c: &mut Conn, p: &Project) {
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Play,
+    });
+    for t in p.tracks.iter().filter(|t| t.kind == TrackKind::Instrument) {
+        for key in [36u8, 48, 60] {
+            c.send(ToEngine::Note {
+                key,
+                vel: 110,
+                ms: 20_000,
+                track: Some(t.id),
+            });
+        }
+    }
+    std::thread::sleep(Duration::from_millis(500));
+}
+
+/// The socket answers no more within `secs`.
+fn socket_gone(sock: &Path, secs: f64) -> bool {
+    let t = Instant::now();
+    while t.elapsed().as_secs_f64() < secs {
+        if UnixStream::connect(sock).is_err() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    false
+}
+
+/// NIRUDAW 1.16.1 on studio: the engine never exited after QUIT while
+/// the worker threads took the tracks (the audio thread spun on a
+/// worker), and the next window attached to it. QUIT while playing on
+/// the workers (always, automatic, never), after a buffer change, and
+/// several times in a row: the socket goes at once and the engine exits
+/// cleanly within a few seconds.
+#[test]
+fn quitting_while_playing_on_the_workers_exits_at_once() {
+    for (round, mode) in ["always", "auto", "never", "always"].iter().enumerate() {
+        let mut e = Engine::start(
+            &format!("quitpar-{round}"),
+            &[("NIRUDAW_DSP_PARALLEL", mode), ("NIRUDAW_AUTOSAVE", "600")],
+        );
+        let mut c = e.connect();
+        let _ = c.hello();
+        let p = busy_project(&mut c, &format!("QP{round}"));
+        play_busy(&mut c, &p);
+        let st = c.status();
+        assert!(st.playing, "{mode}: playing");
+        if *mode == "always" && st.dsp_ready > 0 {
+            assert!(st.dsp_workers > 0, "{mode}: the workers take the tracks");
+        }
+        if round == 1 {
+            // A buffer change while it plays, then QUIT.
+            c.send(ToEngine::RaiseBuffer { buffer: 128 });
+            std::thread::sleep(Duration::from_millis(400));
+        }
+        let t = Instant::now();
+        c.send(ToEngine::Quit {
+            save: round % 2 == 0,
+        });
+        assert!(socket_gone(&e.sock, 3.0), "{mode}: the socket goes");
+        let code = e.wait_exit(10);
+        assert_eq!(code, Some(0), "{mode}: a clean exit");
+        assert!(
+            t.elapsed() < Duration::from_secs(8),
+            "{mode}: quit took {:?}",
+            t.elapsed()
+        );
+    }
+}
+
+/// A stopping engine takes no new window: its socket is gone at once,
+/// a new engine waits for it to exit (it is not a second engine on the
+/// same lock, and not "one runs already"), and an engine that cannot
+/// close its device still exits (the watchdog, exit code 3).
+#[test]
+fn a_window_never_attaches_to_a_stopping_engine() {
+    let mut e = Engine::start(
+        "quitdog",
+        &[("NIRUDAW_TEST_QUIT_HANG", "1"), ("NIRUDAW_QUIT_LIMIT", "2")],
+    );
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Play,
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    let t = Instant::now();
+    c.send(ToEngine::Quit { save: false });
+    assert!(socket_gone(&e.sock, 2.0), "the socket goes at once");
+    // A window starting now starts a fresh engine: it waits for the lock.
+    let mut next = e
+        .command(&["--engine"])
+        .env_remove("NIRUDAW_TEST_QUIT_HANG")
+        .stdin(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        UnixStream::connect(&e.sock).is_err(),
+        "no engine answers while the old one stops"
+    );
+    assert!(next.try_wait().unwrap().is_none(), "the new engine waits");
+    assert_eq!(
+        e.wait_exit(8),
+        Some(3),
+        "the watchdog ends the stuck engine"
+    );
+    assert!(t.elapsed() < Duration::from_secs(6), "{:?}", t.elapsed());
+    // The new engine takes over and answers with a project.
+    let t = Instant::now();
+    while UnixStream::connect(&e.sock).is_err() {
+        assert!(
+            t.elapsed() < Duration::from_secs(20),
+            "the new engine starts"
+        );
+        assert!(next.try_wait().unwrap().is_none(), "the new engine runs");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut c2 = e.connect();
+    let (p, _) = c2.hello();
+    assert!(!p.name.is_empty());
+    c2.send(ToEngine::Quit { save: false });
+    let t = Instant::now();
+    let mut code = None;
+    while t.elapsed() < Duration::from_secs(10) {
+        if let Some(st) = next.try_wait().unwrap() {
+            code = st.code();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    if code.is_none() {
+        let _ = next.kill();
+    }
+    let mut log = String::new();
+    if let Some(mut er) = next.stderr.take() {
+        use std::io::Read;
+        let _ = er.read_to_string(&mut log);
+    }
+    assert_eq!(code, Some(0), "{log}");
+    assert!(log.contains("waiting for the last engine"), "{log}");
+}
+
+/// The studio case against a real PipeWire (NIRUDAW_TEST_PIPEWIRE as
+/// above, never a DAW in use): JACK with the workers on every block, the
+/// play buffer changed live 256 -> 128, then QUIT while playing. 1.16.1
+/// could hang in `jack_deactivate` here for ever.
+#[test]
+fn quitting_under_pipewire_after_a_live_buffer_change_exits() {
+    let Ok(pw) = std::env::var("NIRUDAW_TEST_PIPEWIRE") else {
+        eprintln!("NIRUDAW_TEST_PIPEWIRE not set: skipped");
+        return;
+    };
+    for round in 0..3 {
+        let mut e = Engine::start(
+            &format!("quitpw-{round}"),
+            &[
+                ("NIRUDAW_AUDIO", "jack"),
+                ("PIPEWIRE_RUNTIME_DIR", pw.as_str()),
+                ("NIRUDAW_DSP_PARALLEL", "always"),
+            ],
+        );
+        let mut c = e.connect();
+        let _ = c.hello();
+        let p = busy_project(&mut c, &format!("QPW{round}"));
+        c.send(ToEngine::RaiseBuffer { buffer: 256 });
+        std::thread::sleep(Duration::from_millis(300));
+        play_busy(&mut c, &p);
+        c.send(ToEngine::RaiseBuffer { buffer: 128 });
+        let t = Instant::now();
+        loop {
+            let st = c.status();
+            if st.buffer == 128 || t.elapsed() > Duration::from_secs(5) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        std::thread::sleep(Duration::from_millis(300 * round as u64));
+        let t = Instant::now();
+        c.send(ToEngine::Quit { save: false });
+        assert!(socket_gone(&e.sock, 3.0), "round {round}: the socket goes");
+        assert_eq!(e.wait_exit(10), Some(0), "round {round}: a clean exit");
+        assert!(t.elapsed() < Duration::from_secs(8), "{:?}", t.elapsed());
+    }
+}

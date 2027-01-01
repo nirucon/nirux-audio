@@ -21,6 +21,22 @@
 //! (it mixes them, so the sums happen in exactly the single-thread order
 //! and the result is bit-identical), claiming any it reaches first and
 //! waiting for the ones a worker has.
+//!
+//! 1.16.2 quit fix: that wait is bounded. A worker runs one priority
+//! under the audio thread; if both ever share a core, the audio thread
+//! spinning on the worker's task keeps the worker from running at all
+//! (it cannot be moved: it is pinned to its core), and neither returns.
+//! On studio (6 cores, 5 pinned workers, the audio thread allowed on all
+//! 6) NIRUDAW 1.16.1 hung like that at quit: PipeWire's data loop spun
+//! in the callback, one worker stood runnable inside a track, and
+//! `jack_deactivate` waited for the data loop for ever. Now the audio
+//! thread keeps to the cores no worker is pinned to
+//! ([`Pool::audio_cpus`]), and a wait longer than [`STALL_SPIN_NS`]
+//! naps between looks ([`NAP_NS`]), which gives the core to a held-up
+//! worker. When that worker barely ran meanwhile (its CPU time), the
+//! wait counts as a stall ([`Pool::stalls`]) and the audio thread then
+//! leaves the workers alone for a while; a worker that is only busy with
+//! a heavy track never counts.
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread::{JoinHandle, Thread};
@@ -31,6 +47,23 @@ pub const MAX_TASKS: usize = super::rt::MAX_TRACKS;
 pub const MAX_WORKERS: usize = 15;
 /// How long a worker spins for the next job before it parks.
 const SPIN_NS: u64 = 20_000;
+/// How long the audio thread spins on a task a worker has (or on a
+/// worker leaving the job) before it starts to nap between looks. A
+/// track seldom takes a millisecond; past this the block is late anyway.
+pub const STALL_SPIN_NS: u64 = 1_000_000;
+/// One nap of a stalled wait (a sleep gives the core to a worker held
+/// up on it).
+pub const NAP_NS: i64 = 20_000;
+/// While it naps, the audio thread looks this often whether the worker
+/// it waits for runs at all (its CPU time); under `HELD_SHARE` of the
+/// time it counts as held up (a stall). A worker that is only busy (a
+/// heavy track) runs all the time and never counts.
+const HELD_LOOK_NS: u64 = 2_000_000;
+const HELD_SHARE: f64 = 0.1;
+/// `Shared::owner` of a task the audio thread runs.
+const AUDIO: usize = usize::MAX;
+/// No CPU-time clock (thread clocks are negative numbers on Linux).
+const NO_CLOCK: i32 = i32::MAX;
 
 /// What a job tells the workers.
 pub trait Job: Sync {
@@ -55,6 +88,16 @@ struct Shared {
     claimed: [AtomicBool; MAX_TASKS],
     done: [AtomicBool; MAX_TASKS],
     parked: [AtomicBool; MAX_WORKERS],
+    /// Waits of the audio thread in which the worker it waited for did
+    /// not run (held up), a counter.
+    stalls: AtomicU64,
+    /// Waits of the audio thread long enough to nap, a counter (tests).
+    naps: AtomicU64,
+    /// Which worker took each task (`AUDIO`: the audio thread).
+    owner: [AtomicUsize; MAX_TASKS],
+    /// Each worker's CPU-time clock (`pthread_getcpuclockid`; `NO_CLOCK`:
+    /// none).
+    clocks: [AtomicI32; MAX_WORKERS],
     /// The SCHED_FIFO priority the workers should have (0: the normal
     /// class); each worker applies a change itself when it wakes.
     want: AtomicI32,
@@ -74,6 +117,9 @@ pub struct Pool {
     follows: bool,
     /// `RLIMIT_RTPRIO` when the pool was made (None: unlimited).
     limit: Option<i32>,
+    /// The CPUs for the audio thread: the group's, less the cores the
+    /// workers are pinned to (empty: not pinned).
+    audio: Vec<usize>,
 }
 
 /// The real-time priority for the workers from `NIRUDAW_DSP_PRIO` (a
@@ -136,6 +182,10 @@ impl Pool {
             claimed: std::array::from_fn(|_| AtomicBool::new(true)),
             done: std::array::from_fn(|_| AtomicBool::new(true)),
             parked: std::array::from_fn(|_| AtomicBool::new(false)),
+            stalls: AtomicU64::new(0),
+            naps: AtomicU64::new(0),
+            owner: std::array::from_fn(|_| AtomicUsize::new(AUDIO)),
+            clocks: std::array::from_fn(|_| AtomicI32::new(NO_CLOCK)),
             want: AtomicI32::new(priority.max(0)),
             prio: std::array::from_fn(|_| AtomicI32::new(0)),
             tried: std::array::from_fn(|_| AtomicI32::new(priority.max(0))),
@@ -165,6 +215,7 @@ impl Pool {
                     if let Some(m) = if rt { own.or(group) } else { group } {
                         m.apply();
                     }
+                    s.clocks[k].store(own_cpu_clock(), Ordering::SeqCst);
                     tr.fetch_add(1, Ordering::Release);
                     worker(&s, k)
                 });
@@ -183,16 +234,38 @@ impl Pool {
         {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
+        let audio = plan
+            .as_ref()
+            .map(|p| super::topo::audio_cpus(p, threads.len()))
+            .unwrap_or_default();
         Some(Pool {
             shared,
             threads,
             follows: fixed.is_none(),
             limit: rtprio_limit(),
+            audio,
         })
     }
 
     pub fn workers(&self) -> usize {
         self.threads.len()
+    }
+
+    /// The CPUs the audio thread should keep to: none a worker is pinned
+    /// to (empty: no pinning).
+    pub fn audio_cpus(&self) -> &[usize] {
+        &self.audio
+    }
+
+    /// The audio thread's CPU set (None: not pinned).
+    pub fn audio_mask(&self) -> Option<super::topo::Mask> {
+        super::topo::Mask::new(&self.audio)
+    }
+
+    /// Waits so far in which the worker the audio thread waited for did
+    /// not run (held up).
+    pub fn stalls(&self) -> u64 {
+        self.shared.stalls.load(Ordering::Relaxed)
     }
 
     /// Every worker runs in the real-time class (SCHED_FIFO).
@@ -253,9 +326,7 @@ impl Pool {
         let lane = Lane { s, job, n };
         let r = main(&lane);
         s.job.store(std::ptr::null_mut(), Ordering::SeqCst);
-        while s.busy.load(Ordering::SeqCst) != 0 {
-            std::hint::spin_loop();
-        }
+        wait_until(s, || s.busy.load(Ordering::SeqCst) == 0, || false, NO_CLOCK);
         r
     }
 
@@ -292,15 +363,23 @@ impl Lane<'_> {
     pub fn finish(&self, i: usize, help: bool) {
         let s = self.s;
         if !s.claimed[i].swap(true, Ordering::AcqRel) {
+            s.owner[i].store(AUDIO, Ordering::Release);
             self.job.run(i);
             s.done[i].store(true, Ordering::Release);
             return;
         }
-        while !s.done[i].load(Ordering::Acquire) {
-            if !(help && self.steal(i + 1)) {
-                std::hint::spin_loop();
-            }
-        }
+        let owner = s.owner[i].load(Ordering::Acquire);
+        let clock = if owner < MAX_WORKERS {
+            s.clocks[owner].load(Ordering::Relaxed)
+        } else {
+            NO_CLOCK
+        };
+        wait_until(
+            s,
+            || s.done[i].load(Ordering::Acquire),
+            || help && self.steal(i + 1),
+            clock,
+        );
     }
 
     /// Run one ready task from `from` on; whether one ran.
@@ -311,6 +390,7 @@ impl Lane<'_> {
                 && self.job.ready(k)
                 && !s.claimed[k].swap(true, Ordering::AcqRel)
             {
+                s.owner[k].store(AUDIO, Ordering::Release);
                 self.job.run(k);
                 s.done[k].store(true, Ordering::Release);
                 return true;
@@ -356,7 +436,7 @@ fn worker(s: &Shared, k: usize) {
             let before = crate::alloc_count::this_thread();
             // SAFETY: `Pool::run` keeps the job alive until `busy` is 0.
             let job = unsafe { &*(*p).0 };
-            work(s, job);
+            work(s, job, k);
             #[cfg(test)]
             s.allocs.fetch_add(
                 crate::alloc_count::this_thread() - before,
@@ -370,7 +450,7 @@ fn worker(s: &Shared, k: usize) {
 /// Take ready tasks while there are any. A task that is not ready yet
 /// (a bus waiting for its tracks to be mixed) is left to the audio
 /// thread, which reaches it in order: a worker never spins on it.
-fn work(s: &Shared, job: &dyn Job) {
+fn work(s: &Shared, job: &dyn Job, w: usize) {
     let n = job.tasks().min(MAX_TASKS);
     let mut first = 0;
     loop {
@@ -385,6 +465,9 @@ fn work(s: &Shared, job: &dyn Job) {
                 continue;
             }
             if job.ready(k) && !s.claimed[k].swap(true, Ordering::AcqRel) {
+                // Before the task runs: the audio thread reads it only
+                // after it found the task claimed.
+                s.owner[k].store(w, Ordering::Release);
                 job.run(k);
                 s.done[k].store(true, Ordering::Release);
                 ran = true;
@@ -396,6 +479,118 @@ fn work(s: &Shared, job: &dyn Job) {
             return;
         }
     }
+}
+
+/// Wait (on the audio thread) until `done`, running `help` meanwhile
+/// (true: it did some work). Spins for [`STALL_SPIN_NS`], then naps
+/// [`NAP_NS`] between looks: never an endless spin on a thread that may
+/// be waiting for this core. `clock` is the CPU-time clock of the worker
+/// waited for (`NO_CLOCK`: none): when it barely runs while this naps, the wait
+/// counts as one stall.
+fn wait_until(
+    s: &Shared,
+    mut done: impl FnMut() -> bool,
+    mut help: impl FnMut() -> bool,
+    clock: i32,
+) {
+    if done() {
+        return;
+    }
+    let t0 = now_ns();
+    let mut napping = false;
+    let mut stalled = false;
+    let mut k: u32 = 0;
+    let (mut look_at, mut cpu_at) = (0u64, 0u64);
+    loop {
+        if done() {
+            return;
+        }
+        if help() {
+            continue;
+        }
+        if !napping {
+            k = k.wrapping_add(1);
+            if k % 32 != 0 {
+                std::hint::spin_loop();
+                continue;
+            }
+            let now = now_ns();
+            if look_at == 0 && clock != NO_CLOCK {
+                // A wait past a few spins: note the worker's CPU time.
+                look_at = now;
+                cpu_at = cpu_ns(clock);
+            }
+            if now.saturating_sub(t0) < STALL_SPIN_NS {
+                std::hint::spin_loop();
+                continue;
+            }
+            napping = true;
+            s.naps.fetch_add(1, Ordering::Relaxed);
+            if clock != NO_CLOCK {
+                // Did the worker run while this spun?
+                let wall = now.saturating_sub(look_at);
+                let ran = cpu_ns(clock).saturating_sub(cpu_at);
+                if wall >= STALL_SPIN_NS / 2 && (ran as f64) < wall as f64 * HELD_SHARE {
+                    stalled = true;
+                    s.stalls.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            look_at = now_ns();
+            cpu_at = cpu_ns(clock);
+        }
+        nap(NAP_NS);
+        if clock != NO_CLOCK && !stalled {
+            let now = now_ns();
+            let wall = now.saturating_sub(look_at);
+            if wall >= HELD_LOOK_NS {
+                let ran = cpu_ns(clock).saturating_sub(cpu_at);
+                if (ran as f64) < wall as f64 * HELD_SHARE {
+                    stalled = true;
+                    s.stalls.fetch_add(1, Ordering::Relaxed);
+                }
+                look_at = now;
+                cpu_at = cpu_ns(clock);
+            }
+        }
+    }
+}
+
+/// The calling thread's CPU-time clock (`NO_CLOCK`: none).
+fn own_cpu_clock() -> i32 {
+    let mut id: libc::clockid_t = 0;
+    // SAFETY: a query of the calling thread into a local.
+    if unsafe { libc::pthread_getcpuclockid(libc::pthread_self(), &mut id) } == 0 && id != NO_CLOCK
+    {
+        id
+    } else {
+        NO_CLOCK
+    }
+}
+
+/// A thread's CPU time (ns) on clock `id` (0 when unknown).
+fn cpu_ns(id: i32) -> u64 {
+    if id == NO_CLOCK {
+        return 0;
+    }
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: plain clock read into a local.
+    if unsafe { libc::clock_gettime(id, &mut ts) } != 0 {
+        return 0;
+    }
+    ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
+}
+
+/// Sleep `ns` nanoseconds (a system call; no allocation).
+fn nap(ns: i64) {
+    let ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: ns as libc::c_long,
+    };
+    // SAFETY: a valid timespec; the remainder is not wanted.
+    unsafe { libc::nanosleep(&ts, std::ptr::null_mut()) };
 }
 
 fn now_ns() -> u64 {
@@ -631,6 +826,204 @@ mod tests {
             assert!(t.elapsed() < std::time::Duration::from_secs(2));
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
+    }
+
+    /// A task a worker has taken and only finishes once the audio
+    /// thread gives way (the inversion of studio's quit hang, simulated:
+    /// the worker stands until the waiting thread naps).
+    struct HeldUp<'a> {
+        naps: &'a AtomicU64,
+        started: AtomicBool,
+        timed_out: AtomicBool,
+        ran: [AtomicU32; 2],
+    }
+
+    impl Job for HeldUp<'_> {
+        fn tasks(&self) -> usize {
+            2
+        }
+        fn ready(&self, _: usize) -> bool {
+            true
+        }
+        fn run(&self, i: usize) {
+            self.ran[i].fetch_add(1, Ordering::Relaxed);
+            if i != 0 {
+                return;
+            }
+            self.started.store(true, Ordering::SeqCst);
+            let t = std::time::Instant::now();
+            while self.naps.load(Ordering::Relaxed) == 0 {
+                if t.elapsed() > std::time::Duration::from_secs(5) {
+                    self.timed_out.store(true, Ordering::SeqCst);
+                    return;
+                }
+                std::hint::spin_loop();
+            }
+        }
+    }
+
+    #[test]
+    fn a_held_up_worker_makes_the_audio_thread_nap_not_spin_for_ever() {
+        let pool = Pool::new(1, 0).unwrap();
+        let job = HeldUp {
+            naps: &pool.shared.naps,
+            started: AtomicBool::new(false),
+            timed_out: AtomicBool::new(false),
+            ran: [AtomicU32::new(0), AtomicU32::new(0)],
+        };
+        let t = std::time::Instant::now();
+        pool.run(&job, |lane| {
+            // Let the worker take task 0 first.
+            while !job.started.load(Ordering::SeqCst)
+                && t.elapsed() < std::time::Duration::from_secs(2)
+            {
+                std::hint::spin_loop();
+            }
+            lane.finish(0, false);
+            lane.finish(1, false);
+        });
+        assert!(job.started.load(Ordering::SeqCst), "the worker took task 0");
+        assert!(
+            !job.timed_out.load(Ordering::SeqCst),
+            "the audio thread never gave way"
+        );
+        assert!(pool.shared.naps.load(Ordering::Relaxed) >= 1);
+        // It ran (spinning) all the while: busy, not held up.
+        assert_eq!(pool.stalls(), 0);
+        assert!(t.elapsed() < std::time::Duration::from_secs(2));
+        assert!(job.ran.iter().all(|r| r.load(Ordering::Relaxed) == 1));
+    }
+
+    /// Task 0 on a worker, `stop` long: sleeping (the worker does not
+    /// run, as when it is held up) or spinning (a heavy track).
+    struct Long {
+        sleep: bool,
+        ms: u64,
+        started: AtomicBool,
+    }
+
+    impl Job for Long {
+        fn tasks(&self) -> usize {
+            2
+        }
+        fn ready(&self, _: usize) -> bool {
+            true
+        }
+        fn run(&self, i: usize) {
+            if i != 0 {
+                return;
+            }
+            self.started.store(true, Ordering::SeqCst);
+            let d = std::time::Duration::from_millis(self.ms);
+            if self.sleep {
+                std::thread::sleep(d);
+            } else {
+                let t = std::time::Instant::now();
+                while t.elapsed() < d {
+                    std::hint::spin_loop();
+                }
+            }
+        }
+    }
+
+    fn run_long(sleep: bool, ms: u64) -> (u64, u64) {
+        let pool = Pool::new(1, 0).unwrap();
+        let job = Long {
+            sleep,
+            ms,
+            started: AtomicBool::new(false),
+        };
+        let t = std::time::Instant::now();
+        pool.run(&job, |lane| {
+            while !job.started.load(Ordering::SeqCst)
+                && t.elapsed() < std::time::Duration::from_secs(2)
+            {
+                std::hint::spin_loop();
+            }
+            lane.finish(0, false);
+            lane.finish(1, false);
+        });
+        assert!(job.started.load(Ordering::SeqCst), "the worker took task 0");
+        (pool.stalls(), pool.shared.naps.load(Ordering::Relaxed))
+    }
+
+    #[test]
+    fn a_worker_that_does_not_run_counts_as_a_stall_a_busy_one_does_not() {
+        // Held up (not running) for 30 ms: one stall.
+        let (stalls, naps) = run_long(true, 30);
+        assert_eq!((stalls, naps), (1, 1));
+        // Busy with a long track for 30 ms: naps, no stall (the workers
+        // stay on).
+        let (stalls, naps) = run_long(false, 30);
+        assert_eq!((stalls, naps), (0, 1));
+        // A short task: no nap at all.
+        let (stalls, naps) = run_long(false, 0);
+        assert_eq!((stalls, naps), (0, 0));
+    }
+
+    /// The real thing, with real-time threads on one CPU (needs root or
+    /// RLIMIT_RTPRIO; `sudo TESTBIN --ignored --exact
+    /// engine::pool::tests::a_worker_preempted_by_the_audio_thread_on_its_core_finishes`).
+    /// NIRUDAW 1.16.1 spun here for ever (a watchdog ends the process
+    /// with code 3 then).
+    #[test]
+    #[ignore]
+    fn a_worker_preempted_by_the_audio_thread_on_its_core_finishes() {
+        struct Preempted {
+            started: AtomicBool,
+            cpu: usize,
+        }
+        impl Job for Preempted {
+            fn tasks(&self) -> usize {
+                2
+            }
+            fn ready(&self, _: usize) -> bool {
+                true
+            }
+            fn run(&self, i: usize) {
+                if i != 0 {
+                    return;
+                }
+                self.started.store(true, Ordering::SeqCst);
+                // Move onto the audio thread's CPU: it spins there at a
+                // higher priority, so this worker stops right here.
+                super::super::topo::Mask::new(&[self.cpu]).unwrap().apply();
+                let t = now_ns();
+                while now_ns() - t < 200_000 {
+                    std::hint::spin_loop();
+                }
+            }
+        }
+        let cpu = 1;
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(5));
+            eprintln!("LIVELOCK: the audio thread spun on a preempted worker for 5 s");
+            // SAFETY: ends the test process.
+            unsafe { libc::_exit(3) };
+        });
+        let pool = Pool::new(1, 10).unwrap();
+        assert!(pool.realtime(), "needs real-time rights (run as root)");
+        super::super::topo::Mask::new(&[cpu]).unwrap().apply();
+        assert!(realtime(20));
+        let job = Preempted {
+            started: AtomicBool::new(false),
+            cpu,
+        };
+        pool.run(&job, |lane| {
+            while !job.started.load(Ordering::SeqCst) {
+                std::hint::spin_loop();
+            }
+            // Give the worker time to land on this CPU.
+            let t = now_ns();
+            while now_ns() - t < 2_000_000 {
+                std::hint::spin_loop();
+            }
+            lane.finish(0, false);
+            lane.finish(1, false);
+        });
+        assert!(pool.shared.naps.load(Ordering::Relaxed) >= 1);
+        assert!(pool.stalls() >= 1, "held up, not busy");
+        eprintln!("the worker finished; stalls {}", pool.stalls());
     }
 
     #[test]

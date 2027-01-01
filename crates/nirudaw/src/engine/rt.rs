@@ -271,6 +271,13 @@ pub struct Status {
     /// Worker threads that processed the last slice (0: this thread
     /// alone).
     pub dsp_workers: AtomicU32,
+    /// 1.16.2 quit fix: the engine is stopping (or wants one thread):
+    /// no slice goes to the workers any more. The engine sets it and
+    /// waits for a block before it closes the device.
+    pub workers_off: AtomicBool,
+    /// Waits of the audio thread that had to nap for a held-up worker
+    /// (`pool::Pool::stalls`), a counter.
+    pub dsp_stalls: AtomicU64,
     /// The tracks' single-thread time as a share of real time (smoothed):
     /// what the worker-thread switch compares.
     pub track_work: AF,
@@ -422,6 +429,8 @@ impl Status {
             clock_pos: AtomicI64::new(0),
             clock_ns: AtomicI64::new(0),
             dsp_workers: AtomicU32::new(0),
+            workers_off: AtomicBool::new(false),
+            dsp_stalls: AtomicU64::new(0),
             track_work: AF::default(),
             chain_skips: AtomicU64::new(0),
             prewakes: AtomicU64::new(0),
@@ -1130,6 +1139,8 @@ pub struct Rt {
     rt_followed: i32,
     /// Whether the workers take a slice.
     switch: ParSwitch,
+    /// The pool's stall count at the last slice.
+    stalls_seen: u64,
     // 1.6.1 outs
     /// Cue mixes and the monitor section.
     studio: Box<super::monitor::Studio>,
@@ -1164,12 +1175,22 @@ pub struct ParSwitch {
     pub work_par: f32,
     /// Frames to the next probe slice while on workers.
     pub probe_in: i64,
+    /// 1.16.2: frames the workers stay off after a stall (the audio
+    /// thread had to nap for a held-up worker).
+    pub cool: i64,
 }
+
+/// Seconds the workers stay off after a stall.
+pub const STALL_COOL_SECS: f32 = 10.0;
 
 impl ParSwitch {
     /// Before a slice of `len` frames (with a pool and work worth
     /// sharing): (use the workers, this slice is a single-thread probe).
     pub fn plan(&mut self, len: usize, rate: f32) -> (bool, bool) {
+        if self.cool > 0 {
+            self.cool -= len as i64;
+            return (false, false);
+        }
         if self.always {
             return (true, false);
         }
@@ -1185,6 +1206,14 @@ impl ParSwitch {
             return (false, true);
         }
         (true, false)
+    }
+
+    /// The audio thread had to nap for a held-up worker: one thread
+    /// does the tracks for `STALL_COOL_SECS` (also with `always`).
+    pub fn stalled(&mut self, rate: f32) {
+        self.cool = (STALL_COOL_SECS * rate) as i64;
+        self.par = false;
+        self.hold = 0;
     }
 
     /// After the slice: the tracks took `share` of its real time, on
@@ -1318,6 +1347,7 @@ impl Rt {
             rt_check_ns: 0,
             rt_followed: -1,
             switch: ParSwitch::default(),
+            stalls_seen: 0,
             studio: super::monitor::Studio::new(rate),
             mrows: super::modrt::ModRows::new(),
             capture: None,
@@ -1350,6 +1380,10 @@ impl Rt {
     /// `always`: use them for every slice (tests), else only while one
     /// thread would be short of time (`PAR_ON`, until under `PAR_OFF`).
     pub fn set_pool(&mut self, pool: Option<super::pool::Pool>, always: bool) {
+        // 1.16.2 quit fix: the audio thread keeps off the cores the
+        // workers are pinned to (see `pool`).
+        let own = pool.as_ref().and_then(|p| p.audio_mask());
+        self.stalls_seen = pool.as_ref().map(|p| p.stalls()).unwrap_or(0);
         self.pool = pool;
         // The next block reads its thread's class again (the workers
         // follow its priority).
@@ -1361,7 +1395,7 @@ impl Rt {
         self.pin = if always {
             None
         } else {
-            super::topo::audio_mask()
+            own.or_else(super::topo::audio_mask)
         };
         let env = parallel_from_env();
         self.switch = ParSwitch {
@@ -2471,8 +2505,9 @@ impl Rt {
         let mut live_rec = self.live_rec.as_deref_mut();
         let n = ctx.tracks.len();
         let mut probe = false;
+        let off = self.status.workers_off.load(Ordering::Relaxed);
         let pool = match self.pool.as_ref() {
-            Some(p) if *heavy >= 2 && n > 1 => {
+            Some(p) if *heavy >= 2 && n > 1 && !off => {
                 let (on, pr) = self.switch.plan(len, self.rate);
                 probe = pr;
                 // A real-time audio thread never waits on workers that
@@ -2519,6 +2554,24 @@ impl Rt {
                             live_rec.as_deref_mut(),
                         );
                     }
+                }
+            }
+        }
+        // 1.16.2 quit fix: a worker held up while the audio thread waited
+        // for it turns the workers off for a while, when the audio thread
+        // is real time (there a held-up worker may be waiting for this
+        // very core). In the normal class (offline renders, a desktop
+        // without real-time rights) a busy machine only slows a worker:
+        // the stall is counted, the workers stay.
+        if let Some(p) = pool {
+            let st = p.stalls();
+            if st != self.stalls_seen {
+                self.status
+                    .dsp_stalls
+                    .fetch_add(st.wrapping_sub(self.stalls_seen), Ordering::Relaxed);
+                self.stalls_seen = st;
+                if self.caller_rt == 2 {
+                    self.switch.stalled(self.rate);
                 }
             }
         }

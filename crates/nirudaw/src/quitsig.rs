@@ -61,3 +61,55 @@ mod tests {
         assert_eq!(name(0), "a signal");
     }
 }
+
+/// 1.16.2 quit fix: a stopping engine always exits. [`Watchdog::arm`]
+/// starts a thread that ends the process (`_exit`) when the stage it
+/// guards takes longer than `limit`; dropping the watchdog ends the
+/// thread. `before_exit` runs first (studio mode gets its buffer back);
+/// it must be quick.
+pub struct Watchdog {
+    _done: std::sync::mpsc::Sender<()>,
+}
+
+/// The exit code of an engine its watchdog ended.
+pub const WATCHDOG_EXIT: i32 = 3;
+
+impl Watchdog {
+    pub fn arm(
+        limit: std::time::Duration,
+        stage: &'static str,
+        before_exit: impl FnOnce() + Send + 'static,
+    ) -> Watchdog {
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let _ = std::thread::Builder::new()
+            .name("nirudaw-quitdog".into())
+            .spawn(move || {
+                if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = rx.recv_timeout(limit) {
+                    eprintln!(
+                        "nirudaw engine: still {stage} after {} s; exiting now",
+                        limit.as_secs_f32()
+                    );
+                    before_exit();
+                    // SAFETY: ends the process at once: no destructor may
+                    // wait on the stuck stage.
+                    unsafe { libc::_exit(WATCHDOG_EXIT) };
+                }
+            });
+        Watchdog { _done: tx }
+    }
+}
+
+#[cfg(test)]
+mod dog_tests {
+    use super::*;
+
+    #[test]
+    fn a_dropped_watchdog_never_fires() {
+        for _ in 0..20 {
+            let w = Watchdog::arm(std::time::Duration::from_millis(50), "testing", || {});
+            drop(w);
+        }
+        // Past every limit: the test process is still here.
+        std::thread::sleep(std::time::Duration::from_millis(150));
+    }
+}

@@ -47,6 +47,7 @@ pub mod loopback;
 // 1.6.0 assist-tools
 mod assist_engine;
 mod buffer_engine; // 1.16.1 buffer
+use buffer_engine::release_studio_now;
 pub use buffer_engine::REC_BUFFERS;
 mod hw_engine;
 mod import_engine; // 1.11.0 proj
@@ -5449,6 +5450,25 @@ impl Engine {
                 prio_words(ap, s.worker_prio.load(Ordering::Relaxed), self.dsp_workers)
             );
         }
+        // 1.16.2 quit fix: the audio thread had to nap for a worker.
+        let stalls = s.dsp_stalls.load(Ordering::Relaxed);
+        if stalls < self.perf.stalls_seen {
+            // A new device (a new counter).
+            self.perf.stalls_seen = stalls;
+        } else if stalls > self.perf.stalls_seen {
+            self.perf.stalls_seen = stalls;
+            eprintln!(
+                "nirudaw engine: a DSP worker was held up while the audio thread waited ({stalls} so far){}",
+                if s.audio_prio.load(Ordering::Relaxed) > 0 {
+                    format!(
+                        "; one thread does the tracks for {} s",
+                        crate::engine::rt::STALL_COOL_SECS
+                    )
+                } else {
+                    String::new()
+                }
+            );
+        }
     }
 
     /// Why the last xrun likely happened, in words.
@@ -9603,6 +9623,22 @@ impl Engine {
     }
 
     /// Autosave (when there are unsaved changes) and stop the sound.
+    /// 1.16.2 quit fix: no slice goes to the worker threads any more;
+    /// waits (briefly) for the audio thread to run a block on its own.
+    fn workers_off(&mut self) {
+        let st = self.host.status.clone();
+        st.workers_off.store(true, Ordering::SeqCst);
+        if self.audio.out.is_none() {
+            return;
+        }
+        let b0 = st.blocks.load(Ordering::Relaxed);
+        let t = Instant::now();
+        while st.blocks.load(Ordering::Relaxed) < b0 + 2 && t.elapsed() < Duration::from_millis(300)
+        {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
     fn shutdown(&mut self) {
         if self.rec.is_some() {
             self.stop();
@@ -9642,9 +9678,32 @@ impl Engine {
         }
         self.editors.clear();
         self.clock = None;
+        // 1.16.2 quit fix: the workers leave the audio thread first (one
+        // thread does the last blocks), then the device closes, with a
+        // watchdog: an engine that cannot close it still exits. Studio
+        // mode gets its size back after the close (1.16.1 asked for it
+        // first, and the graph changed size under a running callback).
+        self.workers_off();
+        let studio = self.buf.via_studio;
+        let dog = crate::quitsig::Watchdog::arm(
+            quit_limit(QUIT_CLOSE_SECS),
+            "closing the audio device",
+            move || {
+                if studio {
+                    release_studio_now();
+                }
+            },
+        );
+        if std::env::var_os("NIRUDAW_TEST_QUIT_HANG").is_some() {
+            // Tests: a device that never closes.
+            loop {
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        }
+        self.audio.out = None;
+        drop(dog);
         // 1.16.1 buffer: studio mode gets its own size back.
         self.buffer_release();
-        self.audio.out = None;
         // The project is no longer open here (the vault lifts the lock).
         if let Some(d) = self.vault_dir.take() {
             crate::vault::notify("close", &d);
@@ -10431,18 +10490,37 @@ fn first_project(args: &[String]) -> Result<(Project, PathBuf), String> {
 pub fn run_engine(args: &[String]) -> i32 {
     let t0 = Instant::now();
     let sock = socket_path();
-    let _lock = match niruio::app::claim(&lock_path(&sock)) {
-        Ok(niruio::app::Instance::First(f)) => f,
-        Ok(niruio::app::Instance::Running(pid)) => {
-            eprintln!(
-                "nirudaw engine: one runs already{}",
-                pid.map(|p| format!(" (process {p})")).unwrap_or_default()
-            );
-            return niruio::app::EXIT_RUNNING;
-        }
-        Err(e) => {
-            eprintln!("nirudaw engine: {e}");
-            return 1;
+    let mut told = false;
+    let _lock = loop {
+        match niruio::app::claim(&lock_path(&sock)) {
+            Ok(niruio::app::Instance::First(f)) => break f,
+            Ok(niruio::app::Instance::Running(pid)) => {
+                let who = pid.map(|p| format!(" (process {p})")).unwrap_or_default();
+                // 1.16.2 quit fix: an engine that is stopping has closed
+                // its socket already; wait for it to go rather than
+                // leave the window without an engine.
+                if UnixStream::connect(&sock).is_err() && t0.elapsed() < LOCK_WAIT {
+                    if !told {
+                        eprintln!("nirudaw engine: waiting for the last engine{who} to stop");
+                        told = true;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                    continue;
+                }
+                if UnixStream::connect(&sock).is_err() {
+                    eprintln!(
+                        "nirudaw engine: the last engine{who} did not stop within {} s",
+                        LOCK_WAIT.as_secs()
+                    );
+                } else {
+                    eprintln!("nirudaw engine: one runs already{who}");
+                }
+                return niruio::app::EXIT_RUNNING;
+            }
+            Err(e) => {
+                eprintln!("nirudaw engine: {e}");
+                return 1;
+            }
         }
     };
     let _ = std::fs::remove_file(&sock);
@@ -10511,12 +10589,43 @@ pub fn run_engine(args: &[String]) -> i32 {
             e.save_on_quit = true;
         }
     }
+    // 1.16.2 quit fix: a stopping engine takes no new window: the socket
+    // goes first (a window started now starts a fresh engine, which waits
+    // for this one to exit), and a watchdog makes sure it does.
+    drop(listener);
+    let _ = std::fs::remove_file(&sock);
+    let studio = e.buf.via_studio;
+    let _dog = crate::quitsig::Watchdog::arm(
+        quit_limit(QUIT_ALL_SECS),
+        "saving and stopping",
+        move || {
+            if studio {
+                release_studio_now();
+            }
+        },
+    );
     e.shutdown();
     for c in e.clients.iter_mut() {
         c.flush();
     }
-    let _ = std::fs::remove_file(&sock);
     0
+}
+
+/// 1.16.2 quit fix: the longest a quit may take in all (saving
+/// included), and the device's close alone (seconds; tests may shorten
+/// both with `NIRUDAW_QUIT_LIMIT`).
+const QUIT_ALL_SECS: u64 = 60;
+const QUIT_CLOSE_SECS: u64 = 6;
+/// How long a new engine waits for a stopping one to exit (longer than
+/// `QUIT_CLOSE_SECS`).
+const LOCK_WAIT: Duration = Duration::from_secs(15);
+
+fn quit_limit(secs: u64) -> Duration {
+    let s = std::env::var("NIRUDAW_QUIT_LIMIT")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map_or(secs, |l| l.clamp(1, secs));
+    Duration::from_secs(s)
 }
 
 /// Connect to the running engine; with `start`, start one first when none
@@ -10570,7 +10679,9 @@ pub fn connect_with(start: bool, dir: Option<&Path>) -> std::io::Result<UnixStre
             }
             return Err(std::io::Error::other(format!("the engine stopped ({st})")));
         }
-        if t.elapsed() > Duration::from_secs(5) {
+        // 1.16.2: a new engine may first wait up to `LOCK_WAIT` for a
+        // stopping one to exit.
+        if t.elapsed() > LOCK_WAIT + Duration::from_secs(5) {
             return Err(std::io::Error::other("the engine did not start"));
         }
         std::thread::sleep(Duration::from_millis(20));
@@ -11370,6 +11481,8 @@ struct Perf {
     cb_p99: f32,
     /// The threads' classes were logged for this device.
     prio_logged: bool,
+    /// 1.16.2: the worker stalls last logged.
+    stalls_seen: u64,
 }
 
 /// 1.15 perf: the audio thread's and the workers' scheduling, in words
@@ -11408,6 +11521,7 @@ impl Perf {
             cb_seen: Vec::new(),
             cb_p99: 0.0,
             prio_logged: false,
+            stalls_seen: 0,
         }
     }
 

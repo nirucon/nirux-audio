@@ -235,16 +235,37 @@ impl Topo {
 
 impl Plan {
     /// One line for the log and Settings, e.g. "6 cores / 12 threads,
-    /// fast cores 6 (one cache), audio on 0-11, 5 workers".
+    /// fast cores 6 (one cache), audio on 0,6, 5 workers".
     pub fn summary(&self) -> String {
         format!(
             "{} cores / {} threads, {} fast cores in one cache group, audio on cpus {}, {} workers",
             self.cores,
             self.threads,
             self.fast_cores,
-            show_list(&self.audio),
+            show_list(&audio_cpus(self, self.workers.len())),
             self.workers.len()
         )
+    }
+}
+
+/// 1.16.2 quit fix: the CPUs the audio thread keeps to when the first
+/// `n` workers of `plan` run: the group's, less every CPU of a core a
+/// worker is pinned to (the whole group when that leaves none). A
+/// worker is pinned to one core and runs one priority under the audio
+/// thread: on a shared core the audio thread, waiting for that worker,
+/// would keep it from running (NIRUDAW 1.16.1's hang at quit on studio).
+pub fn audio_cpus(plan: &Plan, n: usize) -> Vec<usize> {
+    let taken: Vec<usize> = plan.workers.iter().take(n).flatten().copied().collect();
+    let own: Vec<usize> = plan
+        .audio
+        .iter()
+        .copied()
+        .filter(|c| !taken.contains(c))
+        .collect();
+    if own.is_empty() {
+        plan.audio.clone()
+    } else {
+        own
     }
 }
 
@@ -332,7 +353,8 @@ pub fn audio_mask() -> Option<Mask> {
         if !pinning() {
             return None;
         }
-        Mask::new(&machine().plan(None).audio)
+        let p = machine().plan(None);
+        Mask::new(&audio_cpus(&p, p.workers.len()))
     })
 }
 
@@ -421,6 +443,39 @@ mod tests {
         assert_eq!(cores, vec![1, 2, 3, 4, 5]);
         assert_eq!(p.workers[0], vec![1, 7]);
         assert_eq!(p.audio.len(), 12);
+        // 1.16.2: the audio thread keeps off the workers' cores.
+        assert_eq!(audio_cpus(&p, 5), vec![0, 6]);
+        assert_eq!(audio_cpus(&p, 2), vec![0, 3, 4, 5, 6, 9, 10, 11]);
+        assert!(p.summary().contains("audio on cpus 0,6, 5 workers"));
+        let _ = std::fs::remove_dir_all(r);
+    }
+
+    /// studio: i5-8500, 6 cores without SMT. 1.16.1 let the audio thread
+    /// run on all six while five workers were pinned to cores 1 to 5.
+    #[test]
+    fn studio_six_cores_keep_the_audio_thread_on_the_free_core() {
+        let ids: Vec<(usize, String)> = (0..6).map(|i| (i, i.to_string())).collect();
+        let c: Vec<(usize, &str, &str)> =
+            ids.iter().map(|(i, s)| (*i, s.as_str(), "0-5")).collect();
+        let r = tree(
+            "i58500",
+            &c,
+            "cpufreq/cpuinfo_max_freq",
+            &[4_100_000; 6],
+            None,
+        );
+        let p = Topo::read_from(&r, None).plan(None);
+        assert_eq!((p.cores, p.threads, p.fast_cores), (6, 6, 6));
+        assert_eq!(p.workers.len(), 5);
+        assert_eq!(p.audio, (0..6).collect::<Vec<_>>(), "the group");
+        let own = audio_cpus(&p, p.workers.len());
+        assert_eq!(own, vec![0]);
+        for w in &p.workers {
+            assert!(w.iter().all(|c| !own.contains(c)), "{w:?} {own:?}");
+        }
+        // Fewer workers started: the audio thread may use the rest.
+        assert_eq!(audio_cpus(&p, 3), vec![0, 4, 5]);
+        assert_eq!(audio_cpus(&p, 0), (0..6).collect::<Vec<_>>());
         let _ = std::fs::remove_dir_all(r);
     }
 
@@ -467,6 +522,7 @@ mod tests {
         let p = t.plan(None);
         assert_eq!(p.fast_cores, 8);
         assert_eq!(p.audio, (0..8).collect::<Vec<_>>());
+        assert_eq!(audio_cpus(&p, p.workers.len()), vec![0]);
         assert_eq!(p.workers.len(), 7);
         assert!(
             p.workers.iter().all(|w| w.iter().all(|&i| i < 8)),
@@ -501,6 +557,7 @@ mod tests {
             p.workers
         );
         assert_eq!(p.audio, vec![0, 1, 2, 3, 12, 13, 14, 15]);
+        assert_eq!(audio_cpus(&p, 3), vec![0, 12]);
         // Asked for more: the slower cores come after the fast ones.
         let p = Topo::read_from(&r, None).plan(Some(6));
         assert_eq!(p.workers.len(), 6);

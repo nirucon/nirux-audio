@@ -104,7 +104,10 @@ fn ask_studio(args: &[String]) -> StudioAnswer {
         return StudioAnswer::Off;
     }
     let mut cmd = std::process::Command::new("niructl");
+    // 1.16.2: this engine is the holder; NIRUWM 0.59.1 ends the hold
+    // when it is gone (killed before it let go). Older NIRUWM ignores it.
     cmd.args(args)
+        .env("NIRUX_BUFFER_PID", std::process::id().to_string())
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
@@ -118,6 +121,25 @@ fn ask_studio(args: &[String]) -> StudioAnswer {
             &String::from_utf8_lossy(&o.stderr),
         ),
         Err(_) => StudioAnswer::Off,
+    }
+}
+
+/// 1.16.2 quit fix: give studio mode its size back at once, waiting at
+/// most a second (a quit watchdog's last act).
+pub(crate) fn release_studio_now() {
+    let args: Vec<String> = ["studio", "buffer", "release", "--by", "nirudaw"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let (tx, rx) = mpsc::channel();
+    if std::thread::Builder::new()
+        .name("nirudaw-buffer".into())
+        .spawn(move || {
+            let _ = tx.send(ask_studio(&args));
+        })
+        .is_ok()
+    {
+        let _ = rx.recv_timeout(Duration::from_secs(1));
     }
 }
 

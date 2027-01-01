@@ -152,6 +152,16 @@ engine say so in their logs (`$XDG_RUNTIME_DIR/nirudaw/engine.log` for the
 engine). If the window crashes it comes back by itself, without the
 dialog, and the engine never stops on its own.
 
+From 1.16.2 a quitting engine closes its socket first, so a window
+started meanwhile never attaches to it (1.16.1 could show "no project"
+and "no audio device" then): the window starts a fresh engine, which
+waits up to 15 seconds for the old one to exit ("waiting for the last
+engine to stop" in the log). If closing the audio device takes longer
+than 6 seconds (or the whole quit longer than 60), the engine logs
+"still closing the audio device after 6 s; exiting now", gives studio
+mode its buffer back and exits anyway (exit code 3). Your project is
+saved (or autosaved) before that point.
+
 ### Undo history
 
 `Ctrl+Alt+Z` (or a right click on the undo or redo button) lists the last
