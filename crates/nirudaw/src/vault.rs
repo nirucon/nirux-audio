@@ -211,6 +211,56 @@ pub fn notify(what: &str, dir: &Path) -> bool {
     }
 }
 
+// 1.17 library sync
+/// The longest NIRUDAW waits at its start for NIRUVAULT to put waiting
+/// library changes in place (a busy or missing agent: it starts anyway).
+pub const LIBRARY_WAIT_SECS: u64 = 3;
+
+/// At the start, before any settings are read: NIRUVAULT puts library
+/// changes from other computers in place now (presets, phrases, keys, desk
+/// settings; see `crate::userlib`), as it never writes them while a NIRUDAW
+/// runs. This process is told as the one starting, so it does not count
+/// as running. Never waits longer than [`LIBRARY_WAIT_SECS`].
+pub fn library_before_start() -> Option<String> {
+    library_apply_with(&program()?, std::process::id(), LIBRARY_WAIT_SECS)
+}
+
+/// `niruvault library apply --pid PID --json` with `prog`; its answer, or
+/// None when it failed or took too long (then it is stopped).
+pub fn library_apply_with(prog: &Path, pid: u32, wait: u64) -> Option<String> {
+    let mut child = Command::new(prog)
+        .args(["library", "apply", "--json", "--pid"])
+        .arg(pid.to_string())
+        .arg("--wait")
+        .arg(wait.saturating_sub(1).max(1).to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let until = std::time::Instant::now() + Duration::from_secs(wait);
+    loop {
+        match child.try_wait() {
+            Ok(Some(st)) => {
+                use std::io::Read;
+                let mut out = String::new();
+                if let Some(mut o) = child.stdout.take() {
+                    let _ = o.read_to_string(&mut out);
+                }
+                return st.success().then_some(out);
+            }
+            Ok(None) if std::time::Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
 /// A pending `open`: the project waits for the vault's answer.
 pub struct Pending {
     pub dir: PathBuf,
@@ -270,6 +320,35 @@ mod tests {
             assert!(a.text().is_none(), "{quiet}");
         }
         assert_eq!(Answer::parse("garbage").action, "no-agent");
+    }
+
+    // 1.17 library sync
+    #[test]
+    fn the_start_asks_for_waiting_library_changes_and_never_hangs() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("nirudaw-vault-lib-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let args = d.join("args");
+        let fake = d.join("niruvault");
+        std::fs::write(
+            &fake,
+            format!(
+                "#!/bin/sh\necho \"$@\" > '{}'\necho '{{\"ok\":true,\"done\":2,\"waiting\":0}}'\n",
+                args.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let out = library_apply_with(&fake, 4242, 3).unwrap();
+        assert!(out.contains("\"done\":2"), "{out}");
+        let a = std::fs::read_to_string(&args).unwrap();
+        assert_eq!(a.trim(), "library apply --json --pid 4242 --wait 2");
+        // A vault that hangs is stopped: the start goes on.
+        std::fs::write(&fake, "#!/bin/sh\nsleep 30\n").unwrap();
+        let t = std::time::Instant::now();
+        assert!(library_apply_with(&fake, 1, 1).is_none());
+        assert!(t.elapsed() < Duration::from_secs(3));
+        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]

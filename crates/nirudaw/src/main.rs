@@ -76,6 +76,9 @@ const HELP: &str = "nirudaw: the lean DAW of the NIRUX audio suite
   nirudaw pack-check DIR     a layered drum pack (NIRU-DS layered drum pack v1): its
                              pieces, layers and round robins, articulations, kit
                              maps, gaps, rates and channels, names it cannot read
+  nirudaw library [--json]   the user library NIRUVAULT keeps the same on every
+                             computer (presets, templates, phrases, kits, keys,
+                             desk settings) and where it is here
   nirudaw mcp                an MCP server on standard input and output for agent
                              programs (Claude Code, OpenCode, Codex): ASSIST tools
   nirudaw assist models|test NAME|fetch NAME|spend
@@ -137,6 +140,7 @@ fn main() {
         Some("loopback-test") => control::loopback::cli(&rest),
         Some("rtbench") => nirudaw::engine::bench::cli(&rest), // 1.15 perf
         Some("pack-check") => cmd_pack_check(&rest),           // 1.16 drumlayers
+        Some("library") => nirudaw::userlib::cli(&rest),       // 1.17 library sync
         Some(a) if a.starts_with('-') => nirudaw::ui::run(&args),
         Some(a) => {
             eprintln!("nirudaw: unknown command {a:?} (see --help)");

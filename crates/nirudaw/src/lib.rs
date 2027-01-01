@@ -93,6 +93,7 @@ pub mod trigger; // 1.13.0 trigger
                  // 1.5.1 tune
 pub mod tuning;
 pub mod ui;
+pub mod userlib; // 1.17 library sync
 pub mod variation;
 pub mod vault;
 pub mod views; // 1.6.2 sizes

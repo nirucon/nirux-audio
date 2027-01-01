@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased (NIRUDAW 1.17, library sync)
+
+- The user library on every computer: with NIRUVAULT 0.3 the strip
+  presets, track and project templates, DRUMMER phrases, quantize presets,
+  saved kits and plugin presets, ASSIST recipes, keys and desk settings are
+  kept the same on every computer (NIRUVAULT does the syncing; the
+  audio device, buffers, I/O, MIDI hardware and window places stay per
+  computer). At its start NIRUDAW asks NIRUVAULT to put waiting changes in
+  place before it reads its settings (`niruvault library apply`, at most
+  3 seconds; `NIRUDAW_NIRUVAULT=none` skips it).
+- `nirudaw library [--json]`: where the user library is on this computer.
+
 ## Unreleased (NIRUDAW 1.17, editor)
 
 - Saved means saved: a plugin whose state only differs in derived lines

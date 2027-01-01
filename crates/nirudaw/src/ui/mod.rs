@@ -88,6 +88,8 @@ pub mod zoomgroup; // 1.11.0 tools
 /// `--no-engine-start` (or `NIRUDAW_NO_SPAWN=1`) only connects: the UI
 /// waits for an engine someone else starts (tests use the fake engine).
 pub fn run(args: &[String]) -> i32 {
+    // 1.17 library sync: library changes from other computers first.
+    let _ = crate::vault::library_before_start();
     let spawn = !args.iter().any(|a| a == "--no-engine-start")
         && std::env::var_os("NIRUDAW_NO_SPAWN").is_none();
     match app::App::new(spawn) {

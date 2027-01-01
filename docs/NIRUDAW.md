@@ -277,6 +277,26 @@ in step with the vault by itself:
 Without `niruvault` none of this runs. `NIRUDAW_NIRUVAULT=none` turns it
 off; `NIRUDAW_NIRUVAULT=/path/to/program` uses another program.
 
+### The user library on every computer (1.17)
+
+NIRUVAULT 0.3 also keeps NIRUDAW's user library the same on every computer
+(`niruvault library status`): strip presets, track and project templates,
+ASSIST recipes, DRUMMER phrases, quantize presets, changed keys, plugin
+presets (saved NIRUDRUMS kits, master presets) and, of `ui.json` and
+`settings.json`, only the desk settings (time display, snap, the Edit
+split, follow, zero crossings, hints seen, the Mix view look per screen)
+and the export artist and retro capture length. The audio device, rate,
+buffer, channel names and I/O (`devices.json`), MIDI controllers, clock
+and ports, window places, the setlist, ASSIST models and keys and recent
+lists never move. `nirudaw library` shows where each part is here
+(`--json` for scripts); `src/userlib.rs` is the list NIRUVAULT follows.
+
+NIRUVAULT writes these files only while no NIRUDAW runs, because NIRUDAW
+rewrites `ui.json`, `settings.json` and `keys.toml` from memory. When
+NIRUDAW starts it first runs `niruvault library apply --pid PID` (at most
+3 seconds, skipped with `NIRUDAW_NIRUVAULT=none`), so changes made on
+another computer are in place before it reads its settings.
+
 ## The four views
 
 `F1` to `F4` switch views everywhere (and the tabs at the top left). The
