@@ -54,6 +54,18 @@
   FIT TO KIT?"; the FIT TO KIT? chip runs it as its own undo step, a
   right click dismisses it. LIMB CHECK stays saved per track (1.16).
 
+### Library sync
+
+- The user library on every computer: with NIRUVAULT 0.3 the strip
+  presets, track and project templates, DRUMMER phrases, quantize presets,
+  saved kits and plugin presets, ASSIST recipes, keys and desk settings are
+  kept the same on every computer (NIRUVAULT does the syncing; the
+  audio device, buffers, I/O, MIDI hardware and window places stay per
+  computer). At its start NIRUDAW asks NIRUVAULT to put waiting changes in
+  place before it reads its settings (`niruvault library apply`, at most
+  3 seconds; `NIRUDAW_NIRUVAULT=none` skips it).
+- `nirudaw library [--json]`: where the user library is on this computer.
+
 ### Editor
 
 - Saved means saved: a plugin whose state only differs in derived lines
