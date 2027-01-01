@@ -45,6 +45,7 @@ pub mod iomap; // 1.6.5 io
 pub mod ipc;
 pub mod keepdi;
 pub mod links;
+pub mod loading;
 // 1.8.0 master
 pub mod macros;
 pub mod masters;

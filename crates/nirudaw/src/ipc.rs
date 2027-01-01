@@ -1730,6 +1730,11 @@ pub enum FromEngine {
         #[serde(default)]
         from: std::collections::BTreeMap<u8, String>,
     },
+    // 1.17 load
+    /// A project's load (the LOADING overlay): progress, then READY.
+    Loading {
+        p: crate::loading::Progress,
+    },
 }
 
 /// The hardware test page's values.

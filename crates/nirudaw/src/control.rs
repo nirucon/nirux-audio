@@ -640,6 +640,8 @@ pub struct Engine {
     retro_rx: Option<std::sync::mpsc::Receiver<RetroDone>>,
     controllers: Controllers,
     clients: Vec<Client>,
+    /// 1.17 load: a project's load being watched (the LOADING overlay).
+    load: Option<crate::loading::Watch>,
     next_client: u64,
     main_ui: Option<u64>,
     selected: Option<u32>,
@@ -920,6 +922,7 @@ impl Engine {
                 c
             },
             clients: Vec::new(),
+            load: None,
             next_client: 1,
             main_ui: None,
             selected: None,
@@ -2558,6 +2561,29 @@ impl Engine {
                 "A real-time render runs through the hardware: Stop or Escape cancels it",
                 true,
             );
+        }
+        // 1.17 load: play waits until the project has loaded.
+        if let Some(w) = self.load.as_mut() {
+            match cmd {
+                TransportCmd::Stop => w.after = None,
+                TransportCmd::Play
+                | TransportCmd::Toggle
+                | TransportCmd::Record
+                | TransportCmd::RecordOrRetake => {
+                    w.after = if w.after.is_some() && cmd == TransportCmd::Toggle {
+                        None
+                    } else {
+                        Some(cmd)
+                    };
+                    let text = if w.after.is_some() {
+                        "Plays when the project has loaded"
+                    } else {
+                        "Will not play after loading"
+                    };
+                    return self.message(text, false);
+                }
+                _ => {}
+            }
         }
         let tm = self.tempo();
         // Any transport key ends an AUTO REVIEW pass (it plays on).
@@ -6637,12 +6663,63 @@ impl Engine {
         self.selected = None;
         self.host.send(Cmd::Stop);
         self.host.send(Cmd::Locate(0));
-        self.host.sync(&self.project, &self.dir);
+        // 1.17 load: the plugins and audio files as they are made, then
+        // the plugins' own loads (samples, models) until it can play.
+        let mut watch = crate::loading::Watch::new(&self.project.name);
+        {
+            let clients = &mut self.clients;
+            let w = &mut watch;
+            self.host.sync_with(&self.project, &self.dir, &mut |step| {
+                if let Some(m) = w.step(step) {
+                    let f = frame(&m);
+                    for c in clients.iter_mut() {
+                        c.push(&f);
+                    }
+                }
+            });
+        }
+        self.load = Some(watch);
         self.need_sync = false;
         self.send_input_track();
         self.send_project();
         // 1.6.5 io
         self.follow_input_names();
+    }
+
+    // 1.17 load
+    /// The plugins' own loads after a project opened: progress about 20
+    /// times a second, and READY (with what failed) when every one is
+    /// done; a play asked for meanwhile starts then.
+    fn load_tick(&mut self) {
+        let Some(w) = self.load.as_mut() else {
+            return;
+        };
+        let slots: Vec<(String, niruaudio::shared::LoadState)> = self
+            .host
+            .slots
+            .iter()
+            .map(|(id, info)| {
+                let track = self
+                    .project
+                    .slot_track(*id)
+                    .map(|t| t.name.clone())
+                    .unwrap_or_else(|| "MASTER".into());
+                (
+                    format!("{} ({track})", info.entry.name),
+                    info.shared.loading(),
+                )
+            })
+            .collect();
+        let (msg, done) = w.poll(&slots);
+        if let Some(m) = msg {
+            self.broadcast(&m);
+        }
+        if done {
+            let after = self.load.take().and_then(|w| w.after);
+            if let Some(cmd) = after {
+                self.transport(cmd);
+            }
+        }
     }
 
     fn open_editor(&mut self, slot: u32) {
@@ -9633,6 +9710,7 @@ impl Engine {
         }
         self.setlist_tick();
         self.editors_tick();
+        self.load_tick(); // 1.17 load
         self.renders_tick();
         self.imports_tick(); // 1.11.0 proj
         self.clipfx_tick();

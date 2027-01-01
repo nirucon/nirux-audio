@@ -995,6 +995,9 @@ impl App {
         if self.panels.sliding() {
             at_most(16);
         }
+        if super::loadui::active(&self.conn.st.loading, Instant::now()) {
+            at_most(super::loadui::FRAME_MS);
+        }
         if self.tools.as_ref().is_some_and(|d| d.busy()) {
             at_most(60);
         }
@@ -1337,6 +1340,19 @@ impl App {
         if self.panels.sliding() {
             self.slots[0].full = true;
         }
+        // 1.17 load: the LOADING card glides and fades.
+        if super::loadui::active(&self.conn.st.loading, Instant::now()) {
+            self.slots[0].full = true;
+        } else if self
+            .conn
+            .st
+            .loading
+            .as_ref()
+            .is_some_and(|l| l.ready_at.is_some())
+        {
+            self.conn.st.loading = None;
+            self.slots[0].full = true;
+        }
         // 1.6.1 mod: the MODULATORS panel shows the values moving.
         if self.panels.mods_moving(&self.conn.st.status) {
             self.slots[0].full = true;
@@ -1628,6 +1644,13 @@ impl App {
             if let Some((f, _)) = &self.feel_ui {
                 let area = R::new(0.0, TOP, size.0, (size.1 - TOP - STATUS).max(0.0));
                 f.draw(&mut c, area, &pal);
+            }
+        }
+        // 1.17 load: LOADING in the middle until the project can play.
+        if kind == Kind::Main {
+            if let Some(l) = &self.conn.st.loading {
+                let area = R::new(0.0, TOP, size.0, (size.1 - TOP - STATUS).max(0.0));
+                super::loadui::draw(&mut c, area, &pal, l, Instant::now());
             }
         }
         // 1.12.1 quit: the dialog over everything.

@@ -47,6 +47,7 @@ pub mod inserts; // 1.6.6 mix
 pub mod keymap;
 pub mod lanes;
 pub mod live;
+pub mod loadui;
 pub mod lyrics_lane;
 pub mod menu;
 pub mod mix;

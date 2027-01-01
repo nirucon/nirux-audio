@@ -11,6 +11,8 @@
   clip mark that stays until the meter is clicked (Shift: every meter).
   The average is the mean power of the engine's meter readings over
   300 ms, worked out in the window (no new work on the audio thread).
+  Measured with 26 channels: 0.27 ms of a 2.2 ms overlay frame in
+  DEFAULT, 0.23 ms of 3.6 ms in CONSOLE.
 - MIX LEVEL: with no master effect on and the master over -12 LUFS
   integrated or -3 dBTP, the Mix header says how much to lower the
   channels ("lower the channels by about 7 dB; master later" for
@@ -25,6 +27,16 @@
 - The SESSION line in the status bar: what is left (ARM, RECORD, COMP,
   TUNE, EDIT, MIX, MASTER) read from the project; a click goes to the
   view, a right click marks a step done. Settings > TIME: SESSION LINE.
+- LOADING: while a project opens, a card in the middle of the window
+  with the project's name, what loads now and a thin bar (filled where
+  the total is known: the plugins n of N, a kit's samples; a calm moving
+  light where not). Play and record wait until it is ready and then
+  start; the card fades out; what failed is listed instead of stopping
+  the load. The engine tells the plugins and audio files as it makes
+  them (`FromEngine::Loading`, at most about 20 a second, nothing on the
+  audio thread) and then waits for the plugins' own background loads:
+  `Shared::set_loading` / `end_loading` (niruaudio), told by NIRUDRUMS
+  (its samples counted) and NIRUSAMPLE.
 - BAKE ALL DRUMS and UNBAKE ALL (track menu of drum tracks, TOOLS >
   TRACKS, COMMANDS, `nirudaw ctl bake-drums [dry]`, `unbake-all`), one
   undo step each. Deleting a baked track whose source is muted and hidden

@@ -71,6 +71,10 @@ impl Meters {
     }
 }
 
+/// A background load (`Shared::set_loading`): what and how far (0..1,
+/// below 0 not known) while it runs, and the last load's error.
+pub type LoadState = (Option<(String, f32)>, Option<String>);
+
 pub struct Shared {
     pub params: &'static [ParamInfo],
     values: Box<[AtomicF32]>,
@@ -126,6 +130,14 @@ pub struct Shared {
     /// A short status line from the plugin (e.g. "model loaded"), and its generation.
     pub status: Mutex<String>,
     pub status_gen: AtomicU64,
+    /// A background load in progress (`set_loading`): what, and how far
+    /// (0..1, below 0 not known); and the last load's error. Hosts show
+    /// it while a project opens (NIRUDAW's LOADING).
+    pub loading: Mutex<LoadState>,
+    /// The plugin's loader tells its loads (`watch_loading`): a text slot
+    /// changed (a state loaded) counts as loading until the loader has
+    /// read it (`settle_loading`).
+    pub loading_watched: AtomicBool,
     /// Called after the editor queued an edit (CLAP asks the host to flush).
     pub on_edit: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     /// Asks the host to call `process` again after the plugin let it
@@ -250,6 +262,8 @@ impl Shared {
             browse_dirs: Mutex::new(Vec::new()),
             status: Mutex::new(String::new()),
             status_gen: AtomicU64::new(0),
+            loading: Mutex::new((None, None)),
+            loading_watched: AtomicBool::new(false),
             hw: Default::default(),
             data: Box::new([]),
             track_name: Mutex::new(String::new()),
@@ -495,6 +509,7 @@ impl Shared {
             if slot != v {
                 *slot = v.to_string();
                 self.strings_gen.fetch_add(1, Ordering::Release);
+                self.mark_loading();
                 self.generation.fetch_add(1, Ordering::Relaxed);
             }
         }
@@ -516,6 +531,7 @@ impl Shared {
         if changed {
             self.strings_gen.fetch_add(1, Ordering::Release);
             self.generation.fetch_add(1, Ordering::Relaxed);
+            self.mark_loading();
         }
     }
 
@@ -708,6 +724,63 @@ impl Shared {
     /// Stop a preview.
     pub fn stop_preview(&self) {
         self.preview.stop();
+    }
+
+    /// A background load runs: `what` (e.g. "MORBID 812/5913 samples"),
+    /// `frac` 0..1 (below 0: not known).
+    pub fn set_loading(&self, what: &str, frac: f32) {
+        let mut l = self.loading.lock().unwrap_or_else(|e| e.into_inner());
+        match &mut l.0 {
+            Some((w, f)) => {
+                if w != what {
+                    *w = what.to_string();
+                }
+                *f = frac;
+            }
+            None => l.0 = Some((what.to_string(), frac)),
+        }
+        l.1 = None;
+    }
+
+    /// The plugin's loader tells its loads: from now a text slot that
+    /// changes counts as loading until the loader read it.
+    pub fn watch_loading(&self) {
+        self.loading_watched.store(true, Ordering::Release);
+        self.mark_loading();
+    }
+
+    fn mark_loading(&self) {
+        if self.loading_watched.load(Ordering::Acquire) {
+            let mut l = self.loading.lock().unwrap_or_else(|e| e.into_inner());
+            if l.0.is_none() {
+                l.0 = Some((String::new(), -1.0));
+            }
+        }
+    }
+
+    /// The loader read the text slots as of `gen` (`strings_gen` at the
+    /// start of its pass): no longer loading, unless they changed since.
+    /// The last load's error stays.
+    pub fn settle_loading(&self, gen: u64) {
+        let mut l = self.loading.lock().unwrap_or_else(|e| e.into_inner());
+        if self.strings_gen.load(Ordering::Acquire) == gen {
+            l.0 = None;
+        }
+    }
+
+    /// The background load ended (`error`: it failed, and why).
+    pub fn end_loading(&self, error: Option<&str>) {
+        let mut l = self.loading.lock().unwrap_or_else(|e| e.into_inner());
+        l.0 = None;
+        l.1 = error.map(str::to_string);
+    }
+
+    /// The load in progress, and the last one's error.
+    pub fn loading(&self) -> LoadState {
+        self.loading
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub fn set_status(&self, text: &str) {

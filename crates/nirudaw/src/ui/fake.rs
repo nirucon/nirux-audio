@@ -33,6 +33,10 @@ pub struct Fake {
     dirty: bool,
     /// `ToEngine::Quit`'s `save`, once the window sent it.
     pub quit_with: Option<bool>,
+    /// 1.17 load: LOADING messages to send (ms after the first window
+    /// connected, the message), as a project's open would.
+    pub load_script: Vec<(u64, crate::loading::Progress)>,
+    load_t0: Option<Instant>,
     /// 1.6.4 devices: `NIRUDAW_FAKE_DEVICES=split` shows a card whose
     /// input and output are two devices (a Scarlett on split PipeWire
     /// profiles); the device in use and its INPUT DEVICE.
@@ -445,6 +449,8 @@ impl Fake {
             clients: Vec::new(),
             dirty: false,
             quit_with: None,
+            load_script: Vec::new(),
+            load_t0: None,
             first_start,
             started: Instant::now(),
             started_beat: 0.0,
@@ -1089,6 +1095,15 @@ impl Fake {
                     s,
                     framer: Framer::default(),
                 });
+                self.load_t0.get_or_insert_with(Instant::now);
+            }
+            // 1.17 load
+            if let Some(t0) = self.load_t0 {
+                let ms = t0.elapsed().as_millis() as u64;
+                while self.load_script.first().is_some_and(|(at, _)| *at <= ms) {
+                    let (_, p) = self.load_script.remove(0);
+                    self.broadcast(&FromEngine::Loading { p });
+                }
             }
             let mut msgs = Vec::new();
             let mut gone = Vec::new();

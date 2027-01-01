@@ -295,3 +295,72 @@ fn mix117_pictures() {
     }
     let _ = std::fs::remove_dir_all(d);
 }
+
+/// The meters' cost while playing: the whole overlay of DEFAULT and
+/// CONSOLE with every channel moving, and the part 1.17 added (the
+/// averages' step and the average and clip marks). Run by hand:
+/// `cargo test --release mix117_meter_cost -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn mix117_meter_cost() {
+    use std::time::Instant;
+    let d = tmpdir("mix117-cost");
+    let (mut fx, _) = with_folder(&d);
+    for k in 0..16u32 {
+        let id = 200 + k;
+        fx.p.tracks.push(std::sync::Arc::new(Track::new(
+            id,
+            &format!("T{k}"),
+            TrackKind::Audio,
+        )));
+    }
+    fx.st.playing = true;
+    let ids: Vec<u32> = fx.p.tracks.iter().map(|t| t.id).collect();
+    let mut pm = tiny_skia::Pixmap::new(1920, 1080).unwrap();
+    let mut fonts = Fonts::new();
+    let r = R::new(0.0, 41.0, 1920.0, 1080.0 - 65.0);
+    for mode in [MixMode::Default, MixMode::Console] {
+        let mut mv = MixView::new(Default::default());
+        mv.mode = mode;
+        let mut c = Canvas::new(&mut pm, 1.0, &mut fonts);
+        mv.draw(&mut c, r, &fx.ctx());
+        let mut total = 0.0;
+        let n = 300;
+        for f in 0..n {
+            let v = 0.2 + 0.3 * ((f as f32) * 0.37).sin().abs();
+            fx.st.meters = ids
+                .iter()
+                .map(|&id| TrackMeter {
+                    id,
+                    l: v,
+                    r: v * 0.9,
+                    ..Default::default()
+                })
+                .collect();
+            std::thread::sleep(std::time::Duration::from_millis(11));
+            let t0 = Instant::now();
+            mv.overlay(&mut c, r, &fx.ctx());
+            total += t0.elapsed().as_secs_f64();
+        }
+        // The added part alone, as often.
+        let m = R::new(10.0, 100.0, 12.0, 400.0);
+        let mut balls = vec![super::super::mixlook::Ballistics::default(); ids.len()];
+        let t0 = Instant::now();
+        for f in 0..n {
+            let v = 0.2 + 0.3 * ((f as f32) * 0.37).sin().abs();
+            for b in balls.iter_mut() {
+                b.step(v, v * 0.9, 1.0 / 60.0, true);
+                super::super::mixlook::rms_over(&mut c, m, b.rms());
+                super::super::mixlook::clip_mark(&mut c, m, b.clip);
+            }
+        }
+        let added = t0.elapsed().as_secs_f64();
+        println!(
+            "{mode:?}: {} channels, overlay {:.3} ms a frame, of which 1.17's average and clip {:.3} ms",
+            ids.len(),
+            total * 1000.0 / n as f64,
+            added * 1000.0 / n as f64
+        );
+    }
+    let _ = std::fs::remove_dir_all(d);
+}
