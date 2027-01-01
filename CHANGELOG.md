@@ -105,6 +105,64 @@
 
 ### Performance, sample rate and shielding
 
+- **NIRUDAW records at 128 frames without dropouts on studio.** Three
+  things in the worker switch put a heavy project on one thread for a
+  block now and then, and one thread's block was longer than PipeWire
+  gives a client (about 75 % of the block). Measured on studio (i5-8500,
+  6 cores, UMC1820) with `rtbench --jack`, 40 tracks and 8 armed inputs
+  at 128 frames: 12 dropouts in 20 seconds, the slowest 0.1 % at 76 % of
+  the block, became none at 21 % (worst block 28 %); with the busy
+  desktop 23 dropouts and a worst block of 127 % became none and 43 %.
+  1.16.1 and 1.16.2 had it too; the pinning of 1.16.2 did not cause it.
+  - The once-a-second probe on one thread (whether the workers are
+    still worth it) is only tried while one thread's time is under the
+    point where the workers come in (`probe_max`, the same as `par_on`),
+    instead of under 70 %: on studio the probe was a 76 % block.
+  - A heavy block at a small buffer now also lifts the estimate of one
+    thread's time. Switched on by the first heavy block while the
+    average was still low, the estimate stayed low on the workers (it
+    only falls there), the workers went off when the 10 seconds of hold
+    ran out and one thread took the next heavy block: one dropout every
+    10 seconds.
+  - A worker that looks held up no longer turns the workers off for 10
+    seconds while the audio thread is kept off every worker's core (the
+    usual case since 1.16.2): no inversion is possible there, and on
+    studio the stalls seen there were the machine, at the price of 209
+    dropouts in 20 seconds. Where the audio thread may share a core with
+    a worker (1.16.1's quit hang) the switch still turns them off; waits
+    stay bounded.
+- **`rtbench` counts probes, stalls and one-thread slices**: `probes`
+  (single-thread probe slices), `stalls` (workers seen held up) and
+  `solo` (heavy blocks run on one thread while the workers exist, by
+  reason) in the text and the JSON.
+- **`gate/perf-gate.txt` per host class**: keys may start with `smt:` or
+  `nosmt:` (two threads per core or one; the report names the class).
+  The plain client must stay under 50 % (p99) and 60 % (p99.9) of the
+  block with no dropout, the engine's heavy project under 40 % and 50 %
+  on `nosmt` (studio measured 29 % and 35 % with the busy desktop) and
+  50 % and 65 % on `smt` (othala 40 % and 51 %), a third tighter at
+  256. The old 85 % let studio's probe blocks (76 %) through. A test
+  checks that the built-in limits pass the measured hosts and catch the
+  probe (1.16.2) and a late worker join (0.15.93).
+- **`tools/reaper-compare.sh`: NIRUDAW against the real REAPER.** The
+  same workload in both (40 looped tracks and 8 armed inputs recording
+  and monitoring, NIRUSTRIP, NIRURIG, NIRUCOMP, NIRUEQ, NIRUTAPE,
+  NIRUVERB and NIRUDELAY as CLAP plugins), the REAPER project built by a
+  ReaScript (`tools/reaper-bench.lua`) in a private copy of the REAPER
+  folder in a private Xvfb, played and recorded through PipeWire's JACK
+  at 128 and 256 frames, with and without the busy desktop and the
+  shield. It counts PipeWire's errors for each client (`pw-top`) and the
+  driver, REAPER's own xruns and NIRUDAW's misses, checks after every
+  run that PipeWire's graph still cycles (and clears a forced quantum
+  left behind), and skips REAPER where it is not installed. `nirudaw
+  perf-gate --child-calibrate` prints the plain client's calibration for
+  it.
+- **The pool's timing tests hold under a loaded machine.** The held-up
+  worker and stall tests only judge rounds where the test's own threads
+  were not taken off the CPU (a round that was is tried again, up to 40
+  times, and reported as not checked if none was clean), so they keep
+  their limits and no longer fail on a busy build host.
+
 - **NIRUDAW never plays audio out of time at another sample rate.** A
   player with a 44.1 kHz file had switched PipeWire's graph to 44.1 kHz,
   NIRUDAW opened at it ("Scarlett 4i4 USB Pro 44.1 kHz 128") with a

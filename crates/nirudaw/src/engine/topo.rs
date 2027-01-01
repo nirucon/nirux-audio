@@ -270,6 +270,21 @@ pub fn audio_cpus(plan: &Plan, n: usize) -> Vec<usize> {
 }
 
 /// "0-3,8".
+/// 1.17: whether an audio thread on [`audio_cpus`] shares no CPU with
+/// the first `n` workers of `plan` (false when it had to take the whole
+/// group, or without workers).
+pub fn kept_apart(plan: &Plan, n: usize) -> bool {
+    let own = audio_cpus(plan, n);
+    n > 0
+        && !plan.workers.is_empty()
+        && plan
+            .workers
+            .iter()
+            .take(n)
+            .flatten()
+            .all(|c| !own.contains(c))
+}
+
 pub fn show_list(ids: &[usize]) -> String {
     let mut v = ids.to_vec();
     v.sort_unstable();
@@ -487,6 +502,7 @@ mod tests {
         // 1.16.2: the audio thread keeps off the workers' cores.
         assert_eq!(audio_cpus(&p, 5), vec![0, 6]);
         assert_eq!(audio_cpus(&p, 2), vec![0, 3, 4, 5, 6, 9, 10, 11]);
+        assert!(kept_apart(&p, 5) && kept_apart(&p, 2));
         assert!(p.summary().contains("audio on cpus 0,6, 5 workers"));
         let _ = std::fs::remove_dir_all(r);
     }
@@ -517,6 +533,11 @@ mod tests {
         // Fewer workers started: the audio thread may use the rest.
         assert_eq!(audio_cpus(&p, 3), vec![0, 4, 5]);
         assert_eq!(audio_cpus(&p, 0), (0..6).collect::<Vec<_>>());
+        // 1.17: kept apart from every worker (a stall cannot be an
+        // inversion there); without workers there is nothing to keep.
+        assert!(kept_apart(&p, p.workers.len()));
+        assert!(kept_apart(&p, 3));
+        assert!(!kept_apart(&p, 0));
         let _ = std::fs::remove_dir_all(r);
     }
 

@@ -25,10 +25,25 @@ pub const MAX_INPUTS: usize = 32;
 pub const PAR_ON: f32 = 0.65;
 pub const PAR_OFF: f32 = 0.4;
 /// While the workers work: a single-thread probe slice about this often
-/// (seconds), and only when the workers' summed time is under `PROBE_SAFE`
-/// (the probe itself must not run late).
+/// (seconds), and only when the workers' summed time is under
+/// [`probe_max`] (the probe itself must not run late).
 const PROBE_SECS: f32 = 1.0;
-const PROBE_SAFE: f32 = 0.85;
+
+/// 1.17 perf (studio's dropouts at 128): a single-thread probe slice is
+/// risked only while the workers' summed time (which runs long, so it is
+/// an upper bound on one thread's time) is under the share at which the
+/// workers come on, `par_on(len)`: a probe is never heavier than a slice
+/// one thread carries before the workers are called in anyway. Up to
+/// 1.17 the limit was a fixed 85 % of the block. On studio (i5-8500, 40
+/// tracks at 128 frames) one thread needs about 76 % of the block, the
+/// workers' summed time about 60 %, so one probe a second ran: a block
+/// at 72 to 81 % where PipeWire leaves about 75 %, and 12 dropouts in
+/// 20 s with no other load (p99.9 76 %); without probes p99.9 is 22 %
+/// and no block drops. Between `par_off` and `par_on` the workers then
+/// stay on a little longer: that costs CPU time, never a dropout.
+pub fn probe_max(len: usize) -> f32 {
+    par_on(len)
+}
 /// The single-thread estimate's time constant (seconds).
 const WORK_TAU: f32 = 0.5;
 
@@ -278,6 +293,15 @@ pub struct Status {
     /// Waits of the audio thread that had to nap for a held-up worker
     /// (`pool::Pool::stalls`), a counter.
     pub dsp_stalls: AtomicU64,
+    /// 1.17: single-thread probe slices of the worker switch, a counter
+    /// (`ParSwitch`; rtbench reports them).
+    pub dsp_probes: AtomicU64,
+    /// 1.17 diagnosis: slices one thread carried at more than `par_on`
+    /// of real time although a pool was there, by the reason the workers
+    /// were not used: 0 the switch was off, 1 cooling after a stall, 2
+    /// the engine held them off (`workers_off`), 3 not real time, 4 not
+    /// enough heavy tracks, 5 a probe (counters; rtbench reports them).
+    pub dsp_solo: [AtomicU64; 6],
     /// The tracks' single-thread time as a share of real time (smoothed):
     /// what the worker-thread switch compares.
     pub track_work: AF,
@@ -431,6 +455,8 @@ impl Status {
             dsp_workers: AtomicU32::new(0),
             workers_off: AtomicBool::new(false),
             dsp_stalls: AtomicU64::new(0),
+            dsp_probes: AtomicU64::new(0),
+            dsp_solo: std::array::from_fn(|_| AtomicU64::new(0)),
             track_work: AF::default(),
             chain_skips: AtomicU64::new(0),
             prewakes: AtomicU64::new(0),
@@ -1128,6 +1154,8 @@ pub struct Rt {
     /// 1.5.2 perf-dsp: the CPUs for the audio thread, applied (once) at
     /// the next block of a live device (engine/topo.rs).
     pin: Option<super::topo::Mask>,
+    /// 1.17: the audio thread keeps to the pool's CPUs (the mask applied).
+    pinned: bool,
     /// Whether this (the calling) thread is real time: 0 not known yet,
     /// 1 no, 2 yes.
     caller_rt: u8,
@@ -1158,7 +1186,7 @@ pub struct Rt {
 /// and by a single-thread probe slice about every `PROBE_SECS` while the
 /// workers work (their summed time runs long from contention and
 /// wake-ups, so it is only trusted to say "low": under `PAR_OFF` it
-/// switches off at once; over `PROBE_SAFE` no probe is risked).
+/// switches off at once; over `probe_max` no probe is risked).
 #[derive(Clone, Debug, Default)]
 pub struct ParSwitch {
     /// The workers are in use.
@@ -1201,7 +1229,7 @@ impl ParSwitch {
             return (false, false);
         }
         self.probe_in -= len as i64;
-        if self.probe_in <= 0 && self.work_par < PROBE_SAFE {
+        if self.probe_in <= 0 && self.work_par < probe_max(len) {
             self.probe_in = (PROBE_SECS * rate) as i64;
             return (false, true);
         }
@@ -1233,6 +1261,14 @@ impl ParSwitch {
         // 1.16.1 perf: one heavy slice on one thread at a small block.
         if !on_workers && len <= 256 && share > PAR_PEAK {
             self.hold = (PEAK_HOLD * rate) as i64;
+            // 1.17 perf: and one thread's time is at least that. The
+            // estimate falls on the workers (their summed time only says
+            // "low") but never rises there: switched on by the hold while
+            // the average was still low (the first heavy blocks), it
+            // stayed low, and when the hold ran out the switch went off,
+            // one thread carried a slice at 76 % of the block on studio,
+            // the hold came on again: one dropout every 10 s at 128.
+            self.work = self.work.max(share);
         } else {
             self.hold -= len as i64;
         }
@@ -1343,6 +1379,7 @@ impl Rt {
             mdirty: false,
             pool: None,
             pin: None,
+            pinned: false,
             caller_rt: 0,
             rt_check_ns: 0,
             rt_followed: -1,
@@ -1392,6 +1429,7 @@ impl Rt {
         self.rt_followed = -1;
         // 1.5.2 perf-dsp: a live device's audio thread keeps to the fast
         // cores (made here, off the audio thread).
+        self.pinned = false;
         self.pin = if always {
             None
         } else {
@@ -1837,7 +1875,8 @@ impl Rt {
         let t0 = mono_ns();
         let _guard = niruaudio::dsp::DenormalGuard::new();
         if let Some(m) = self.pin.take() {
-            m.apply(); // 1.5.2 perf-dsp: one system call, once
+            // 1.5.2 perf-dsp: one system call, once.
+            self.pinned = m.apply();
         }
         if t0 >= self.rt_check_ns {
             self.check_rt(t0);
@@ -2506,13 +2545,35 @@ impl Rt {
         let n = ctx.tracks.len();
         let mut probe = false;
         let off = self.status.workers_off.load(Ordering::Relaxed);
+        // Why the workers sit this slice out (see `Status::dsp_solo`).
+        let mut solo = 4usize;
         let pool = match self.pool.as_ref() {
             Some(p) if *heavy >= 2 && n > 1 && !off => {
+                let cooling = self.switch.cool > 0;
                 let (on, pr) = self.switch.plan(len, self.rate);
                 probe = pr;
+                if pr {
+                    self.status.dsp_probes.fetch_add(1, Ordering::Relaxed);
+                }
                 // A real-time audio thread never waits on workers that
                 // could not get the real-time class.
-                (on && (p.realtime() || self.caller_rt == 1)).then_some(p)
+                let rt_ok = p.realtime() || self.caller_rt == 1;
+                solo = if pr {
+                    5
+                } else if cooling {
+                    1
+                } else if !on {
+                    0
+                } else if !rt_ok {
+                    3
+                } else {
+                    usize::MAX
+                };
+                (on && rt_ok).then_some(p)
+            }
+            Some(_) if off => {
+                solo = 2;
+                None
             }
             _ => None,
         };
@@ -2570,7 +2631,12 @@ impl Rt {
                     .dsp_stalls
                     .fetch_add(st.wrapping_sub(self.stalls_seen), Ordering::Relaxed);
                 self.stalls_seen = st;
-                if self.caller_rt == 2 {
+                // 1.17 perf: only while the audio thread may share a core
+                // with a worker. Kept apart (the usual case since 1.16.2)
+                // no inversion is possible, and on studio a stall seen
+                // there (none was an inversion) cost 10 s on one thread:
+                // 209 dropouts at 128 frames.
+                if self.caller_rt == 2 && !(self.pinned && p.apart()) {
                     self.switch.stalled(self.rate);
                 }
             }
@@ -2582,6 +2648,11 @@ impl Rt {
         // Worth the workers? One thread's time for the tracks against the
         // slice's real time (`ParSwitch`).
         let share = ctx.work_ns.load(Ordering::Relaxed) as f32 / block_ns;
+        if pool.is_none() && self.pool.is_some() && share > par_on(len) {
+            if let Some(c) = self.status.dsp_solo.get(solo) {
+                c.fetch_add(1, Ordering::Relaxed);
+            }
+        }
         self.switch
             .learn(share, len, self.rate, pool.is_some(), probe);
         self.status.track_work.set(self.switch.work);
