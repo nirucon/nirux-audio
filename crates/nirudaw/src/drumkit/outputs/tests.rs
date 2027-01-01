@@ -110,7 +110,8 @@ fn kit_outputs_play_the_same_mix_through_a_track_per_drum() {
         "renders are the same: {}",
         diff(&before, &again)
     );
-    let op = ops(&p, id).unwrap();
+    // SHOW ALL OUTPUTS: every output on a track.
+    let op = ops_for(&p, id, None, true).unwrap();
     let mut h = History::default();
     let undo = p.clone();
     h.apply(&mut p, &op).unwrap();
@@ -151,6 +152,7 @@ fn kit_outputs_play_the_same_mix_through_a_track_per_drum() {
     assert!(peak(&mix(&m, &d)) < 1e-4);
     // Again: nothing new to make.
     assert!(ops(&p, id).is_err());
+    assert!(!more(&p, id));
     // One undo step back.
     h.undo(&mut p);
     assert_eq!(p.tracks.len(), undo.tracks.len());
@@ -270,5 +272,63 @@ fn with_lookahead_latency_the_outputs_stay_lined_up_with_the_rest() {
     );
     let first = |x: &[f32]| x.iter().position(|v| v.abs() > 0.01);
     assert_eq!(first(&before), first(&after));
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// 1.17 drums: a 1.x kit (the built-in kit here, no outputs list) gets
+/// tracks only for the outputs its notes reach: kick, snare and hi-hat
+/// close mics with the overheads and the room; SHOW ALL OUTPUTS makes
+/// the rest in a second step. The mix stays the same either way.
+#[test]
+fn a_1x_kit_gets_tracks_for_the_drums_its_notes_play() {
+    let d = tmp("notes");
+    let (mut p, id) = kit_project();
+    use nirudrums::kit as k;
+    let t = p.track(id).unwrap();
+    assert!(!pack_kit(t, None));
+    assert_eq!(
+        wanted_outputs(&p, t, None),
+        [k::B_KICK, k::B_SNARE, k::B_HIHAT, k::B_OH, k::B_ROOM]
+    );
+    let before = mix(&p, &d);
+    let op = ops(&p, id).unwrap();
+    crate::ops::apply(&mut p, &op).unwrap();
+    let mut outs: Vec<usize> = existing(&p, id).iter().map(|x| x.0).collect();
+    outs.sort();
+    assert_eq!(
+        outs,
+        [k::B_KICK, k::B_SNARE, k::B_HIHAT, k::B_OH, k::B_ROOM]
+    );
+    assert!(more(&p, id), "SHOW ALL OUTPUTS has more to make");
+    let after = mix(&p, &d);
+    assert!(
+        diff(&before, &after) < 1e-3 * peak(&before).max(1.0),
+        "{} vs {}",
+        diff(&before, &after),
+        peak(&before)
+    );
+    let op = ops_for(&p, id, None, true).unwrap();
+    crate::ops::apply(&mut p, &op).unwrap();
+    assert_eq!(
+        existing(&p, id).len(),
+        outputs_of(p.track(id).unwrap()).len()
+    );
+    assert!(!more(&p, id));
+    // A kit with a kit map (a 2.0 pack) keeps its own list.
+    let (mut q, qid) = kit_project();
+    let slot = q.track(qid).unwrap().instrument.clone().unwrap();
+    let st = crate::drumkit::set_string(&slot.state, "kitmap", "BLACK-DOOM");
+    let st = crate::drumkit::set_string(&st, "outputs_used", "0,2");
+    crate::ops::apply(
+        &mut q,
+        &Op::SetSlotState {
+            id: slot.id,
+            state: st,
+        },
+    )
+    .unwrap();
+    let t = q.track(qid).unwrap();
+    assert!(pack_kit(t, None));
+    assert_eq!(wanted_outputs(&q, t, None), [0, 2]);
     let _ = std::fs::remove_dir_all(d);
 }

@@ -590,7 +590,10 @@ pub fn show_blocks(m: &ToEngine) -> Option<&'static str> {
         | ToEngine::KitToTracks { .. }
         | ToEngine::KitOutputs { .. }
         | ToEngine::MakeInstrument { .. } => "a new track",
-        ToEngine::Bake { .. } | ToEngine::Unbake { .. } => "baking",
+        ToEngine::Bake { .. }
+        | ToEngine::Unbake { .. }
+        | ToEngine::BakeDrums { .. }
+        | ToEngine::UnbakeAll => "baking",
         ToEngine::Render { .. } | ToEngine::Unfreeze { .. } | ToEngine::RenderInPlace { .. } => {
             "rendering"
         }
@@ -637,6 +640,8 @@ pub struct Engine {
     retro_rx: Option<std::sync::mpsc::Receiver<RetroDone>>,
     controllers: Controllers,
     clients: Vec<Client>,
+    /// 1.17 load: a project's load being watched (the LOADING overlay).
+    load: Option<crate::loading::Watch>,
     next_client: u64,
     main_ui: Option<u64>,
     selected: Option<u32>,
@@ -917,6 +922,7 @@ impl Engine {
                 c
             },
             clients: Vec::new(),
+            load: None,
             next_client: 1,
             main_ui: None,
             selected: None,
@@ -1711,19 +1717,12 @@ impl Engine {
     /// Apply an Op (undo step, broadcast, the engine follows). Errors go
     /// back to `from` (or everyone).
     pub fn apply(&mut self, op: Op, from: Option<u64>) -> bool {
-        // 1.16 drums2: a kit change moves a DRUMMER part to the new kit
-        // in the same undo step (FIT TO KIT by itself).
-        let mut fit_text = None;
-        let op = if self.link_skip {
-            op
+        // 1.17 drums: a kit change that leaves notes without a sound
+        // asks FIT TO KIT? (nothing moves by itself; 1.16 fitted at once).
+        let kit_notice = if self.link_skip {
+            None
         } else {
-            match crate::drummer::autofit::hook(&self.project, &op, &self.dir) {
-                Some(f) => {
-                    fit_text = Some(f.text());
-                    f.op
-                }
-                None => op,
-            }
+            crate::drummer::autofit::notice(&self.project, &op, &self.dir)
         };
         let Some(op) = self.link_hook(op, from) else {
             return false;
@@ -1812,8 +1811,13 @@ impl Engine {
                 ) {
                     self.send_input_track();
                 }
-                if let Some(t) = fit_text.filter(|t| !t.is_empty()) {
-                    self.message(&t, false);
+                if let Some(n) = kit_notice {
+                    self.message(&n.text(), false);
+                    self.broadcast(&FromEngine::KitNotice {
+                        track: n.track,
+                        silent: n.silent,
+                        from: n.from,
+                    });
                 }
                 true
             }
@@ -1999,14 +2003,14 @@ impl Engine {
 
     fn flush_states(&mut self) {
         for (id, st) in self.host.changed_states() {
-            // 1.16 drums2: a kit change that moves a DRUMMER part is an
-            // undo step with the moved hits, also here.
+            // 1.16 drums2, 1.17: a kit change that leaves notes without a
+            // sound is an undo step of its own (FIT TO KIT is asked for).
             let op = Op::SetSlotState {
                 id,
                 state: st.clone(),
             };
             if !self.link_skip
-                && crate::drummer::autofit::hook(&self.project, &op, &self.dir).is_some()
+                && crate::drummer::autofit::notice(&self.project, &op, &self.dir).is_some()
             {
                 self.apply(op, None);
                 continue;
@@ -2557,6 +2561,29 @@ impl Engine {
                 "A real-time render runs through the hardware: Stop or Escape cancels it",
                 true,
             );
+        }
+        // 1.17 load: play waits until the project has loaded.
+        if let Some(w) = self.load.as_mut() {
+            match cmd {
+                TransportCmd::Stop => w.after = None,
+                TransportCmd::Play
+                | TransportCmd::Toggle
+                | TransportCmd::Record
+                | TransportCmd::RecordOrRetake => {
+                    w.after = if w.after.is_some() && cmd == TransportCmd::Toggle {
+                        None
+                    } else {
+                        Some(cmd)
+                    };
+                    let text = if w.after.is_some() {
+                        "Plays when the project has loaded"
+                    } else {
+                        "Will not play after loading"
+                    };
+                    return self.message(text, false);
+                }
+                _ => {}
+            }
         }
         let tm = self.tempo();
         // Any transport key ends an AUTO REVIEW pass (it plays on).
@@ -5863,9 +5890,52 @@ impl Engine {
             ToEngine::KitToTracks { track, split, map } => {
                 self.kit_to_tracks(track, split, map.as_deref())
             }
-            ToEngine::KitOutputs { track } => self.kit_outputs(track),
+            ToEngine::KitOutputs { track, all } => self.kit_outputs(track, all),
             ToEngine::Bake { tracks, fx } => self.bake(tracks, fx),
             ToEngine::Unbake { tracks } => self.unbake(&tracks),
+            // 1.17 drums
+            ToEngine::BakeDrums { fx } => {
+                let all = crate::drumkit::bake::drum_targets(&self.project);
+                if all.is_empty() {
+                    self.message(
+                        "Bake all drums: no drum track to bake (kit outputs and piece tracks bake; KIT OUTPUTS first)",
+                        true,
+                    );
+                } else {
+                    self.bake(all, fx);
+                }
+            }
+            ToEngine::UnbakeAll => {
+                let all = crate::drumkit::bake::all_baked(&self.project);
+                if all.is_empty() {
+                    self.message("Unbake all: nothing is baked", true);
+                } else {
+                    self.unbake(&all);
+                }
+            }
+            ToEngine::FitToKit { track, from } => self.fit_to_kit(track, &from),
+            // 1.17 mix
+            ToEngine::StoreMix { slot, name, note } => self.store_mix(slot, name, note),
+            ToEngine::RecallMix { slot } => {
+                match crate::mixversions::recall_op(&self.project, slot) {
+                    Ok(op) => {
+                        let title = crate::mixversions::of(&self.project)
+                            .version(slot)
+                            .map(|v| v.title())
+                            .unwrap_or_default();
+                        if self.apply(op, None) {
+                            self.message(
+                                &format!(
+                                    "MIX {}: {title} (Ctrl+Z goes back)",
+                                    crate::mixversions::letter(slot)
+                                ),
+                                false,
+                            );
+                        }
+                    }
+                    Err(e) => self.message(&e, true),
+                }
+            }
             ToEngine::Note {
                 key,
                 vel,
@@ -6593,12 +6663,63 @@ impl Engine {
         self.selected = None;
         self.host.send(Cmd::Stop);
         self.host.send(Cmd::Locate(0));
-        self.host.sync(&self.project, &self.dir);
+        // 1.17 load: the plugins and audio files as they are made, then
+        // the plugins' own loads (samples, models) until it can play.
+        let mut watch = crate::loading::Watch::new(&self.project.name);
+        {
+            let clients = &mut self.clients;
+            let w = &mut watch;
+            self.host.sync_with(&self.project, &self.dir, &mut |step| {
+                if let Some(m) = w.step(step) {
+                    let f = frame(&m);
+                    for c in clients.iter_mut() {
+                        c.push(&f);
+                    }
+                }
+            });
+        }
+        self.load = Some(watch);
         self.need_sync = false;
         self.send_input_track();
         self.send_project();
         // 1.6.5 io
         self.follow_input_names();
+    }
+
+    // 1.17 load
+    /// The plugins' own loads after a project opened: progress about 20
+    /// times a second, and READY (with what failed) when every one is
+    /// done; a play asked for meanwhile starts then.
+    fn load_tick(&mut self) {
+        let Some(w) = self.load.as_mut() else {
+            return;
+        };
+        let slots: Vec<(String, niruaudio::shared::LoadState)> = self
+            .host
+            .slots
+            .iter()
+            .map(|(id, info)| {
+                let track = self
+                    .project
+                    .slot_track(*id)
+                    .map(|t| t.name.clone())
+                    .unwrap_or_else(|| "MASTER".into());
+                (
+                    format!("{} ({track})", info.entry.name),
+                    info.shared.loading(),
+                )
+            })
+            .collect();
+        let (msg, done) = w.poll(&slots);
+        if let Some(m) = msg {
+            self.broadcast(&m);
+        }
+        if done {
+            let after = self.load.take().and_then(|w| w.after);
+            if let Some(cmd) = after {
+                self.transport(cmd);
+            }
+        }
     }
 
     fn open_editor(&mut self, slot: u32) {
@@ -6972,13 +7093,59 @@ impl Engine {
 
     // 1.16 drums2
     /// KIT OUTPUTS (`drumkit::outputs`): one undo step.
-    fn kit_outputs(&mut self, id: u32) {
+    // 1.17 drums
+    /// FIT TO KIT on a track's whole part (the notice's click): one undo
+    /// step.
+    fn fit_to_kit(&mut self, id: u32, from: &std::collections::BTreeMap<u8, String>) {
+        self.flush_states();
+        match crate::drummer::autofit::fit_track(&self.project, id, from, &self.dir) {
+            Some(f) => {
+                let text = f.text();
+                if self.apply(f.op, None) {
+                    self.message(&format!("FIT TO KIT: {text}"), false);
+                }
+            }
+            None => self.message("FIT TO KIT: every hit is on its drum already", false),
+        }
+        self.broadcast(&FromEngine::KitNotice {
+            track: id,
+            silent: 0,
+            from: Default::default(),
+        });
+    }
+
+    // 1.17 mix
+    /// STORE the mix as version `slot` (the plugins' states flushed
+    /// first, so the version has them as they sound).
+    fn store_mix(&mut self, slot: u8, name: Option<String>, note: Option<String>) {
+        if slot >= crate::mixversions::SLOTS {
+            return self.message("No such mix version (A, B or C)", true);
+        }
+        self.flush_states();
+        let op =
+            crate::mixversions::store_op(&self.project, slot, name.as_deref(), note.as_deref());
+        if self.apply(op, None) {
+            let title = crate::mixversions::of(&self.project)
+                .version(slot)
+                .map(|v| v.title())
+                .unwrap_or_default();
+            self.message(
+                &format!(
+                    "MIX {} stored: {title} (click A, B or C to hear a version; EXPORT can render them all)",
+                    crate::mixversions::letter(slot)
+                ),
+                false,
+            );
+        }
+    }
+
+    fn kit_outputs(&mut self, id: u32, all: bool) {
         use crate::drumkit::outputs;
         self.flush_states();
         let Some(t) = self.project.track(id).cloned() else {
             return self.message("Kit outputs: no such track", true);
         };
-        let op = match outputs::ops(&self.project, id) {
+        let op = match outputs::ops_for(&self.project, id, Some(&self.dir), all) {
             Ok(op) => op,
             Err(e) => return self.message(&format!("Kit outputs: {e}"), true),
         };
@@ -9543,6 +9710,7 @@ impl Engine {
         }
         self.setlist_tick();
         self.editors_tick();
+        self.load_tick(); // 1.17 load
         self.renders_tick();
         self.imports_tick(); // 1.11.0 proj
         self.clipfx_tick();
@@ -10769,6 +10937,38 @@ pub fn ctl(args: &[String]) -> i32 {
         ),
         ["export-midi"] => (Some(ToEngine::ExportMidi { clips: Vec::new() }), "message"),
         ["panic"] => (Some(ToEngine::Panic), ""),
+        // 1.17 drums and mix
+        ["bake-drums"] => (Some(ToEngine::BakeDrums { fx: true }), "message"),
+        ["bake-drums", "dry"] => (Some(ToEngine::BakeDrums { fx: false }), "message"),
+        ["unbake-all"] => (Some(ToEngine::UnbakeAll), "message"),
+        ["store-mix", v] => (
+            crate::mixversions::parse_slot(v).map(|slot| ToEngine::StoreMix {
+                slot,
+                name: None,
+                note: None,
+            }),
+            "message",
+        ),
+        ["store-mix", v, name] => (
+            crate::mixversions::parse_slot(v).map(|slot| ToEngine::StoreMix {
+                slot,
+                name: Some(name.to_string()),
+                note: None,
+            }),
+            "message",
+        ),
+        ["store-mix", v, name, note] => (
+            crate::mixversions::parse_slot(v).map(|slot| ToEngine::StoreMix {
+                slot,
+                name: Some(name.to_string()),
+                note: Some(note.to_string()),
+            }),
+            "message",
+        ),
+        ["recall-mix", v] => (
+            crate::mixversions::parse_slot(v).map(|slot| ToEngine::RecallMix { slot }),
+            "message",
+        ),
         ["new", name] => (
             Some(ToEngine::New {
                 name: name.to_string(),

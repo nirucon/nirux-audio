@@ -819,6 +819,12 @@ pub fn load_slot(
         bump(shared, S_GEN);
         return;
     }
+    // 1.17 (NIRUDAW's LOADING): the file being read.
+    let file = std::path::Path::new(path)
+        .file_name()
+        .map(|f| f.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    shared.set_loading(&file, -1.0);
     sc[S_STATE].set(1.0);
     bump(shared, S_GEN);
     shared.set_status("Loading sample...");
@@ -855,6 +861,7 @@ pub fn load_slot(
             }
         }
         Err(e) => {
+            shared.end_loading(Some(&e));
             mail.post(None);
             sc[S_STATE].set(3.0);
             bump(shared, S_GEN);
@@ -882,6 +889,9 @@ pub fn spawn(
     let q = quit.clone();
     let done = Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX));
     let done_w = done.clone();
+    // 1.17: loading until the loader's first pass is done (a host never
+    // sees the instance ready before its sample was read).
+    shared.watch_loading();
     let run = move || {
         let mut seen = u64::MAX;
         // Not a possible path: the first pass always loads (the built-in
@@ -931,6 +941,7 @@ pub fn spawn(
                     }
                 }
                 done_w.store(seen, Ordering::Release);
+                shared.settle_loading(g);
             }
             mail.collect();
             rest.pause(busy);

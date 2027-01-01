@@ -671,6 +671,8 @@ impl App {
         app.ui.follow = !app.cfg.no_follow;
         // 1.6.3 rec: zero crossings (Settings > TIME).
         app.ui.zero = !app.cfg.no_zero;
+        // 1.17 session
+        app.ui.session_line = !app.cfg.no_session_line;
         // 1.6.2 snap: the snap mode, grid, ADAPTIVE and magnetic.
         if let Some(s) = app.cfg.snap {
             app.ui.set_snap_saved(&s);
@@ -992,6 +994,9 @@ impl App {
         }
         if self.panels.sliding() {
             at_most(16);
+        }
+        if super::loadui::active(&self.conn.st.loading, Instant::now()) {
+            at_most(super::loadui::FRAME_MS);
         }
         if self.tools.as_ref().is_some_and(|d| d.busy()) {
             at_most(60);
@@ -1335,6 +1340,19 @@ impl App {
         if self.panels.sliding() {
             self.slots[0].full = true;
         }
+        // 1.17 load: the LOADING card glides and fades.
+        if super::loadui::active(&self.conn.st.loading, Instant::now()) {
+            self.slots[0].full = true;
+        } else if self
+            .conn
+            .st
+            .loading
+            .as_ref()
+            .is_some_and(|l| l.ready_at.is_some())
+        {
+            self.conn.st.loading = None;
+            self.slots[0].full = true;
+        }
         // 1.6.1 mod: the MODULATORS panel shows the values moving.
         if self.panels.mods_moving(&self.conn.st.status) {
             self.slots[0].full = true;
@@ -1628,6 +1646,13 @@ impl App {
                 f.draw(&mut c, area, &pal);
             }
         }
+        // 1.17 load: LOADING in the middle until the project can play.
+        if kind == Kind::Main {
+            if let Some(l) = &self.conn.st.loading {
+                let area = R::new(0.0, TOP, size.0, (size.1 - TOP - STATUS).max(0.0));
+                super::loadui::draw(&mut c, area, &pal, l, Instant::now());
+            }
+        }
         // 1.12.1 quit: the dialog over everything.
         if kind == Kind::Main {
             if let Some(q) = &self.quit_ask {
@@ -1684,7 +1709,16 @@ impl App {
         } else {
             Vec::new()
         };
-        let slook = chips_look(&chips, self.conn.st.dirty);
+        // 1.17 session: what is left, left of the chips.
+        let steps = if kind == Kind::Main && !self.panels.modal() && self.ui.session_line {
+            crate::session::left(&self.conn.st.project)
+        } else {
+            Vec::new()
+        };
+        let slook = chips_look(&chips, self.conn.st.dirty)
+            ^ steps.iter().fold(3u64, |h, (s, n)| {
+                h.wrapping_mul(31).wrapping_add(*s as u64 * 7 + *n as u64)
+            });
         let status = kind == Kind::Main
             && !self.panels.modal()
             && (force || slook != self.slots[i].ov_status_look);
@@ -1748,6 +1782,14 @@ impl App {
                 let sw = (size.0 * 0.5).clamp(330.0, 760.0);
                 let sr = R::new(size.0 - sw, size.1 - STATUS, sw, STATUS);
                 self.chip_hits = draw_status_right(&mut c, sr, &chips, &self.pal);
+                // 1.17 session
+                let left = self
+                    .chip_hits
+                    .iter()
+                    .map(|(r, _)| r.x)
+                    .fold(sr.right() - 8.0, f32::min);
+                let hits = super::sessionline::draw(&mut c, sr, left, &steps, &self.pal);
+                self.chip_hits.extend(hits);
                 srects.push(sr);
             }
             if let (Some(p), Some(c0), Some(c1)) = (&mut self.prof, c0, c1) {
@@ -2976,6 +3018,21 @@ impl App {
                     self.say(&format!("Buffer {buffer} for this device ..."), false);
                 }
             },
+            // 1.17 drums and mix
+            Run::App(AppCmd::BakeAllDrums) => {
+                self.conn.send(&ToEngine::BakeDrums { fx: true });
+                self.say("Baking all drums to audio ...", false);
+            }
+            Run::App(AppCmd::UnbakeAll) => self.conn.send(&ToEngine::UnbakeAll),
+            Run::App(AppCmd::GainStage) => {
+                let mut out = Vec::new();
+                super::mix::gain_stage(&self.conn.st.project, &mut out);
+                self.act(out);
+            }
+            Run::App(AppCmd::ExportVersions) => {
+                super::panels::open_on_versions();
+                self.open_panel(PanelKind::Export);
+            }
             // 1.12.0 auto
             Run::App(AppCmd::LaneLastTouched) => {
                 self.conn.send(&ToEngine::LaneLastTouched);
@@ -3258,6 +3315,66 @@ impl App {
                         .any(|(r, t)| t.starts_with("HIDDEN") && r.contains(m.x, m.y)) =>
             {
                 self.open_panel(PanelKind::Tracks);
+            }
+            // 1.17 session and drums: a step of the SESSION line (right
+            // click: done by hand), FIT TO KIT? (right click: not now).
+            MouseEv::Down { button, .. }
+                if kind == Kind::Main
+                    && !self.panels.modal()
+                    && m.y >= size.1 - STATUS
+                    && self.chip_hits.iter().any(|(r, t)| {
+                        (t.starts_with(super::sessionline::PREFIX) || t.starts_with(KIT_CHIP))
+                            && r.contains(m.x, m.y)
+                    }) =>
+            {
+                let hit = self
+                    .chip_hits
+                    .iter()
+                    .find(|(r, t)| {
+                        (t.starts_with(super::sessionline::PREFIX) || t.starts_with(KIT_CHIP))
+                            && r.contains(m.x, m.y)
+                    })
+                    .map(|(_, t)| t.clone())
+                    .unwrap_or_default();
+                if hit.starts_with(KIT_CHIP) {
+                    match (button, self.conn.st.kit_notice.take()) {
+                        (1, Some((track, _, from))) => {
+                            self.conn.send(&ToEngine::FitToKit { track, from });
+                        }
+                        (_, Some(_)) => {
+                            self.say("FIT TO KIT: not now (the notes stay as they are)", false)
+                        }
+                        _ => {}
+                    }
+                } else if let Some(step) = hit
+                    .strip_prefix(super::sessionline::PREFIX)
+                    .and_then(crate::session::Step::from_key)
+                {
+                    let p = &self.conn.st.project;
+                    let n = crate::session::left(p)
+                        .iter()
+                        .find(|(s, _)| *s == step)
+                        .map_or(0, |(_, n)| *n);
+                    if button == 3 {
+                        let op = crate::session::mark_op(p, step, true);
+                        self.act(vec![
+                            Action::Op(op),
+                            Action::Say(format!(
+                                "SESSION: {} marked done for this project (Ctrl+Z undoes)",
+                                step.word()
+                            )),
+                        ]);
+                    } else {
+                        let v = if step.in_mix() {
+                            ViewId::Mix
+                        } else {
+                            ViewId::Record
+                        };
+                        self.show(v);
+                        self.say(&step.say(n), false);
+                    }
+                }
+                self.slots[0].full = true;
             }
             // 1.11.0 tools: the LOW LATENCY chip turns it off (its button
             // moved into TOOLS > RECORD).
@@ -4054,6 +4171,23 @@ impl App {
                     ),
                     Action::Redraw,
                 ]),
+                // 1.17 session
+                PanelOut::SessionLine(on) => {
+                    self.ui.session_line = on;
+                    if self.cfg.no_session_line == on {
+                        self.cfg.no_session_line = !on;
+                        let _ = self.cfg.save();
+                    }
+                    self.say(
+                        if on {
+                            "SESSION line on: what is left shows in the status line"
+                        } else {
+                            "SESSION line off"
+                        },
+                        false,
+                    );
+                    self.slots[0].full = true;
+                }
                 PanelOut::Remeasure => {
                     self.panels.machine_line.clear();
                     self.pace.measure(Duration::ZERO);
@@ -5753,6 +5887,10 @@ fn status_chips(conn: &Conn, pal: &Palette, ui: &UiState) -> Vec<Chip> {
     if st.groups_off {
         chips.push(("GROUPS OFF".into(), pal.warn, false));
     }
+    // 1.17 drums: a kit change left notes silent (a click fits them).
+    if let Some((_, n, _)) = &conn.st.kit_notice {
+        chips.push((format!("{KIT_CHIP} {n} SILENT"), pal.warn, true));
+    }
     // 1.6.2 folders: tracks out of sight (a click opens TRACKS).
     let hidden = p.hidden_count();
     if hidden > 0 {
@@ -5926,6 +6064,9 @@ fn draw_status_right(c: &mut Canvas, r: R, chips: &[Chip], pal: &Palette) -> Vec
     }
     hits
 }
+
+/// 1.17 drums: the FIT TO KIT? chip's words (and its click's).
+const KIT_CHIP: &str = "FIT TO KIT?";
 
 /// NIRUDAW's version (shown dim in the status line, the keys card and
 /// Settings).

@@ -40,7 +40,7 @@ pub use projtpl_page::save_template_next;
 #[cfg(test)]
 mod strips_shots; // 1.8.0 strips // 1.9.0 hw
 pub use assist_page::{assist_outs, AHit};
-pub use export_page::{open_on, open_on_songs, Rng as ExportRng};
+pub use export_page::{open_on, open_on_songs, open_on_versions, Rng as ExportRng};
 pub use strips_page::SHit; // 1.11.0 export
 
 /// What a panel wants done.
@@ -62,6 +62,8 @@ pub enum PanelOut {
     Magnetic(bool),
     /// 1.6.3 rec: Settings > TIME: audio edits snap to zero crossings.
     Zero(bool),
+    /// 1.17 session: Settings > TIME: the SESSION line shown or not.
+    SessionLine(bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -174,6 +176,8 @@ enum Hit {
     Magnetic,
     // 1.6.3 rec: the audio editing switches (were in the clip menu).
     Zero,
+    /// 1.17 session
+    SessionLine,
     XFades,
     OnTop,
     ClickOut(ClickOut),
@@ -2879,6 +2883,15 @@ impl Panels {
                     ctx.ui.magnetic,
                     Hit::Magnetic,
                 );
+                // 1.17 session: what is left, in the status line.
+                self.btn(
+                    c,
+                    R::new(b.x + 468.0, y, 150.0, 26.0),
+                    pal,
+                    "SESSION LINE",
+                    ctx.ui.session_line,
+                    Hit::SessionLine,
+                );
                 y += 32.0;
                 c.text(
                     Face::Sans,
@@ -5509,6 +5522,7 @@ impl Panels {
             Hit::Magnetic => out.push(PanelOut::Magnetic(!ctx.ui.magnetic)),
             // 1.6.3 rec
             Hit::Zero => out.push(PanelOut::Zero(!ctx.ui.zero)),
+            Hit::SessionLine => out.push(PanelOut::SessionLine(!ctx.ui.session_line)),
             Hit::XFades => {
                 let on = !ctx.project.xfades;
                 out.push(PanelOut::Op(Op::SetXFades { on }));

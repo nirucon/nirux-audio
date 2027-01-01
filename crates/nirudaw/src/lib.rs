@@ -45,6 +45,7 @@ pub mod iomap; // 1.6.5 io
 pub mod ipc;
 pub mod keepdi;
 pub mod links;
+pub mod loading;
 // 1.8.0 master
 pub mod macros;
 pub mod masters;
@@ -54,6 +55,8 @@ pub mod machine;
 pub mod mediatools;
 pub mod midiedit;
 pub mod mirror;
+pub mod mixlevel; // 1.17 mix
+pub mod mixversions; // 1.17 mix
 pub mod model;
 // 1.6.1 mod
 pub mod modulate;
@@ -75,7 +78,8 @@ pub mod recsafety;
 pub mod retime;
 pub mod rpp;
 pub mod scales;
-// 1.5.2 lyrics
+pub mod session; // 1.17 session
+                 // 1.5.2 lyrics
 pub mod lyricsync;
 pub mod setlist;
 pub mod smf;

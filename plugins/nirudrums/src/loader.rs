@@ -374,7 +374,11 @@ pub fn build(
         let frac = 0.1 + 0.88 * done as f32 / total as f32;
         if frac - last > 0.01 || k + 1 == kit.samples.len() {
             last = frac;
-            if !progress(frac, "Loading") {
+            // 1.17 (NIRUDAW's LOADING): how many samples, too.
+            if !progress(
+                frac,
+                &format!("Loading {}/{} samples", k + 1, kit.samples.len()),
+            ) {
                 return Err("cancelled".into());
             }
         }
@@ -823,6 +827,9 @@ pub fn spawn(
 ) -> Loader {
     let quit = Arc::new(AtomicBool::new(false));
     let q = quit.clone();
+    // The first pass (the project's kit) counts as loading from the start,
+    // so a host never sees the instance ready before its loader looked.
+    shared.watch_loading();
     let run = move || {
         let mut seen = u64::MAX;
         let mut loaded = String::new();
@@ -886,6 +893,7 @@ pub fn spawn(
                     load_into(&shared, &path, mode, &mail, &streamer, &info, &slots, &q);
                 }
                 mail.done_gen.store(g, Ordering::Release);
+                shared.settle_loading(g);
             }
             if let Some(old) = mail.collect() {
                 drop(old);
@@ -921,6 +929,7 @@ fn set_trims(t: &Trims, spec: &crate::pack::KitSpec) {
 }
 
 fn fail(shared: &Shared, info: &Mutex<KitInfo>, slots: &Slots, e: &str) {
+    shared.end_loading(Some(e));
     shared.scope[slots.state].set(3.0);
     bump(shared, slots.gen);
     let mut i = info.lock().unwrap_or_else(|e| e.into_inner());
@@ -946,6 +955,8 @@ fn load_spec(
     sc[slots.progress].set(0.0);
     bump(shared, slots.gen);
     shared.set_status(&format!("Loading {}", short(&spec.name)));
+    let load_name = spec.name.clone();
+    shared.set_loading(&short(&load_name), 0.0);
     let gen0 = shared.strings_gen.load(Ordering::Acquire);
     let (d, made) = match crate::pack::desc(spec, packs, None) {
         Ok(x) => x,
@@ -957,6 +968,7 @@ fn load_spec(
     let mut last_pct = -1;
     let mut progress = |f: f32, phase: &str| -> bool {
         sc[slots.progress].set(f);
+        shared.set_loading(&format!("{}: {phase}", short(&load_name)), f);
         let pct = (f * 100.0) as i32;
         if pct / 10 != last_pct / 10 && pct < 100 {
             last_pct = pct;
@@ -1054,10 +1066,13 @@ fn load_into(
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
     shared.set_status(&format!("Loading {}", short(&name)));
+    let load_name = name.clone();
+    shared.set_loading(&short(&load_name), 0.0);
     let gen0 = shared.strings_gen.load(Ordering::Acquire);
     let mut last_pct = -1;
     let mut progress = |f: f32, phase: &str| -> bool {
         sc[slots.progress].set(f);
+        shared.set_loading(&format!("{}: {phase}", short(&load_name)), f);
         let pct = (f * 100.0) as i32;
         if pct / 10 != last_pct / 10 && pct < 100 {
             last_pct = pct;
@@ -1091,6 +1106,7 @@ fn load_into(
         }
         Err(e) if e == "cancelled" => {}
         Err(e) => {
+            shared.end_loading(Some(&e));
             sc[slots.state].set(3.0);
             bump(shared, slots.gen);
             let mut i = info.lock().unwrap_or_else(|e| e.into_inner());

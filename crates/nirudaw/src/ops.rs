@@ -475,6 +475,12 @@ pub enum Op {
     DiscardPreFeel {
         clips: Vec<u32>,
     },
+    // 1.17 mix
+    /// The project's mix versions and mix hints (`mixversions`).
+    SetMixing {
+        #[serde(default)]
+        mixing: Option<crate::mixversions::Mixing>,
+    },
     /// FEEL off (or on again) for these clips without baking.
     ClipFeel {
         clips: Vec<u32>,
@@ -659,6 +665,7 @@ impl Op {
                 _ => "FEEL off".into(),
             },
             Op::BakeFeel { .. } => "Bake feel".into(),
+            Op::SetMixing { .. } => "Mix versions".into(),
             Op::RestoreFeel { .. } => "Restore pre-feel".into(),
             Op::DiscardPreFeel { .. } => "Discard pre-feel".into(),
             Op::ClipFeel { off: true, .. } => "Feel off for clip".into(),
@@ -1761,6 +1768,10 @@ fn apply_op(p: &mut Project, op: &Op) -> Result<(), String> {
             for (id, st) in states {
                 p.slot_mut(*id).ok_or("no such plugin")?.state = st.clone();
             }
+        }
+        // 1.17 mix
+        Op::SetMixing { mixing } => {
+            p.mixing = mixing.clone().filter(|m| !m.is_empty()).map(Box::new);
         }
         // 1.16 feel
         Op::SetFeel { feel } => {

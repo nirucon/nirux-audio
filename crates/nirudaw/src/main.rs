@@ -22,9 +22,10 @@ const HELP: &str = "nirudaw: the lean DAW of the NIRUX audio suite
   nirudaw export DIR [--midi|--stems|--album [--gap SECS]] [--flac|--wav32|--mp3|--mp3-v0] [--artist NAME] [--normalize LUFS]
                  [--range project|loop|BEAT:BEAT] [--songs all|1,3] [--parts all|1,2] [--tail auto|off|SECS]
                  [--wav16|--flac16 [--shaped]] [--rate 44100|48000] [--level-songs] [--ceiling DBTP]
-                 [--bundle bandcamp|streaming|cd|demo] [--check]
+                 [--bundle bandcamp|streaming|cd|demo] [--versions all|A,C] [--check]
                              the mix, a range, songs or parts one file each, stems,
-                             QUICK MASTER bundles; --check: RELEASE CHECK only
+                             QUICK MASTER bundles; --versions: one file per stored
+                             mix version, named after it; --check: RELEASE CHECK only
   nirudaw rpp DIR            REAPER project (DIR/NAME.RPP)
   nirudaw info DIR
   nirudaw disk DIR           what takes the project folder's space
@@ -92,6 +93,8 @@ const HELP: &str = "nirudaw: the lean DAW of the NIRUX audio suite
                              import-midi FILE [BEAT], export-midi,
                              new NAME [TEMPLATE], open DIR, clock MODE,
                              clockport NAME, clockports,
+                             bake-drums [dry], unbake-all,
+                             store-mix A|B|C [NAME [NOTE]], recall-mix A|B|C,
                              op JSON, send JSON (any message), quit
   nirudaw --version | --help
 ";
@@ -222,6 +225,7 @@ fn positional(args: &[String]) -> Vec<&str> {
                     | "--rate"
                     | "--bundle"
                     | "--ceiling"
+                    | "--versions"
             );
             continue;
         }

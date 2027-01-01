@@ -860,3 +860,43 @@ fn a_kit_change_with_the_same_keys_touches_nothing() {
     };
     assert!(autofit::hook(&p, &mute, std::path::Path::new(NOWHERE)).is_none());
 }
+
+/// 1.17 drums: FIT TO KIT is not automatic. A kit change that leaves
+/// notes silent gives a notice with their number; the click on it fits
+/// the whole part as one undo step of its own.
+#[test]
+fn a_kit_change_asks_before_fitting_and_the_fit_is_one_step() {
+    let (mut p, id, slot) = written_part();
+    let before = part_notes(&p, id);
+    let change = Op::SetSlotState {
+        id: slot,
+        state: with_spec(&p, id, SPEC_MOVED),
+    };
+    let dir = std::path::Path::new(NOWHERE);
+    let n = autofit::notice(&p, &change, dir).expect("the snares and the china go silent");
+    assert_eq!(n.track, id);
+    assert_eq!(n.silent, 3, "{n:?}");
+    assert!(n
+        .text()
+        .starts_with("3 notes have no sound in this kit: FIT TO KIT?"));
+    let mut h = crate::ops::History::default();
+    h.apply(&mut p, &change).unwrap();
+    // Nothing moved with the kit change.
+    assert_eq!(part_notes(&p, id), before);
+    let fit = autofit::fit_track(&p, id, &n.from, dir).expect("the snares move");
+    assert_eq!(fit.moved, 2);
+    h.apply(&mut p, &fit.op).unwrap();
+    let after = part_notes(&p, id);
+    assert_eq!(after.iter().filter(|x| x.2 == 70).count(), 2);
+    // One undo: the notes back, the new kit stays.
+    h.undo(&mut p).unwrap();
+    assert_eq!(part_notes(&p, id), before);
+    assert!(h.can_undo(), "the kit change is its own step");
+    // The same keys: no notice.
+    let (p, id, slot) = written_part();
+    let same = Op::SetSlotState {
+        id: slot,
+        state: with_spec(&p, id, SPEC_SAME),
+    };
+    assert!(autofit::notice(&p, &same, dir).is_none());
+}

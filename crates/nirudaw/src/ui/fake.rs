@@ -33,6 +33,10 @@ pub struct Fake {
     dirty: bool,
     /// `ToEngine::Quit`'s `save`, once the window sent it.
     pub quit_with: Option<bool>,
+    /// 1.17 load: LOADING messages to send (ms after the first window
+    /// connected, the message), as a project's open would.
+    pub load_script: Vec<(u64, crate::loading::Progress)>,
+    load_t0: Option<Instant>,
     /// 1.6.4 devices: `NIRUDAW_FAKE_DEVICES=split` shows a card whose
     /// input and output are two devices (a Scarlett on split PipeWire
     /// profiles); the device in use and its INPUT DEVICE.
@@ -445,6 +449,8 @@ impl Fake {
             clients: Vec::new(),
             dirty: false,
             quit_with: None,
+            load_script: Vec::new(),
+            load_t0: None,
             first_start,
             started: Instant::now(),
             started_beat: 0.0,
@@ -669,8 +675,8 @@ impl Fake {
             }
             // 1.16 drums2: KIT OUTPUTS and UNBAKE as the engine does them;
             // BAKE needs the engine's renderer.
-            ToEngine::KitOutputs { track } => {
-                match crate::drumkit::outputs::ops(&self.project, track) {
+            ToEngine::KitOutputs { track, all } => {
+                match crate::drumkit::outputs::ops_for(&self.project, track, None, all) {
                     Ok(op) => self.handle(who, ToEngine::Op { op }),
                     Err(e) => self.say(&format!("Kit outputs: {e}"), true),
                 }
@@ -685,7 +691,32 @@ impl Fake {
                     Err(e) => self.say(&format!("Unbake: {e}"), true),
                 }
             }
-            ToEngine::Bake { .. } => self.say("Bake renders in the engine", true),
+            ToEngine::Bake { .. } | ToEngine::BakeDrums { .. } => {
+                self.say("Bake renders in the engine", true)
+            }
+            // 1.17: as the engine does them (no plugin states to flush).
+            ToEngine::UnbakeAll => {
+                let all = crate::drumkit::bake::all_baked(&self.project);
+                match crate::drumkit::bake::unbake_ops(&self.project, &all) {
+                    Ok(op) => self.handle(who, ToEngine::Op { op }),
+                    Err(e) => self.say(&format!("Unbake: {e}"), true),
+                }
+            }
+            ToEngine::StoreMix { slot, name, note } => {
+                let op = crate::mixversions::store_op(
+                    &self.project,
+                    slot,
+                    name.as_deref(),
+                    note.as_deref(),
+                );
+                self.handle(who, ToEngine::Op { op })
+            }
+            ToEngine::RecallMix { slot } => {
+                match crate::mixversions::recall_op(&self.project, slot) {
+                    Ok(op) => self.handle(who, ToEngine::Op { op }),
+                    Err(e) => self.say(&e, true),
+                }
+            }
             ToEngine::Undo | ToEngine::Redo => {
                 let what = if m == ToEngine::Undo {
                     self.hist.undo(&mut self.project)
@@ -1064,6 +1095,15 @@ impl Fake {
                     s,
                     framer: Framer::default(),
                 });
+                self.load_t0.get_or_insert_with(Instant::now);
+            }
+            // 1.17 load
+            if let Some(t0) = self.load_t0 {
+                let ms = t0.elapsed().as_millis() as u64;
+                while self.load_script.first().is_some_and(|(at, _)| *at <= ms) {
+                    let (_, p) = self.load_script.remove(0);
+                    self.broadcast(&FromEngine::Loading { p });
+                }
             }
             let mut msgs = Vec::new();
             let mut gone = Vec::new();
