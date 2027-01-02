@@ -30,6 +30,8 @@ pub enum SizeAct {
     DeleteView(u8),
     /// 1.6.3 rec: type a name for a saved view.
     RenameView(u8),
+    /// 1.19 editx: the LAYOUTS heading (says what a view keeps).
+    Layouts,
 }
 
 /// The selected tracks: the selected track (with its edit group while
@@ -196,6 +198,13 @@ pub fn save(p: &Project, slot: u8, scroll_y: f32, scroll_x: f64, ppb: f32) -> Op
     let named = typed.is_some();
     let name = typed.unwrap_or_else(|| view_name(p, slot, &heights));
     let mut views: Vec<SavedView> = p.views.iter().filter(|v| v.slot != slot).cloned().collect();
+    // 1.19 editx: the layout the frame added last time stays until the
+    // frame adds the new one.
+    let layout = p
+        .views
+        .iter()
+        .find(|v| v.slot == slot)
+        .and_then(|v| v.layout.clone());
     views.push(SavedView {
         slot,
         name,
@@ -204,6 +213,7 @@ pub fn save(p: &Project, slot: u8, scroll_y: f32, scroll_x: f64, ppb: f32) -> Op
         scroll_y,
         scroll_x,
         ppb,
+        layout,
     });
     views.sort_by_key(|v| v.slot);
     Op::SetViews { views }
@@ -267,6 +277,11 @@ pub fn menu_items(p: &Project, has_sel: bool, focused: bool) -> Vec<(String, Siz
             "FOCUS ON THE SELECTED TRACKS".into()
         },
         SizeAct::Focus,
+    ));
+    // 1.19 editx: the views are layouts too.
+    v.push((
+        "LAYOUTS: A VIEW KEEPS THE WINDOWS, PANELS AND SPLIT TOO".into(),
+        SizeAct::Layouts,
     ));
     for s in 1..=SLOTS {
         match p.views.iter().find(|x| x.slot == s) {

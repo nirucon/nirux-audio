@@ -4,6 +4,7 @@
 pub mod app;
 // 1.5.2 perf-ui
 pub mod bench;
+pub mod chains; // 1.19 editx
 pub mod checklist;
 pub mod clickset; // 1.6.4 click
 pub mod clipmenu;

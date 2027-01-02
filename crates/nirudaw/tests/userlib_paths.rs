@@ -39,6 +39,8 @@ fn the_user_library_resolves_where_niruvault_looks() {
     assert_eq!(p(&v, "phrases"), cfg.join("drum-phrases.json"));
     assert_eq!(p(&v, "quantize"), cfg.join("quantize-presets.json"));
     assert_eq!(p(&v, "keys"), cfg.join("keys.toml"));
+    // 1.19 editx
+    assert_eq!(p(&v, "chains"), cfg.join("action-chains.json"));
     assert_eq!(p(&v, "desk"), cfg.join("ui.json"));
     assert_eq!(p(&v, "settings"), cfg.join("settings.json"));
     assert_eq!(p(&v, "devices"), cfg.join("devices.json"));
@@ -57,7 +59,11 @@ fn the_user_library_resolves_where_niruvault_looks() {
             "hints_seen",
             "snap",
             "no_zero",
-            "returns_plate"
+            // 1.19 mix
+            "returns_plate",
+            // 1.19 editx
+            "ripple",
+            "colour_rules"
         ])
     );
     assert_eq!(

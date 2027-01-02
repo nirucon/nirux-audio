@@ -163,6 +163,8 @@ pub enum ClipAct {
     Glue,
     Delete,
     Mute(bool),
+    /// 1.19 editx: LOCK (true) or UNLOCK the clips.
+    Lock(bool),
     // 1.16 feel
     /// BAKE FEEL (0), RESTORE PRE-FEEL (1), DISCARD PRE-FEEL (2), FEEL
     /// OFF FOR CLIP (3), FEEL ON FOR CLIP (4).
@@ -718,6 +720,12 @@ fn clip_rows(clip: &Clip, ctx: &Ctx, here: Option<f64>) -> Vec<Row<ClipAct>> {
             },
             ClipAct::Mute(!clip.mute),
         ),
+        // 1.19 editx
+        Row::item(
+            if clip.x.lock { "UNLOCK" } else { "LOCK" },
+            ClipAct::Lock(!clip.x.lock),
+        )
+        .key(key(ctx, "lock")),
     ];
     // 1.16 feel: a MIDI clip of a track in the FEEL band.
     let in_band = ctx
@@ -1165,6 +1173,22 @@ pub fn act(a: &ClipAct, clip: u32, ctx: &Ctx, out: &mut Vec<Action>) -> Local {
             c.mute = *m;
             ch
         }),
+        // 1.19 editx
+        ClipAct::Lock(on) => {
+            each(&ids, ctx, out, |c| {
+                let ch = c.x.lock != *on;
+                c.x.lock = *on;
+                ch
+            });
+            out.push(Action::Say(
+                if *on {
+                    "Locked: not moved, trimmed, split or deleted (Ctrl+L unlocks)"
+                } else {
+                    "Unlocked"
+                }
+                .into(),
+            ));
+        }
         ClipAct::FadeIn(f) | ClipAct::FadeOut(f) => {
             let inn = matches!(a, ClipAct::FadeIn(_));
             let lens: Vec<(u32, u64)> = ids

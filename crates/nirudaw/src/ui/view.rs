@@ -140,6 +140,13 @@ pub struct UiState {
     /// 1.19 mix: the CONSOLE shows the returns only by their plate, in
     /// track order (false: in a RETURNS section right of the master).
     pub returns_plate: bool,
+    // 1.19 editx
+    /// RIPPLE: OFF, TRACK or ALL (the chip next to SNAP, Alt+P).
+    pub ripple: crate::editx::RippleMode,
+    /// COLOUR RULES in use (Settings > TRACKS; empty: off).
+    pub colour_rules: Vec<crate::editx::ColourRule>,
+    /// ACTION CHAINS (Settings > KEYS), the built-in ones first.
+    pub chains: Vec<super::chains::Chain>,
 }
 
 impl UiState {
@@ -262,6 +269,9 @@ impl Default for UiState {
             time_row: true,
             follow: true,
             goto: (0, 0.0),
+            ripple: Default::default(),
+            colour_rules: crate::editx::default_rules(),
+            chains: super::chains::builtin(),
         }
     }
 }
@@ -333,6 +343,14 @@ pub enum UiChange {
     Adaptive(bool),
     /// Magnetic clip edges, markers, play position and loop.
     Magnetic(bool),
+    // 1.19 editx
+    /// RIPPLE OFF, TRACK or ALL.
+    Ripple(crate::editx::RippleMode),
+    /// VIEW `slot` (1 to 4) saved (true) or recalled: the layout beyond
+    /// Record's own look (the views, Mix look, windows, panels, split).
+    Layout(u8, bool),
+    /// The NOTES panel on a tab: 0 PROJECT, 1 TRACK, 2 CLIP.
+    Notes(u8),
 }
 
 /// What a view reads while drawing and handling events.

@@ -29,6 +29,9 @@ use std::time::Instant;
 mod form;
 #[path = "record_stack.rs"]
 mod stack;
+// 1.19 editx
+#[path = "record_editx.rs"]
+mod editx;
 // 1.11.0 merge: far out, the narrow clips as blocks.
 #[path = "record_lod.rs"]
 mod lod;
@@ -175,6 +178,13 @@ enum Drag {
         y0: f32,
         x1: f32,
         y1: f32,
+    },
+    /// 1.19 editx: RAZOR: the lit ranges dragged along time (Alt: a
+    /// copy lands there).
+    RazorMove {
+        x0: f32,
+        x: f32,
+        copy: bool,
     },
     /// 1.6.2 snap: Ctrl+drag on an empty part of the lanes: a time range
     /// over the tracks it crosses.
@@ -597,6 +607,12 @@ pub struct RecordView {
     hover: Option<(f32, f32)>,
     /// The tooltip shown: its text and the control it explains.
     tip: Option<(String, R)>,
+    // 1.19 editx
+    /// The note and lock marks drawn (where, what the tooltip says).
+    ex_marks: Vec<(R, String)>,
+    /// RAZOR: the time ranges added with Ctrl+Shift+drag (besides
+    /// `trange`).
+    trange_more: Vec<(f64, f64, Vec<u32>)>,
     /// 1.5.1 clock: the GO TO already shown.
     goto_seen: u64,
     /// While drawing a growing clip: its peaks (timeline sample of the
@@ -1249,6 +1265,8 @@ impl RecordView {
             drag: None,
             hover: None,
             tip: None,
+            ex_marks: Vec::new(),
+            trange_more: Vec::new(),
             goto_seen: 0,
             live_wave: None,
             live_head: false,
@@ -2421,6 +2439,9 @@ impl RecordView {
                 }
             },
             SizeAct::SaveView(slot) => {
+                // 1.19 editx: the frame adds the layout (views, windows,
+                // panels, split) to the view saved.
+                out.push(Action::Ui(UiChange::Layout(*slot, true)));
                 let op = sizes::save(p, *slot, self.scroll_y, self.scroll_x, self.ppb);
                 out.push(Action::Say(format!(
                     "Saved VIEW {slot}: F{} brings it back",
@@ -2439,6 +2460,10 @@ impl RecordView {
                     }
                     scroll = v.scroll_y;
                     out.push(Action::Say(v.name.clone()));
+                    // 1.19 editx: and the rest of the layout.
+                    if v.layout.is_some() {
+                        out.push(Action::Ui(UiChange::Layout(*slot, false)));
+                    }
                     let op = sizes::changes(p, &v.heights);
                     if op.is_none() {
                         self.scroll_y = scroll.max(0.0);
@@ -2463,6 +2488,13 @@ impl RecordView {
                         slot + 4
                     )));
                 }
+                None
+            }
+            // 1.19 editx
+            SizeAct::Layouts => {
+                out.push(Action::Say(
+                    "A VIEW (F5 to F8) keeps the track sizes, scroll and zoom, and the layout: the view, the Mix look, detached windows and their places, the open panel and the Edit split (Shift+F5 to F8 saves)".into(),
+                ));
                 None
             }
             SizeAct::DeleteView(slot) => {
@@ -3227,8 +3259,18 @@ impl RecordView {
                 }
             }
         }
-        // A line before the track group.
+        // 1.19 editx: RIPPLE, lit when on.
         let lay = self.tool_layout(g);
+        let rip = ctx.ui.ripple;
+        two_line_chip(
+            c,
+            lay[6],
+            pal,
+            "RIPPLE",
+            rip.label(),
+            rip != crate::editx::RippleMode::Off,
+        );
+        // A line before the track group.
         c.rect(
             R::new(lay[3].x - 3.0, lay[3].y + 3.0, 1.0, lay[3].h - 6.0),
             Rgb::BLACK,
@@ -3292,30 +3334,33 @@ impl RecordView {
         [b[0], b[1], b[2], b[3]]
     }
 
-    /// The toolbar: SNAP, the grid, AUTO, then the track group: + TRACK,
-    /// SIZE and FOCUS (1.6.3 rec; two-line chips like SNAP and the grid).
-    fn tool_layout(&self, g: &Geo) -> [R; 6] {
+    /// The toolbar: SNAP, the grid, RIPPLE (1.19; index 6), AUTO, then
+    /// the track group: + TRACK, SIZE and FOCUS (1.6.3 rec; two-line
+    /// chips like SNAP and the grid).
+    fn tool_layout(&self, g: &Geo) -> [R; 7] {
         let r = g.tool;
         let y = g.ruler.y + 3.0;
         let h = RULER - 6.0;
-        // 1.6.2 snap: the snap mode and the grid are two-line chips.
-        let (ws, gap, group) = if r.w >= 220.0 {
-            ([40.0, 42.0, 36.0, 28.0, 26.0, 30.0], 3.0, 3.0)
+        // In the order drawn: SNAP, GRID, RIPPLE, AUTO, + TRACK, SIZE,
+        // FOCUS; `at` is each one's index in the result.
+        let at = [0usize, 1, 6, 2, 3, 4, 5];
+        let (ws, gap, group, edge) = if r.w >= 220.0 {
+            ([34.0, 36.0, 32.0, 30.0, 20.0, 24.0, 28.0], 2.0, 2.0, 5.0)
         } else {
-            ([34.0, 36.0, 30.0, 22.0, 21.0, 24.0], 1.0, 1.0)
+            ([26.0, 28.0, 26.0, 24.0, 20.0, 20.0, 22.0], 1.0, 1.0, 4.0)
         };
-        let mut x = r.x + 6.0;
-        let mut out = [R::default(); 6];
+        let mut x = r.x + edge;
+        let mut out = [R::default(); 7];
         for (i, wd) in ws.iter().enumerate() {
-            if i == 3 {
+            if i == 4 {
                 // A little more space before the track group.
                 x += group;
             }
-            out[i] = R::new(x, y, *wd, h);
+            out[at[i]] = R::new(x, y, *wd, h);
             x += wd + gap;
         }
         // What is left goes to + TRACK's chip.
-        let spare = (r.right() - 6.0 - (x - gap)).max(0.0);
+        let spare = (r.right() - edge - (x - gap)).max(0.0);
         out[3].w += spare;
         out[4].x += spare;
         out[5].x += spare;
@@ -3645,6 +3690,7 @@ impl RecordView {
             0 => "Snap: GRID, BAR or FREE (click; right click goes back; Shift while dragging: the other)",
             1 => "The grid: ADAPT follows the zoom, or a fixed grid (click; keys 1 to 7, 0 ADAPTIVE, Shift+T triplets)",
             2 => "Automation: AUTO plays it, TOUCH and LATCH write it (click; right click goes back)",
+            6 => "RIPPLE: OFF, TRACK (later clips on the track follow a delete, move or trim) or ALL (everything later follows: tracks, markers, automation, parts, tempo); Alt+P",
             3 => "Add a track (N, Ctrl+T)",
             4 => "Track sizes and the saved views F5 to F8 (right click: all one size smaller; Ctrl+Alt+Up/Down)",
             _ => "FOCUS: the selected tracks LARGE, the rest COMPACT; again: the sizes before (Alt+F)",
@@ -3754,7 +3800,10 @@ impl RecordView {
                 // 1.7.0 timing
                 - if t.x.time_offset_ms != 0.0 { 48.0 } else { 0.0 }
                 // 1.16 feel
-                - if t.x.feel.is_some() { 52.0 } else { 0.0 };
+                - if t.x.feel.is_some() { 52.0 } else { 0.0 }
+                // 1.19 editx: the padlock and the note mark.
+                - if t.x.lock { 14.0 } else { 0.0 }
+                - if t.x.notes.trim().is_empty() { 0.0 } else { 14.0 };
             let shown = w::fit(c, Face::Sans, 11.5, room, &name);
             w::text_in(
                 c,
@@ -3822,6 +3871,14 @@ impl RecordView {
                     self.feel_marks.remove(&t.id);
                 }
             }
+            // 1.19 editx: the padlock and the note after the tags.
+            let mx = self
+                .feel_marks
+                .get(&t.id)
+                .or_else(|| self.offset_marks.get(&t.id))
+                .map(|r| r.right() + 3.0)
+                .unwrap_or(tx);
+            self.ex_header_marks(c, t, mx, name_r.cy(), pal);
         }
         let b = self.header_buttons(g, row);
         let hov = |r: R| self.tip.as_ref().is_some_and(|(_, tr)| *tr == r);
@@ -4468,6 +4525,10 @@ impl RecordView {
             c.rrect_stroke(vr.shrink(1.0), 3.5, pal.accent, 1.0, 2.0);
         } else {
             c.rrect_stroke(vr.shrink(0.5), 4.0, Rgb::BLACK, 0.45, 1.0);
+        }
+        // 1.19 editx: the note and the padlock.
+        if !ghost {
+            self.ex_clip_marks(c, vr, clip, t, fg);
         }
     }
 
@@ -5470,6 +5531,7 @@ impl RecordView {
 impl RecordView {
     fn body_draw(&mut self, c: &mut Canvas, r: R, ctx: &Ctx) {
         self.last_r.set(r);
+        self.ex_marks.clear();
         // 1.6.2 snap: the zoom the ADAPTIVE grid follows.
         super::snap::set_view(self.ppb, false);
         let pal = ctx.pal;
@@ -6306,7 +6368,8 @@ impl RecordView {
                     out.push(Action::Redraw);
                 }
                 let tip = if self.drag.is_none() {
-                    self.header_tip(&g, ctx, m.x, m.y)
+                    self.ex_tip(m.x, m.y)
+                        .or_else(|| self.header_tip(&g, ctx, m.x, m.y))
                         .or_else(|| self.tool_tip(&g, m.x, m.y))
                         .or_else(|| self.zoom_tip(&g, ctx, m.x, m.y))
                         .or_else(|| self.stack_tip(&g, ctx, m.x, m.y))
@@ -6411,6 +6474,10 @@ impl RecordView {
         // 1.6.2 sizes: the size keys and the views (F5 to F8).
         if let Some(act) = self.size_key(k) {
             self.size_act(&act, ctx, out);
+            return true;
+        }
+        // 1.19 editx: markers, lock, ripple, razor delete.
+        if self.ex_key(k, ctx, out) {
             return true;
         }
         // Ctrl+Alt+D: a copy of the selected track (with its clips).
@@ -6760,6 +6827,7 @@ impl RecordView {
         let ch = k.ch().map(|c| c.to_ascii_lowercase());
         if k.key == Some(Key::Escape) && self.trange.is_some() && !k.ctrl && !k.alt {
             self.trange = None;
+            self.trange_more.clear();
             out.push(Action::Say("Range cleared".into()));
             return true;
         }
@@ -7849,9 +7917,14 @@ impl RecordView {
 
     /// Whether (x, y) is inside the time range.
     fn in_trange(&self, g: &Geo, x: f32, y: f32, ctx: &Ctx) -> bool {
-        let Some((b0, b1, tracks)) = &self.trange else {
-            return false;
-        };
+        // 1.19 editx: any of the razor ranges.
+        self.all_ranges()
+            .iter()
+            .any(|r| self.in_range(g, x, y, (r.0, r.1, &r.2), ctx))
+    }
+
+    fn in_range(&self, g: &Geo, x: f32, y: f32, r: (f64, f64, &[u32]), ctx: &Ctx) -> bool {
+        let (b0, b1, tracks) = (&r.0, &r.1, r.2);
         let b = self.beat_of(g, x);
         if b < *b0 || b > *b1 {
             return false;
@@ -7873,8 +7946,8 @@ impl RecordView {
 
     fn draw_trange(&self, c: &mut Canvas, g: &Geo, ctx: &Ctx) {
         let pal = ctx.pal;
-        let tl = g.tl();
-        // While drawing: the rectangle as dragged.
+        // While drawing: the rectangle as dragged (with the ranges kept
+        // by Ctrl+Shift).
         if let Some(Drag::TimeRange { x0, y0, x1, y1 }) = &self.drag {
             let r = R::new(
                 x0.min(*x1),
@@ -7885,11 +7958,18 @@ impl RecordView {
             c.rect(r, pal.accent, 0.16);
             c.rect(R::new(r.x, r.y, 1.0, r.h), pal.accent, 0.9);
             c.rect(R::new(r.right() - 1.0, r.y, 1.0, r.h), pal.accent, 0.9);
-            return;
         }
-        let Some((b0, b1, tracks)) = &self.trange else {
-            return;
-        };
+        // 1.19 editx: every razor range; dragged, where it lands.
+        let d = self.razor_drag_by(g, ctx);
+        for (b0, b1, tracks) in self.all_ranges() {
+            self.draw_razor_range(c, g, ctx, (b0 + d, b1 + d, &tracks));
+        }
+    }
+
+    fn draw_razor_range(&self, c: &mut Canvas, g: &Geo, ctx: &Ctx, r: (f64, f64, &[u32])) {
+        let pal = ctx.pal;
+        let tl = g.tl();
+        let (b0, b1, tracks) = (&r.0, &r.1, r.2);
         let (xa, xb) = (
             self.x_of(g, *b0).max(tl.x),
             self.x_of(g, *b1).min(tl.right()),
@@ -7950,13 +8030,23 @@ impl RecordView {
                 ext.push(ToEngine::Extend { clip: c.id, b0, b1 });
             }
         }
+        // 1.19 editx: RAZOR: what is in the ranges (clips of any kind,
+        // open automation) out, in one step.
         let mut items = vec![(
+            "DELETE WHAT IS IN THE RANGE  (DELETE)".to_string(),
+            MenuAct::Do(Op::Razor {
+                ranges: self.razor_spans(),
+                by: 0.0,
+                copy: false,
+            }),
+        )];
+        items.push((
             "GLUE TO RANGE".to_string(),
             MenuAct::Send(ToEngine::Glue {
                 ids: Vec::new(),
                 range: Some((b0, b1, tracks.clone())),
             }),
-        )];
+        ));
         if !ext.is_empty() {
             items.push(("EXTEND CLIP TO RANGE".to_string(), MenuAct::SendAll(ext)));
         }
@@ -8210,6 +8300,11 @@ impl RecordView {
                             R::default(),
                         ));
                     } else if let Some((_, MenuAct::Do(op))) = menu.items.get(i) {
+                        // 1.19 editx: a razor edit uses its ranges up.
+                        if matches!(op, Op::Razor { .. }) {
+                            self.trange = None;
+                            self.trange_more.clear();
+                        }
                         out.push(Action::Op(op.clone()));
                     } else if let Some((_, MenuAct::Send(m))) = menu.items.get(i) {
                         out.push(Action::Send(m.clone()));
@@ -8221,6 +8316,7 @@ impl RecordView {
                         self.trange = None;
                     } else if let Some((_, MenuAct::ClearRange)) = menu.items.get(i) {
                         self.trange = None;
+                        self.trange_more.clear();
                     } else if let Some((_, MenuAct::Stack(act))) = menu.items.get(i) {
                         let act = act.clone();
                         self.stack_act(&act, (menu.at.x, menu.at.y), ctx, out);
@@ -8300,6 +8396,14 @@ impl RecordView {
                     self.size_act(&SizeAct::Focus, ctx, out);
                     return true;
                 }
+            }
+            // 1.19 editx: RIPPLE OFF, TRACK, ALL (right click goes back).
+            let rr = self.tool_layout(g)[6];
+            if rr.contains(x, y) {
+                let m = ctx.ui.ripple.step(button == 3);
+                out.push(Action::Ui(UiChange::Ripple(m)));
+                out.push(Action::Say(m.say().into()));
+                return true;
             }
             let b = self.tool_buttons(g);
             if b[0].contains(x, y) {
@@ -8650,6 +8754,11 @@ impl RecordView {
         }
         // 1.12.0 auto: a click anywhere else keeps the lane (REMOVE? goes).
         self.lane_arm = None;
+        // 1.19 editx: RAZOR ranges (drag them, Ctrl+Shift+drag adds one,
+        // Ctrl+drag over MIDI makes one).
+        if self.ex_down(m, button, double, g, row.as_ref(), ctx, out) {
+            return true;
+        }
         // Timeline.
         match row.map(|r| r.kind) {
             Some(RowKind::Lane(ti, li)) => {
@@ -9805,6 +9914,15 @@ impl RecordView {
                 });
                 out.push(Action::Redraw);
             }
+            // 1.19 editx
+            Drag::RazorMove { x0, .. } => {
+                self.drag = Some(Drag::RazorMove {
+                    x0,
+                    x: m.x,
+                    copy: m.mods.alt,
+                });
+                out.push(Action::Redraw);
+            }
             Drag::NewClip {
                 track,
                 row_y,
@@ -10257,6 +10375,8 @@ impl RecordView {
                     new_clip(track, start, len, out);
                 }
             }
+            // 1.19 editx
+            Drag::RazorMove { x0, x, copy } => self.razor_move_up(g, x0, x, copy, ctx, out),
             Drag::TimeRange { x0, y0, x1, y1 } => {
                 self.trange = self.time_range_of(g, (x0, y0), (x1, y1), ctx);
                 if let Some((a, b, tracks)) = &self.trange {
@@ -13860,7 +13980,10 @@ mod sizes_tests {
             let mut out = Vec::new();
             v.mouse(&mv(1.0, 1.0), r, &fx.ctx(), &mut out);
             let g = v.geo(r, &fx.ctx());
-            let b = v.tool_layout(&g);
+            let lay = v.tool_layout(&g);
+            let mut b = lay;
+            // 1.19 editx: RIPPLE (index 6) sits after the grid.
+            b.sort_by(|a, c| a.x.total_cmp(&c.x));
             for (i, x) in b.iter().enumerate() {
                 assert!(
                     x.x >= g.tool.x && x.right() <= g.tool.right() - 4.0,
@@ -13873,7 +13996,7 @@ mod sizes_tests {
                 }
             }
             let (sr, fr) = v.size_chips(&g).unwrap();
-            assert_eq!((sr, fr), (b[4], b[5]));
+            assert_eq!((sr, fr), (lay[4], lay[5]));
             assert!(!g.parts.contains(sr.cx(), sr.cy()));
             assert!(v
                 .tool_tip(&g, fr.cx(), fr.cy())

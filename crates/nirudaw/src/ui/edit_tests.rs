@@ -68,6 +68,9 @@ impl Fx {
                     }
                     UiChange::Adaptive(v) => self.ui.adaptive = v,
                     UiChange::Magnetic(v) => self.ui.magnetic = v,
+                    // 1.19 editx
+                    UiChange::Ripple(v) => self.ui.ripple = v,
+                    UiChange::Layout(..) | UiChange::Notes(_) => {}
                 },
                 // 1.6.5 tracks: the picked tracks, as the frame keeps them.
                 Action::SelectTracks { tracks, primary } => {

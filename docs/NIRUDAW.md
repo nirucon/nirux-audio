@@ -651,6 +651,13 @@ ready to use:
   field under the SIZE chip; `Enter` keeps the name (saved with the
   project, and kept when the view is saved again), an empty name gives
   the view its own name back, `Escape` leaves it as it was.
+- **Layouts** (1.19): a view saved also keeps the rest of the screen:
+  the view in the main window, the Mix look, which views were in their
+  own windows and where those windows were, the panel that was open
+  (TRACKS, NOTES, MARKERS, SETLIST, DISK, VERSIONS, HISTORY, MASTER
+  PRESETS) and the Edit split with its share. `F5` to `F8` bring all of
+  it back. Views saved before 1.19 bring back the tracks only, as before.
+  The SIZE menu has a LAYOUTS heading over the views.
 
 Sizes glide to their new height. They are saved with the project but are
 not undo steps (like dragging a track's height), and they never change
@@ -1080,6 +1087,105 @@ SNARE, TOMS, OH and ROOM), **Guitars folder** (GUITARS with GTR L and GTR R
 panned wide and a DI) and **Vocals folder** (VOCALS with LEAD on NIRUSTRIP,
 DOUBLE and HARMONY a little lower). SAVE AS TEMPLATE on a folder of your
 own saves the folder with everything in it.
+
+### Notes: the project's, a track's and a clip's
+
+NOTES (`Ctrl+Alt+N`, again to close) keeps text with the project: the
+lyrics, the tuning, the gear and the settings used, what is left to do.
+Its tabs are PROJECT, TRACK (the selected track) and CLIP (the selected
+clip). Type as in any text field; `Enter` starts a new line, `Up` and
+`Down` move between lines, a paste of several lines keeps them. Every
+change is kept at once, and the typing of one note is one undo step.
+
+A track or clip with a note shows a small note mark (a page with lines)
+on its header or in the clip's bottom right corner; the mouse over it
+shows the note's first lines. COMMANDS (`Ctrl+K`) finds notes by any
+word in them ("NOTE GTR L: capo 2"), and running one selects the track
+or clip and opens NOTES on it. The project's note goes into the RPP
+export as REAPER's Project Notes. Projects without notes are unchanged.
+
+### Markers: drop, name, step through
+
+- `Shift+M` in Record drops a marker at the play position (also while
+  playing or recording) and opens its name for typing: `Enter` keeps it,
+  `Escape` keeps the number it got (M1, M2...). A double-click on the
+  ruler still drops one where you click.
+- `Alt+Left` and `Alt+Right` go to the previous and the next marker
+  (good moments too); the status line names it and its bar.
+- MARKERS (`Ctrl+Alt+M`, formerly GOOD MOMENTS) lists every marker, part,
+  song and good moment in time order with its bar, time and length. A
+  click (or `Enter`) jumps there; NAME (or `F2`) renames it in the list,
+  COL gives it the next colour, X (or `Delete`) removes it. All of them
+  are undo steps. Good moments (`Ctrl+M`, `G` in Live) are in the same
+  list, in their own colour.
+
+Export can render "between markers" (see Export): the spans from one
+marker to the next, the last one to the end of the song, good moments
+left out.
+
+### Ripple editing
+
+RIPPLE in the toolbar (between the grid and AUTO, `Alt+P`) has three
+settings. OFF (the default) edits as before. TRACK: a delete, a move or
+trimming a clip's end moves the later clips on the same track (and its
+edit group while group editing is on) by the same amount, so a gap
+closes or opens. ALL: everything later follows, on every track: the
+clips, the automation, the markers, the parts and songs, the lyrics, the
+loop and punch, and tempo and meter changes, as deleting bars does. Each
+edit with its ripple is one undo step. RIPPLE is kept in `ui.json` with
+the other desk settings. Moving the left edge of a clip does
+not ripple.
+
+### Razor edits: time ranges over every kind of lane
+
+`Ctrl` + drag makes a time range over the tracks it crosses: on an empty
+part of a lane as before, and now also over MIDI clips and the open
+automation lanes. `Ctrl+Shift` + drag adds another range and keeps the
+ones there, so several pieces of the song can be lit at once. Then:
+
+- drag a lit range along time to move what is in it (clips are cut at
+  the range's edges, automation points come along); hold `Alt` while
+  dragging for a copy. What was where it lands is replaced.
+- `Delete` takes out what is in the ranges (clips of any kind and the
+  open automation), with RIPPLE closing the gap when it is on.
+- a right click on a range gives the same menu as before (GLUE,
+  EXTEND, LOOP, CLEAR) with DELETE WHAT IS IN THE RANGE first.
+
+Every razor edit is one undo step. `Escape` clears the ranges. Ranges
+move in time only (not to other tracks).
+
+### Lock
+
+LOCK in the clip menu and the track menu (`Ctrl+L`: the selected clips,
+else the selected track; again to unlock) keeps clips as they are: moves,
+trims, nudges, splits, deletes, razor edits and ripple refuse to change
+them and the status line says what is locked. A locked track also takes
+no new clips. Locked clips and tracks show a padlock. Renaming, colour,
+mute and notes still work on them. Insert and delete bars are not
+stopped by a lock.
+
+### Colour rules
+
+Settings > TRACKS > COLOUR RULES gives new tracks a colour from their
+name, and renamed ones whose colour still came from a rule. A rule is
+words and a colour; the longest word that matches wins, short words
+(OH, DI) only as a whole word (OH2 counts). The defaults suit the
+owner's kind of sessions:
+
+| Words | Colour |
+| --- | --- |
+| KICK, SNARE, OH, ROOM, DRUM, TOM | BLOOD |
+| GTR, GUIT, DI | RUST |
+| BASS | NAVY |
+| VOC, VOX | BONE |
+| SYNTH, DRONE, PAD | PLUM |
+| SHAMAN, PERC, FRAME | MOSS |
+
+ADD takes words (with commas) and the colour on the button beside them;
+X removes a rule; THE DEFAULT RULES puts the defaults back. APPLY TO ALL
+NOW colours every track of the project by the rules in one undo step. A
+colour picked by hand in the track menu is never changed by a rule. No
+rules: nothing is coloured. The rules are kept in `ui.json`.
 
 ## Instruments, presets and effects
 
@@ -4075,6 +4181,30 @@ picked track has **SEND n TRACKS TO >**: **NEW RETURN (NIRUVERB)** (a
 new reverb return and a send at -12 dB from each, one undo step) or a
 return there is (only the tracks not sending to it yet).
 
+### Mix versions: A, B and C
+
+The Mix header has three buttons, A, B and C, each a stored mix of the
+same song. A version keeps every channel's fader, pan, trim, mute, solo,
+phase and send levels, the effects' settings and bypass, and the
+master's fader and effects; the clips and instruments are not in it.
+
+- A click on an empty letter stores the mix as it is. A click on a
+  stored one brings it back (HEAR MIX A), as one undo step; the letter
+  of the version you hear is lit.
+- A right click opens its menu: HEAR MIX A, STORE THE MIX AS A (REPLACE
+  when one is stored), NAME... (such as LOUDER VOCALS), NOTE... (such as
+  "more vocal, less guitar"), CLEAR and EXPORT ALL VERSIONS... The
+  tooltip shows the name and the note.
+- Export: ALL MIX VERSIONS (also EXPORT ALL MIX VERSIONS... in TOOLS >
+  MIX and COMMANDS) renders every stored version to its own file named
+  after it, with the same format and master settings. From the command
+  line: `nirudaw export DIR --versions all` or `--versions A,C`.
+- `nirudaw ctl store-mix A [NAME [NOTE]]` and `nirudaw ctl recall-mix A`
+  do the same from a script.
+
+The versions are kept in the project (the optional `mixing` field);
+projects from before 1.17 load as before.
+
 ### Strip presets
 
 A strip preset (1.8.0) is a ready channel for one job: an ordered chain
@@ -4614,8 +4744,8 @@ drops a marker named GOOD 1, GOOD 2... at the play position, in moss
 green, as one undo step. While Live records, the same moment is written
 to the take's `markers.txt` (seconds into the files, as labels Audacity
 and REAPER can import), because in Live the song position jumps between
-parts. `Ctrl+Alt+M` lists the good moments: a click jumps there, X or
-`Delete` takes one away.
+parts. MARKERS (`Ctrl+Alt+M`) lists them with the other markers, parts
+and songs: a click jumps there, X or `Delete` takes one away.
 
 ### A backup laptop
 
@@ -5248,6 +5378,24 @@ A key is written as `Ctrl+`, `Alt+` and `Shift+` before the key's name
 in the file Settings writes. A file that cannot be read is left alone and
 the defaults are used; Settings says why.
 
+### Action chains and cycle actions
+
+Settings > KEYS > ACTION CHAINS: a chain runs several commands from one
+key or MIDI control. NEW ACTION CHAIN makes one and opens its name;
+ADD STEP opens COMMANDS to pick a step (any command, also one that is
+greyed now), X removes a step. KEY waits for the key to give it (a key
+another action or chain has is refused, and says who has it), LEARN
+binds it to a pad, button or pedal like any action, TRY runs it. CYCLE
+makes each press run the next step instead of all of them (a footswitch
+that goes record, stop, play...). A step that cannot run when the chain
+reaches it stops the chain and the status line says why. Chains are in
+COMMANDS too, under CHAINS.
+
+NEW VOCAL TAKE is built in: it keeps the take being recorded and starts
+a new one (`stop_keep`, then `record`). Chains are kept in
+`~/.config/nirudaw/action-chains.json` (one entry per chain, the shape
+the NIRUDAW library syncs item by item).
+
 The defaults:
 
 | Key | What | | Key | What |
@@ -5303,6 +5451,10 @@ The defaults:
 | `Ctrl+Alt+B` | BASS FOLLOW for the selected track | | `Space`, `A` | BASS FOLLOW: PREVIEW, A/B |
 | `Ctrl+Alt+Shift+T` | TRIGGER for the picked audio tracks | | `Space`, `A` | TRIGGER: PREVIEW, A/B |
 | `L`, `N` | TRIGGER: LEARN, AUTO SPLIT | | `1` to `8` | TRIGGER: pick a slot and hear it |
+| `Shift+M` | Record: a marker at the play position (type its name) | | `Alt+Left`, `Alt+Right` | Record: the previous, the next marker |
+| `Ctrl+Alt+M` | MARKERS | | `Ctrl+Alt+N` | NOTES |
+| `Ctrl+L` | Record: lock or unlock the selected clips (else the track) | | `Alt+P` | Record: RIPPLE OFF, TRACK, ALL |
+| `Ctrl+Shift` + drag | Record: one more razor range | | drag a lit range (`Alt`: copy) | Record: move what is in it |
 
 The version you run shows quietly at the right end of the status line, in
 Settings and on the `?` card.

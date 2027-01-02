@@ -356,6 +356,9 @@ fn allowed(o: &Op) -> bool {
             | Op::SetPunch { .. }
             | Op::SetXFades { .. }
             | Op::SetLane { .. }
+            // 1.19 editx: a ripple with a grouped delete or move (the UI
+            // names the group's tracks; no partner op of its own).
+            | Op::Ripple { .. }
     )
 }
 

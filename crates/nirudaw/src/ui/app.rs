@@ -28,6 +28,11 @@ pub const TOP: f32 = 50.0;
 pub const STATUS: f32 = 22.0;
 /// The header strip of a detached view's window.
 pub const DOCK: f32 = 26.0;
+// 1.19 editx: lock, ripple, colour rules, action chains, layouts.
+#[path = "app_editx.rs"]
+mod editx;
+pub use editx::ExOut;
+
 /// The slim wooden cheeks beside Record and Edit (the suite's wood on).
 pub const SIDE_CHEEK: f32 = 7.0;
 /// The strip between Record and the Edit split.
@@ -103,6 +108,12 @@ pub enum PanelKind {
     /// A HARDWARE INSERT's settings, PING, PRINT and CAPTURE.
     Hw {
         slot: u32,
+    },
+    // 1.19 editx
+    /// NOTES: the project's (tab 0), the selected track's (1) or clip's
+    /// (2).
+    Notes {
+        tab: u8,
     },
 }
 
@@ -536,6 +547,8 @@ pub struct App {
     pace: Pace,
     last_frame: Instant,
     input_at: Instant,
+    // 1.19 editx
+    ex: editx::ExState,
 }
 
 /// A view's context from the App's fields (separate borrows).
@@ -660,6 +673,7 @@ impl App {
             pace: Pace::new(),
             last_frame: Instant::now(),
             input_at: Instant::now(),
+            ex: Default::default(),
         };
         // 1.5.2 perf-ui: the machine's profile, measured at the first start.
         match crate::machine::stored() {
@@ -679,6 +693,8 @@ impl App {
         app.ui.session_line = !app.cfg.no_session_line;
         // 1.19 mix
         app.ui.returns_plate = app.cfg.returns_plate;
+        // 1.19 editx: RIPPLE, COLOUR RULES, ACTION CHAINS.
+        app.ex_init();
         // 1.6.2 snap: the snap mode, grid, ADAPTIVE and magnetic.
         if let Some(s) = app.cfg.snap {
             app.ui.set_snap_saved(&s);
@@ -1069,6 +1085,8 @@ impl App {
             self.act(out);
         }
         if ch.project {
+            // 1.19 editx: COLOUR RULES on new and renamed tracks.
+            self.auto_colour();
             self.open_new_clip();
             // An open undo history follows the project.
             if matches!(self.panels.kind(), Some(PanelKind::History)) {
@@ -1077,6 +1095,10 @@ impl App {
         }
         // Keys a controller pressed (MIDI learned for a key).
         for id in std::mem::take(&mut self.conn.st.keys_in) {
+            // 1.19 editx: a MIDI-learned action chain.
+            if self.chain_learned(&id) {
+                continue;
+            }
             if let Some(k) = super::keymap::Keymap::press(&id) {
                 self.raw_key = true;
                 let m = self.main_id();
@@ -2204,6 +2226,10 @@ impl App {
         // Changed keys (Settings > Keys) become the actions' default keys,
         // unless a view is taking text.
         let typing = v.is_some_and(|v| self.views.get(v).typing());
+        // 1.19 editx: a key given to an action chain runs it.
+        if !typing && !self.raw_key && self.chain_key(&k) {
+            return;
+        }
         let k = if typing || self.raw_key {
             k
         } else {
@@ -2233,6 +2259,10 @@ impl App {
                     let ctx = ctx!(self);
                     self.views.get(v).key(&k, &ctx, &mut out)
                 };
+                // 1.19 editx: RIPPLE on Record's edits.
+                if v == ViewId::Record {
+                    out = self.with_ripple(out);
+                }
                 self.act(out);
                 if taken {
                     return;
@@ -2286,6 +2316,10 @@ impl App {
     }
 
     fn global_key(&mut self, k: &KeyEvent, v: Option<ViewId>) {
+        // 1.19 editx: NOTES (Ctrl+Alt+N).
+        if self.ex_global_key(k) {
+            return;
+        }
         let st = self.conn.st.status.clone();
         let p = self.conn.st.project.clone();
         let ch = k.ch().map(|c| c.to_ascii_lowercase());
@@ -2684,6 +2718,12 @@ impl App {
     }
 
     fn op(&mut self, op: Op) {
+        // 1.19 editx: LOCK refuses edits of locked clips and tracks; a
+        // saved view takes the layout along.
+        if self.lock_refused(&op) {
+            return;
+        }
+        let op = self.with_layout(op);
         self.no_inputs_hint(&op);
         self.conn.send(&ToEngine::Op { op });
     }
@@ -2956,6 +2996,12 @@ impl App {
         use super::cmdpal::Out;
         match o {
             Out::Keep => self.cmdpal = Some(p),
+            // 1.19 editx: a step for an action chain.
+            Out::Run(c) if self.ex.pick.is_some() => self.picked_step(c.id, &c.label),
+            Out::Close if self.ex.pick.is_some() => {
+                self.ex.pick = None;
+                self.open_panel(PanelKind::Settings);
+            }
             Out::Close => {}
             Out::Run(c) => self.run_cmd(c.run),
             Out::Why(w) => {
@@ -3064,6 +3110,18 @@ impl App {
                 super::panels::open_on_versions();
                 self.open_panel(PanelKind::Export);
             }
+            // 1.19 editx
+            Run::App(AppCmd::Chain(i)) => self.run_chain(i as usize),
+            Run::App(AppCmd::Note(tab, id)) => {
+                let mut out = Vec::new();
+                match tab {
+                    1 => out.push(Action::SelectTrack(Some(id))),
+                    2 => out.push(Action::SelectClips(vec![id])),
+                    _ => {}
+                }
+                self.act(out);
+                self.open_panel(PanelKind::Notes { tab });
+            }
             // 1.12.0 auto
             Run::App(AppCmd::LaneLastTouched) => {
                 self.conn.send(&ToEngine::LaneLastTouched);
@@ -3096,6 +3154,7 @@ impl App {
                     let ctx = ctx!(self);
                     self.views.record.pick_clip_act(a, &ctx, &mut out);
                 }
+                let out = self.with_ripple(out);
                 self.act(out);
             }
             Run::Track(it) => {
@@ -3607,6 +3666,10 @@ impl App {
                         s.full = true;
                     }
                 }
+                // 1.19 editx: RIPPLE on Record's edits.
+                if v == ViewId::Record {
+                    out = self.with_ripple(out);
+                }
                 self.act(out);
             }
             Target::Panel => {
@@ -4067,8 +4130,11 @@ impl App {
                     self.all_full();
                 }
                 Action::Show(v) => self.show(v),
+                Action::Ui(u) if self.ex_ui(&u) => {}
                 Action::Ui(u) => {
                     match u {
+                        // 1.19 editx: taken by `ex_ui` above.
+                        UiChange::Ripple(_) | UiChange::Layout(..) | UiChange::Notes(_) => {}
                         UiChange::Snap(b) => {
                             self.ui.snap = b;
                             self.save_snap();
@@ -4183,6 +4249,8 @@ impl App {
             match o {
                 PanelOut::Send(m) => self.send_engine(m),
                 PanelOut::Op(op) => self.op(op),
+                // 1.19 editx
+                PanelOut::Ex(o) => self.ex_out(o),
                 PanelOut::Say(s, e) => self.say(&s, e),
                 PanelOut::Select(t) => self.act(vec![Action::SelectTrack(Some(t))]),
                 PanelOut::BindKey(id, chord, swap) => {

@@ -29,6 +29,9 @@ pub mod dropimport; // 1.11.0 proj
 pub mod drumkit; // 1.7.0 kit
 pub mod drummer; // 1.16 drummer
 pub mod drumsmidi; // 1.5.2 drums
+pub mod editx; // 1.19 editx
+#[cfg(test)]
+mod editx_tests; // 1.19 editx
 pub mod engine;
 pub mod export;
 pub mod feel; // 1.16 feel

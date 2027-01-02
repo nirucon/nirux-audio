@@ -60,6 +60,18 @@ pub struct UiConfig {
     /// order (Settings > TIME: RETURNS), not right of the master.
     #[serde(default)]
     pub returns_plate: bool,
+    // 1.19 editx
+    /// RIPPLE OFF, TRACK or ALL in Record.
+    #[serde(default, skip_serializing_if = "is_off")]
+    pub ripple: crate::editx::RippleMode,
+    /// COLOUR RULES (Settings > TRACKS); None: the built-in ones, empty:
+    /// none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub colour_rules: Option<Vec<crate::editx::ColourRule>>,
+}
+
+fn is_off(m: &crate::editx::RippleMode) -> bool {
+    *m == crate::editx::RippleMode::Off
 }
 
 pub fn dir() -> PathBuf {

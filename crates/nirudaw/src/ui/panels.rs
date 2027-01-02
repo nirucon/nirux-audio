@@ -35,6 +35,9 @@ mod export_page; // 1.11.0 export
 mod hw_shots;
 mod io_page; // 1.6.5 io
 mod projtpl_page;
+// 1.19 editx
+mod editx_page;
+pub use editx_page::{mark_rows, MarkRow, XHit};
 mod strips_page; // 1.8.0 strips // 1.11.0 proj
 pub use projtpl_page::save_template_next;
 #[cfg(test)]
@@ -67,6 +70,9 @@ pub enum PanelOut {
     /// 1.19 mix: Settings > TIME: the CONSOLE's returns right of the
     /// master (false) or only their plate, in track order (true).
     ReturnsPlate(bool),
+    // 1.19 editx
+    /// COLOUR RULES, ACTION CHAINS: for the frame.
+    Ex(super::app::ExOut),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,6 +135,8 @@ enum Hit {
     HwI(hw_page::HHit),
     // 1.11.0 proj
     Ptpl(projtpl_page::PHit),
+    // 1.19 editx
+    Edx(editx_page::XHit),
     Field(Field),
     Save,
     SaveAs,
@@ -339,6 +347,8 @@ pub struct Panels {
     new_name: TextEdit,
     // 1.11.0 proj
     ptpl: projtpl_page::PtplUi,
+    // 1.19 editx
+    edx: editx_page::EdxUi,
     filter: TextEdit,
     addr: TextEdit,
     track_name: TextEdit,
@@ -691,6 +701,7 @@ impl Panels {
             save_as: TextEdit::new("").with_max_len(60),
             new_name: TextEdit::new("").with_max_len(60),
             ptpl: Default::default(),
+            edx: Default::default(),
             filter: TextEdit::new("").with_max_len(30),
             addr: TextEdit::new("").with_max_len(80),
             track_name: TextEdit::new("").with_max_len(32),
@@ -910,6 +921,11 @@ impl Panels {
                 self.hw_prefill = true;
                 None
             }
+            // 1.19 editx
+            PanelKind::Notes { tab } => {
+                self.notes_opened(tab);
+                None
+            }
             _ => None,
         };
         if let PanelKind::Presets { plugin, .. } = &kind {
@@ -995,7 +1011,9 @@ impl Panels {
             return R::new(area.x - wd + wd * shown, area.y, wd, area.h);
         }
         let wide = (self.open == Some(PanelKind::Settings)
-            && (self.tab == KEYS_TAB || self.tab == io_page::IO_TAB))
+            && (self.tab == KEYS_TAB
+                || self.tab == io_page::IO_TAB
+                || self.tab == editx_page::CHAINS_TAB))
             || self.open == Some(PanelKind::Assist);
         let wd = if wide {
             (area.w * 0.6).clamp(560.0, 820.0).min(area.w)
@@ -1099,7 +1117,8 @@ impl Panels {
             PanelKind::Versions => "VERSIONS",
             PanelKind::History => "UNDO HISTORY",
             PanelKind::Setlist => "SETLIST",
-            PanelKind::Moments => "GOOD MOMENTS",
+            PanelKind::Moments => "MARKERS",
+            PanelKind::Notes { .. } => "NOTES",
             PanelKind::Disk => "DISK AND MEDIA",
             PanelKind::Reamp { .. } => "REAMP",
             PanelKind::Soundcheck { .. } => "SOUNDCHECK",
@@ -1151,7 +1170,8 @@ impl Panels {
                 self.draw_setlist(c, body, st, pal);
                 self.draw_setlist_songs(c, body, ctx);
             }
-            PanelKind::Moments => self.draw_moments(c, body, ctx),
+            PanelKind::Moments => self.draw_markers(c, body, ctx),
+            PanelKind::Notes { .. } => self.draw_notes(c, body, ctx),
             PanelKind::Disk => self.draw_disk(c, body, st, ctx),
             PanelKind::Reamp { track } => self.draw_reamp(c, body, track, st, ctx),
             PanelKind::Soundcheck { track } => self.draw_soundcheck(c, body, track, st, ctx),
@@ -1696,94 +1716,6 @@ impl Panels {
         }
     }
 
-    /// The GOOD markers in time order: click jumps there, X removes one.
-    fn draw_moments(&mut self, c: &mut Canvas, b: R, ctx: &Ctx) {
-        let pal = ctx.pal;
-        let mut y = b.y;
-        for line in [
-            "Good moments dropped while playing (G in Live, Ctrl+M anywhere, the",
-            "marker pedal in Live). A click jumps there; a Live take has them in",
-            "its markers.txt too (seconds into the files).",
-        ] {
-            c.text(Face::Sans, 9.5, b.x, y, Align::Left, pal.label, 1.0, line);
-            y += 14.0;
-        }
-        y += 8.0;
-        let list = R::new(b.x, y, b.w, b.bottom() - y);
-        w::well(c, list, pal);
-        let ms = moments(ctx.project);
-        if ms.is_empty() {
-            c.text(
-                Face::Sans,
-                10.5,
-                list.x + 12.0,
-                list.y + 12.0,
-                Align::Left,
-                pal.label,
-                1.0,
-                "None yet.",
-            );
-            return;
-        }
-        let rh = 28.0;
-        let rows = ((list.h - 8.0) / rh).floor().max(1.0) as usize;
-        self.sel = self.sel.min(ms.len() - 1);
-        if self.sel >= self.scroll + rows {
-            self.scroll = self.sel + 1 - rows;
-        } else if self.sel < self.scroll {
-            self.scroll = self.sel;
-        }
-        for (k, m) in ms.iter().enumerate().skip(self.scroll).take(rows) {
-            let rr = R::new(
-                list.x + 4.0,
-                list.y + 4.0 + (k - self.scroll) as f32 * rh,
-                list.w - 8.0,
-                rh - 2.0,
-            );
-            self.hit(rr, Hit::Moment(k));
-            if k == self.sel {
-                c.rrect(rr, 3.0, pal.accent, 0.18);
-            }
-            c.rrect(
-                R::new(rr.x, rr.y, 3.0, rr.h),
-                1.5,
-                super::edit::track_color(crate::control::GOOD_COLOR, pal),
-                1.0,
-            );
-            let (bar, beat, _) = ctx.tm.bar_of(m.beat + 1e-9);
-            let at = format!(
-                "BAR {}.{}   {}",
-                bar + 1,
-                beat + 1,
-                crate::tempo::format_secs(ctx.tm.beat_to_secs(m.beat))
-            );
-            c.text(
-                Face::Sans,
-                12.0,
-                rr.x + 12.0,
-                rr.y + 6.0,
-                Align::Left,
-                pal.text,
-                1.0,
-                &m.name,
-            );
-            c.text(
-                Face::Mono,
-                9.5,
-                rr.x + 110.0,
-                rr.y + 8.0,
-                Align::Left,
-                pal.label,
-                1.0,
-                &at,
-            );
-            let xr = R::new(rr.right() - 34.0, rr.y + 3.0, 30.0, rr.h - 6.0);
-            self.btn(c, xr, pal, "X", false, Hit::MomentRemove(k));
-        }
-        // 1.11.0 nav: a scroll bar when the list is longer than the view.
-        self.list_bar(c, list, ms.len(), rows, pal);
-    }
-
     fn section(c: &mut Canvas, x: f32, y: f32, pal: &Palette, text: &str) {
         w::caps(c, x, y, Align::Left, pal, text, 8.0);
     }
@@ -2295,6 +2227,7 @@ impl Panels {
                 (1, "CONTROLLERS"),
                 (2, "MIRROR"),
                 (3, "TIME"),
+                (editx_page::TRACKS_TAB, "TRACKS"),
                 (KEYS_TAB, "KEYS"),
                 (assist_page::ASSIST_TAB, "ASSIST"),
             ],
@@ -2857,6 +2790,9 @@ impl Panels {
                 }
             }
             KEYS_TAB => self.draw_keys(c, b, y, st, ctx),
+            // 1.19 editx
+            editx_page::TRACKS_TAB => self.draw_tracks_settings(c, b, y, ctx),
+            editx_page::CHAINS_TAB => self.draw_chains(c, b, y, ctx),
             io_page::IO_TAB => self.draw_io(c, b, y, st, pal),
             assist_page::ASSIST_TAB => self.draw_assist_settings(c, b, y, ctx),
             _ => {
@@ -3175,7 +3111,7 @@ impl Panels {
         let keys = &ctx.ui.keys;
         self.field(
             c,
-            R::new(b.x, y, (b.w - 140.0).min(320.0), 24.0),
+            R::new(b.x, y, (b.w - 270.0).min(320.0), 24.0),
             pal,
             Field::Filter,
         );
@@ -3198,6 +3134,15 @@ impl Panels {
             "RESET ALL",
             false,
             Hit::KeyResetAll,
+        );
+        // 1.19 editx
+        self.btn(
+            c,
+            R::new(b.right() - 250.0, y, 124.0, 24.0),
+            pal,
+            "ACTION CHAINS",
+            false,
+            Hit::Edx(XHit::ChainsPage(true)),
         );
         y += 32.0;
         let note = match &keys.error {
@@ -4945,6 +4890,10 @@ impl Panels {
                 return true;
             }
         }
+        // 1.19 editx: NOTES, MARKERS, COLOUR RULES, ACTION CHAINS.
+        if self.ex_key(k, &kind, ctx, out) {
+            return true;
+        }
         if k.key == Some(Key::Escape) {
             if self.focus.is_some()
                 && !matches!(
@@ -5259,6 +5208,8 @@ impl Panels {
             Hit::Mod(h) => self.mods_hit(h, ctx, out),
             Hit::Strip(h) => self.strips_hit(h, st, ctx, out),
             Hit::Ptpl(h) => self.ptpl_hit(h, out),
+            // 1.19 editx
+            Hit::Edx(h) => self.ex_hit(h, ctx, out),
             Hit::HwI(h) => {
                 if let Some(PanelKind::Hw { slot }) = self.open.clone() {
                     self.hw_hit(h, slot, st, ctx, out);

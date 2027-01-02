@@ -84,6 +84,14 @@ pub enum TrackField {
     AuxFrom(Option<crate::model::AuxFrom>),
     /// BAKE's record (`TrackX::baked`).
     Baked(Option<crate::model::Baked>),
+    // 1.19 editx
+    /// The track's notes (`TrackX::notes`).
+    Notes(String),
+    /// LOCK (`TrackX::lock`).
+    Lock(bool),
+    /// A colour from COLOUR RULES: like `Color`, but not a colour chosen
+    /// by hand (`TrackX::color_set` stays).
+    AutoColor(u8),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -492,6 +500,35 @@ pub enum Op {
         clips: Vec<u32>,
         off: bool,
     },
+    // 1.19 editx
+    /// NOTES: a clip's note (typing merges into one undo step).
+    SetClipNotes {
+        clip: u32,
+        notes: String,
+    },
+    /// RIPPLE: what starts at or after `from` moves by `by` beats (earlier
+    /// when negative): the clips of `tracks` (none: every track) but not
+    /// `keep`, their automation; with every track also the master's
+    /// automation, markers, lyrics, parts, songs, the loop and punch, and
+    /// tempo and meter changes (`editx::shift_later`).
+    Ripple {
+        from: f64,
+        by: f64,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tracks: Vec<u32>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        keep: Vec<u32>,
+    },
+    /// RAZOR: the time ranges' contents (clips of any kind and the open
+    /// automation lanes of their tracks) taken out (`by` 0, no `copy`),
+    /// moved by `by` beats, or copied there (`editx::razor`).
+    Razor {
+        ranges: Vec<crate::editx::Span>,
+        #[serde(default)]
+        by: f64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        copy: bool,
+    },
     /// Several Ops as one undo step.
     Batch {
         ops: Vec<Op>,
@@ -521,6 +558,9 @@ impl Op {
                     | TrackField::AutoOpen(_)
                     | TrackField::AutoH(_),
                 ..
+            } | Op::SetTrack {
+                field: TrackField::AutoColor(_),
+                ..
             } | Op::FollowTempo { .. }
                 | Op::SetHeights { .. }
                 | Op::SetViews { .. }
@@ -540,6 +580,8 @@ impl Op {
                     TrackField::TimeOffset(_) => "offset",
                     // 1.16 feel: the chip's amount drag.
                     TrackField::Feel(Some(_)) => "feel",
+                    // 1.19 editx: notes typed are one step.
+                    TrackField::Notes(_) => "notes",
                     _ => return None,
                 }
             )),
@@ -559,6 +601,9 @@ impl Op {
             // 1.16 feel: a knob's drag is one step.
             Op::SetFeel { .. } => Some("feel".into()),
             Op::SetClickLevel { .. } => Some("click:level".into()),
+            // 1.19 editx
+            Op::SetNotes { .. } => Some("notes:project".into()),
+            Op::SetClipNotes { clip, .. } => Some(format!("clipnotes:{clip}")),
             Op::Retime { step: true, .. } => Some("time:step".into()),
             // An edit with its linked parts' copies merges like the edit.
             Op::Batch { ops }
@@ -628,6 +673,11 @@ impl Op {
                 TrackField::AuxFrom(None) => "Own input".into(),
                 TrackField::Baked(Some(_)) => "Bake".into(),
                 TrackField::Baked(None) => "Unbake".into(),
+                // 1.19 editx
+                TrackField::Notes(_) => "Track notes".into(),
+                TrackField::Lock(true) => "Lock track".into(),
+                TrackField::Lock(false) => "Unlock track".into(),
+                TrackField::AutoColor(_) => "Colour rule".into(),
                 _ => "Track setting".into(),
             },
             Op::AddSlot { plugin, .. } => format!("Add {}", plugin.to_uppercase()),
@@ -707,6 +757,17 @@ impl Op {
             Op::RemoveMod { .. } => "Delete modulator".into(),
             Op::SetHeights { .. } => "Track sizes".into(),
             Op::SetViews { .. } => "Views".into(),
+            // 1.19 editx
+            Op::Ripple { .. } => "Ripple".into(),
+            Op::SetClipNotes { .. } => "Clip notes".into(),
+            Op::Razor { by, copy, .. } => if *copy {
+                "Copy range"
+            } else if *by != 0.0 {
+                "Move range"
+            } else {
+                "Delete range"
+            }
+            .into(),
             Op::Batch { ops } => ops.first().map(|o| o.describe()).unwrap_or_default(),
         }
     }
@@ -1246,7 +1307,10 @@ fn apply_op(p: &mut Project, op: &Op) -> Result<(), String> {
                     }
                     t.name = v
                 }
-                TrackField::Color(v) => t.color = v,
+                TrackField::Color(v) => {
+                    t.color = v;
+                    t.x.color_set = true;
+                }
                 TrackField::Gain(v) => t.gain_db = v.clamp(-24.0, 24.0),
                 TrackField::Volume(v) => t.volume_db = v.clamp(-144.0, 12.0),
                 TrackField::Pan(v) => t.pan = v.clamp(-1.0, 1.0),
@@ -1294,6 +1358,10 @@ fn apply_op(p: &mut Project, op: &Op) -> Result<(), String> {
                 TrackField::MidiFrom(v) => t.x.midi_from = v,
                 TrackField::AuxFrom(v) => t.x.aux_from = v,
                 TrackField::Baked(v) => t.x.baked = v,
+                // 1.19 editx
+                TrackField::Notes(v) => t.x.notes = v,
+                TrackField::Lock(v) => t.x.lock = v,
+                TrackField::AutoColor(v) => t.color = v,
             }
             if matches!(field, TrackField::Output(_)) && has_cycle(p) {
                 return Err("that would make a loop of busses".into());
@@ -1872,6 +1940,21 @@ fn apply_op(p: &mut Project, op: &Op) -> Result<(), String> {
         }
         Op::SetName { name } => p.name = name.clone(),
         Op::SetNotes { notes } => p.notes = notes.clone(),
+        // 1.19 editx
+        Op::SetClipNotes { clip, notes } => {
+            let tid = p.find_clip(*clip).ok_or("no such clip")?.0.id;
+            let t = track_mut(p, tid)?;
+            for c in t.clips.iter_mut().filter(|c| c.id == *clip) {
+                Arc::make_mut(c).x.notes = notes.clone();
+            }
+        }
+        Op::Ripple {
+            from,
+            by,
+            tracks,
+            keep,
+        } => crate::editx::shift_later(p, *from, *by, tracks, keep),
+        Op::Razor { ranges, by, copy } => crate::editx::razor(p, ranges, *by, *copy),
         Op::InsertTime { at, len } => crate::arrange::insert_time(p, *at, *len),
         Op::DeleteTime { start, end } => {
             crate::arrange::delete_time(p, *start, *end);

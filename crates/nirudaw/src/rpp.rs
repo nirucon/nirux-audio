@@ -116,6 +116,14 @@ pub fn render(p: &Project) -> String {
     let mut o = String::new();
     let _ = writeln!(o, "<REAPER_PROJECT 0.1 \"7.0/nirudaw\" 0");
     let _ = writeln!(o, "  RIPPLE 0");
+    // 1.19 editx: the project's NOTES (REAPER's Project Notes).
+    if !p.notes.trim().is_empty() {
+        let _ = writeln!(o, "  <NOTES 0 2");
+        for line in p.notes.lines() {
+            let _ = writeln!(o, "    |{line}");
+        }
+        let _ = writeln!(o, "  >");
+    }
     let _ = writeln!(o, "  SAMPLERATE {} 0 0", p.sample_rate);
     let (num, den) = tm.meter_at(0.0);
     let _ = writeln!(o, "  TEMPO {} {num} {den}", f(tm.bpm_at(0.0)));
@@ -812,6 +820,18 @@ mod tests {
             color: 0,
         });
         p
+    }
+
+    // 1.19 editx
+    #[test]
+    fn project_notes_go_out_as_reapers_project_notes() {
+        let mut p = project();
+        assert!(!render(&p).contains("<NOTES"));
+        p.notes = "Tuning: D standard\nTo do: vocals".into();
+        let out = render(&p);
+        assert!(out.contains("  <NOTES 0 2\n    |Tuning: D standard\n    |To do: vocals\n  >\n"));
+        let root = parse(&out);
+        assert_eq!(root.kids("NOTES").len(), 1);
     }
 
     #[test]

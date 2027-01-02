@@ -554,7 +554,10 @@ pub fn show_locked(op: &Op) -> bool {
         | Op::CopyTime { .. }
         | Op::PasteSection { .. }
         | Op::MoveTime { .. }
-        | Op::LinkParts { .. } => true,
+        | Op::LinkParts { .. }
+        // 1.19 editx
+        | Op::Ripple { .. }
+        | Op::Razor { .. } => true,
         Op::Batch { ops } => ops.iter().any(show_locked),
         _ => false,
     }
