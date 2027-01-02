@@ -365,6 +365,38 @@ impl RecordView {
     }
 }
 
+impl RecordView {
+    // 1.21 import
+    /// The LOSSY badge in the clip's lower left corner (`vr`: its visible
+    /// part): the clip was imported from a lossy file (MP3, Ogg Vorbis).
+    /// Its tooltip says which.
+    pub(super) fn lossy_badge(&mut self, c: &mut Canvas, vr: R, format: &str) {
+        if let Some(r) = lossy_badge_rect(vr) {
+            c.rrect(r, 2.0, Rgb::BLACK, 0.5);
+            c.text(
+                Face::Mono,
+                7.0,
+                r.cx(),
+                r.y + 1.5,
+                Align::Center,
+                Rgb(236, 200, 120),
+                1.0,
+                "LOSSY",
+            );
+            self.ex_marks.push((
+                r,
+                format!("Imported from {format}, a lossy file: a lossless source sounds better"),
+            ));
+        }
+    }
+}
+
+/// Where the LOSSY badge goes on a clip whose visible part is `vr`
+/// (None: too small for it).
+pub(super) fn lossy_badge_rect(vr: R) -> Option<R> {
+    (vr.w >= 64.0 && vr.h >= 26.0).then(|| R::new(vr.x + 4.0, vr.bottom() - 13.0, 32.0, 11.0))
+}
+
 /// A note as a tooltip: its first lines.
 fn note_tip(text: &str) -> String {
     let lines: Vec<&str> = text
@@ -391,6 +423,49 @@ fn note_tip(text: &str) -> String {
 mod tests {
     use super::*;
     use crate::ui::edit_tests::{demo, tmpdir};
+
+    // 1.21 import
+    #[test]
+    fn the_lossy_badge_sits_in_the_corner_of_a_clip_big_enough() {
+        let vr = R::new(100.0, 40.0, 200.0, 60.0);
+        let r = lossy_badge_rect(vr).unwrap();
+        assert!(vr.contains(r.x, r.y) && vr.contains(r.right(), r.bottom()));
+        assert!(r.x < vr.cx(), "the left corner (the marks take the right)");
+        assert!(lossy_badge_rect(R::new(0.0, 0.0, 40.0, 60.0)).is_none());
+        assert!(lossy_badge_rect(R::new(0.0, 0.0, 200.0, 20.0)).is_none());
+    }
+
+    #[test]
+    fn a_clip_from_an_mp3_draws_its_lossy_badge_with_a_tooltip() {
+        let dir = tmpdir("ex-lossy");
+        let mut fx = demo(&dir);
+        let audio = crate::ui::edit_tests::AUDIO;
+        for t in fx.p.tracks.iter_mut() {
+            for c in Arc::make_mut(t).clips.iter_mut() {
+                if c.id == audio {
+                    if let ClipData::Audio { ext, .. } = &mut Arc::make_mut(c).data {
+                        ext.lossy = Some("MP3".into());
+                    }
+                }
+            }
+        }
+        fx.version += 1;
+        let mut v = RecordView::new(Default::default(), Rc::new(RefCell::new(PeakCache::new())));
+        let mut pm = tiny_skia::Pixmap::new(1600, 900).unwrap();
+        let mut fonts = niruaudio::gui::canvas::Fonts::new();
+        let mut c = Canvas::new(&mut pm, 1.0, &mut fonts);
+        v.draw(&mut c, R::new(0.0, 41.0, 1600.0, 835.0), &fx.ctx());
+        let (r, tip) = v
+            .ex_marks
+            .iter()
+            .find(|m| m.1.contains("MP3"))
+            .cloned()
+            .expect("the badge's tooltip");
+        assert!(tip.contains("lossy"), "{tip}");
+        assert_eq!(v.ex_tip(r.cx(), r.cy()).map(|t| t.0), Some(tip));
+        // Only that clip has one.
+        assert_eq!(v.ex_marks.iter().filter(|m| m.1.contains("lossy")).count(), 1);
+    }
 
     fn key(ch: &str, ctrl: bool, alt: bool, shift: bool) -> KeyEvent {
         KeyEvent {

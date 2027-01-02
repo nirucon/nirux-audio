@@ -8690,6 +8690,149 @@ fn a_take_survives_a_killed_engine_and_the_second_copy_is_the_same() {
     );
 }
 
+// 1.21 recover
+/// MIDI TAKE RECOVERY: the notes, a controller and a bend played into an
+/// armed instrument track survive an engine killed in the take (SIGKILL):
+/// the next open offers the MIDI take and RECOVER puts the clip a stop
+/// would have made where it was played, one undo step.
+#[test]
+fn a_midi_take_survives_a_killed_engine() {
+    let mut e = Engine::start("recover-midi", &[("NIRUDAW_AUTOSAVE", "600")]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "RECMIDI".into(),
+        template: Template::SynthAndAudio,
+    });
+    let (mut p, dir) = c.project();
+    let synth = track(&p, "SYNTH");
+    let mut click = p.click.clone();
+    click.count_in = 0;
+    for op in [
+        Op::SetClick { click },
+        Op::SetTrack {
+            id: synth,
+            field: TrackField::Arm(true),
+        },
+    ] {
+        let o = c.op(op);
+        follow(&mut p, &o);
+    }
+    c.send(ToEngine::Select { track: Some(synth) });
+    c.send(ToEngine::Save);
+    let _ = c.project();
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Locate { beat: 4.0 },
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Record,
+    });
+    let t = Instant::now();
+    while !c.status().recording {
+        assert!(t.elapsed() < Duration::from_secs(5));
+    }
+    std::thread::sleep(Duration::from_millis(150));
+    for k in [60u8, 64, 67] {
+        c.send(ToEngine::Midi {
+            data: [0x90, k, 100],
+            track: None,
+        });
+        std::thread::sleep(Duration::from_millis(150));
+        c.send(ToEngine::Midi {
+            data: [0x80, k, 0],
+            track: None,
+        });
+    }
+    c.send(ToEngine::Midi {
+        data: [0xB0, 1, 90],
+        track: None,
+    });
+    c.send(ToEngine::Midi {
+        data: [0xE0, 0, 0x50],
+        track: None,
+    });
+    // The journal takes the events a few times a second.
+    let t = Instant::now();
+    let midi_file = || {
+        std::fs::read_dir(dir.join("recjournal"))
+            .ok()
+            .and_then(|mut d| d.next())
+            .and_then(|f| f.ok())
+            .map(|f| std::fs::read_to_string(f.path()).unwrap_or_default())
+            .unwrap_or_default()
+    };
+    while midi_file().lines().count() < 8 {
+        assert!(
+            t.elapsed() < Duration::from_secs(5),
+            "the MIDI reaches the journal: {}",
+            midi_file()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(c.status().recording);
+    e.child.kill().unwrap();
+    let j = std::fs::read_to_string(dir.join("recjournal.json")).unwrap();
+    assert!(
+        j.contains("\"midi\"") && j.contains("\"started\": true"),
+        "{j}"
+    );
+
+    e.restart();
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::Open {
+        dir: dir.clone(),
+        autosave: false,
+    });
+    let offers = c.wait(20.0, |m| match m {
+        FromEngine::Recover { offers } if !offers.is_empty() => Some(offers.clone()),
+        _ => None,
+    });
+    assert_eq!(offers.len(), 1, "{offers:?}");
+    let o = &offers[0];
+    assert!(o.midi && o.cut, "{o:?}");
+    assert_eq!((o.track, o.notes), (synth, 3));
+    // On a bar line at or before beat 4 (where recording started), like
+    // the clip a stop makes.
+    assert!(o.at_secs <= 2.0 + 1e-9 && o.secs >= 2.0, "{o:?}");
+    c.send(ToEngine::RecoverTakes {
+        picks: vec![(o.entry.clone(), o.file.clone())],
+        forget: true,
+    });
+    let op = c.applied();
+    let Op::Batch { ops } = &op else {
+        panic!("{op:?}")
+    };
+    let Some(Op::AddClip { track: t, clip }) = ops.first() else {
+        panic!("{ops:?}")
+    };
+    assert_eq!(*t, synth);
+    assert!((clip.start - o.at_secs * 2.0).abs() < 1e-6, "start {}", clip.start);
+    let m = clip.midi().unwrap();
+    // The first note where it was played: after the 150 ms from beat 4.
+    let first = clip.start + m.notes[0].0;
+    assert!(first > 4.0 && first < 4.8, "first note at beat {first}");
+    let keys: Vec<u8> = m.notes.iter().map(|n| n.key()).collect();
+    assert_eq!(keys, [60, 64, 67]);
+    for n in &m.notes {
+        assert_eq!(n.vel(), 100);
+        assert!((n.len() - 0.3).abs() < 0.1, "length {}", n.len());
+    }
+    assert!(m.lane(1).is_some() && m.lane(CC_PITCHBEND).is_some());
+    let t = Instant::now();
+    while dir.join("recjournal.json").exists() || dir.join("recjournal").exists() {
+        assert!(t.elapsed() < Duration::from_secs(5), "answered");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    c.send(ToEngine::Undo);
+    let (u, _) = c.project();
+    assert_eq!(
+        u.track(synth).unwrap().clips.len(),
+        p.track(synth).unwrap().clips.len()
+    );
+}
+
 // 1.20 free time
 /// FREE TIME: no count-in, and after a take on the guide the window is
 /// told to open TEMPO FROM PLAYING on it.

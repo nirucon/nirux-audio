@@ -68,6 +68,27 @@
   AMBIENT style. Kit parts may carry `words` of their own (ORGAN, KÖR,
   HORN, TIMPANI, WIND, NIRUDDS ...), tried before the roles; the roles of
   track names and the other kits are unchanged.
+### Recording
+
+- **MIDI take recovery**: the MIDI played into armed instrument tracks
+  (notes, controllers, pitch bend, aftertouch, program changes) also goes
+  to `recjournal/<take>.midi` in the project folder while recording, on
+  the journal's thread. RECOVER n TAKES lists MIDI takes with their
+  notes and places the clip the stop would have made (loop passes, FROM
+  CURSOR, punch ranges and punches on the fly, RECORD QUANTIZE, MERGE and
+  REPLACE); takes the project already has are not offered.
+
+### Import
+
+- **MP3 and Ogg Vorbis drops come in gapless**: the encoder delay and
+  padding are taken away (the LAME/Xing Info header of an MP3, the
+  granule positions of an Ogg file), so the audio starts on the sample it
+  had (MP3s came in about 50 ms late before); an ID3v1 or APE tag no
+  longer costs the last MP3 frame. Named from the title tag, a small
+  LOSSY badge on the clip (clip field `ext.lossy`), stored as 32-bit
+  float WAV like every import, the original untouched. One file dropped
+  on a track is now decoded on the import thread too. Ogg Opus and M4A
+  (AAC) are named as not supported.
 
 ## 0.70.0 (2027-01-02, NIRUDAW 1.20.0)
 

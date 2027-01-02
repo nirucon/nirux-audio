@@ -22,8 +22,20 @@
 //! does not (the project file may be opened instead of it). The entries
 //! of an engine that is gone stay until they are recovered, discarded or
 //! used by the project.
+//!
+//! 1.21: MIDI takes too. The notes, controllers, pitch bend and program
+//! changes played while recording are held by the engine until the stop;
+//! now they also go to a file of their own (`recjournal/ID.midi`, one
+//! line per message, appended on the journal's thread a few times a
+//! second; the audio thread only pushes them to its queue as before).
+//! Recovered, they become the clip a stop would have made (loop passes,
+//! FROM CURSOR, punch ranges and punches on the fly, RECORD QUANTIZE and
+//! the MIDI record mode: MERGE and REPLACE work on the project as it is).
+//! A MIDI take counts as in the project when every note of it is there.
 use crate::engine::media::{parse_head, repair};
-use crate::model::{next_take_name, AudioTake, Clip, ClipData, Project, TrackKind};
+use crate::model::{
+    next_take_name, AudioTake, Clip, ClipData, MidiTake, Project, Track, TrackKind,
+};
 use crate::ops::Op;
 use crate::tempo::TempoMap;
 use serde::{Deserialize, Serialize};
@@ -82,6 +94,40 @@ pub struct Entry {
     #[serde(default)]
     pub ended: bool,
     pub tracks: Vec<JTrack>,
+    /// 1.21: the MIDI recorded on armed instrument tracks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub midi: Option<JMidi>,
+}
+
+/// 1.21 recover: a recording's MIDI (the events are in `file`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct JMidi {
+    /// The events, relative to the project folder (`midi_file`).
+    pub file: String,
+    pub tracks: Vec<JMidiTrack>,
+    /// How far the events are moved back (the output latency and the
+    /// mix's delay), samples.
+    pub md: i64,
+    /// RECORD QUANTIZE (beats, 0 off) and the MIDI record mode
+    /// (`overdub`) when it started.
+    #[serde(default)]
+    pub rq: f64,
+    #[serde(default)]
+    pub over: u8,
+    /// Punch on the fly (REC while playing): the span punched in counts.
+    #[serde(default)]
+    pub fly: bool,
+}
+
+/// An armed instrument track of a recording.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct JMidiTrack {
+    pub track: u32,
+    /// The track's name and instrument then (a track deleted since comes
+    /// back with them).
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<String>,
 }
 
 /// One track's file of a recording.
@@ -115,6 +161,16 @@ pub struct Offer {
     pub when: u64,
     /// The recording was still going on (the engine stopped in it).
     pub cut: bool,
+    /// 1.21: a MIDI take (`file` is the events file and `#track`), and
+    /// its notes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub midi: bool,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub notes: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 /// This engine's session: its process and start time.
@@ -134,6 +190,7 @@ pub fn load(dir: &Path) -> Journal {
 /// an empty one removes the file.
 pub fn save(dir: &Path, j: &Journal) -> Result<(), String> {
     let path = dir.join(FILE);
+    prune_midi(dir, j);
     if j.entries.is_empty() {
         return match std::fs::remove_file(&path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
@@ -148,6 +205,514 @@ pub fn save(dir: &Path, j: &Journal) -> Result<(), String> {
         let _ = f.sync_data();
     }
     std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+}
+
+// ------------------------------------------------------------ 1.21 MIDI
+
+/// The folder of the MIDI journal files (in the project folder).
+pub const MIDI_DIR: &str = "recjournal";
+
+/// The MIDI events file of entry `id`, relative to the project folder.
+pub fn midi_file(id: &str) -> String {
+    let id: String = id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("{MIDI_DIR}/{id}.midi")
+}
+
+/// MIDI files no entry names go (an entry recovered, discarded or
+/// saved); the folder goes when it is empty.
+fn prune_midi(dir: &Path, j: &Journal) {
+    let d = dir.join(MIDI_DIR);
+    let Ok(rd) = std::fs::read_dir(&d) else {
+        return;
+    };
+    let keep: Vec<&str> = j
+        .entries
+        .iter()
+        .filter_map(|e| e.midi.as_ref().map(|m| m.file.as_str()))
+        .collect();
+    for f in rd.flatten() {
+        let name = format!("{MIDI_DIR}/{}", f.file_name().to_string_lossy());
+        if !keep.contains(&name.as_str()) {
+            let _ = std::fs::remove_file(f.path());
+        }
+    }
+    let _ = std::fs::remove_dir(&d);
+}
+
+/// The lines of MIDI events ((timeline sample, message, loop pass)) and
+/// punches on the fly ((timeline sample, in, loop pass)) in a journal
+/// file: `e SAMPLE PASS B0 B1 B2` and `p SAMPLE 1|0 PASS`.
+pub fn midi_lines(events: &[(i64, [u8; 3], usize)], punches: &[(i64, bool, usize)]) -> String {
+    use std::fmt::Write as _;
+    let mut s = String::with_capacity(events.len() * 24 + punches.len() * 16);
+    for (at, d, pass) in events {
+        let _ = writeln!(s, "e {at} {pass} {} {} {}", d[0], d[1], d[2]);
+    }
+    for (at, on, pass) in punches {
+        let _ = writeln!(s, "p {at} {} {pass}", u8::from(*on));
+    }
+    s
+}
+
+/// What a MIDI journal file holds: its events and punches, in order. A
+/// last line a crash cut short (no newline) or any line that does not
+/// read is left out.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MidiRead {
+    pub events: Vec<(i64, [u8; 3], usize)>,
+    pub punches: Vec<(i64, bool, usize)>,
+}
+
+pub fn read_midi(path: &Path) -> MidiRead {
+    let mut out = MidiRead::default();
+    let Ok(b) = std::fs::read(path) else {
+        return out;
+    };
+    let whole = match b.iter().rposition(|&c| c == b'\n') {
+        Some(i) => &b[..=i],
+        None => return out,
+    };
+    for line in String::from_utf8_lossy(whole).lines() {
+        let w: Vec<&str> = line.split_ascii_whitespace().collect();
+        match w.as_slice() {
+            ["e", at, pass, a, b, c] => {
+                if let (Ok(at), Ok(pass), Ok(a), Ok(b), Ok(c)) =
+                    (at.parse(), pass.parse(), a.parse(), b.parse(), c.parse())
+                {
+                    out.events.push((at, [a, b, c], pass));
+                }
+            }
+            ["p", at, on, pass] => {
+                if let (Ok(at), Ok(on), Ok(pass)) = (at.parse(), on.parse::<u8>(), pass.parse()) {
+                    out.punches.push((at, on != 0, pass));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Append `text` to the journal file `rel` (synced at most once a
+/// second: a crash of the engine loses nothing, a power cut at most the
+/// last second).
+pub fn append(dir: &Path, rel: &str, text: &str) -> Result<(), String> {
+    static SYNCED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    let path = dir.join(rel);
+    if let Some(p) = path.parent() {
+        std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+    }
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    f.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+    let mut last = SYNCED.lock().unwrap_or_else(|e| e.into_inner());
+    if last.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(1)) {
+        let _ = f.sync_data();
+        *last = Some(std::time::Instant::now());
+    }
+    Ok(())
+}
+
+/// `append` on the journal's thread.
+pub fn append_later(dir: &Path, rel: &str, text: String) {
+    if text.is_empty() {
+        return;
+    }
+    let (dir, rel) = (dir.to_path_buf(), rel.to_string());
+    post(Box::new(move || logged("midi", append(&dir, &rel, &text))));
+}
+
+/// Punch on the fly: the span from the first punch in to the last punch
+/// out after it (beats).
+pub fn fly_punch(tm: &TempoMap, punches: &[(i64, bool, usize)]) -> Option<(f64, f64)> {
+    let a = punches.iter().find(|p| p.1)?.0;
+    let b = punches.iter().rev().find(|p| !p.1)?.0;
+    (b > a).then(|| (tm.sample_to_beat(a as f64), tm.sample_to_beat(b as f64)))
+}
+
+/// How a recording's MIDI becomes clips.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MidiHow {
+    /// The events are moved back by this (samples).
+    pub md: i64,
+    /// RECORD QUANTIZE (beats, 0 off).
+    pub rq: f64,
+    /// The MIDI record mode (`overdub::NEW`, `MERGE`, `REPLACE`).
+    pub over: u8,
+    /// Loop passes become takes (the project's `loop_takes`).
+    pub take_each: bool,
+}
+
+/// The clip of the MIDI recorded (`events`: timeline sample, message,
+/// loop pass; moved earlier by the output latency `md`; loop passes as
+/// takes; trimmed to the punch range).
+pub fn midi_clip(
+    tm: &TempoMap,
+    events: &[(i64, [u8; 3], usize)],
+    g: &Geom,
+    md: i64,
+    take_each: bool,
+) -> Option<Clip> {
+    if events.is_empty() {
+        return None;
+    }
+    let midi_take = crate::control::midi_take;
+    let beat = |s: i64| tm.sample_to_beat((s - md).max(0) as f64);
+    let clip = |start: f64, len: f64, takes: Vec<MidiTake>| Clip {
+        color: None,
+        comp: Vec::new(),
+        x: Default::default(),
+        id: 0,
+        start,
+        name: "rec".into(),
+        mute: false,
+        take: takes.len().saturating_sub(1),
+        data: ClipData::Midi {
+            len,
+            takes,
+            looped: None,
+        },
+    };
+    if let (Some((ls, le)), false) = (g.loop_range, g.looped.is_empty()) {
+        let (lb, eb) = (tm.sample_to_beat(ls as f64), tm.sample_to_beat(le as f64));
+        let len = eb - lb;
+        let passes = g.looped.len() + 1;
+        let mut takes = Vec::new();
+        for k in 0..passes {
+            let ev: Vec<(f64, [u8; 3])> = events
+                .iter()
+                .filter(|e| e.2 == k)
+                .map(|e| (beat(e.0) - lb, e.1))
+                .collect();
+            let t = midi_take(&ev, len);
+            if !t.notes.is_empty() {
+                takes.push(t);
+            }
+        }
+        if !take_each && takes.len() > 1 {
+            takes = takes.split_off(takes.len() - 1);
+        }
+        return (!takes.is_empty()).then(|| clip(lb, len, takes));
+    }
+    // FROM CURSOR with handles: notes in the count-in count only when
+    // they come in at most a beat early (the player came in early).
+    let early = g
+        .cue
+        .map(|c| tm.sample_to_beat((c - md).max(0) as f64) - 1.0);
+    let kept: Vec<&(i64, [u8; 3], usize)> = events
+        .iter()
+        .filter(|e| early.is_none_or(|b| beat(e.0) >= b))
+        .collect();
+    let first_ev = kept.first()?;
+    let first = beat(g.cue.unwrap_or(g.start).min(first_ev.0));
+    let (start, end) = match g.punch {
+        Some((a, b)) => (a, b),
+        None => {
+            let last = kept.iter().map(|e| beat(e.0)).fold(first, f64::max);
+            let s = if tm.free {
+                first.floor()
+            } else {
+                tm.bar_start(tm.bar_of(first).0)
+            };
+            let e = if tm.free {
+                (last + 1.0).ceil()
+            } else {
+                tm.next_bar_line(last + 1e-6)
+            };
+            (s, e)
+        }
+    };
+    let ev: Vec<(f64, [u8; 3])> = kept
+        .iter()
+        .map(|e| (beat(e.0) - start, e.1))
+        .filter(|e| e.0 >= 0.0 && e.0 < end - start)
+        .collect();
+    let t = midi_take(&ev, end - start);
+    (!t.notes.is_empty()).then(|| clip(start, end - start, vec![t]))
+}
+
+/// The time a MIDI recording played over (beats): the punch range, the
+/// loop when it looped, else from where it started to its last message.
+pub fn midi_range(
+    tm: &TempoMap,
+    events: &[(i64, [u8; 3], usize)],
+    g: &Geom,
+    md: i64,
+) -> (f64, f64) {
+    let beat = |s: i64| tm.sample_to_beat((s - md).max(0) as f64);
+    if let Some(p) = g.punch {
+        return p;
+    }
+    if let (Some((ls, le)), false) = (g.loop_range, g.looped.is_empty()) {
+        return (tm.sample_to_beat(ls as f64), tm.sample_to_beat(le as f64));
+    }
+    let a = beat(g.cue.unwrap_or(g.start));
+    let b = events.iter().map(|e| beat(e.0)).fold(a, f64::max);
+    (a, b + 1e-6)
+}
+
+/// A MIDI punch (`c`, recorded over the punch range) inside one MIDI
+/// clip of `t`: that clip with the punch's takes added (lined up) and
+/// the newest comped in over the range. None when no clip holds it.
+pub fn midi_punch_take(t: &Track, c: &Clip) -> Option<Clip> {
+    let ClipData::Midi { len, takes, .. } = &c.data else {
+        return None;
+    };
+    let (a, b) = (c.start, c.start + len);
+    let host = t
+        .clips
+        .iter()
+        .rev()
+        .filter(|x| !x.mute && x.loop_len().is_none())
+        .find(|x| match &x.data {
+            ClipData::Midi { len: hl, .. } => x.start <= a + 1e-9 && x.start + hl >= b - 1e-9,
+            _ => false,
+        })?;
+    let mut n = (**host).clone();
+    let off = a - host.start;
+    let ClipData::Midi { takes: ht, .. } = &mut n.data else {
+        return None;
+    };
+    if ht.is_empty() {
+        return None;
+    }
+    for tk in takes {
+        let mut tk = tk.clone();
+        for q in tk.notes.iter_mut() {
+            q.0 += off;
+        }
+        for l in tk.cc.iter_mut() {
+            for p in l.points.iter_mut() {
+                p.0 += off;
+            }
+        }
+        ht.push(tk);
+    }
+    let k = n.takes() - 1;
+    crate::comp::swipe(&mut n, off, off + len, k);
+    Some(n)
+}
+
+/// The clip the MIDI of a recording makes on each of `tracks`, quantized
+/// like RECORD QUANTIZE says, and the Ops that put it in `p` in the MIDI
+/// record mode: (Ops, punch takes). An AddClip is still to be stacked on
+/// a clip at the same start, or named like a take.
+pub fn midi_ops(
+    p: &Project,
+    tm: &TempoMap,
+    events: &[(i64, [u8; 3], usize)],
+    g: &Geom,
+    tracks: &[u32],
+    how: &MidiHow,
+) -> (Vec<Op>, Vec<Op>) {
+    let (mut ops, mut punched) = (Vec::new(), Vec::new());
+    // MERGE records loop passes into one take (a loop builds up).
+    let take_each = how.take_each && how.over != crate::overdub::MERGE;
+    let range = midi_range(tm, events, g, how.md);
+    for track in tracks {
+        let Some(c) = quantized(tm, events, g, how, take_each) else {
+            continue;
+        };
+        let merged = p
+            .track(*track)
+            .and_then(|t| crate::overdub::over(t, &c, how.over, range, tm));
+        // A punch inside a MIDI clip: a new take on it, comped in.
+        let take = (merged.is_none() && g.punch.is_some() && how.over == 0)
+            .then(|| p.track(*track).and_then(|t| midi_punch_take(t, &c)))
+            .flatten();
+        match (merged, take) {
+            (Some(set), _) => ops.extend(set),
+            (None, Some(n)) => punched.push(Op::SetClip { clip: n }),
+            (None, None) => ops.push(Op::AddClip {
+                track: *track,
+                clip: c,
+            }),
+        }
+    }
+    (ops, punched)
+}
+
+/// `midi_clip` with RECORD QUANTIZE.
+fn quantized(
+    tm: &TempoMap,
+    events: &[(i64, [u8; 3], usize)],
+    g: &Geom,
+    how: &MidiHow,
+    take_each: bool,
+) -> Option<Clip> {
+    let mut c = midi_clip(tm, events, g, how.md, take_each)?;
+    if how.rq > 0.0 {
+        crate::notetools::record_quantize(&mut c, how.rq);
+    }
+    Some(c)
+}
+
+/// Whether every note of MIDI clip `c` is on track `t` already (the
+/// same key and channel at the same time, in any take of a clip): the
+/// take reached the project (a stop and an autosave before the crash).
+pub fn midi_in_track(t: &Track, c: &Clip) -> bool {
+    let ClipData::Midi { takes, .. } = &c.data else {
+        return false;
+    };
+    let mut have: Vec<(f64, u8, u8)> = Vec::new();
+    for x in &t.clips {
+        if let ClipData::Midi { takes: xt, .. } = &x.data {
+            for tk in xt {
+                have.extend(tk.notes.iter().map(|n| (x.start + n.0, n.2, n.ch())));
+            }
+        }
+    }
+    takes.iter().flat_map(|tk| tk.notes.iter()).all(|n| {
+        let at = c.start + n.0;
+        have.iter()
+            .any(|h| (h.0 - at).abs() < 1e-6 && h.1 == n.2 && h.2 == n.ch())
+    })
+}
+
+/// The MIDI offer key: the events file and the track.
+fn midi_key(file: &str, track: u32) -> String {
+    format!("{file}#{track}")
+}
+
+/// The geometry of a MIDI recording to recover: a punch on the fly is
+/// worked out from its punches, as the stop does.
+fn midi_geom(tm: &TempoMap, e: &Entry, m: &JMidi, r: &MidiRead) -> Geom {
+    let mut g = e.geom.clone();
+    if m.fly && g.punch.is_none() {
+        g.punch = fly_punch(tm, &r.punches);
+    }
+    g
+}
+
+fn how_of(e: &Entry, m: &JMidi) -> MidiHow {
+    MidiHow {
+        md: m.md,
+        rq: m.rq,
+        over: m.over,
+        take_each: e.take_each,
+    }
+}
+
+/// The MIDI takes of entry `e` that `p` does not have.
+fn midi_offers(dir: &Path, p: &Project, e: &Entry) -> Vec<Offer> {
+    let Some(m) = &e.midi else { return Vec::new() };
+    let r = read_midi(&dir.join(&m.file));
+    if r.events.is_empty() {
+        return Vec::new();
+    }
+    let rate = e.rate.max(1);
+    let tm = TempoMap::new(&p.time, rate);
+    let g = midi_geom(&tm, e, m, &r);
+    let how = how_of(e, m);
+    let take_each = how.take_each && how.over != crate::overdub::MERGE;
+    let Some(c) = quantized(&tm, &r.events, &g, &how, take_each) else {
+        return Vec::new();
+    };
+    let ClipData::Midi { len, takes, .. } = &c.data else {
+        return Vec::new();
+    };
+    let notes = takes.iter().map(|t| t.notes.len()).sum();
+    let (a, b) = (tm.beat_to_sample(c.start), tm.beat_to_sample(c.start + len));
+    let mut out = Vec::new();
+    for t in &m.tracks {
+        let now = p.track(t.track).filter(|x| x.kind == TrackKind::Instrument);
+        if now.is_some_and(|x| midi_in_track(x, &c)) {
+            continue;
+        }
+        out.push(Offer {
+            entry: e.id.clone(),
+            file: midi_key(&m.file, t.track),
+            track: t.track,
+            track_name: now
+                .map(|x| x.name.clone())
+                .unwrap_or_else(|| t.name.clone()),
+            new_track: now.is_none(),
+            secs: (b - a).max(0.0) / rate as f64,
+            at_secs: a.max(0.0) / rate as f64,
+            when: e.when,
+            cut: !e.ended,
+            midi: true,
+            notes,
+        });
+    }
+    out
+}
+
+/// Recover the MIDI take `key` of entry `e` into `q`: its Ops (applied
+/// to `q` as they are made).
+fn recover_midi(dir: &Path, q: &mut Project, e: &Entry, key: &str) -> Result<Vec<Op>, String> {
+    // On a copy: a take that cannot be placed leaves nothing behind.
+    let mut w = q.clone();
+    let ops = midi_into(dir, &mut w, e, key)?;
+    *q = w;
+    Ok(ops)
+}
+
+fn midi_into(dir: &Path, q: &mut Project, e: &Entry, key: &str) -> Result<Vec<Op>, String> {
+    let m = e.midi.as_ref().ok_or("not in the journal")?;
+    let jt = m
+        .tracks
+        .iter()
+        .find(|t| midi_key(&m.file, t.track) == key)
+        .ok_or("not in the journal")?;
+    let r = read_midi(&dir.join(&m.file));
+    let tm = TempoMap::new(&q.time, e.rate.max(1));
+    let g = midi_geom(&tm, e, m, &r);
+    let mut ops = Vec::new();
+    let track = match q
+        .track(jt.track)
+        .filter(|x| x.kind == TrackKind::Instrument)
+    {
+        Some(x) => x.id,
+        None => {
+            let add = Op::AddTrack {
+                kind: TrackKind::Instrument,
+                name: jt.name.clone(),
+                plugin: jt.plugin.clone(),
+                index: None,
+            };
+            crate::ops::apply(q, &add)?;
+            ops.push(add);
+            q.tracks.iter().map(|x| x.id).max().ok_or("no track")?
+        }
+    };
+    let (o, punched) = midi_ops(q, &tm, &r.events, &g, &[track], &how_of(e, m));
+    if o.is_empty() && punched.is_empty() {
+        return Err("no notes inside the range recorded".into());
+    }
+    for op in o.into_iter().chain(punched) {
+        let op = match op {
+            Op::AddClip { track, mut clip } => match q
+                .track(track)
+                .and_then(|x| x.clips.iter().find(|c| (c.start - clip.start).abs() < 1e-6))
+                .and_then(|old| stack_take(old, &clip))
+            {
+                Some(c) => Op::SetClip { clip: c },
+                None => {
+                    if let Some(x) = q.track(track) {
+                        clip.name = next_take_name(x);
+                    }
+                    Op::AddClip { track, clip }
+                }
+            },
+            other => other,
+        };
+        crate::ops::apply(q, &op)?;
+        ops.push(op);
+    }
+    Ok(ops)
 }
 
 fn change(dir: &Path, f: impl FnOnce(&mut Journal)) -> Result<(), String> {
@@ -301,7 +866,10 @@ pub fn offers(dir: &Path, p: &Project) -> Vec<Offer> {
         if e.session == me {
             continue;
         }
-        let mut any = false;
+        // 1.21: the MIDI takes.
+        let mids = midi_offers(dir, p, e);
+        let mut any = !mids.is_empty();
+        out.extend(mids);
         for t in &e.tracks {
             if uses(p, &t.file) {
                 continue;
@@ -328,6 +896,7 @@ pub fn offers(dir: &Path, p: &Project) -> Vec<Offer> {
                 at_secs: at,
                 when: e.when,
                 cut: !e.ended,
+                ..Default::default()
             });
         }
         if !any {
@@ -502,6 +1071,20 @@ pub fn recover_ops(dir: &Path, p: &Project, picks: &[(String, String)]) -> Recov
             out.problems.push(format!("{file}: not in the journal"));
             continue;
         };
+        // 1.21: a MIDI take.
+        if e.midi
+            .as_ref()
+            .is_some_and(|m| file.starts_with(&format!("{}#", m.file)))
+        {
+            match recover_midi(dir, &mut q, e, file) {
+                Ok(ops) => {
+                    out.ops.extend(ops);
+                    out.placed += 1;
+                }
+                Err(err) => out.problems.push(format!("MIDI {err}")),
+            }
+            continue;
+        }
         let Some(t) = e.tracks.iter().find(|t| &t.file == file) else {
             out.problems.push(format!("{file}: not in the journal"));
             continue;
@@ -634,6 +1217,7 @@ mod tests {
                 channels: 1,
                 d: 480,
             }],
+            midi: None,
         }
     }
 
@@ -745,6 +1329,253 @@ mod tests {
         crashed_wav(&d.join("media/d.wav"), 48_000, 48_000);
         let r = recover_ops(&d, &q, &[("x-4".into(), "media/d.wav".into())]);
         assert!(matches!(r.ops[..], [Op::SetClip { .. }]), "{:?}", r.ops);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    // 1.21 recover: MIDI takes.
+
+    /// A project with an instrument track SYNTH (id returned).
+    fn synth_project() -> (Project, u32) {
+        let mut p = Project::new("T");
+        crate::ops::apply(
+            &mut p,
+            &Op::AddTrack {
+                kind: TrackKind::Instrument,
+                name: "SYNTH".into(),
+                plugin: Some("nirusynth".into()),
+                index: None,
+            },
+        )
+        .unwrap();
+        let id = p.tracks.iter().find(|t| t.name == "SYNTH").unwrap().id;
+        (p, id)
+    }
+
+    fn midi_entry(id: &str, track: u32, over: u8, ended: bool) -> Entry {
+        Entry {
+            id: id.into(),
+            session: "gone-7".into(),
+            when: 1,
+            rate: 48000,
+            geom: Geom {
+                start: 96_000,
+                ..Default::default()
+            },
+            started: true,
+            ended,
+            midi: Some(JMidi {
+                file: midi_file(id),
+                tracks: vec![JMidiTrack {
+                    track,
+                    name: "SYNTH".into(),
+                    plugin: Some("nirusynth".into()),
+                }],
+                md: 0,
+                over,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    /// Two notes from beat 4 (120 BPM, 48 kHz: 24000 samples a beat), a
+    /// controller and a bend between, and a line the crash cut short.
+    fn played(d: &Path, id: &str) {
+        let ev = [
+            (96_000, [0x90, 60, 100], 0),
+            (108_000, [0xB0, 1, 64], 0),
+            (110_000, [0xE0, 0, 80], 0),
+            (120_000, [0x80, 60, 0], 0),
+            (120_000, [0x90, 64, 90], 0),
+            (132_000, [0x80, 64, 0], 0),
+        ];
+        append(d, &midi_file(id), &midi_lines(&ev[..3], &[])).unwrap();
+        append(d, &midi_file(id), &midi_lines(&ev[3..], &[])).unwrap();
+        append(d, &midi_file(id), "e 140000 0 14").unwrap();
+    }
+
+    #[test]
+    fn midi_journal_lines_read_back_and_a_cut_line_is_left_out() {
+        let d = tmp("midilines");
+        let ev = vec![(5i64, [0x90u8, 60, 1], 0usize), (-3, [0xC0, 7, 0], 2)];
+        let pu = vec![(9i64, true, 1usize)];
+        let rel = midi_file("a b/c");
+        assert_eq!(rel, "recjournal/a_b_c.midi");
+        append(&d, &rel, &midi_lines(&ev, &pu)).unwrap();
+        append(&d, &rel, "e 7 0 144 6").unwrap();
+        let r = read_midi(&d.join(&rel));
+        assert_eq!(r.events, ev);
+        assert_eq!(r.punches, pu);
+        assert_eq!(
+            read_midi(&d.join("recjournal/none.midi")),
+            MidiRead::default()
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_crashed_midi_take_is_offered_and_placed_where_it_was_played() {
+        let d = tmp("midi");
+        let (p, synth) = synth_project();
+        begin(
+            &d,
+            midi_entry("gone-7-1", synth, crate::overdub::NEW, false),
+        )
+        .unwrap();
+        played(&d, "gone-7-1");
+        let o = offers(&d, &p);
+        assert_eq!(o.len(), 1, "{o:?}");
+        assert!(o[0].midi && o[0].cut && !o[0].new_track);
+        assert_eq!(o[0].notes, 2);
+        assert_eq!(o[0].file, format!("recjournal/gone-7-1.midi#{synth}"));
+        // Bar 2 to bar 3: 2 s long, at 2 s.
+        assert!((o[0].secs - 2.0).abs() < 1e-9 && (o[0].at_secs - 2.0).abs() < 1e-9);
+        let r = recover_ops(&d, &p, &[(o[0].entry.clone(), o[0].file.clone())]);
+        assert_eq!(r.placed, 1, "{:?}", r.problems);
+        let mut q = p.clone();
+        crate::ops::apply(&mut q, &Op::Batch { ops: r.ops }).unwrap();
+        let c = &q.track(synth).unwrap().clips[0];
+        assert_eq!(c.name, "SYNTH T1");
+        assert!((c.start - 4.0).abs() < 1e-9, "{}", c.start);
+        let m = c.midi().unwrap();
+        let notes: Vec<(f64, f64, u8)> = m.notes.iter().map(|n| (n.0, n.1, n.2)).collect();
+        assert_eq!(notes, [(0.0, 1.0, 60), (1.0, 0.5, 64)]);
+        assert!(m.cc.iter().any(|l| l.cc == 1), "the mod wheel");
+        assert!(
+            m.cc.iter().any(|l| l.cc == crate::model::CC_PITCHBEND),
+            "the bend"
+        );
+        // In the project now: not offered again, the entry and its file go.
+        assert!(offers(&d, &q).is_empty());
+        assert!(!d.join(FILE).exists());
+        assert!(!d.join(MIDI_DIR).exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_midi_take_on_a_deleted_track_comes_back_and_merge_overdubs() {
+        let d = tmp("midimerge");
+        let (p, synth) = synth_project();
+        // The track is gone: a new instrument track with its instrument.
+        begin(&d, midi_entry("g-1", 77, crate::overdub::NEW, true)).unwrap();
+        played(&d, "g-1");
+        let o = offers(&d, &p);
+        assert!(o[0].new_track && o[0].track_name == "SYNTH", "{o:?}");
+        let r = recover_ops(&d, &p, &[(o[0].entry.clone(), o[0].file.clone())]);
+        assert_eq!(r.placed, 1, "{:?}", r.problems);
+        let mut q = p.clone();
+        crate::ops::apply(&mut q, &Op::Batch { ops: r.ops }).unwrap();
+        let back: Vec<&Track> = q
+            .tracks
+            .iter()
+            .map(|t| &**t)
+            .filter(|t| t.name == "SYNTH")
+            .collect();
+        assert_eq!(back.len(), 2);
+        assert!(back[1]
+            .instrument
+            .as_ref()
+            .is_some_and(|s| s.plugin == "nirusynth"));
+        assert_eq!(back[1].clips.len(), 1);
+        // MERGE (overdub) onto a clip there: the notes join it.
+        let mut m = p.clone();
+        crate::ops::apply(
+            &mut m,
+            &Op::AddClip {
+                track: synth,
+                clip: Clip {
+                    color: None,
+                    comp: Vec::new(),
+                    x: Default::default(),
+                    id: 0,
+                    start: 4.0,
+                    name: "old".into(),
+                    mute: false,
+                    take: 0,
+                    data: ClipData::Midi {
+                        len: 4.0,
+                        looped: None,
+                        takes: vec![MidiTake {
+                            notes: vec![crate::model::Note(2.0, 1.0, 48, 100, 0)],
+                            cc: vec![],
+                        }],
+                    },
+                },
+            },
+        )
+        .unwrap();
+        begin(&d, midi_entry("g-2", synth, crate::overdub::MERGE, false)).unwrap();
+        played(&d, "g-2");
+        let o = offers(&d, &m);
+        let o = o.iter().find(|x| x.entry == "g-2").unwrap();
+        let r = recover_ops(&d, &m, &[(o.entry.clone(), o.file.clone())]);
+        assert_eq!(r.placed, 1, "{:?}", r.problems);
+        crate::ops::apply(&mut m, &Op::Batch { ops: r.ops }).unwrap();
+        let t = m.track(synth).unwrap();
+        assert_eq!(t.clips.len(), 1, "merged into the clip");
+        let keys: Vec<u8> = t.clips[0]
+            .midi()
+            .unwrap()
+            .notes
+            .iter()
+            .map(|n| n.2)
+            .collect();
+        assert_eq!(keys, [60, 64, 48]);
+        assert!(
+            offers(&d, &m).iter().all(|x| x.entry != "g-2"),
+            "merged: in the project"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn midi_loop_passes_become_takes_and_a_punch_on_the_fly_trims() {
+        let d = tmp("midiloop");
+        let (p, synth) = synth_project();
+        // A loop from beat 4 to 8, two passes: a take each.
+        let mut e = midi_entry("l-1", synth, crate::overdub::NEW, false);
+        e.take_each = true;
+        e.geom.loop_range = Some((96_000, 192_000));
+        e.geom.looped = vec![96_000];
+        begin(&d, e).unwrap();
+        let ev = [
+            (100_000, [0x90, 60, 100], 0),
+            (110_000, [0x80, 60, 0], 0),
+            (200_000, [0x90, 62, 100], 1),
+            (210_000, [0x80, 62, 0], 1),
+        ];
+        append(&d, &midi_file("l-1"), &midi_lines(&ev, &[])).unwrap();
+        let o = offers(&d, &p);
+        let r = recover_ops(&d, &p, &[(o[0].entry.clone(), o[0].file.clone())]);
+        let mut q = p.clone();
+        crate::ops::apply(&mut q, &Op::Batch { ops: r.ops }).unwrap();
+        let c = &q.track(synth).unwrap().clips[0];
+        let ClipData::Midi { takes, len, .. } = &c.data else {
+            panic!()
+        };
+        assert_eq!((c.start, *len, takes.len()), (4.0, 4.0, 2));
+        assert_eq!(takes[1].notes[0].2, 62);
+        // REC while playing: only what was punched in counts.
+        let mut e = midi_entry("f-1", synth, crate::overdub::NEW, false);
+        e.midi.as_mut().unwrap().fly = true;
+        begin(&d, e).unwrap();
+        let ev = [
+            (96_000, [0x90, 60, 100], 0),
+            (100_000, [0x80, 60, 0], 0),
+            (150_000, [0x90, 67, 100], 0),
+            (160_000, [0x80, 67, 0], 0),
+        ];
+        let pu = [(144_000, true, 0), (168_000, false, 0)];
+        append(&d, &midi_file("f-1"), &midi_lines(&ev, &pu)).unwrap();
+        let o = offers(&d, &p);
+        let o = o.iter().find(|x| x.entry == "f-1").unwrap();
+        assert_eq!(o.notes, 1);
+        let r = recover_ops(&d, &p, &[(o.entry.clone(), o.file.clone())]);
+        let mut q = p.clone();
+        crate::ops::apply(&mut q, &Op::Batch { ops: r.ops }).unwrap();
+        let c = &q.track(synth).unwrap().clips[0];
+        assert!((c.start - 6.0).abs() < 1e-9, "{}", c.start);
+        assert_eq!(c.midi().unwrap().notes[0].2, 67);
         let _ = std::fs::remove_dir_all(&d);
     }
 

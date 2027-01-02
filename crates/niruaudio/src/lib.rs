@@ -19,6 +19,9 @@ pub mod dsp;
 pub mod engines;
 pub mod filebrowse;
 pub mod files;
+/// 1.21: compressed audio for imports, gapless, with its title tag.
+#[cfg(feature = "decoders")]
+pub mod gapless;
 pub mod gui;
 pub mod hw;
 pub mod idle;

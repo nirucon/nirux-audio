@@ -1034,10 +1034,32 @@ impl Peaks {
 /// media folder as 32-bit float WAV at `rate` (resampled when it differs).
 /// Returns the path relative to the project folder.
 pub fn import(project_dir: &Path, src: &Path, rate: u32) -> Result<String, String> {
+    import_file(project_dir, src, rate).map(|f| f.file)
+}
+
+/// 1.21 import: a file in the project's media folder, and what its source
+/// said.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ImportedFile {
+    /// "media/NAME.wav".
+    pub file: String,
+    /// A lossy source's format ("MP3", "OGG VORBIS").
+    pub lossy: Option<String>,
+    /// A compressed source's title tag.
+    pub title: Option<String>,
+}
+
+/// `import`, with what the source said. MP3 and Ogg Vorbis come in
+/// gapless (the encoder's delay and padding trimmed: `niruaudio::gapless`)
+/// and before the resampling, so the audio starts on the sample it had.
+/// Like every import the file becomes 32-bit float WAV (the engine plays
+/// only that, mapped); the original stays where it is.
+pub fn import_file(project_dir: &Path, src: &Path, rate: u32) -> Result<ImportedFile, String> {
     // The whole file: the players' ten minute cap (`MAX_FRAMES`) cut
     // long recordings at 20 minutes (48 kHz) without a word before 1.10.1.
     let max = niruaudio::audiofile::LONG_FRAMES;
-    let (chans, src_rate) = niruaudio::audiofile::decode_limit(src, max)?;
+    let d = niruaudio::gapless::decode(src, max)?;
+    let (chans, src_rate) = (d.channels, d.rate);
     if chans.is_empty() || chans[0].is_empty() {
         return Err("the file has no audio".into());
     }
@@ -1074,7 +1096,11 @@ pub fn import(project_dir: &Path, src: &Path, rate: u32) -> Result<String, Strin
     }
     let refs: Vec<&[f32]> = chans.iter().map(|c| c.as_slice()).collect();
     write_wav_f32(&dir.join(&name), rate, &refs)?;
-    Ok(format!("media/{name}"))
+    Ok(ImportedFile {
+        file: format!("media/{name}"),
+        lossy: d.lossy.map(str::to_string),
+        title: d.title,
+    })
 }
 
 /// Windowed-sinc resampling (offline: import only).

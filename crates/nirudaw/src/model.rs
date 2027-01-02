@@ -410,6 +410,11 @@ pub struct AudioExt {
     /// recording.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warps: Vec<crate::warp::Warp>,
+    // 1.21 import
+    /// Imported from a lossy file: its format ("MP3", "OGG VORBIS"); the
+    /// clip shows a small LOSSY badge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lossy: Option<String>,
 }
 
 impl AudioExt {

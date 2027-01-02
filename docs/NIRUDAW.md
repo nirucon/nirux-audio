@@ -511,7 +511,9 @@ sessions of an hour and more (an album of 47 minutes is 1471 bars).
 ### Dropping several audio files: new tracks
 
 One file dropped on a track goes there at the beat under the mouse, as
-always; dropped below the tracks it gets a new track. **Several files**
+always; dropped below the tracks it gets a new track. WAV, AIFF, FLAC,
+MP3 and Ogg Vorbis files can be dropped, and from the media panel too
+(see [MP3 and Ogg files](#mp3-and-ogg-files)). **Several files**
 (stems from another DAW, a drum multitrack) open a small menu: **N FILES
 ON NEW TRACKS** (`Enter`) or **ONE AFTER ANOTHER ON ONE TRACK**.
 
@@ -537,6 +539,35 @@ ON NEW TRACKS** (`Enter`) or **ONE AFTER ANOTHER ON ONE TRACK**.
 
 NIRUDAW has no file chooser of its own: drop the files from the file
 manager.
+
+### MP3 and Ogg files
+
+From 1.21 an MP3 or Ogg Vorbis file (a demo, a rehearsal from a phone, a
+finished song to play along to) goes in like a WAV, with the same naming,
+placement, one undo step and progress, and comes in exactly on time:
+
+- **Gapless.** An encoder adds silence before the music (MP3: LAME's 576
+  samples, and the decoder's 529) and pads the end. NIRUDAW reads the
+  LAME/Xing (Info) header of an MP3 and the granule positions of an Ogg
+  file and takes both away, so the audio starts and ends on the same
+  sample as the WAV it was made from (before 1.21 an MP3 came in about
+  50 ms late). An MP3 without that header (rare: very low bit rates) only
+  loses the decoder's 529 samples. ID3v1 and APE tags at the end are read
+  past, so the last frame is not lost.
+- **Named from the tags.** The title tag (ID3v2 or ID3v1, Vorbis
+  TITLE) names the clip and a new track; without one, the file name.
+- **Stored as a WAV.** Decoded on the import thread, resampled to the
+  project's rate with the same resampler as a WAV and written into the
+  project's `media/` folder as 32-bit float WAV like every import (the
+  engine plays only that; float also keeps the peaks an MP3 can decode to
+  above 0 dBFS). The original file is not touched.
+- **LOSSY.** A clip from an MP3 or Ogg file has a small LOSSY badge in
+  its lower left corner; its tooltip says the format. It is a reminder
+  that a lossless source sounds better (project field
+  `ext.lossy` on the clip: "MP3" or "OGG VORBIS").
+- **Not supported:** Ogg Opus and M4A (AAC) have no decoder in NIRUDAW;
+  such a file is named in the status line ("convert it to FLAC, WAV or
+  MP3") and the other files of the drop still come in.
 
 ### Snap and the grid
 
@@ -692,7 +723,8 @@ and the panel opens where you were the next time NIRUDAW starts.
 
 Drag a sound out of the panel:
 
-- onto an **audio track**: it is imported there, at the play position;
+- onto an **audio track**: it is imported there, at the play position
+  (MP3 and Ogg gapless, as [dropped files](#mp3-and-ogg-files));
 - onto another track, or below the tracks: a new **NIRUSAMPLE** track
   named after the file, with the sound loaded (a sound shorter than two
   seconds plays as a drum hit, longer ones play as notes).
@@ -1871,8 +1903,21 @@ power cut, a killed engine):
   on top, not as a take inside the old clip. A track deleted since comes
   back as a new audio track with its old name. A file whose header the
   crash left short is repaired first, so every written sample is kept.
-- MIDI takes are not in the journal: recorded MIDI is held in memory
-  until the recording stops, so a crash in a MIDI take still loses it.
+- **MIDI takes too (1.21).** Recorded MIDI is held in memory until the
+  recording stops; now every note, controller, pitch bend, aftertouch and
+  program change played also goes to `recjournal/<take>.midi` in the
+  project folder, a few times a second, on the journal's thread (the
+  audio thread only hands the events over, as before). The dialog lists
+  a MIDI take as `SYNTH MIDI, 24 NOTES` and recovering it makes the clip
+  the stop would have made: from the bar where it was played (or the
+  cursor, or the punch range, or the span punched in on the fly), loop
+  passes as takes, with RECORD QUANTIZE and the MIDI record mode as they
+  were when it started (MERGE adds to the clip there, REPLACE replaces
+  in it, a punch inside a clip becomes a comped take of it). A MIDI take
+  whose notes the project already has (it was saved or autosaved before
+  the crash) is not offered. A deleted instrument track comes back with
+  its old name and instrument. The `.midi` files go with their journal
+  entries.
 
 **Second copy** (Settings, the device, SECOND COPY WHILE RECORDING): type
 a folder on another disk (a USB disk, say `/media/usbdata/rec-copy`) and
