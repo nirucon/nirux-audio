@@ -42,7 +42,7 @@ use std::path::PathBuf;
 /// the kits; `smarteq_slot` puts it in when it is there).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SmartEq {
-    /// The role ("kick", "vocal", "guitar" ... `SMARTEQ_ROLES`).
+    /// The role ("kick", "vocal", "toms" ... `SMARTEQ_ROLES`).
     pub role: String,
     /// The genre style ("doom", "black_metal" ... `SMARTEQ_STYLES`); none:
     /// the plugin's own default.
@@ -898,7 +898,12 @@ pub fn apply_ops(p: &Project, k: &Kit, rows: &[PlanRow], opts: Opts) -> Result<A
             }
         }
         made.extend(a.made);
-        if opts.smarteq {
+        // A strip that brings its own NIRUSMARTEQ (a kit saved from
+        // tracks that had one, maybe learned) keeps it: never a second.
+        let has_own = q
+            .track(r.track)
+            .is_some_and(|t| t.fx.iter().any(|s| s.plugin == SMARTEQ_SLUG));
+        if opts.smarteq && !has_own {
             if let Some(se) = &pt.smarteq {
                 if let Some(slot) = smarteq_slot(se) {
                     let at = q.track(r.track).map(|t| {
@@ -950,8 +955,9 @@ pub fn apply_ops(p: &Project, k: &Kit, rows: &[PlanRow], opts: Opts) -> Result<A
 
 // ---------------------------------------------------------------- NIRUSMARTEQ hook
 
-/// The roles a kit gives NIRUSMARTEQ, with other words its ROLE list
-/// may use for them.
+/// The roles a kit gives NIRUSMARTEQ (its stable ids,
+/// `nirusmarteq::targets::ROLE_IDS`), with other words a kit file may use
+/// for them.
 pub const SMARTEQ_ROLES: &[(&str, &[&str])] = &[
     ("vocal", &["vox", "leadvocal", "voice"]),
     ("scream", &["growl", "harsh"]),
@@ -959,23 +965,25 @@ pub const SMARTEQ_ROLES: &[(&str, &[&str])] = &[
     ("bass", &["bassdi", "bassguitar"]),
     ("kick", &["bassdrum"]),
     ("snare", &[]),
-    ("tom", &["toms"]),
+    ("toms", &["tom"]),
     ("overheads", &["oh", "overhead", "cymbals"]),
     ("room", &["rooms"]),
     ("drone", &[]),
     ("pad", &["pads"]),
-    ("keys", &["synth", "piano"]),
+    ("keys", &["piano"]),
     ("frame_drum", &["framedrum", "ritualdrum", "drum"]),
     ("perc", &["percussion"]),
     ("acoustic", &["natural", "acousticguitar", "strings"]),
-    ("narration", &["spoken", "speech", "voice"]),
+    ("narration", &["spoken", "speech"]),
     ("drum_bus", &["drumbus", "drums"]),
     ("guitar_bus", &["guitarbus", "guitars"]),
     ("vocal_bus", &["vocalbus", "vocals"]),
     ("bass_bus", &["bassbus"]),
 ];
 
-/// The styles (the kits' genres).
+/// The styles (the kits' genres). NIRUSMARTEQ reads each by its id;
+/// death_doom is its DOOM / DEATH-DOOM style (one curve for both, see
+/// plugins/nirusmarteq/NOTES.md).
 pub const SMARTEQ_STYLES: &[&str] = &[
     "black_metal",
     "doom",
@@ -986,55 +994,35 @@ pub const SMARTEQ_STYLES: &[&str] = &[
     "pagan",
 ];
 
-/// Letters and digits only, lower case ("Doom / Death-Doom" part
-/// "Death-Doom" is "deathdoom").
-fn squash(s: &str) -> String {
-    s.chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .map(|c| c.to_ascii_lowercase())
-        .collect()
-}
-
-/// The option of a choice whose label (or a part of it between `/`)
-/// is one of `want` (squashed).
-fn choose(options: &[&str], want: &[String]) -> Option<usize> {
-    options.iter().position(|o| {
-        std::iter::once(squash(o))
-            .chain(o.split('/').map(squash))
-            .any(|x| !x.is_empty() && want.contains(&x))
+/// NIRUSMARTEQ's `role` value for a kit's role: its id, or one of the
+/// other words `SMARTEQ_ROLES` has for it.
+pub fn smarteq_role_value(role: &str) -> Option<usize> {
+    use nirusmarteq::api::role_index;
+    role_index(role).or_else(|| {
+        let w = role.trim().to_ascii_lowercase();
+        SMARTEQ_ROLES
+            .iter()
+            .find(|(r, also)| *r == w || also.contains(&w.as_str()))
+            .and_then(|(r, _)| role_index(r))
     })
 }
 
 /// NIRUSMARTEQ set to `se`'s role and style, or None while the plugin is
-/// not in this build (the kit then plays without it). The plugin's
-/// `role` and `style` choices are set by their labels: a label (or a
-/// part of it between `/`) that reads as the role, one of its other
-/// words, or the style. A role or style it does not know leaves that
-/// choice at its default.
+/// not in this build (the kit then plays without it). The values are the
+/// plugin's own (`nirusmarteq::api`); a role or style it does not know
+/// leaves that choice at its default. The rest is the plugin's default:
+/// NEUTRAL until LEARN, every band off, so the slot sounds like nothing
+/// until it has listened.
 pub fn smarteq_slot(se: &SmartEq) -> Option<TSlot> {
-    use niruaudio::param::Kind;
     let e = crate::plugins::find(SMARTEQ_SLUG)?;
     let base = e.default_state();
-    let role_words: Vec<String> = std::iter::once(se.role.as_str())
-        .chain(
-            SMARTEQ_ROLES
-                .iter()
-                .filter(|(r, _)| *r == se.role)
-                .flat_map(|(_, a)| a.iter().copied()),
-        )
-        .map(squash)
-        .collect();
-    let style_words: Vec<String> = se.style.iter().map(|s| squash(s)).collect();
     let mut set: Vec<(usize, f32)> = Vec::new();
-    for (key, want) in [("role", &role_words), ("style", &style_words)] {
-        let Some(i) = e.param(key) else {
-            continue;
-        };
-        if let Kind::Choice(opts) = e.params[i].kind {
-            if let Some(k) = choose(opts, want) {
-                set.push((i, k as f32));
-            }
-        }
+    if let (Some(i), Some(r)) = (e.param("role"), smarteq_role_value(&se.role)) {
+        set.push((i, r as f32));
+    }
+    let style = se.style.as_deref().and_then(nirusmarteq::api::style_index);
+    if let (Some(i), Some(s)) = (e.param("style"), style) {
+        set.push((i, s as f32));
     }
     let state = e.with_values(&base, |v| {
         let mut v = v.to_vec();
@@ -1224,7 +1212,7 @@ pub fn smarteq_role(role: &str) -> Option<&'static str> {
     Some(match role {
         "kick" => "kick",
         "snare" => "snare",
-        "tom" => "tom",
+        "tom" => "toms",
         "oh" => "overheads",
         "room" => "room",
         "drum_bus" => "drum_bus",

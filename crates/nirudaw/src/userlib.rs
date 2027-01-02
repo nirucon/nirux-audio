@@ -20,7 +20,14 @@
 //! - `<ui>/ui.json`: only [`DESK_KEYS`] and the entries of [`DESK_MAPS`];
 //! - `<config>/settings.json`: only [`SETTINGS_KEYS`];
 //! - `<data>/nirux-audio/presets/<plugin>/*.toml`: plugin presets (saved
-//!   NIRUDRUMS kits, master presets of NIRUMASTER, NIRURIG sounds...).
+//!   NIRUDRUMS kits, master presets of NIRUMASTER, NIRURIG sounds,
+//!   NIRUEQ and NIRUSMARTEQ presets...);
+//! - `<xdg>/nirux-audio/nirusmarteq/styles/*.toml`: NIRUSMARTEQ's own
+//!   styles (1.20, `nirusmarteq::styles::dir`; `<xdg>` is
+//!   `$XDG_CONFIG_HOME` or `~/.config`);
+//! - `<config>/references/`: the reference songs and their
+//!   `library.json` (1.20, `refs::library_dir`), a NIRUVAULT library of
+//!   its own (`nirudaw-references`, synced as a folder, any size).
 //!
 //! `<config>` is `$NIRUDAW_CONFIG` or `~/.config/nirudaw`; `<ui>` is
 //! `$NIRUDAW_CONFIG`, else `$XDG_CONFIG_HOME/nirudaw`, else
@@ -31,7 +38,9 @@
 //! hardware), `setlist.json`, `part-clipboard.json`, ASSIST's models and
 //! keys, the other keys of `settings.json` and `ui.json` (MIDI and clock
 //! ports, window places, threads, the machine profile, recent commands)
-//! and `~/.local/share/nirudaw` (captures, NAM input, loopback reports).
+//! and `~/.local/share/nirudaw` (captures, NAM input, loopback reports),
+//! the second copy folder (`settings.json` `second_copy`, 1.20) and a
+//! project's record journal (`recjournal.json`, 1.20).
 //!
 //! NIRUVAULT writes these files only while no NIRUDAW runs (NIRUDAW
 //! rewrites `ui.json`, `settings.json` and `keys.toml` from memory), and
@@ -78,6 +87,10 @@ pub struct Paths {
     pub ui: PathBuf,
     pub settings: PathBuf,
     pub presets: PathBuf,
+    /// 1.20: NIRUSMARTEQ's own styles.
+    pub smarteq_styles: PathBuf,
+    /// 1.20: the reference songs (a library of their own).
+    pub references: PathBuf,
     /// Never synced: this computer's devices.
     pub devices: PathBuf,
     /// Never synced: this computer's MIDI controllers.
@@ -103,6 +116,8 @@ pub fn paths() -> Paths {
         ui: crate::ui::config::dir().join("ui.json"),
         settings: crate::devices::Settings::path(),
         presets,
+        smarteq_styles: nirusmarteq::styles::dir().unwrap_or_default(),
+        references: crate::refs::library_dir(),
         devices: crate::devices::config_dir().join("devices.json"),
         controllers: crate::devices::config_dir().join("controllers.json"),
     }
@@ -137,6 +152,16 @@ pub fn cli(args: &[String]) -> i32 {
             "presets",
             &p.presets,
             "saved kits, master presets, plugin presets",
+        ),
+        (
+            "smarteq-styles",
+            &p.smarteq_styles,
+            "NIRUSMARTEQ own styles",
+        ),
+        (
+            "references",
+            &p.references,
+            "reference songs (a library of its own)",
         ),
     ];
     if args.iter().any(|a| a == "--json") {

@@ -114,9 +114,13 @@ pub const ROLE_PAD: usize = 18;
 pub const ROLE_DRONE: usize = 19;
 pub const ROLE_TEXTURE: usize = 20;
 pub const ROLE_MIX_BUS: usize = 21;
+// 1.20 integration: the STRIP KITS roles the first list had not.
+pub const ROLE_PERC: usize = 22;
+pub const ROLE_NARRATION: usize = 23;
+pub const ROLE_BASS_BUS: usize = 24;
 
 /// Every role, in parameter order.
-pub static ROLES: [Role; 22] = [
+pub static ROLES: [Role; 25] = [
     // A lead vocal, clean or growled: body from 150 Hz, presence 2-4 kHz,
     // a soft top.
     role(
@@ -412,10 +416,54 @@ pub static ROLES: [Role; 22] = [
         2.5,
         false,
     ),
+    // Hand percussion, shakers, rattles, tambourine, bells: little
+    // below 150 Hz, the energy in the jingle and the skin at 3-8 kHz.
+    // Their peaks are often the sound (bells, jingles): no ringing cuts.
+    role(
+        "perc",
+        "PERC",
+        Cymbals,
+        [
+            -34.0, -24.0, -14.0, -9.0, -7.0, -6.0, -4.0, -3.0, -3.0, -7.0,
+        ],
+        150.0,
+        0.0,
+        (150.0, 16000.0),
+        3.0,
+        false,
+    ),
+    // Spoken word: closer and drier than a sung vocal, warm at 120-250
+    // Hz, presence held back (speech needs no push to read), a soft top.
+    role(
+        "narration",
+        "NARRATION",
+        Voice,
+        [
+            -30.0, -16.0, -5.0, -1.0, 0.0, -1.0, -3.0, -6.0, -11.0, -18.0,
+        ],
+        75.0,
+        0.0,
+        (90.0, 10000.0),
+        3.0,
+        true,
+    ),
+    // DI and amp summed: the bass with a little more of the amp's growl
+    // at 700 Hz to 1.5 kHz.
+    role(
+        "bass_bus",
+        "BASS BUS",
+        Bass,
+        [-6.0, 0.0, 0.0, -2.0, -5.0, -8.0, -11.0, -15.0, -22.0, -32.0],
+        28.0,
+        0.0,
+        (35.0, 6000.0),
+        3.0,
+        false,
+    ),
 ];
 
 /// The role ids in parameter order.
-pub const ROLE_IDS: [&str; 22] = [
+pub const ROLE_IDS: [&str; 25] = [
     "vocal",
     "scream",
     "chant",
@@ -438,6 +486,9 @@ pub const ROLE_IDS: [&str; 22] = [
     "drone",
     "texture",
     "mix_bus",
+    "perc",
+    "narration",
+    "bass_bus",
 ];
 
 /// The role names as parameter options (hosts show these).
@@ -464,6 +515,9 @@ pub const ROLE_NAMES: &[&str] = &[
     "Drone",
     "Texture",
     "Mix Bus",
+    "Perc",
+    "Narration",
+    "Bass Bus",
 ];
 
 // Style indexes (the `style` parameter's values). Append only.
@@ -774,6 +828,12 @@ pub fn role_index(id: &str) -> Option<usize> {
     if t == "bus" || t == "mix" || t == "master" {
         return Some(ROLE_MIX_BUS);
     }
+    match t.as_str() {
+        "tom" => return Some(ROLE_TOMS),
+        "percussion" => return Some(ROLE_PERC),
+        "spoken" | "speech" => return Some(ROLE_NARRATION),
+        _ => {}
+    }
     ROLE_IDS.iter().position(|r| *r == t)
 }
 
@@ -883,6 +943,10 @@ mod tests {
         assert_eq!(ROLE_IDS[ROLE_GUITAR], "guitar");
         assert_eq!(ROLE_IDS[ROLE_FRAME_DRUM], "frame_drum");
         assert_eq!(ROLE_IDS[ROLE_MIX_BUS], "mix_bus");
+        assert_eq!(ROLE_IDS[ROLE_PERC], "perc");
+        assert_eq!(ROLE_IDS[ROLE_NARRATION], "narration");
+        assert_eq!(ROLE_IDS[ROLE_BASS_BUS], "bass_bus");
+        assert_eq!(role_index("tom"), Some(ROLE_TOMS));
         assert_eq!(STYLE_IDS[STYLE_BLACK_METAL], "black_metal");
         assert_eq!(STYLE_IDS[STYLE_PAGAN], "pagan");
         assert_eq!(STYLE_IDS[STYLE_OWN], "own");

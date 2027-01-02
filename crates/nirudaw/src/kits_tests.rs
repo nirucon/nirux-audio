@@ -305,9 +305,24 @@ fn applying_a_kit_is_one_undo_step_with_folders_returns_and_routing() {
     let drums = p.tracks.iter().find(|t| t.name == "DRUMS").unwrap().id;
     let kick = p.tracks.iter().find(|t| t.name == "KICK").unwrap();
     assert_eq!(kick.x.parent, Some(drums));
-    assert_eq!(plugins(&p, kick.id)[0], "nirueq", "the KIT EQ first");
-    // The amp stays first; its old effects made way.
+    // NIRUSMARTEQ (when built) first, then the KIT EQ; after an amp.
+    let kp = plugins(&p, kick.id);
     let lead = plugins(&p, gtr);
+    if has_smarteq() {
+        assert_eq!(kp[0], SMARTEQ_SLUG, "NIRUSMARTEQ first");
+        assert_eq!(kp[1], "nirueq", "then the KIT EQ");
+        assert_eq!(lead[1], SMARTEQ_SLUG, "NIRUSMARTEQ after the amp");
+        let (role, style) = smarteq_values(&kick.fx[0].state);
+        assert_eq!(role, nirusmarteq::targets::ROLE_KICK);
+        assert_eq!(
+            style,
+            nirusmarteq::targets::STYLE_BLACK_METAL,
+            "the kit's genre"
+        );
+    } else {
+        assert_eq!(kp[0], "nirueq", "the KIT EQ first");
+    }
+    // The amp stays first; its old effects made way.
     assert_eq!(lead[0], "nirurig");
     assert!(!lead.contains(&"nirudist".to_string()));
     // Bass is not put in a folder of one.
@@ -443,6 +458,19 @@ fn a_saved_kit_comes_back_and_goes_on_another_song() {
     let pk = p.tracks.iter().find(|t| t.name == "KICK").unwrap();
     let st = |t: &Track| t.fx.iter().map(|s| s.state.clone()).collect::<Vec<_>>();
     assert_eq!(st(qk), st(pk));
+    // The saved strip brought its NIRUSMARTEQ (DOOM, as the kit set it):
+    // no second one.
+    if has_smarteq() {
+        let n = qk.fx.iter().filter(|s| s.plugin == SMARTEQ_SLUG).count();
+        assert_eq!(n, 1, "one NIRUSMARTEQ");
+        assert_eq!(
+            smarteq_values(&qk.fx[0].state),
+            (
+                nirusmarteq::targets::ROLE_KICK,
+                nirusmarteq::targets::STYLE_DOOM
+            )
+        );
+    }
     assert!(q.tracks.iter().any(|t| t.name == "VERB"));
     assert!(q.tracks.iter().any(|t| t.x.folder && t.name == "DRUMS"));
     // A bare hand-written file loads; one with no parts is skipped.
@@ -513,37 +541,112 @@ fn balance_moves_faders_toward_the_targets_and_keeps_the_whole() {
     assert!(balance(&p, &k, &rows, &|_| None).is_empty());
 }
 
+/// NIRUSMARTEQ's role and style values in a state, and that every band
+/// is off (the slot is NEUTRAL until LEARN).
+fn smarteq_values(state: &str) -> (usize, usize) {
+    let e = crate::plugins::find(SMARTEQ_SLUG).unwrap();
+    let mut got = Vec::new();
+    e.with_values(state, |v| {
+        got = v.to_vec();
+        v.to_vec()
+    });
+    for b in 1..=6 {
+        let i = e.param(&format!("b{b}_type")).unwrap();
+        assert_eq!(got[i], 0.0, "band {b} off until LEARN");
+    }
+    let (r, s) = (e.param("role").unwrap(), e.param("style").unwrap());
+    (got[r] as usize, got[s] as usize)
+}
+
 #[test]
-fn the_smarteq_hook_reads_role_and_style_by_their_labels() {
-    let opts = [
-        "Vocal", "Scream", "Guitar", "Bass", "Kick", "Snare", "OH", "Drone",
-    ];
-    let w = |s: &str| vec![squash(s)];
-    assert_eq!(choose(&opts, &w("kick")), Some(4));
-    assert_eq!(choose(&opts, &["overheads".into(), "oh".into()]), Some(6));
-    assert_eq!(choose(&opts, &w("pad")), None);
-    let styles = [
-        "Neutral",
-        "Black Metal",
-        "Doom / Death-Doom",
-        "Post-Black",
-        "Dark Ambient / Death Industrial",
-        "Ambient",
-        "Pagan / Ritual",
-    ];
-    assert_eq!(choose(&styles, &w("black_metal")), Some(1));
-    assert_eq!(choose(&styles, &w("doom")), Some(2));
-    assert_eq!(choose(&styles, &w("death_doom")), Some(2));
-    assert_eq!(choose(&styles, &w("dark_ambient")), Some(4));
-    assert_eq!(choose(&styles, &w("ambient")), Some(5));
-    assert_eq!(choose(&styles, &w("pagan")), Some(6));
-    // Without the plugin in the build the hook gives nothing.
+fn the_smarteq_hook_gives_the_plugins_own_role_and_style_values() {
+    use nirusmarteq::targets as t;
+    // Every kit role is a NIRUSMARTEQ role of the same id.
+    for (r, also) in SMARTEQ_ROLES {
+        let v = smarteq_role_value(r).unwrap_or_else(|| panic!("{r}"));
+        assert_eq!(t::ROLE_IDS[v], *r);
+        for w in *also {
+            assert_eq!(smarteq_role_value(w), Some(v), "{w}");
+        }
+    }
+    assert_eq!(smarteq_role_value("tom"), Some(t::ROLE_TOMS));
+    assert_eq!(smarteq_role_value("OH"), Some(t::ROLE_OVERHEADS));
+    assert_eq!(smarteq_role_value("perc"), Some(t::ROLE_PERC));
+    assert_eq!(smarteq_role_value("narration"), Some(t::ROLE_NARRATION));
+    assert_eq!(smarteq_role_value("bass_bus"), Some(t::ROLE_BASS_BUS));
+    assert_eq!(smarteq_role_value("kazoo"), None);
+    // Every kit role the factory and SAVE KIT give maps.
+    for r in [
+        "kick",
+        "snare",
+        "tom",
+        "oh",
+        "room",
+        "drum_bus",
+        "gtr_l",
+        "gtr_bus",
+        "vox_lead",
+        "vox_scream",
+        "vox_bus",
+        "narration",
+        "bass_di",
+        "bass_bus",
+        "drone",
+        "pad",
+        "keys",
+        "frame_drum",
+        "perc",
+        "natural",
+    ] {
+        let se = smarteq_role(r).unwrap_or_else(|| panic!("{r}"));
+        assert!(smarteq_role_value(se).is_some(), "{r} -> {se}");
+    }
+    // Every kit style is a NIRUSMARTEQ style; DEATH/DOOM is its DOOM.
+    for s in SMARTEQ_STYLES {
+        assert!(nirusmarteq::api::style_index(s).is_some(), "{s}");
+    }
+    assert_eq!(
+        nirusmarteq::api::style_index("death_doom"),
+        Some(t::STYLE_DOOM)
+    );
     if !has_smarteq() {
+        // Without the plugin in the build the hook gives nothing.
         assert!(smarteq_slot(&SmartEq {
             role: "kick".into(),
             style: None
         })
         .is_none());
+    } else {
+        let slot = smarteq_slot(&SmartEq {
+            role: "tom".into(),
+            style: Some("death_doom".into()),
+        })
+        .unwrap();
+        assert_eq!(slot.plugin, SMARTEQ_SLUG);
+        assert!(!slot.bypass);
+        assert_eq!(smarteq_values(&slot.state), (t::ROLE_TOMS, t::STYLE_DOOM));
+        // No style: NEUTRAL.
+        let s2 = smarteq_slot(&SmartEq {
+            role: "perc".into(),
+            style: None,
+        })
+        .unwrap();
+        assert_eq!(smarteq_values(&s2.state), (t::ROLE_PERC, t::STYLE_NEUTRAL));
+        // Every factory kit's parts get the role and style they name.
+        for k in factory() {
+            for pt in &k.parts {
+                let se = pt.smarteq.as_ref().unwrap();
+                let sl = smarteq_slot(se).unwrap();
+                let (r, st) = smarteq_values(&sl.state);
+                assert_eq!(Some(r), smarteq_role_value(&se.role), "{}", k.name);
+                let want = se
+                    .style
+                    .as_deref()
+                    .map(|x| nirusmarteq::api::style_index(x).unwrap())
+                    .unwrap_or(t::STYLE_NEUTRAL);
+                assert_eq!(st, want, "{} {}", k.name, pt.role);
+            }
+        }
     }
     // The format: optional, and a part without it reads.
     let j = r#"{"role":"kick","strip":{"name":"K"},"smarteq":{"role":"kick","style":"doom"}}"#;

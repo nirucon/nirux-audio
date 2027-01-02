@@ -99,8 +99,19 @@ from anyone's records. Family deltas stay within 5 dB.
 Roles (the `role` values, in order): vocal, scream, chant, vocal_bus,
 guitar, guitar_lead, guitar_bus, acoustic, bass, kick, snare, toms,
 overheads, room, drum_bus, frame_drum, keys, synth, pad, drone, texture,
-mix_bus ("bus" also finds mix_bus). Styles: neutral, black_metal, doom,
-post_black, dark_ambient, ambient, pagan, own. Append only.
+mix_bus, perc, narration, bass_bus ("bus" also finds mix_bus, "tom" toms,
+"percussion" perc, "spoken" narration). Styles: neutral, black_metal,
+doom, post_black, dark_ambient, ambient, pagan, own. Append only.
+
+perc, narration and bass_bus (1.20, for STRIP KITS) came after the first
+list and are appended. perc is a Cymbals family curve (shakers, rattles,
+jingles and bells, no ringing cuts since their peaks are the sound),
+narration a Voice curve with less presence than a sung vocal, bass_bus a
+Bass curve with a little more amp growl. STRIP KITS' style death_doom is
+DOOM / DEATH-DOOM: the two are mixed alike (the same weight at 60-250 Hz,
+the same softer top; the growl instead of a clean voice is already the
+role's job), so a curve of its own would differ by less than 1 dB and
+only make the list longer. "death_doom" is an alias of doom.
 
 ## Own styles
 
