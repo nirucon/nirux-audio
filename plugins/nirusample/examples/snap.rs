@@ -262,6 +262,22 @@ fn main() {
         .and_then(|v| v.parse::<usize>().ok())
         .unwrap_or(0);
     shared.scope[nirusample::sample::S_PAGE].set(page as f32);
+    if page == nirusample::studio::PAGE_OWN {
+        // 1.19 own instrument: a shaman drum half way through its grid.
+        let mut w = dsp.studio.own.lock().unwrap();
+        w.plan.name = "Shaman Drum".into();
+        w.plan.zones = vec!["CENTER".into(), "EDGE".into(), "RIM".into(), "RUB".into()];
+        let mut se = nirusample::ownsample::Session::new(w.plan.clone(), 48000.0);
+        for (i, h) in se.hits.iter_mut().enumerate().take(13) {
+            *h = Some(nirusample::ownsample::Hit {
+                at: i * 48000,
+                peak: 0.2,
+            });
+        }
+        se.next = Some(13);
+        w.session = Some(se);
+        w.report = vec!["13 of 36 recorded: the rest of EDGE, then RIM and RUB".into()];
+    }
     if page > 0 && page < 5 && !empty {
         // Wait for the editor's copy, then select a part and zoom a little.
         for _ in 0..400 {

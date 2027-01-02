@@ -692,6 +692,45 @@ Each is one undo step.
 **NEW KIT** (at the top right, when the folder shown has sounds) or a
 right click on a folder in the list makes a NIRUDRUMS track with that
 folder's drum samples as its kit (see Drum kits from tracks and folders).
+
+**The media explorer** (1.19). Under the crumbs:
+
+- **Search.** Click the field and type: every word must be in the path
+  below the tab's root ("kick dark" finds `Kicks/Dark Kick 02.wav`), in
+  any case, folders first, at most 500 hits. The tab's folders are walked
+  by a worker thread (up to 100000 entries, ten levels deep, hidden ones
+  left out; "Searching ..." until then) and walked again after two
+  minutes. A found sound plays and drags like any other; a found folder
+  opens, and the search is cleared. While the field has the keys, letters
+  (`B` too) go to it; `Enter`, `Tab` or `Up`/`Down` leave it, `Escape`
+  clears it (a second `Escape` leaves it).
+- **LENGTH, BPM and KEY** at the end of each sound's row: its length, a
+  loop's tempo (only when it is a loop: a whole number of beats with a
+  clear pulse, `nirusample::analyze::detect_tempo`) and its key. The key
+  and tempo a name says come first ("Dark Pad 90bpm Am.wav",
+  "loop_120_F#m.flac"); otherwise KEY is the root note NIRUSAMPLE hears
+  (`detect_pitch`, only when it is clear). Sounds up to a minute long are
+  analysed, longer ones show their length. A worker thread reads them
+  while the rows are drawn (".." until then) and keeps them in
+  `~/.cache/nirux-audio/nirudaw-media-index.tsv`, checked against each
+  file's size and time, so a folder shows them at once the next time.
+- **STARS.** The star at the end of a row stars or unstars the sound (a
+  click on it does not play it); STARS lists the starred sounds of every
+  tab, by name. They are kept in `~/.config/nirudaw/media-stars.txt` as
+  `~/` paths.
+- **VOL - and +** set the preview's level from 0 to 150 % in 10 % steps,
+  also while it plays.
+- **SYNC** (on by default): a loop with a BPM plays at the project's tempo
+  (stretched with its pitch kept, cut to whole beats, up to 30 seconds),
+  round and round until another sound or `Escape`; while the song plays it
+  starts on the next bar. Sounds without a BPM play as before.
+- **THRU**: the preview plays through the selected track (its effects,
+  fader, pan and sends, added before the track's trim) instead of after
+  the master; a bus, a muted track or no selection is heard as before.
+  While the track is rendered ahead (1.18) the preview is heard after the
+  master.
+
+The preview is never recorded or exported.
 ### The track menu and duplicating a track
 
 Right click a track's header in Record (or anywhere on a channel in Mix,
@@ -1058,6 +1097,20 @@ a gain change is one undo step and the recording stays as it was.
   the clip gain still shows on the wave. A trim edge lights up under the
   mouse. ZERO X in the Edit header turns the zero crossing snap on and
   off (the same switch as Settings, TIME, Audio editing).
+- **SPECTRUM** (1.19). The button after WARP shows the clip as a
+  spectrogram instead of the wave: time across, frequency up (a log
+  scale from 30 Hz to 20 kHz or the file's Nyquist, marks at 100 Hz, 1 kHz
+  and 10 kHz), brightness the level over 96 dB, shaded from the lane's
+  dark through the track's colour and the accent to white. The clip gain
+  moves the shading. A worker thread makes it from the file at three
+  levels of detail (a column every 256, 1024 or 4096 frames; files over
+  ten minutes start at 1024), the coarse one first, and the view reads the
+  level its zoom needs: zoomed out a pixel shows the loudest of the
+  columns under it. Until it is there the wave shows with "Making the
+  spectrum...". The spectrograms stay in memory (up to 96 MB, the oldest
+  go) and in `~/.cache/nirux-audio/nirudaw-spectra/`, checked against the
+  file's size and time, so a clip opens at once the next time. Only the
+  picture changes, never the sound.
 - **The header names what is shown.** The clip's name, and under it the
   track's name. When the clip is named after its track (a frozen or
   rendered track, VOC FROZEN), the second line shows the file the take
@@ -1624,6 +1677,47 @@ the sound; a tuner (NIRUTUNER), NIRUUTIL and the reference player alone do
 not. **KEEP DI IN LIVE RECORDINGS** in the track menu turns it off for a
 track (it is on by default). The DI files are in the Live take's folder,
 so DISK AND MEDIA counts them with the Live recordings.
+
+### Sample my instrument
+
+**SAMPLE MY INSTRUMENT...** in an audio track's menu (1.19) makes a
+NIRU-INST pack of the instrument that plays into that track (a frame
+drum, a singing bowl, a bass, a drone) and a NIRUSAMPLE track that plays
+it. The panel:
+
+- **NAME**, then the kind: **PERCUSSION** (ZONES, CENTER, EDGE, RIM, RUB
+  and MUTED by default, typed as a list or with ADD ZONE and REMOVE LAST;
+  each zone is a key from C2 up), **PITCHED** (LOWEST NOTE, HIGHEST NOTE,
+  EVERY n semitones; SUSTAINS for notes that are held and looped) or
+  **DRONE / TEXTURE** (long takes with a loop). VELOCITY LAYERS and ROUND
+  ROBINS are 1 to 5 each. SORT BY LEVEL files each hit under the layer its
+  level says; DENOISE (off) takes a gentle 10 dB of the room's noise away.
+- **RECORD** arms the track when it is not armed and records with the
+  engine's own recording (a take on the track, as always). Play the cells
+  in the order NEXT says ("HIT CENTER, SOFT, TAKE 1 OF 3"), then **STOP**:
+  the take is read on a thread of its own and every hit is put in its cell.
+  Another RECORD goes on from the next empty cell. The grid shows each
+  cell (lit: recorded, framed: next); click a cell and REDO to record just
+  that one again; NEW starts over.
+- **MAKE PACK** (a thread of its own) trims every hit 2 ms before its
+  attack, ends it where its tail is within 4 dB of the noise floor with a
+  fade, brings the pack to one level (the loudest hit at -1 dBFS, at most
+  +30 dB) so the layers keep their distance, names pitched notes by the
+  pitch they have ("Planned A2, heard G#2" when they differ), finds a loop
+  for drones and sustains, and writes 24-bit 48 kHz WAV files
+  named as the NIRU-INST spec says (`NAME_NOTE_vN_rrN.wav`) with
+  `pack.toml` (and an SFZ for percussion) into
+  `~/Music/Instruments/NIRU Instruments/NAME` (NAME-2 when the name is
+  taken by another pack). The pack is checked (names, format, attacks,
+  that NIRUSAMPLE reads it); what it found is listed under the button.
+  Then a NIRUSAMPLE track in MULTI plays it, as one undo step.
+
+The recording and the session are kept in
+`~/.local/share/nirux-audio/own-instruments/NAME/` on this computer only
+(RESUME in NIRUSAMPLE's INSTRUMENT page goes on from there). NIRUSAMPLE
+has the same wizard on its INSTRUMENT page, with a live grid, TRACK
+INPUT, DESKTOP AUDIO or any audio input as RECORD FROM, and HARDWARE
+(MIDI): autosampling of a hardware synth (see NIRUSAMPLE's notes).
 
 ### Soundcheck: set the input gain
 

@@ -59,6 +59,9 @@ pub enum Item {
     // 1.5.1 di
     /// SOUNDCHECK: how to set the preamp's gain.
     Soundcheck,
+    // 1.19 own instrument
+    /// SAMPLE MY INSTRUMENT...: record zones, layers and takes into a pack.
+    OwnSample,
     // 1.6.1 mod
     Modulate,
     /// KEEP DI in Live recordings, on now (true) or off.
@@ -311,6 +314,7 @@ impl Item {
             Item::Lock(true) => "UNLOCK",
             Item::Reamp => "REAMP...",
             Item::Soundcheck => "SOUNDCHECK (SET THE GAIN)",
+            Item::OwnSample => "SAMPLE MY INSTRUMENT...",
             Item::Modulate => "MODULATE...",
             Item::KeepDi(true) => "KEEP DI IN LIVE RECORDINGS: ON",
             Item::KeepDi(false) => "KEEP DI IN LIVE RECORDINGS: OFF",
@@ -552,6 +556,8 @@ impl TrackMenu {
         // 1.5.1 di
         if t.kind == TrackKind::Audio && t.frozen.is_none() {
             items.push(Item::Soundcheck);
+            // 1.19 own instrument
+            items.push(Item::OwnSample);
         }
         if crate::keepdi::through_effects(t) {
             if crate::keepdi::amp_slot(t).is_some() {
@@ -1817,6 +1823,10 @@ pub fn act(
         Pick::Item(Item::Soundcheck) => OPEN.with(|c| {
             *c.borrow_mut() = Some(super::app::PanelKind::Soundcheck { track: Some(id) })
         }),
+        // 1.19 own instrument
+        Pick::Item(Item::OwnSample) => {
+            OPEN.with(|c| *c.borrow_mut() = Some(super::app::PanelKind::OwnSample { track: id }))
+        }
         Pick::Item(Item::SwapAmp) => {
             if let Some(s) = crate::keepdi::amp_slot(track) {
                 let kind = super::app::PanelKind::Presets {

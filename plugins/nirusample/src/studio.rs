@@ -32,13 +32,24 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 // Pages (the kit's tabs; the page lives in scope slot `sample::S_PAGE`).
-pub const PAGES: &[&str] = &["Play", "Edit", "Effects", "Record", "Library", "Packs"];
+pub const PAGES: &[&str] = &[
+    "Play",
+    "Edit",
+    "Effects",
+    "Record",
+    "Library",
+    "Packs",
+    "Instrument",
+];
 pub const PAGE_PLAY: usize = 0;
 pub const PAGE_EDIT: usize = 1;
 pub const PAGE_FX: usize = 2;
 pub const PAGE_RECORD: usize = 3;
 pub const PAGE_LIBRARY: usize = 4;
 pub const PAGE_PACKS: usize = 5;
+// 1.19 own instrument
+/// SAMPLE MY INSTRUMENT (`ownsample::page`).
+pub const PAGE_OWN: usize = 6;
 
 // Text slots (`lib::STRINGS`).
 pub const SLOT_SAMPLE: usize = 0;
@@ -59,6 +70,9 @@ pub const REC_ON: u32 = 2;
 pub const SRC_TRACK: usize = 0;
 pub const SRC_DESKTOP: usize = 1;
 pub const SRC_APP: usize = 2;
+// 1.19 own instrument
+/// An audio input through PipeWire (chosen on the INSTRUMENT page).
+pub const SRC_INPUT: usize = 3;
 
 /// Undo memory budget (bytes of audio kept for undo and redo).
 const UNDO_BYTES: usize = 1 << 30;
@@ -203,12 +217,15 @@ pub struct State {
     pub src: usize,
     pub graph: Option<capture::Graph>,
     pub app: Option<usize>,
+    // 1.19 own instrument
+    /// The audio input (index into `graph.inputs`) for SRC_INPUT.
+    pub input: Option<usize>,
     pub pw_error: Option<String>,
     pub thresh_on: bool,
     pub thresh_db: f32,
     pub monitor: bool,
     pub take: Take,
-    capture: Option<capture::Capture>,
+    pub(crate) capture: Option<capture::Capture>,
     // Library page.
     pub lib: Vec<Entry>,
     pub lib_hits: Vec<usize>,
@@ -270,6 +287,7 @@ impl State {
             src: SRC_TRACK,
             graph: None,
             app: None,
+            input: None,
             pw_error: None,
             thresh_on: false,
             thresh_db: -30.0,
@@ -449,6 +467,9 @@ pub struct Studio {
     /// PATH). The tests point it at fakes instead of changing PATH, which
     /// every other test that starts a program would see.
     pub tools: Mutex<Option<PathBuf>>,
+    // 1.19 own instrument
+    /// SAMPLE MY INSTRUMENT (the INSTRUMENT page): its plan and session.
+    pub own: Mutex<crate::ownsample::page::Wizard>,
 }
 
 impl Studio {
@@ -478,6 +499,7 @@ impl Studio {
             strings_seen: AtomicU64::new(u64::MAX),
             meta_for: Mutex::new(None),
             tools: Mutex::new(None),
+            own: Mutex::new(Default::default()),
         }
     }
 
@@ -1086,6 +1108,16 @@ impl Studio {
                 let st = self.state();
                 match (src, app, &st.graph) {
                     (SRC_DESKTOP, _, _) => Some(capture::Target::Desktop),
+                    // 1.19 own instrument
+                    (SRC_INPUT, _, Some(g)) => {
+                        st.input
+                            .and_then(|i| g.inputs.get(i))
+                            .map(|n| capture::Target::Source {
+                                name: n.name.clone(),
+                                label: n.label.clone(),
+                            })
+                    }
+                    (SRC_INPUT, _, None) => None,
                     (_, Some(i), Some(g)) => g.apps.get(i).map(|n| capture::Target::App {
                         serial: n.serial,
                         label: n.label.clone(),
@@ -1094,7 +1126,11 @@ impl Studio {
                 }
             };
             let Some(target) = target else {
-                self.note("Pick an application first (REFRESH)");
+                self.note(if src == SRC_INPUT {
+                    "Pick an audio input first (INSTRUMENT page)"
+                } else {
+                    "Pick an application first (REFRESH)"
+                });
                 return;
             };
             let graph = match capture::query_with(&self.tool("pw-dump")) {
@@ -1142,6 +1178,11 @@ impl Studio {
 
     /// Stop and make the take the work.
     pub fn rec_stop(&self) {
+        // 1.19 own instrument: the wizard keeps its own recording.
+        if crate::ownsample::page::owns_recording(self) {
+            crate::ownsample::page::stop(self);
+            return;
+        }
         let was = self.rec.swap(REC_IDLE, Ordering::AcqRel);
         if was == REC_IDLE {
             return;
@@ -1185,7 +1226,7 @@ impl Studio {
     }
 
     /// Worker: move recorded frames into the take.
-    fn record_step(&self) {
+    pub(crate) fn record_step(&self) {
         let state = self.rec.load(Ordering::Acquire);
         let mut buf = Vec::new();
         let mut cap_err = None;
@@ -1201,6 +1242,11 @@ impl Studio {
         }
         if st_src_is_track(self) {
             self.ring.drain(&mut buf);
+        }
+        // 1.19 own instrument: the wizard's recording goes to its session.
+        if crate::ownsample::page::owns_recording(self) {
+            crate::ownsample::page::feed(self, &buf, cap_err);
+            return;
         }
         if let Some(e) = cap_err {
             self.rec.store(REC_IDLE, Ordering::Release);

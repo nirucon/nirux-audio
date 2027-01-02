@@ -336,6 +336,7 @@ impl EditView {
             Hw::Snap => ("SNAP".into(), ui.snap),
             Hw::Zero => ("ZERO X".into(), ui.zero),
             Hw::Warp => ("WARP".into(), self.au.warp.on), // 1.10.0 quant
+            Hw::Spectrum => ("SPECTRUM".into(), self.au.spectrum), // 1.19 spectrum
             // 1.6.3 edmix: AUTO (the default) is lit like a zoom.
             Hw::VZoom if !self.au.manual => ("WAVE AUTO".into(), true),
             Hw::VZoom => (

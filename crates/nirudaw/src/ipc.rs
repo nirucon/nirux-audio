@@ -880,6 +880,21 @@ pub enum ToEngine {
     Audition {
         path: Option<PathBuf>,
     },
+    // 1.19 browse
+    /// Hear a file from the media explorer: at `gain` (1: as before),
+    /// through track `track`'s effects (None: after the master), and with
+    /// `bpm` (a loop's tempo) stretched to the project's tempo, looped
+    /// and started on the next bar while the transport rolls.
+    AuditionWith {
+        path: PathBuf,
+        gain: f32,
+        track: Option<u32>,
+        bpm: Option<f32>,
+    },
+    /// The preview's level, live (the media explorer's volume).
+    PreviewLevel {
+        gain: f32,
+    },
     /// A new NIRUSAMPLE track (preset Init) playing `path`, at `index`
     /// in the track list (None: after the last track before the busses);
     /// a short hit plays as a drum (one undo step).
@@ -1026,6 +1041,13 @@ pub enum ToEngine {
         clip: u32,
         from: u64,
         to: u64,
+    },
+    // 1.19 own instrument
+    /// SAMPLE MY INSTRUMENT made a pack: a NIRUSAMPLE track playing the
+    /// NIRU-INST pack in `dir` in MULTI mode, named `name` (one undo step).
+    PackTrack {
+        dir: PathBuf,
+        name: String,
     },
     /// Nudge the parameters of plugin slot `slot` a little (`amount`
     /// 0..1, `seed` picks the direction): one undo step.

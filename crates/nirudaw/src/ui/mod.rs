@@ -52,6 +52,7 @@ pub mod lanes;
 pub mod live;
 pub mod loadui;
 pub mod lyrics_lane;
+pub mod mediaindex; // 1.19 browse
 pub mod menu;
 pub mod mix;
 pub mod mixlook; // 1.17 mix
@@ -79,6 +80,7 @@ pub mod sizes; // 1.6.2 sizes
 pub mod smooth; // 1.11.0 nav
 pub mod snap; // 1.6.2 snap
 pub mod songs_lane;
+pub mod spectro; // 1.19 spectrum
 pub mod stripsui; // 1.8.0 strips
 pub mod taketools;
 pub mod tempo_lane;

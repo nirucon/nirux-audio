@@ -120,6 +120,49 @@
 - Older projects open unchanged: the release info and the queue are
   new optional fields.
 
+## Unreleased (NIRUDAW 1.19)
+
+### Sample my instrument, media explorer, spectrum (track D)
+
+- **SAMPLE MY INSTRUMENT** (NIRUSAMPLE's new INSTRUMENT page, and an
+  audio track's menu in NIRUDAW): a guided recording of a real instrument
+  into a NIRU-INST pack. PERCUSSION (zones CENTER, EDGE, RIM, RUB, MUTED
+  or your own), PITCHED (a note range and step, SUSTAINS) or DRONE /
+  TEXTURE, 1 to 5 velocity layers and round robins, a progress grid with
+  what to play next, REDO for one cell, NEW and RESUME. Hits are found as
+  they come (a streaming onset detector with a pre-emphasised second
+  track, so a roll on a ringing drum is separate hits), trimmed 2 ms
+  before the attack, ended at the noise floor with a fade, levelled as
+  one pack (the layers keep their distance), named by their real pitch,
+  looped without a click (drones, sustains) and optionally denoised.
+  MAKE PACK writes 24-bit 48 kHz WAV with `pack.toml` (new optional
+  `kind` and `zones`) and an SFZ for percussion into the instrument home,
+  checks it and loads it in MULTI; in NIRUDAW a NIRUSAMPLE track plays it
+  (`ToEngine::PackTrack`, one undo step). NIRUDAW records through the
+  engine on the track and reads the take after STOP. The raw recording
+  and the session stay in `~/.local/share/nirux-audio/own-instruments/`.
+- **Autosampling hardware** (INSTRUMENT page, HARDWARE (MIDI)): notes and
+  velocities over a virtual ALSA port (`NIRUSAMPLE:autosample`, connected
+  to the chosen output; `niruio::midi::VirtualKeys::connect_to`), the
+  latency measured per note and taken out, All Notes Off at the end.
+- NIRUSAMPLE can record from any PipeWire audio input
+  (`capture::Target::Source`, RECORD FROM on the INSTRUMENT page).
+- **Media explorer** in NIRUDAW's sample panel: search by name and
+  folder below the tab (a background walk), LENGTH, BPM and KEY columns
+  from a background index kept in `~/.cache/nirux-audio/
+  nirudaw-media-index.tsv` (checked against size and time; the name's
+  tempo and key first), stars and a STARS list
+  (`~/.config/nirudaw/media-stars.txt`), the preview's volume (VOL, live
+  through `ToEngine::PreviewLevel`), SYNC (a loop stretched to the
+  project's tempo, looped, from the next bar while playing) and THRU
+  (through the selected track's effects). New `ToEngine::AuditionWith`
+  and `Cmd::PreviewOpts`; the audio thread fills the preview's slice
+  once per block into preallocated buffers (no allocation).
+- **SPECTRUM** in Edit's audio header: the clip as a spectrogram (log
+  frequency, 96 dB), made by a worker at three levels of detail (256,
+  1024 and 4096 frames a column), drawn at the level the zoom needs, kept
+  in memory (96 MB) and in `~/.cache/nirux-audio/nirudaw-spectra/`.
+
 ## 0.68.0 (2027-01-01, NIRUDAW 1.18.0)
 
 ### Anticipative rendering

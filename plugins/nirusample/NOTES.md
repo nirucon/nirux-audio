@@ -606,3 +606,60 @@ check) and the drum path of `inst.rs` and `engine.rs`.
   and crossfade, round robins, chokes, CC4, aftertouch, SFZ pieces, no
   allocation while a streamed piece plays, and a piece chosen through the
   plugin.
+
+## INSTRUMENT: sample my instrument (1.19)
+
+The INSTRUMENT page (`ownsample/`) records a real instrument into a
+NIRU-INST pack and loads it in MULTI.
+
+* `mod.rs`: the plan (kind PERCUSSION, PITCHED, DRONE / TEXTURE; zones or
+  a note range and step; 1 to 5 velocity layers and round robins; the
+  cells in order row, layer, round robin) and the session (the audio of
+  every pass, each cell's hit, the next cell, REDO, SORT BY LEVEL).
+* `onset.rs`: a streaming detector on 1 ms blocks. A 12 ms max-hold
+  envelope (a low note's ripple is no onset) on two tracks, plain and
+  pre-emphasised (`x[n] - 0.9 x[n-1]`, so a second hit on a drum that
+  still rings shows), each with its own floor (the 25th percentile of the
+  first 20 ms, falling at once, creeping up 3 dB/s). Hits: 18 dB over the
+  floor and 5 dB over the envelope of 5 ms ago, 60 ms apart at least.
+  Notes: 18 dB over the floor after 120 ms of quiet, placed where the
+  signal left the floor.
+* `process.rs`: the noise floor (10th percentile of 20 ms RMS), the
+  attack (the first sample over the floor + 12 dB or 3 % of the peak),
+  2 ms pre-roll with a fade in, the tail end (10 ms RMS within 4 dB of the
+  floor for 50 ms) with a cosine fade of 10 % of the tail (5 to 200 ms),
+  one pack gain (the loudest hit at -1 dBFS, at most +30 dB), DENOISE
+  (`repair`, 10 dB, learnt from the quiet between the hits), pitch names
+  by `analyze::detect_pitch` (a median vote per row) and loops by
+  `multi::autoloop::find`, scored by `loop_quality` (the correlation of
+  20 ms before the loop end and after its start).
+* `write.rs`: the pack in the instrument home (`NAME`, `NAME-2` when the
+  name is taken; a folder is only rewritten when it has the `.ownsample`
+  marker), 24-bit 48 kHz WAV named `NAME_NOTE_vN_rrN.wav` (no `_v` or
+  `_rr` when there is only one) with root and loop in the smpl chunk,
+  `pack.toml` with `kind` and `zones`, and for percussion an SFZ
+  (one-shot, velocity ranges, `seq_length` round robins). `check_pack`
+  checks names, format, channels, attacks and that `multi::pack::read`
+  reads it.
+* `auto.rs`: autosampling of hardware (HARDWARE (MIDI)): a schedule of
+  notes and velocities sent by the recorded frame through a virtual ALSA
+  sequencer port (`NIRUSAMPLE:autosample`, connected to the chosen
+  output), each step's latency found from its attack (the median for a
+  quiet one), All Notes Off and CC 123 at the end.
+* `keep.rs`: the raw recording (32-bit float WAV) and a tab-separated
+  session in `data_root()/own-instruments/NAME/`, read back by RESUME.
+  Never in the pack folder.
+* `page.rs`: the wizard. RECORD FROM is TRACK INPUT, DESKTOP AUDIO or any
+  PipeWire audio input (`capture::Target::Source`); the studio worker
+  hands the recorder's audio to the session as it comes, so the grid
+  fills live. A right click on a cell redoes it.
+* NIRUDAW opens the same wizard from an audio track's menu (SAMPLE MY
+  INSTRUMENT...): it records with the engine on that track (an
+  instrument track has no audio input in NIRUDAW) and reads the take
+  after STOP.
+* Tests (`ownsample/tests.rs`): synthetic hit sequences only (cell
+  order, trims at the attack, rolls on a ringing drum, REDO and layer
+  order, pitch names, a drone loop with quality over 0.9, gentle denoise,
+  a loopback MIDI device with 31 ms of latency, a kept session, the page
+  recording the track input into a pack that plays, and help for every
+  button).

@@ -12,6 +12,9 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 niruaudio = { workspace = true, features = ["stream"] }
+# 1.19 own instrument: MIDI out for autosampling hardware (ALSA sequencer,
+# loaded at run time).
+niruio = { path = "../../crates/niruio" }
 # Decoders for loading files into the editor (all pure Rust):
 # FLAC (Apache-2.0), Ogg Vorbis (MIT or Apache-2.0, with ogg: BSD-3-Clause),
 # MP3 (MIT or Apache-2.0, a port of minimp3; 0.2 needs Rust 1.89).

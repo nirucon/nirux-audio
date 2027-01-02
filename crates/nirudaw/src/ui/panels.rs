@@ -34,6 +34,7 @@ mod export_page; // 1.11.0 export
 #[cfg(test)]
 mod hw_shots;
 mod io_page; // 1.6.5 io
+mod ownsample_page; // 1.19 own instrument
 mod projtpl_page;
 // 1.19 editx
 mod editx_page;
@@ -105,6 +106,10 @@ enum Field {
     // 1.19 export
     /// Export > RELEASE INFO: field `n` (the album's, then per song).
     Rel(u16),
+    // 1.19 own instrument
+    /// SAMPLE MY INSTRUMENT: the instrument's name and its zones.
+    OwnName,
+    OwnZones,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -137,6 +142,9 @@ enum Hit {
     Mod(mod_page::MHit),
     // 1.8.0 strips
     Strip(SHit),
+    // 1.19 own instrument
+    /// SAMPLE MY INSTRUMENT's buttons.
+    Own(ownsample_page::OHit),
     // 1.9.0 hw
     HwI(hw_page::HHit),
     // 1.11.0 proj
@@ -329,6 +337,9 @@ pub struct Panels {
     // 1.8.0 strips
     /// The STRIPS picker and MASTER presets (and their A/B).
     pub strips: super::stripsui::StripsUi,
+    // 1.19 own instrument
+    /// SAMPLE MY INSTRUMENT (kept while NIRUDAW runs).
+    pub own: ownsample_page::OwnUi,
     strip_name: TextEdit,
     // 1.9.0 hw
     /// HARDWARE INSERT: the name typed, and to take the insert's when
@@ -690,6 +701,7 @@ impl Panels {
             assist: super::assist_ui::AssistUi::new(),
             mods_ui: Default::default(),
             strips: Default::default(),
+            own: Default::default(),
             strip_name: TextEdit::new("").with_max_len(40),
             hw_name: TextEdit::new("").with_max_len(24),
             hw_prefill: false,
@@ -1055,6 +1067,8 @@ impl Panels {
             Field::HwName => &self.hw_name,
             Field::TplName => &self.ptpl.name,
             Field::TplRename => &self.ptpl.rename,
+            Field::OwnName => &self.own.name,
+            Field::OwnZones => &self.own.zones,
         };
         draw_text_field(
             c,
@@ -1084,6 +1098,8 @@ impl Panels {
             Field::HwName => &mut self.hw_name,
             Field::TplName => &mut self.ptpl.name,
             Field::TplRename => &mut self.ptpl.rename,
+            Field::OwnName => &mut self.own.name,
+            Field::OwnZones => &mut self.own.zones,
         }
     }
 
@@ -1137,6 +1153,7 @@ impl Panels {
             PanelKind::Strips { .. } => "STRIPS",
             PanelKind::MasterPresets => "MASTER PRESETS",
             PanelKind::Hw { .. } => "HARDWARE INSERT",
+            PanelKind::OwnSample { .. } => "SAMPLE MY INSTRUMENT",
         };
         c.retro_dots(r.x + 16.0, r.y + 14.0, 1.6, 1.0, pal.text, None, title);
         if matches!(kind, PanelKind::Settings) {
@@ -1190,6 +1207,7 @@ impl Panels {
             PanelKind::Strips { track, .. } => self.draw_strips(c, body, track, ctx),
             PanelKind::MasterPresets => self.draw_master_presets(c, body, ctx),
             PanelKind::Hw { slot } => self.draw_hw(c, body, slot, st, ctx),
+            PanelKind::OwnSample { track } => self.draw_own(c, body, track, st, ctx),
         }
     }
 
@@ -5133,6 +5151,10 @@ impl Panels {
         if self.loopback_hit(h.clone(), st, out) {
             return;
         }
+        // 1.19 own instrument
+        if self.own_hit(&h, st, out) {
+            return;
+        }
         if self.soundcheck_hit(&h, out) {
             return;
         }
@@ -5383,6 +5405,8 @@ impl Panels {
             | Hit::ReampTest => {}
             // 1.5.1 di: taken by soundcheck_hit first.
             Hit::ScAgain(_) | Hit::ScStop => {}
+            // 1.19 own instrument: taken by own_hit first.
+            Hit::Own(_) => {}
             Hit::Measure => send(
                 out,
                 ToEngine::MeasureLatency {

@@ -144,8 +144,15 @@ fn the_preview_is_the_exact_text_numbers_only_with_the_manual() {
     );
     assert!(p.text.contains("FROM THE NIRUDAW MANUAL"));
     assert!(p.text.contains("how do I record a loop"));
-    // Numbers only: no track or project names leave by default.
-    assert!(!p.text.contains("DRONE"), "a track name was in the text");
+    // Numbers only: no track or project names leave by default (1.19:
+    // looked for in the project's part; the manual's own words, such as
+    // SAMPLE MY INSTRUMENT's DRONE / TEXTURE kind, may say DRONE).
+    let project = p
+        .text
+        .split_once("THE PROJECT (JSON):")
+        .map(|(_, r)| r)
+        .expect("the project part");
+    assert!(!project.contains("DRONE"), "a track name was in the text");
     assert!(
         !p.text.contains("Ensamverk"),
         "the project name was in the text"

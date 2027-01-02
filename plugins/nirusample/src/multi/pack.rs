@@ -138,6 +138,11 @@ pub struct PackToml {
     /// Loop crossfade for the pack's loops (ms).
     pub loop_crossfade_ms: f32,
     pub sustain: SustainMode,
+    // 1.19 own instrument
+    /// What SAMPLE MY INSTRUMENT made ("percussion", "pitched", "drone"),
+    /// and its zones ("CENTER=C2") or notes.
+    pub kind: String,
+    pub zones: Vec<String>,
 }
 
 impl Default for PackToml {
@@ -155,6 +160,8 @@ impl Default for PackToml {
             loops: Vec::new(),
             loop_crossfade_ms: 0.0,
             sustain: SustainMode::Loop,
+            kind: String::new(),
+            zones: Vec::new(),
         }
     }
 }
@@ -526,6 +533,17 @@ pub fn parse_toml(text: &str, warnings: &mut Vec<String>) -> PackToml {
             }
             ("modwheel", Val::List(l)) => {
                 t.modwheel = l
+                    .iter()
+                    .filter_map(|v| match v {
+                        Val::Str(s) => Some(s.clone()),
+                        _ => None,
+                    })
+                    .collect()
+            }
+            // 1.19 own instrument
+            ("kind", Val::Str(s)) => t.kind = s.clone(),
+            ("zones", Val::List(l)) => {
+                t.zones = l
                     .iter()
                     .filter_map(|v| match v {
                         Val::Str(s) => Some(s.clone()),

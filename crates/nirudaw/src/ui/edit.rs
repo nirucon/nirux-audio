@@ -318,6 +318,9 @@ pub enum Hw {
     // 1.7.0 edit
     /// HITS: the velocity of a new hit (wheel or drag).
     HitVel,
+    // 1.19 spectrum
+    /// Audio: the spectrogram instead of the wave.
+    Spectrum,
 }
 
 /// Where everything is (logical pixels), from `EditView::layout`.
@@ -1314,6 +1317,7 @@ impl EditView {
             put(&mut v, &mut x, Hw::Follow, 64.0);
             put(&mut v, &mut x, Hw::VZoom, 70.0);
             put(&mut v, &mut x, Hw::Warp, 52.0); // 1.10.0 quant
+            put(&mut v, &mut x, Hw::Spectrum, 76.0); // 1.19 spectrum
             fit_row(&mut v, h.x + 8.0 + TITLE_MIN, h.right() - 8.0);
             return (v, plates);
         }
@@ -1955,7 +1959,7 @@ impl EditView {
                 self.humanize(ctx, out);
             }
             Hw::Gain | Hw::FadeIn | Hw::FadeOut => self.audio_header(hw, d, m, ctx, out),
-            Hw::Zero | Hw::VZoom | Hw::Warp => self.audio_toggle(hw, up, ctx, out),
+            Hw::Zero | Hw::VZoom | Hw::Warp | Hw::Spectrum => self.audio_toggle(hw, up, ctx, out),
             Hw::Hits => self.toggle_hits(ctx, out),
             Hw::Used => self.toggle_used_rows(ctx, out),
             // 1.16 drummer

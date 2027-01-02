@@ -1315,7 +1315,8 @@ impl RecordView {
 
     /// A text field has the keyboard (the frame's keys wait).
     pub fn editing(&self) -> bool {
-        self.rename.is_some()
+        // 1.19 browse: the sample panel's search field too.
+        self.rename.is_some() || (self.samples.open && self.samples.searching)
     }
 
     fn geo(&self, r: R, ctx: &Ctx) -> Geo {
@@ -7121,12 +7122,21 @@ impl View for RecordView {
         }
         if let MouseEv::Down { .. } = m.ev {
             self.panel_keys = false;
+            self.samples.searching = false;
         }
         self.body_mouse(m, main, ctx, out)
     }
 
     fn key(&mut self, k: &KeyEvent, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
         if !self.body_typing() && self.track_menu.is_none() && self.clip_menu.is_none() {
+            // 1.19 browse: the search field types its own B.
+            if self.samples.open
+                && self.panel_keys
+                && self.samples.searching
+                && self.samples.key(k, out)
+            {
+                return true;
+            }
             if k.ch().map(|c| c.to_ascii_lowercase()) == Some('b') && !k.ctrl && !k.alt {
                 self.samples.open = !self.samples.open;
                 self.panel_keys = self.samples.open;
@@ -7157,7 +7167,8 @@ impl View for RecordView {
     }
 
     fn typing(&self) -> bool {
-        self.body_typing()
+        // 1.19 browse: the sample panel's search field.
+        self.body_typing() || (self.samples.open && self.panel_keys && self.samples.searching)
     }
 
     fn needs_draw(&self) -> bool {
