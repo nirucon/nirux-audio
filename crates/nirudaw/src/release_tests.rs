@@ -212,8 +212,8 @@ fn marker_spans_run_to_the_next_marker() {
         (16.0, ""),
         (12.0, "GOOD 1"),
     ]
-        .iter()
-        .enumerate()
+    .iter()
+    .enumerate()
     {
         p.markers.push(Marker {
             id: i as u32 + 1,

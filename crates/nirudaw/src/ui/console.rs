@@ -4982,11 +4982,8 @@ mod tests {
         let d = crate::ui::edit_tests::tmpdir("console-returns");
         let mut fx = crate::ui::edit_tests::demo(&d);
         let src = fx.p.tracks[0].id;
-        let (op, verb, _) = crate::ui::inserts::new_return(
-            &fx.p,
-            src,
-            crate::ui::inserts::ReturnKind::Reverb,
-        );
+        let (op, verb, _) =
+            crate::ui::inserts::new_return(&fx.p, src, crate::ui::inserts::ReturnKind::Reverb);
         crate::ops::apply(&mut fx.p, &op).unwrap();
         crate::ops::apply(
             &mut fx.p,
@@ -5014,7 +5011,12 @@ mod tests {
         assert_eq!(role(p, p.track(src).unwrap()), None);
         assert_eq!(senders(p, verb), 1);
         assert_eq!(lit_by(p, Some(verb), None), vec![src]);
-        let k = p.track(src).unwrap().sends.iter().position(|s| s.to == verb);
+        let k = p
+            .track(src)
+            .unwrap()
+            .sends
+            .iter()
+            .position(|s| s.to == verb);
         assert_eq!(lit_by(p, Some(src), k), vec![verb]);
         let cs = Console::new(Default::default());
         let r = R::new(0.0, 74.0, 1920.0, 900.0);
