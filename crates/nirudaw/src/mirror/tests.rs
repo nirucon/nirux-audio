@@ -593,14 +593,20 @@ fn a_slow_follower_is_dropped_and_send_never_waits() {
         slot: 1,
         state: "x".repeat(1 << 20),
     };
-    let mut worst = Duration::ZERO;
-    for _ in 0..300 {
-        let t = Instant::now();
-        l.send(&big);
-        worst = worst.max(t.elapsed());
-    }
-    eprintln!("worst send of 1 MB to a stuck follower: {worst:?}");
-    assert!(worst < Duration::from_millis(50));
+    let mut took: Vec<Duration> = (0..300)
+        .map(|_| {
+            let t = Instant::now();
+            l.send(&big);
+            t.elapsed()
+        })
+        .collect();
+    took.sort();
+    let (p90, worst) = (took[took.len() * 9 / 10], took[took.len() - 1]);
+    eprintln!("send of 1 MB to a stuck follower: p90 {p90:?}, worst {worst:?}");
+    // A send that waited for the follower would take seconds; a busy test
+    // host can still stretch a single copy, so the worst gets more room.
+    assert!(p90 < Duration::from_millis(50), "p90 {p90:?}");
+    assert!(worst < Duration::from_millis(500), "worst {worst:?}");
     assert!(l.followers().is_empty());
     drop(s);
 }

@@ -285,7 +285,11 @@ ASSIST recipes, DRUMMER phrases, quantize presets, changed keys, plugin
 presets (saved NIRUDRUMS kits, master presets) and, of `ui.json` and
 `settings.json`, only the desk settings (time display, snap, the Edit
 split, follow, zero crossings, hints seen, the Mix view look per screen)
-and the export artist and retro capture length. The audio device, rate,
+and the export artist and retro capture length. From NIRUDAW 1.19 with
+NIRUVAULT 0.3.1 also the ACTION CHAINS (`action-chains.json`, one item
+per chain), the media explorer's STARS (`media-stars.txt`, one item per
+sound) and three more desk settings: where CONSOLE shows the returns,
+RIPPLE and the COLOUR RULES. The audio device, rate,
 buffer, channel names and I/O (`devices.json`), MIDI controllers, clock
 and ports, window places, the setlist, ASSIST models and keys and recent
 lists never move. `nirudaw library` shows where each part is here
@@ -717,7 +721,9 @@ folder's drum samples as its kit (see Drum kits from tracks and folders).
 - **STARS.** The star at the end of a row stars or unstars the sound (a
   click on it does not play it); STARS lists the starred sounds of every
   tab, by name. They are kept in `~/.config/nirudaw/media-stars.txt` as
-  `~/` paths.
+  `~/` paths, and NIRUVAULT 0.3.1 keeps them the same on every computer
+  (a starred sound that is not on another computer is still listed
+  there, it just does not play).
 - **VOL - and +** set the preview's level from 0 to 150 % in 10 % steps,
   also while it plays.
 - **SYNC** (on by default): a loop with a BPM plays at the project's tempo
@@ -5604,8 +5610,8 @@ COMMANDS too, under CHAINS.
 
 NEW VOCAL TAKE is built in: it keeps the take being recorded and starts
 a new one (`stop_keep`, then `record`). Chains are kept in
-`~/.config/nirudaw/action-chains.json` (one entry per chain, the shape
-the NIRUDAW library syncs item by item).
+`~/.config/nirudaw/action-chains.json` (one entry per chain), which
+NIRUVAULT 0.3.1 keeps the same on every computer, chain by chain.
 
 The defaults:
 

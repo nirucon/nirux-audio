@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased (NIRUDAW 1.19, Track A: mixer)
+## 0.69.0 (2027-01-02, NIRUDAW 1.19.0)
+
+NIRUDAW 1.19: the load of every plugin, a console with its returns at
+hand, the editing tools known from REAPER and SWS, one Export panel for
+every file and release, and your own instruments sampled into packs.
+
+### Mixer
 
 - **Per-plugin CPU**, timed only while Mix or the CPU popover is shown
   (no clock reads otherwise): a load bar on every insert chip in every
@@ -13,15 +19,13 @@
 - **Role plates** FOLDER, RETURN, GROUP and VCA in DEFAULT, COMPACT and
   CONSOLE, a send count on returns, senders and targets lit on hover; a
   **RETURNS** section right of the master in CONSOLE, or plate only
-  (Settings > TIME, `returns_plate`, synced with the library).
+  (Settings > TIME, `returns_plate`, synced with the library by NIRUVAULT 0.3.1).
 - **ROUTING** page in Mix (`Ctrl+Alt+X`): tracks against returns, busses
   and cue mixes; click, drag, right click PRE/POST, double-click removes,
   `Alt` + click sets the output.
 - **Picked tracks act together**: fader (relative dB), pan, mute, solo
   and arm, `Alt` for one; SEND n TRACKS TO > NEW RETURN (NIRUVERB) or a
   return there is.
-
-## 0.69.0 (unreleased, NIRUDAW 1.19.0)
 
 ### Editing and workflow
 
@@ -34,7 +38,8 @@
   its name, `Alt+Left`/`Alt+Right` step to the previous and next marker.
   MARKERS (`Ctrl+Alt+M`, was GOOD MOMENTS) lists markers, parts, songs
   and good moments in time order: jump, rename (`F2`), colour, delete.
-  `editx::marker_spans` gives the spans between markers for export.
+  `editx::marker_spans` gives the spans between markers; Export's
+  MARKERS range uses them (GOOD moments left out).
 - **RIPPLE** chip (OFF, TRACK, ALL; `Alt+P`): a delete, move or trim of a
   clip's end moves the later clips of the track (and its edit group), or
   with ALL everything later: clips, automation, markers, parts, songs,
@@ -53,19 +58,14 @@
   by hand is never changed.
 - **ACTION CHAINS** (Settings > KEYS > ACTION CHAINS): steps from
   COMMANDS run from one key or MIDI control, or one step per press with
-  CYCLE; NEW VOCAL TAKE is built in. Kept in `action-chains.json`.
+  CYCLE; NEW VOCAL TAKE is built in. Kept in `action-chains.json`, synced
+  with the library by NIRUVAULT 0.3.1.
 - **Layouts**: VIEW 1 to 4 (`Shift+F5` to `F8`) also keep the main view,
   the Mix look, the detached windows and their places, the open panel and
   the Edit split; the SIZE menu has a LAYOUTS heading.
 - The manual has a section on mix versions (A, B, C).
-- Projects: new optional fields (`notes`, `lock`, `color_set` on tracks;
-  `notes`, `lock` on clips; `layout` on views) are left out when unused,
-  so a 1.19 project without them opens in 1.18 unchanged; 1.18 ignores
-  them when present (and drops them if it saves the project).
 
-## Unreleased (NIRUDAW 1.19, Track C: export, mastering, loudness)
-
-### Export
+### Export, mastering and loudness
 
 - **One Export panel for every export.** RANGE (keys 1 to 7): PROJECT,
   SELECTION, LOOP, SONGS, PARTS, **MARKERS** (a file from each marker to
@@ -117,12 +117,8 @@
   `--markers`, `--sides`, `--album-file`, `--picked`, `--sound`,
   `--only`, `--bus-stems`, `--stems-master`, `--each-clip`, `--queue`,
   `--recipe`.
-- Older projects open unchanged: the release info and the queue are
-  new optional fields.
 
-## Unreleased (NIRUDAW 1.19)
-
-### Sample my instrument, media explorer, spectrum (track D)
+### Sample my instrument, media explorer, spectrum
 
 - **SAMPLE MY INSTRUMENT** (NIRUSAMPLE's new INSTRUMENT page, and an
   audio track's menu in NIRUDAW): a guided recording of a real instrument
@@ -152,7 +148,8 @@
   from a background index kept in `~/.cache/nirux-audio/
   nirudaw-media-index.tsv` (checked against size and time; the name's
   tempo and key first), stars and a STARS list
-  (`~/.config/nirudaw/media-stars.txt`), the preview's volume (VOL, live
+  (`~/.config/nirudaw/media-stars.txt`, synced with the library by
+  NIRUVAULT 0.3.1; `nirudaw library` names it), the preview's volume (VOL, live
   through `ToEngine::PreviewLevel`), SYNC (a loop stretched to the
   project's tempo, looped, from the next bar while playing) and THRU
   (through the selected track's effects). New `ToEngine::AuditionWith`
@@ -162,6 +159,19 @@
   frequency, 96 dB), made by a worker at three levels of detail (256,
   1024 and 4096 frames a column), drawn at the level the zoom needs, kept
   in memory (96 MB) and in `~/.cache/nirux-audio/nirudaw-spectra/`.
+
+### Library and projects
+
+- The user library (`nirudaw library`) also names the media explorer's
+  stars; with NIRUVAULT 0.3.1 the action chains, the stars and the desk
+  keys `returns_plate`, `ripple` and `colour_rules` are the same on every
+  computer.
+- Projects: every new field is optional and left out when unused: `notes`,
+  `lock`, `color_set` on tracks, `notes` and `lock` on clips, `layout` on
+  views, `fx_mix` (insert MIX) and `release` (release info and the export
+  queue). A 1.19 project without them opens in 1.18 unchanged; 1.18
+  ignores them when present (and drops them if it saves the project, an
+  insert then plays at 100 %).
 
 ## 0.68.0 (2027-01-01, NIRUDAW 1.18.0)
 
