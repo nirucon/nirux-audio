@@ -11,6 +11,8 @@
 //! - `<config>/drum-phrases.json`: DRUMMER phrases, one entry each;
 //! - `<config>/quantize-presets.json`: quantize presets, one entry each;
 //! - `<config>/keys.toml`: changed key bindings, one key each;
+//! - `<config>/action-chains.json`: ACTION CHAINS (1.19), one entry
+//!   each;
 //! - `<ui>/ui.json`: only [`DESK_KEYS`] and the entries of [`DESK_MAPS`];
 //! - `<config>/settings.json`: only [`SETTINGS_KEYS`];
 //! - `<data>/nirux-audio/presets/<plugin>/*.toml`: plugin presets (saved
@@ -42,6 +44,9 @@ pub const DESK_KEYS: &[&str] = &[
     "hints_seen",
     "snap",
     "no_zero",
+    // 1.19 editx
+    "ripple",
+    "colour_rules",
 ];
 /// Objects of `ui.json` synced entry by entry (per screen setup).
 pub const DESK_MAPS: &[&str] = &["mix_modes"];
@@ -58,6 +63,8 @@ pub struct Paths {
     pub phrases: PathBuf,
     pub quantize: PathBuf,
     pub keys: PathBuf,
+    // 1.19 editx
+    pub chains: PathBuf,
     pub ui: PathBuf,
     pub settings: PathBuf,
     pub presets: PathBuf,
@@ -80,6 +87,7 @@ pub fn paths() -> Paths {
         phrases: crate::drummer::phrase::file(),
         quantize: crate::quantize::presets_path(),
         keys: crate::ui::keymap::Keymap::load().path().to_path_buf(),
+        chains: crate::ui::chains::path(),
         ui: crate::ui::config::dir().join("ui.json"),
         settings: crate::devices::Settings::path(),
         presets,
@@ -104,6 +112,7 @@ pub fn cli(args: &[String]) -> i32 {
         ("phrases", &p.phrases, "DRUMMER phrases"),
         ("quantize", &p.quantize, "quantize presets"),
         ("keys", &p.keys, "key bindings"),
+        ("chains", &p.chains, "action chains"),
         ("desk", &p.ui, "desk settings (some keys)"),
         (
             "settings",
@@ -162,6 +171,8 @@ mod tests {
             split: Some(0.5),
             snap: Some(Default::default()),
             hints_seen: vec!["x".into()],
+            ripple: crate::editx::RippleMode::Track,
+            colour_rules: Some(Vec::new()),
             ..Default::default()
         };
         let mut u = serde_json::to_value(&ui).unwrap();

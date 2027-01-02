@@ -511,7 +511,10 @@ fn edits_music(op: &Op) -> bool {
         | Op::JoinClips { .. }
         | Op::DuplicateClips { .. }
         | Op::SetLane { .. }
-        | Op::RemoveLane { .. } => true,
+        | Op::RemoveLane { .. }
+        // 1.19 editx
+        | Op::Razor { .. } => true,
+        Op::Ripple { tracks, .. } => !tracks.is_empty(),
         Op::Batch { ops } => ops.iter().any(edits_music),
         _ => false,
     }
@@ -550,6 +553,8 @@ fn edits_form(op: &Op) -> bool {
         | Op::CopyTime { .. }
         | Op::PasteSection { .. }
         | Op::MoveTime { .. } => true,
+        // 1.19 editx: a ripple over every track moves parts and time.
+        Op::Ripple { tracks, .. } => tracks.is_empty(),
         Op::Batch { ops } => ops.iter().any(edits_form),
         _ => false,
     }

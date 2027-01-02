@@ -710,6 +710,8 @@ pub enum Glyph {
     Bolt,
     /// Record safe: a padlock.
     Lock,
+    /// 1.19 editx: a note: a page with lines.
+    Note,
 }
 
 pub fn glyph(c: &mut Canvas, g: Glyph, cx: f32, cy: f32, s: f32, col: Rgb) {
@@ -788,6 +790,15 @@ pub fn glyph(c: &mut Canvas, g: Glyph, cx: f32, cy: f32, s: f32, col: Rgb) {
                 col,
                 1.0,
             );
+        }
+        // 1.19 editx
+        Glyph::Note => {
+            let r = R::new(cx - s * 0.36, cy - s * 0.48, s * 0.72, s * 0.96);
+            c.rrect_stroke(r, 1.0, col, 1.0, 1.2);
+            for k in 0..3 {
+                let y = r.y + s * (0.26 + 0.22 * k as f32);
+                c.line(r.x + s * 0.14, y, r.right() - s * 0.14, y, col, 1.0, 1.0);
+            }
         }
         Glyph::Click => {
             c.polygon(

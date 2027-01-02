@@ -43,6 +43,8 @@ pub struct CmdPalette {
     /// Where it was drawn last (for the mouse).
     at: R,
     hover: Option<usize>,
+    /// 1.19 editx: picking an action chain's step: greyed rows too.
+    pub pick_all: bool,
 }
 
 impl CmdPalette {
@@ -56,6 +58,7 @@ impl CmdPalette {
             recent: recent.to_vec(),
             at: R::default(),
             hover: None,
+            pick_all: false,
         };
         p.filter();
         p
@@ -116,8 +119,8 @@ impl CmdPalette {
     fn pick(&self, i: usize) -> Out {
         match self.shown.get(i).map(|&k| &self.cmds[k]) {
             Some(c) => match &c.off {
-                Some(why) => Out::Why(why.clone()),
-                None => Out::Run(c.clone()),
+                Some(why) if !self.pick_all => Out::Why(why.clone()),
+                _ => Out::Run(c.clone()),
             },
             None => Out::Keep,
         }

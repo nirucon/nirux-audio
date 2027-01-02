@@ -49,6 +49,8 @@ pub enum Item {
     RecMode(u8),
     /// Record safe on (false: it is off now) or off (true: it is on).
     RecSafe(bool),
+    /// 1.19 editx: LOCK the track (false: it is unlocked now) or unlock.
+    Lock(bool),
     // 1.5.0 loop
     /// REAMP...: the reamp panel for this DI track.
     Reamp,
@@ -293,6 +295,8 @@ impl Item {
             Item::RecMode(_) => "RECORD: REPLACE (TAPE)",
             Item::RecSafe(false) => "RECORD SAFE (NO ARMING)",
             Item::RecSafe(true) => "RECORD SAFE OFF (ARMING OK)",
+            Item::Lock(false) => "LOCK (CLIPS STAY AS THEY ARE)",
+            Item::Lock(true) => "UNLOCK",
             Item::Reamp => "REAMP...",
             Item::Soundcheck => "SOUNDCHECK (SET THE GAIN)",
             Item::Modulate => "MODULATE...",
@@ -379,6 +383,7 @@ impl Item {
             Item::AddEffect => "Shift+F",
             Item::ShowInMixer => "F3",
             Item::Automation(_) => super::autolanes::KEY_TOGGLE,
+            Item::Lock(_) => "Ctrl+L",
             _ => "",
         }
     }
@@ -522,6 +527,8 @@ impl TrackMenu {
         }
         if t.kind != TrackKind::Bus {
             items.push(Item::RecSafe(t.x.rec_safe));
+            // 1.19 editx
+            items.push(Item::Lock(t.x.lock));
         }
         if t.kind == TrackKind::Audio && t.x.reamp.is_none() && !t.clips.is_empty() {
             items.push(Item::Reamp);
@@ -1594,6 +1601,21 @@ pub fn act(
                 format!("{}: record safe, it cannot be armed", track.name)
             }));
         }
+        // 1.19 editx
+        Pick::Item(Item::Lock(on)) => {
+            out.push(Action::Op(Op::SetTrack {
+                id,
+                field: TrackField::Lock(!on),
+            }));
+            out.push(Action::Say(if on {
+                format!("{}: unlocked, its clips can be edited again", track.name)
+            } else {
+                format!(
+                    "{}: locked, its clips stay as they are (Ctrl+L)",
+                    track.name
+                )
+            }));
+        }
         Pick::Item(Item::Reamp) => REAMP.with(|c| c.set(Some(id))),
         // 1.6.1 route
         Pick::Item(Item::NewVca) => {
@@ -2002,6 +2024,7 @@ mod tests {
                 Item::Rename,
                 Item::Freeze,
                 Item::RecSafe(false),
+                Item::Lock(false),
                 Item::RenderMenu,
                 Item::TimeOffset,
                 Item::BassFollow,
@@ -2015,7 +2038,8 @@ mod tests {
         );
         assert!(m.at.right() <= 1280.0 && m.at.bottom() <= 720.0);
         // 1.12.0 bass-follow: one row more (BASS FOLLOW...).
-        assert!(m.at.h < 380.0, "short: {}", m.at.h);
+        // 1.19 editx: and LOCK.
+        assert!(m.at.h < 400.0, "short: {}", m.at.h);
         // Every swatch inside, below the rows, none overlapping.
         let last = m.item_rect(m.items.len() - 1);
         for k in 0..16 {

@@ -595,6 +595,14 @@ pub struct ClipX {
     /// back) until DISCARD PRE-FEEL.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pre_feel: Option<Box<Clip>>,
+    // 1.19 editx
+    /// The clip's notes (free text; NOTES panel, CLIP tab).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub notes: String,
+    /// LOCK: moves, trims, nudges, splits, deletes, razor and ripple
+    /// edits leave the clip alone (`editx::refusal`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub lock: bool,
 }
 
 // 1.11.0 proj
@@ -1165,6 +1173,17 @@ pub struct TrackX {
     /// it back. None when it was never baked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub baked: Option<Baked>,
+    // 1.19 editx
+    /// The track's notes (free text; NOTES panel, TRACK tab).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub notes: String,
+    /// LOCK: every clip of the track is locked (`editx::refusal`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub lock: bool,
+    /// The colour was chosen by hand (`TrackField::Color`): COLOUR RULES
+    /// never change it. False in projects from before.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub color_set: bool,
 }
 
 // 1.16 drums2

@@ -67,6 +67,12 @@ pub enum AppCmd {
     GainStage,
     /// EXPORT ALL MIX VERSIONS...: the Export panel on ALL MIX VERSIONS.
     ExportVersions,
+    // 1.19 editx
+    /// An action chain (by its place in the list).
+    Chain(u16),
+    /// A note: NOTES on its tab (0 project, 1 track, 2 clip) with the
+    /// track or clip selected.
+    Note(u8, u32),
 }
 
 /// What an export row of TOOLS opens the Export panel on.
@@ -971,7 +977,49 @@ pub fn all(h: &Here) -> Vec<Cmd> {
             h,
         );
     }
+    editx_cmds(h, &mut out);
     out
+}
+
+/// 1.19 editx: the action chains, and the notes (found by their words).
+fn editx_cmds(h: &Here, out: &mut Vec<Cmd>) {
+    let ctx = h.ctx;
+    for (i, c) in ctx.ui.chains.iter().enumerate() {
+        let key = c.keys.first().cloned().unwrap_or_default();
+        push(
+            out,
+            "CHAINS",
+            "",
+            &c.name,
+            &key,
+            Run::App(AppCmd::Chain(i as u16)),
+            h,
+        );
+    }
+    let p = ctx.project;
+    let mut note = |tab: u8, id: u32, what: &str, text: &str| {
+        let first = text.lines().map(str::trim).find(|l| !l.is_empty());
+        let Some(first) = first else {
+            return;
+        };
+        let run = Run::App(AppCmd::Note(tab, id));
+        out.push(Cmd {
+            id: run_id(&run),
+            kind: "NOTES".into(),
+            label: format!("{what}: {}", first.chars().take(60).collect::<String>()),
+            words: text.replace('\n', " "),
+            key: String::new(),
+            run,
+            off: None,
+        });
+    };
+    note(0, 0, "PROJECT NOTE", &p.notes);
+    for t in &p.tracks {
+        note(1, t.id, &format!("NOTE {}", t.name), &t.x.notes);
+        for c in &t.clips {
+            note(2, c.id, &format!("NOTE {}", c.name), &c.x.notes);
+        }
+    }
 }
 
 /// With no clip or no track selected, their menus' rows are still found,

@@ -105,6 +105,35 @@ pub struct SavedView {
     /// Pixels per beat.
     #[serde(default)]
     pub ppb: f32,
+    // 1.19 editx
+    /// LAYOUTS: the rest of the screen as it was (None: only Record's
+    /// look, as before 1.19).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<Layout>,
+}
+
+/// A view's layout (1.19 LAYOUTS): what the main window showed, the Mix
+/// look, the detached windows and where they were, the panel open and
+/// the Edit split.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Layout {
+    /// The main window's view (None: whatever it shows).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<crate::ui::view::ViewId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mix: Option<crate::ui::mix::MixMode>,
+    /// The detached views with their places (monitor by name).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub windows: Vec<crate::ui::config::Placement>,
+    /// The panel open (`ui::app::PanelKind` names that need nothing
+    /// more: TRACKS, NOTES, MARKERS...).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panel: Option<String>,
+    /// The Edit split under Record, and its share.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub split: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split_share: Option<f32>,
 }
 
 /// The view slots (F5 to F8).

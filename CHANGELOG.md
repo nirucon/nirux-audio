@@ -1,5 +1,47 @@
 # Changelog
 
+## 0.69.0 (unreleased, NIRUDAW 1.19.0)
+
+### Editing and workflow
+
+- **NOTES** (`Ctrl+Alt+N`): the project's, the selected track's and the
+  selected clip's notes, typed over several lines; typing one note is one
+  undo step. A note mark on track headers and clips shows the note on
+  hover; COMMANDS finds notes by their words; the project's note goes
+  into the RPP export as REAPER's Project Notes.
+- **Markers**: `Shift+M` drops a marker at the play position and opens
+  its name, `Alt+Left`/`Alt+Right` step to the previous and next marker.
+  MARKERS (`Ctrl+Alt+M`, was GOOD MOMENTS) lists markers, parts, songs
+  and good moments in time order: jump, rename (`F2`), colour, delete.
+  `editx::marker_spans` gives the spans between markers for export.
+- **RIPPLE** chip (OFF, TRACK, ALL; `Alt+P`): a delete, move or trim of a
+  clip's end moves the later clips of the track (and its edit group), or
+  with ALL everything later: clips, automation, markers, parts, songs,
+  lyrics, loop, punch, tempo and meter. One undo step each.
+- **Razor edits**: `Ctrl` + drag also over MIDI clips and open
+  automation lanes, `Ctrl+Shift` + drag adds ranges; drag a lit range to
+  move what is in it (`Alt` copies), `Delete` removes it; the range menu
+  has DELETE WHAT IS IN THE RANGE.
+- **LOCK** for clips and tracks (clip and track menus, `Ctrl+L`, a
+  padlock): moves, trims, nudges, splits, deletes, razor edits and ripple
+  refuse locked material and say why.
+- **COLOUR RULES** (Settings > TRACKS): new and renamed tracks get a
+  colour from their name (KICK, SNARE, OH, ROOM, DRUM, TOM to BLOOD; GTR,
+  GUIT, DI to RUST; BASS to NAVY; VOC, VOX to BONE; SYNTH, DRONE, PAD to
+  PLUM; SHAMAN, PERC, FRAME to MOSS), APPLY TO ALL NOW; a colour picked
+  by hand is never changed.
+- **ACTION CHAINS** (Settings > KEYS > ACTION CHAINS): steps from
+  COMMANDS run from one key or MIDI control, or one step per press with
+  CYCLE; NEW VOCAL TAKE is built in. Kept in `action-chains.json`.
+- **Layouts**: VIEW 1 to 4 (`Shift+F5` to `F8`) also keep the main view,
+  the Mix look, the detached windows and their places, the open panel and
+  the Edit split; the SIZE menu has a LAYOUTS heading.
+- The manual has a section on mix versions (A, B, C).
+- Projects: new optional fields (`notes`, `lock`, `color_set` on tracks;
+  `notes`, `lock` on clips; `layout` on views) are left out when unused,
+  so a 1.19 project without them opens in 1.18 unchanged; 1.18 ignores
+  them when present (and drops them if it saves the project).
+
 ## 0.68.0 (2027-01-01, NIRUDAW 1.18.0)
 
 ### Anticipative rendering

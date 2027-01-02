@@ -1053,10 +1053,47 @@ pub const ACTIONS: &[ActionDef] = &[
     a(
         "moments",
         G,
-        "The good moments (jump to one)",
+        "MARKERS: the markers, parts, songs and good moments (jump, rename, colour)",
         &["Ctrl+Alt+M"],
         None,
     ),
+    // 1.19 editx
+    a(
+        "notes",
+        G,
+        "NOTES: the project's, the selected track's and clip's notes",
+        &["Ctrl+Alt+N"],
+        None,
+    ),
+    a(
+        "add_marker",
+        REC,
+        "A marker at the play position (type its name)",
+        &["Shift+M"],
+        None,
+    ),
+    a(
+        "prev_marker",
+        REC,
+        "To the previous marker",
+        &["Alt+Left"],
+        None,
+    ),
+    a(
+        "next_marker",
+        REC,
+        "To the next marker",
+        &["Alt+Right"],
+        None,
+    ),
+    a(
+        "lock",
+        REC,
+        "LOCK the selected clips (else the selected track), or unlock",
+        &["Ctrl+L"],
+        None,
+    ),
+    a("ripple", REC, "RIPPLE: OFF, TRACK, ALL", &["Alt+P"], None),
     a(
         "show_mode",
         G,
