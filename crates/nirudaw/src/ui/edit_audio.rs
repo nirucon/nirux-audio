@@ -46,6 +46,9 @@ pub struct AudioEdit {
     // 1.10.0 quant
     /// WARP: the hits as markers on the wave.
     pub warp: super::edit_warp::WarpEdit,
+    // 1.19 spectrum
+    /// SPECTRUM: the spectrogram instead of the wave.
+    pub spectrum: bool,
 }
 
 impl AudioEdit {
@@ -609,6 +612,7 @@ impl EditView {
             Hw::Zero => out.push(Action::Ui(UiChange::Zero(!ctx.ui.zero))),
             Hw::VZoom => self.cycle_wave(up, out),
             Hw::Warp => self.warp_toggle(out), // 1.10.0 quant
+            Hw::Spectrum => self.spectrum_toggle(out), // 1.19 spectrum
             _ => {}
         }
     }
@@ -946,6 +950,7 @@ impl EditView {
             Hw::VZoom if matches!(m.ev, MouseEv::Wheel { .. }) => self.step_vzoom(up, out),
             Hw::VZoom => self.cycle_wave(up, out),
             Hw::Warp => self.warp_toggle(out), // 1.10.0 quant
+            Hw::Spectrum => self.spectrum_toggle(out), // 1.19 spectrum
             Hw::Follow => self.toggle_follow(),
             Hw::TakePrev | Hw::TakeNext => {
                 let mut c = match self.clip(ctx).cloned() {
@@ -1187,7 +1192,12 @@ impl EditView {
             .peaks
             .as_ref()
             .is_some_and(|sh| sh.borrow().loading(&file));
+        // 1.19 spectrum: the spectrogram when it is there (the wave while
+        // it is made).
+        let spec_drawn =
+            self.au.spectrum && self.draw_spectrum(c, ctx, clip, &file, src, (frames, gain), tcol);
         match self.peaks_cached(&file) {
+            _ if spec_drawn => {}
             Some(p) => self.draw_wave(c, ctx, clip, &p, src, (frames, fi, fo, gain), tcol),
             None if loading => {
                 // 1.7.0 perf: a light placeholder (the clip's centre line)
@@ -1333,6 +1343,184 @@ impl EditView {
                 );
             }
         }
+    }
+
+    // 1.19 spectrum
+    /// SPECTRUM on or off (display only).
+    fn spectrum_toggle(&mut self, out: &mut Vec<Action>) {
+        self.au.spectrum = !self.au.spectrum;
+        out.push(Action::Say(
+            if self.au.spectrum {
+                "SPECTRUM: low notes at the bottom, high at the top, brighter is louder"
+            } else {
+                "SPECTRUM off: the wave"
+            }
+            .into(),
+        ));
+        out.push(Action::Redraw);
+    }
+
+    /// The spectrogram of the clip's file over the roll: each device
+    /// column reads the level of detail its zoom needs. False while there
+    /// is none yet (the wave is drawn meanwhile).
+    #[allow(clippy::too_many_arguments)]
+    fn draw_spectrum(
+        &self,
+        c: &mut Canvas,
+        ctx: &Ctx,
+        clip: &Clip,
+        file: &str,
+        src: f64,
+        (frames, gain): (u64, f32),
+        tcol: Rgb,
+    ) -> bool {
+        use super::spectro::{self, ROWS};
+        let pal = ctx.pal;
+        let roll = self.geo.roll;
+        let path = ctx.dir.join(file);
+        let fpp = ((self.frame_at(ctx, clip, roll.x + 1.0) - self.frame_at(ctx, clip, roll.x))
+            .abs()
+            / c.scale.max(1.0) as f64)
+            .max(1e-6);
+        let file_len = self
+            .peaks_cached(file)
+            .map(|p| p.data.first().map(|d| d.len()).unwrap_or(0) as u64 * p.step)
+            .unwrap_or(frames) as usize;
+        let cache = spectro::cache();
+        let Some(sp) = cache.get(&path, spectro::lod_for(fpp), file_len) else {
+            if !cache.failed(&path) {
+                c.text(
+                    Face::Sans,
+                    9.0,
+                    roll.right() - 8.0,
+                    roll.y + 6.0,
+                    Align::Right,
+                    pal.label,
+                    1.0,
+                    "Making the spectrum...",
+                );
+            }
+            return false;
+        };
+        // The colours: dark, the track's colour, the accent, white.
+        let lut: Vec<[u8; 3]> = (0..256)
+            .map(|i| {
+                let v = i as f32 / 255.0;
+                let col = if v < 0.4 {
+                    pal.inset.mix(tcol, v / 0.4 * 0.7)
+                } else if v < 0.75 {
+                    tcol.mix(pal.accent, (v - 0.4) / 0.35)
+                } else {
+                    pal.accent.mix(Rgb::WHITE, (v - 0.75) / 0.25 * 0.9)
+                };
+                [col.0, col.1, col.2]
+            })
+            .collect();
+        let lp = crate::audioedit::audio_loop(clip);
+        let pos = |f: f64| -> f64 {
+            match lp {
+                Some((l, ph)) if f >= 0.0 && f < frames as f64 => (f + ph as f64) % l as f64,
+                _ => f,
+            }
+        };
+        let top = roll.y + 8.0;
+        let bot = roll.bottom() - 8.0;
+        let x0 = self
+            .x_of_frame(ctx, clip, if lp.is_some() { 0.0 } else { -src })
+            .max(roll.x);
+        let x1 = self
+            .x_of_frame(
+                ctx,
+                clip,
+                if lp.is_some() {
+                    frames as f64
+                } else {
+                    file_len as f64 - src
+                },
+            )
+            .min(roll.right());
+        if x1 <= x0 {
+            return true;
+        }
+        // The clip gain moves the shading (dB per step of 255).
+        let shift = (gain / spectro::DB_RANGE * 255.0).round() as i32;
+        let s = c.scale;
+        let (ox, oy) = c.origin;
+        let dev = |v: f32, o: f32| ((v - o) * s).round();
+        let (mut dx0, mut dx1) = (dev(x0, ox), dev(x1, ox));
+        let (mut dy0, mut dy1) = (dev(top, oy), dev(bot, oy));
+        if let Some(cl) = c.clip {
+            dx0 = dx0.max(dev(cl.x, ox));
+            dx1 = dx1.min(dev(cl.right(), ox));
+            dy0 = dy0.max(dev(cl.y, oy));
+            dy1 = dy1.min(dev(cl.bottom(), oy));
+        }
+        let (pw, ph) = (c.pm.width() as f32, c.pm.height() as f32);
+        let (dx0, dx1) = (dx0.max(0.0) as usize, dx1.min(pw) as usize);
+        let (dy0, dy1) = (dy0.max(0.0) as usize, dy1.min(ph) as usize);
+        if dx1 <= dx0 || dy1 <= dy0 {
+            return true;
+        }
+        // Each device row's spectrogram row (top: the highest).
+        let (ty, by) = (dev(top, oy), dev(bot, oy));
+        let rows: Vec<usize> = (dy0..dy1)
+            .map(|y| {
+                let f = 1.0 - (y as f32 + 0.5 - ty) / (by - ty).max(1.0);
+                ((f * (ROWS - 1) as f32).round().max(0.0) as usize).min(ROWS - 1)
+            })
+            .collect();
+        let w = c.pm.width() as usize;
+        let hop = sp.hop as f64;
+        let col_of = |x: usize| -> (usize, usize) {
+            let lx = x as f32 / s + ox;
+            let a = pos(self.frame_at(ctx, clip, lx) + src).max(0.0);
+            let b = pos(self.frame_at(ctx, clip, lx + 1.0 / s) + src).max(0.0);
+            let (a, b) = (a.min(b), a.max(b));
+            (
+                (a / hop) as usize,
+                ((b / hop) as usize).max((a / hop) as usize),
+            )
+        };
+        let pixels = c.pm.pixels_mut();
+        for x in dx0..dx1 {
+            let (ca, cb) = col_of(x);
+            if ca >= sp.cols {
+                continue;
+            }
+            let cb = cb.min(sp.cols - 1).min(ca + 64);
+            for (k, y) in (dy0..dy1).enumerate() {
+                let r = rows[k];
+                let mut v = 0u8;
+                for col in ca..=cb {
+                    v = v.max(sp.at(col, r));
+                }
+                let v = (v as i32 + if v > 0 { shift } else { 0 }).clamp(0, 255) as usize;
+                let [r8, g8, b8] = lut[v];
+                if let Some(px) = tiny_skia::PremultipliedColorU8::from_rgba(r8, g8, b8, 255) {
+                    pixels[y * w + x] = px;
+                }
+            }
+        }
+        // Frequency marks at the left.
+        for (f, t) in [(100.0, "100"), (1000.0, "1k"), (10_000.0, "10k")] {
+            if f >= sp.f_hi {
+                continue;
+            }
+            let r = spectro::freq_row(f, sp.f_hi) / (ROWS - 1) as f32;
+            let y = bot - r * (bot - top);
+            fast_rect(c, R::new(roll.x, y.round(), 18.0, 1.0), pal.text, 0.5);
+            c.text(
+                Face::Sans,
+                8.0,
+                roll.x + 20.0,
+                y - 5.0,
+                Align::Left,
+                pal.text,
+                0.8,
+                t,
+            );
+        }
+        true
     }
 
     #[allow(clippy::too_many_arguments)]

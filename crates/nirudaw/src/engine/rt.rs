@@ -847,6 +847,31 @@ impl PunchMon {
     }
 }
 
+// 1.19 browse
+/// How the sample panel's preview plays (`Cmd::PreviewOpts`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PreviewOpts {
+    /// Its level (1: as rendered).
+    pub gain: f32,
+    /// Round and round until stopped.
+    pub looped: bool,
+    /// Frames of silence before it starts (to the next bar).
+    pub wait: u64,
+    /// Through this track's effects (None: after the master).
+    pub track: Option<u32>,
+}
+
+impl Default for PreviewOpts {
+    fn default() -> Self {
+        PreviewOpts {
+            gain: 1.0,
+            looped: false,
+            wait: 0,
+            track: None,
+        }
+    }
+}
+
 pub enum Cmd {
     Program(Box<Program>),
     Slot(usize, Box<dyn Slot>),
@@ -907,6 +932,10 @@ pub enum Cmd {
     /// A file heard from the sample panel (None: stop), mixed into the
     /// outputs after the master (never recorded or exported).
     Preview(Option<Box<niruaudio::preview::Clip>>),
+    // 1.19 browse
+    /// How the preview plays: its level, a loop, a wait before it starts
+    /// (the next bar) and the track it plays through (its effects).
+    PreviewOpts(PreviewOpts),
     /// Audio retro capture: the rings to fill from now on (None: off);
     /// the old ones come back (`Back::Retro`).
     Retro(Option<Box<Retro>>),
@@ -1151,6 +1180,13 @@ pub struct Rt {
     heat_compare: bool,
     preview: Option<Box<niruaudio::preview::Clip>>,
     preview_at: usize,
+    // 1.19 browse
+    preview_opts: PreviewOpts,
+    /// Frames left before the preview starts.
+    preview_wait: usize,
+    /// This slice of the preview (BLOCK long).
+    pv_l: Box<[f32]>,
+    pv_r: Box<[f32]>,
     // 1.5.0 loop
     routes: [Option<Route>; 2],
     route_m: Box<[f32]>,
@@ -1407,6 +1443,10 @@ impl Rt {
             heat_compare: false,
             preview: None,
             preview_at: 0,
+            preview_opts: PreviewOpts::default(),
+            preview_wait: 0,
+            pv_l: vec![0.0; BLOCK].into_boxed_slice(),
+            pv_r: vec![0.0; BLOCK].into_boxed_slice(),
             routes: [None; 2],
             route_m: vec![0.0; BLOCK].into_boxed_slice(),
             route_l: vec![0.0; BLOCK].into_boxed_slice(),
@@ -1858,6 +1898,46 @@ impl Rt {
     /// mode, the ring's place. Returns (the shared ring, where the slice
     /// is in it, whether it plays from the ring). Tracks whose chunk no
     /// longer holds them are live again from here.
+    // 1.19 browse
+    /// This slice of the preview into `pv_l`, `pv_r` (its wait, its loop
+    /// and its level); false when none plays.
+    fn preview_fill(&mut self, len: usize) -> bool {
+        let Some(pv) = self.preview.as_deref() else {
+            return false;
+        };
+        let n = pv.l.len().min(pv.r.len());
+        let len = len.min(BLOCK);
+        let g = self.preview_opts.gain;
+        let (pl, pr) = (&mut self.pv_l[..len], &mut self.pv_r[..len]);
+        let mut k = 0;
+        if self.preview_wait > 0 {
+            let w = self.preview_wait.min(len);
+            pl[..w].fill(0.0);
+            pr[..w].fill(0.0);
+            self.preview_wait -= w;
+            k = w;
+        }
+        while k < len {
+            if self.preview_at >= n {
+                if self.preview_opts.looped && n > 0 {
+                    self.preview_at = 0;
+                } else {
+                    pl[k..].fill(0.0);
+                    pr[k..].fill(0.0);
+                    break;
+                }
+            }
+            let m = (len - k).min(n - self.preview_at);
+            for j in 0..m {
+                pl[k + j] = pv.l[self.preview_at + j] * g;
+                pr[k + j] = pv.r[self.preview_at + j] * g;
+            }
+            self.preview_at += m;
+            k += m;
+        }
+        true
+    }
+
     fn ahead_slice(
         &mut self,
         prog: &Program,
@@ -2295,7 +2375,9 @@ impl Rt {
                         self.give_back(Back::Preview(old));
                     }
                     self.preview_at = 0;
+                    self.preview_wait = self.preview_opts.wait as usize;
                 }
+                Cmd::PreviewOpts(o) => self.preview_opts = o,
                 Cmd::OutGain { gain, frames } => {
                     self.out_to = gain.clamp(0.0, 1.0);
                     self.out_step = (self.out_to - self.out_gain).abs() / frames.max(1) as f32;
@@ -3089,6 +3171,8 @@ impl Rt {
         let heat_on = heat.on();
         let compare = self.heat_compare && !self.offline;
         self.morph_step(&prog, pos, len, rolling);
+        // 1.19 browse: this slice of the preview.
+        let pv_on = self.preview_fill(len);
         let (mcur, mdirty) = (&self.mcur, self.mdirty);
         // 1.6.1 mod: the modulators' values at this slice's points.
         if !prog.mods.is_empty() {
@@ -3122,7 +3206,25 @@ impl Rt {
         // and mixed into the busses and the master in track order, so the
         // sums are the same whichever thread processed a track.
         let block_ns = len as f32 / self.rate * 1e9;
+        // 1.19 browse: this slice of the preview, and the track it plays
+        // through (only one that runs live here; else the master has it).
+        let pv_track = match self.preview_opts.track {
+            Some(id) if pv_on => tracks
+                .iter()
+                .find(|t| t.id == id && t.bus.is_none())
+                .filter(|t| {
+                    amode_p.is_null() || t.rt >= MAX_TRACKS || {
+                        // SAFETY: `amode_p` holds MAX_TRACKS modes.
+                        unsafe { *amode_p.add(t.rt) == super::ahead::MODE_LIVE }
+                    }
+                })
+                .map(|t| t.id),
+            _ => None,
+        };
         let ctx = Ctx {
+            pv_track: pv_track.unwrap_or(u32::MAX),
+            pv_l: &self.pv_l[..if pv_track.is_some() { len } else { 0 }],
+            pv_r: &self.pv_r[..if pv_track.is_some() { len } else { 0 }],
             tracks: tracks.as_slice(),
             trts: self.tracks.as_mut_ptr(),
             ntrts: self.tracks.len(),
@@ -3535,13 +3637,12 @@ impl Rt {
                 }
             }
         }
-        // A file heard from the sample panel: after everything.
-        if let Some(pv) = self.preview.as_ref() {
-            let at = self.preview_at;
-            let n = len.min(pv.l.len().saturating_sub(at));
+        // A file heard from the sample panel: after everything (1.19
+        // browse: unless a track played it through its effects).
+        if pv_on && pv_track.is_none() {
             let mut pk = [0.0f32; 2];
-            for k in 0..n {
-                let (a, b) = (pv.l[at + k], pv.r[at + k]);
+            for k in 0..len {
+                let (a, b) = (self.pv_l[k], self.pv_r[k]);
                 ml[k] += a;
                 mr[k] += b;
                 cl[k] += a;
@@ -3552,8 +3653,13 @@ impl Rt {
             // The master's meter shows what is heard.
             self.status.master_peak[0].raise(pk[0]);
             self.status.master_peak[1].raise(pk[1]);
-            self.preview_at += n;
-            if self.preview_at >= pv.l.len() {
+        }
+        if pv_on {
+            let done = self
+                .preview
+                .as_ref()
+                .is_some_and(|pv| !self.preview_opts.looped && self.preview_at >= pv.l.len());
+            if done {
                 if let Some(old) = self.preview.take() {
                     self.give_back(Back::Preview(old));
                 }
@@ -4119,6 +4225,12 @@ pub fn mono_ns() -> u64 {
 /// What processing a track reads in one slice: shared by the audio
 /// thread and the worker threads (`super::pool`).
 struct Ctx<'a> {
+    // 1.19 browse
+    /// The track the preview plays through (u32::MAX: none), and this
+    /// slice of it (empty: none).
+    pv_track: u32,
+    pv_l: &'a [f32],
+    pv_r: &'a [f32],
     tracks: &'a [PTrack],
     trts: *mut Option<Box<TrackRt>>,
     ntrts: usize,
@@ -4294,6 +4406,10 @@ unsafe fn chain_sleeps(
         return false;
     }
     if t.kind == TrackKind::Audio && t.input.is_some() && (t.armed || t.monitor) {
+        return false;
+    }
+    // 1.19 browse: a preview plays through it.
+    if t.id == c.pv_track && !c.pv_l.is_empty() {
         return false;
     }
     // 1.16 drums2: a kit output follows its instrument, which decides.
@@ -4597,6 +4713,13 @@ unsafe fn pre_fader(c: &Ctx, t: &PTrack, p: *mut TrackRt, l: &mut [f32], r: &mut
                 }
             }
             c.status.peaks[t.meter.min(MAX_TRACKS - 1)][2].raise(ipk);
+        }
+    }
+    // 1.19 browse: the preview heard through this track's effects.
+    if t.id == c.pv_track && c.pv_l.len() >= len && c.pv_r.len() >= len {
+        for k in 0..len {
+            l[k] += c.pv_l[k];
+            r[k] += c.pv_r[k];
         }
     }
     if t.trim != 1.0 {
@@ -5219,6 +5342,9 @@ pub(super) unsafe fn ahead_render(
         bar_start: Some(prog.tempo.bar_start(bar)),
     };
     let ctx = Ctx {
+        pv_track: u32::MAX,
+        pv_l: &[],
+        pv_r: &[],
         tracks: prog.tracks.as_slice(),
         trts: p.trts,
         ntrts: p.ntrts,

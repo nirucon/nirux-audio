@@ -349,7 +349,9 @@ fn the_sample_panel_goes_back_up_and_kit_to_tracks_makes_piece_tracks() {
     let (rx, ry) = (ww - 270.0, 53.0);
     let bw = (270.0 - 24.0) / 3.0;
     let tab = |i: usize| (rx + 6.0 + i as f32 * (bw + 6.0) + bw / 2.0, ry + 16.0);
-    let row = |i: usize| (rx + 60.0, ry + 58.0 + 2.0 + 20.0 * i as f32 + 10.0);
+    // 1.19 browse: the list starts under the search field and the
+    // preview's row (104 px).
+    let row = |i: usize| (rx + 60.0, ry + 104.0 + 2.0 + 20.0 * i as f32 + 10.0);
     let at = |p: (f32, f32)| (p.0 as i16, p.1 as i16);
     let (x, y) = at(tab(1));
     click(&c, root, w, x, y);

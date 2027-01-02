@@ -590,7 +590,8 @@ pub fn show_blocks(m: &ToEngine) -> Option<&'static str> {
         | ToEngine::KitFromFolder { .. }
         | ToEngine::KitToTracks { .. }
         | ToEngine::KitOutputs { .. }
-        | ToEngine::MakeInstrument { .. } => "a new track",
+        | ToEngine::MakeInstrument { .. }
+        | ToEngine::PackTrack { .. } => "a new track",
         ToEngine::Bake { .. }
         | ToEngine::Unbake { .. }
         | ToEngine::BakeDrums { .. }
@@ -719,6 +720,12 @@ pub struct Engine {
     reference: Option<RefState>,
     /// Files decoded for hearing (the sample panel).
     audition_rx: Option<std::sync::mpsc::Receiver<Option<niruaudio::preview::Clip>>>,
+    // 1.19 browse
+    /// How the media explorer's preview plays (sent with each preview).
+    preview_opts: crate::engine::rt::PreviewOpts,
+    /// A synced loop is waiting for its bar: (the loop's length in
+    /// beats) so the wait is worked out when it arrives.
+    preview_sync: Option<f64>,
     /// ASSIST (1.6.0): None until the first ASSIST command.
     assist: Option<Box<assist_engine::AssistState>>,
     workers: Vec<mpsc::Receiver<FromEngine>>,
@@ -962,6 +969,8 @@ impl Engine {
             auto_said: None,
             last_touched: None,
             audition_rx: None,
+            preview_opts: Default::default(),
+            preview_sync: None,
             assist: None,
             clipfx_rx: Vec::new(),
             align_rx: Vec::new(),
@@ -5946,7 +5955,22 @@ impl Engine {
                     false,
                 );
             }
-            ToEngine::Audition { path } => self.audition(path),
+            ToEngine::Audition { path } => {
+                self.preview_opts = crate::engine::rt::PreviewOpts::default();
+                self.host.send(Cmd::PreviewOpts(self.preview_opts));
+                self.audition(path)
+            }
+            // 1.19 browse
+            ToEngine::AuditionWith {
+                path,
+                gain,
+                track,
+                bpm,
+            } => self.audition_with(path, gain, track, bpm),
+            ToEngine::PreviewLevel { gain } => {
+                self.preview_opts.gain = gain.clamp(0.0, 2.0);
+                self.host.send(Cmd::PreviewOpts(self.preview_opts));
+            }
             ToEngine::SampleTrack { path, index } => self.sample_track(&path, index),
             ToEngine::MakeKit { tracks } => self.make_kit(&tracks),
             ToEngine::KitFromFolder { path, index } => self.kit_from_folder(&path, index),
@@ -6090,6 +6114,12 @@ impl Engine {
             // 1.13.0 trigger
             ToEngine::Trigger { job } => self.trigger(*job),
             ToEngine::MakeInstrument { clip, from, to } => self.make_instrument(clip, from, to),
+            // 1.19 own instrument
+            ToEngine::PackTrack { dir, name } => {
+                if !self.pack_track(&dir, &name) {
+                    self.message("NIRUSAMPLE is not there: no track made", true);
+                }
+            }
             ToEngine::VaryPreset { slot, amount, seed } => self.vary_preset(slot, amount, seed),
             ToEngine::Reference { path } => self.load_reference(path),
             ToEngine::RefListen { on } => self.ref_listen(on),
@@ -6907,6 +6937,58 @@ impl Engine {
             });
     }
 
+    // 1.19 browse
+    /// Frames from the play position to the next bar (0 while stopped or
+    /// on a bar line).
+    fn next_bar_wait(&self) -> u64 {
+        if !self.playing() {
+            return 0;
+        }
+        let tm = self.tempo();
+        let pos = self.pos().max(0) as f64;
+        let beat = tm.sample_to_beat(pos);
+        let (bar, _, _) = tm.bar_of(beat);
+        let mut next = tm.beat_to_sample(tm.bar_start(bar));
+        if next < pos - 0.5 {
+            next = tm.beat_to_sample(tm.bar_start(bar + 1));
+        }
+        (next - pos).max(0.0) as u64
+    }
+
+    /// The media explorer's preview of `path` (see `ToEngine::AuditionWith`).
+    fn audition_with(&mut self, path: PathBuf, gain: f32, track: Option<u32>, bpm: Option<f32>) {
+        let track = track.filter(|id| {
+            self.project
+                .track(*id)
+                .is_some_and(|t| t.kind != crate::model::TrackKind::Bus)
+        });
+        let tm = self.tempo();
+        let proj_bpm = tm.bpm_at(tm.sample_to_beat(self.pos().max(0) as f64));
+        let sync = bpm.filter(|b| *b >= 40.0 && *b <= 240.0 && proj_bpm > 1.0);
+        self.preview_opts = crate::engine::rt::PreviewOpts {
+            gain: gain.clamp(0.0, 2.0),
+            looped: sync.is_some(),
+            wait: 0,
+            track,
+        };
+        self.host.send(Cmd::Preview(None));
+        self.host.send(Cmd::PreviewOpts(self.preview_opts));
+        self.preview_sync = None;
+        let Some(b) = sync else {
+            return self.audition(Some(path));
+        };
+        self.audition_rx = None;
+        let rate = self.audio.rate().max(8000);
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.audition_rx = Some(rx);
+        self.preview_sync = Some(b as f64);
+        let _ = std::thread::Builder::new()
+            .name("nirudaw-audition".into())
+            .spawn(move || {
+                let _ = tx.send(synced_loop(&path, rate, b as f64, proj_bpm));
+            });
+    }
+
     /// A NIRUSAMPLE track playing `path` (Init, the sample loaded; a hit
     /// shorter than two seconds plays as a drum).
     fn sample_track(&mut self, path: &std::path::Path, index: Option<usize>) {
@@ -6994,6 +7076,47 @@ impl Engine {
                 name,
                 plugin: Some("nirusample".into()),
                 index,
+            },
+            Op::SetSlotState { id: sid, state },
+        ];
+        if self.apply(Op::Batch { ops }, None) {
+            self.need_sync = true;
+            return true;
+        }
+        false
+    }
+
+    // 1.19 own instrument
+    /// A NIRUSAMPLE track playing the instrument pack in `dir` (MULTI).
+    fn pack_track(&mut self, dir: &std::path::Path, name: &str) -> bool {
+        use nirusample::params as sp;
+        let Some(e) = crate::plugins::find("nirusample") else {
+            return false;
+        };
+        let base = e.default_state();
+        let st = e.preset_state(&base, "Init").unwrap_or(base);
+        let (rel, abs) = nirusample::multi::home::slots_for(dir, &nirusample::multi::home::home());
+        let st = crate::drumkit::set_string(&st, "pack", &rel);
+        let st = crate::drumkit::set_string(&st, "pack_abs", &abs);
+        let state = e.with_values(&st, |v| {
+            let mut v = v.to_vec();
+            if let Some(m) = v.get_mut(sp::MODE) {
+                *m = sp::M_MULTI as f32;
+            }
+            v
+        });
+        let name: String = name.trim().to_uppercase().chars().take(24).collect();
+        let sid = self.project.next_id + 2;
+        let ops = vec![
+            Op::AddTrack {
+                kind: crate::model::TrackKind::Instrument,
+                name: if name.is_empty() {
+                    "MY INSTRUMENT".into()
+                } else {
+                    name
+                },
+                plugin: Some("nirusample".into()),
+                index: None,
             },
             Op::SetSlotState { id: sid, state },
         ];
@@ -9734,6 +9857,11 @@ impl Engine {
                 Ok(c) => {
                     self.audition_rx = None;
                     if let Some(c) = c {
+                        // 1.19 browse: a synced loop waits for the next bar.
+                        if self.preview_sync.take().is_some() {
+                            self.preview_opts.wait = self.next_bar_wait();
+                            self.host.send(Cmd::PreviewOpts(self.preview_opts));
+                        }
                         self.host.send(Cmd::Preview(Some(Box::new(c))));
                     }
                 }
@@ -12175,4 +12303,62 @@ pub fn copy_section_media(
         }
     }
     Ok(())
+}
+
+// 1.19 browse
+/// The longest loop the media explorer stretches (seconds).
+const SYNC_MAX_S: f64 = 30.0;
+
+/// A loop of `bpm` at `rate`, stretched to `to_bpm` (its pitch kept) and
+/// cut to whole beats, so it loops in time with the project.
+pub(crate) fn synced_loop(
+    path: &std::path::Path,
+    rate: u32,
+    bpm: f64,
+    to_bpm: f64,
+) -> Option<niruaudio::preview::Clip> {
+    let (ch, src) = niruaudio::audiofile::decode(path).ok()?;
+    if ch.is_empty() || ch[0].is_empty() || src == 0 {
+        return None;
+    }
+    let keep = ((SYNC_MAX_S * src as f64) as usize).min(ch[0].len());
+    let chans: Vec<Vec<f32>> = ch
+        .iter()
+        .take(2)
+        .map(|c| {
+            let c = &c[..keep.min(c.len())];
+            if src == rate {
+                c.to_vec()
+            } else {
+                nirusample::resample::offline(c, src, rate)
+            }
+        })
+        .collect();
+    let n = chans[0].len();
+    let secs = n as f64 / rate as f64;
+    let beats = (secs * bpm / 60.0).round().max(1.0);
+    // The loop's own length in whole beats, then at the project's tempo.
+    let src_len = (beats * 60.0 / bpm * rate as f64).round() as usize;
+    let out_len = (beats * 60.0 / to_bpm * rate as f64).round() as usize;
+    let src_len = src_len.min(n).max(1);
+    let cut: Vec<Vec<f32>> = chans
+        .iter()
+        .map(|c| c[..src_len.min(c.len())].to_vec())
+        .collect();
+    let out = if (to_bpm - bpm).abs() < 0.05 {
+        cut
+    } else {
+        let f = src_len as f64 / out_len.max(1) as f64;
+        crate::clipfx::stretch_map(&cut, out_len, &|o| o * f, &mut |_| {})
+    };
+    let g = niruaudio::preview::GAIN;
+    let l: Vec<f32> = out[0].iter().take(out_len).map(|x| x * g).collect();
+    let r: Vec<f32> = out
+        .get(1)
+        .unwrap_or(&out[0])
+        .iter()
+        .take(out_len)
+        .map(|x| x * g)
+        .collect();
+    Some(niruaudio::preview::Clip { l, r })
 }

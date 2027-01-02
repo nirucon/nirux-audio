@@ -3757,3 +3757,69 @@ fn drum_rows_scroll_in_the_record_split_pane() {
     assert!((v.drum_scroll - 6.0).abs() < 1e-4, "{}", v.drum_scroll);
     let _ = std::fs::remove_dir_all(d);
 }
+
+// 1.19 spectrum
+#[test]
+fn spectrum_shows_the_clip_as_a_spectrogram_made_in_the_background() {
+    let d = tmpdir("spectrum");
+    let mut fx = demo(&d);
+    fx.ui.edit_clip = Some(AUDIO);
+    let mut v = view(&fx);
+    assert!(v.geo.audio);
+    let b = v
+        .geo
+        .items
+        .iter()
+        .find(|i| i.0 == Hw::Spectrum)
+        .map(|i| i.1)
+        .expect("SPECTRUM in the audio header");
+    let mut out = Vec::new();
+    v.mouse(&down(b.cx(), b.cy()), VIEW, &fx.ctx(), &mut out);
+    assert!(v.au.spectrum);
+    let mut pm = tiny_skia::Pixmap::new(1366, 700).unwrap();
+    let mut fonts = Fonts::new();
+    let roll = v.geo.roll;
+    let colours = |pm: &tiny_skia::Pixmap| {
+        let mut set = std::collections::HashSet::new();
+        let w = pm.width() as usize;
+        for y in (roll.y as usize + 10..roll.bottom() as usize - 10).step_by(3) {
+            for x in (roll.x as usize + 30..roll.right() as usize).step_by(5) {
+                let p = pm.pixels()[y * w + x];
+                set.insert((p.red(), p.green(), p.blue()));
+            }
+        }
+        set.len()
+    };
+    {
+        let mut c = Canvas::new(&mut pm, 1.0, &mut fonts);
+        v.draw(&mut c, VIEW, &fx.ctx());
+    }
+    // It arrives from the worker; then it is drawn over the roll.
+    let cache = super::spectro::cache();
+    let t = std::time::Instant::now();
+    while cache.made.load(std::sync::atomic::Ordering::Acquire) < 2
+        && t.elapsed() < std::time::Duration::from_secs(30)
+    {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    {
+        let mut c = Canvas::new(&mut pm, 1.0, &mut fonts);
+        v.draw(&mut c, VIEW, &fx.ctx());
+    }
+    if let Some(out) = std::env::var_os("NIRUDAW_SHOTS") {
+        let out = std::path::PathBuf::from(out);
+        std::fs::create_dir_all(&out).unwrap();
+        pm.save_png(out.join("edit-spectrum.png")).unwrap();
+    }
+    let spec = colours(&pm);
+    assert!(spec > 40, "a spectrogram has many shades: {spec}");
+    // Off again: the wave (few colours).
+    v.mouse(&down(b.cx(), b.cy()), VIEW, &fx.ctx(), &mut out);
+    assert!(!v.au.spectrum);
+    {
+        let mut c = Canvas::new(&mut pm, 1.0, &mut fonts);
+        v.draw(&mut c, VIEW, &fx.ctx());
+    }
+    assert!(colours(&pm) < spec);
+    let _ = std::fs::remove_dir_all(d);
+}

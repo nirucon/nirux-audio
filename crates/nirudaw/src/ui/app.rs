@@ -104,6 +104,12 @@ pub enum PanelKind {
     Hw {
         slot: u32,
     },
+    // 1.19 own instrument
+    /// SAMPLE MY INSTRUMENT on audio track `track` (NIRUSAMPLE's wizard
+    /// through the engine's recording).
+    OwnSample {
+        track: u32,
+    },
 }
 
 /// What a view of this package asks the frame for (beyond `Action`).
@@ -877,6 +883,20 @@ impl App {
                 events: libc::POLLIN,
                 revents: 0,
             });
+            // 1.19 browse: the media explorer's index.
+            fds.push(libc::pollfd {
+                fd: self.views.record.samples.index.fd,
+                events: libc::POLLIN,
+                revents: 0,
+            });
+            // 1.19 spectrum: Edit's spectrograms (once SPECTRUM was shown).
+            if let Some(fd) = super::spectro::fd() {
+                fds.push(libc::pollfd {
+                    fd,
+                    events: libc::POLLIN,
+                    revents: 0,
+                });
+            }
             if let Some(fd) = self.conn.fd() {
                 fds.push(libc::pollfd {
                     fd,
@@ -923,6 +943,15 @@ impl App {
             }
             // Waveforms.
             if fds[1].revents != 0 && self.peaks.borrow_mut().collect() {
+                self.all_full();
+            }
+            if fds[2].revents != 0
+                && self.views.record.samples.index.collect()
+                && self.views.record.samples.open
+            {
+                self.all_full();
+            }
+            if super::spectro::collect() {
                 self.all_full();
             }
             // The windows.
@@ -1004,6 +1033,10 @@ impl App {
         // 1.6.0 ui: waiting for ASSIST (never while it is off).
         if self.panels.assist.busy() {
             at_most(100);
+        }
+        // 1.19 own instrument: a take or a pack on its way.
+        if self.panels.own.busy() {
+            at_most(80);
         }
         if self.perf_shown() {
             at_most(700);
@@ -4283,6 +4316,16 @@ impl App {
                 let st = &self.conn.st;
                 self.panels.strips.poll(&st.status, st.version)
             };
+            if !outs.is_empty() {
+                self.panel_out(outs);
+            }
+            if changed {
+                self.slots[0].full = true;
+            }
+        }
+        // 1.19 own instrument: a take to analyse, a pack made.
+        if self.panels.own.busy() {
+            let (changed, outs) = self.panels.own.poll(&self.conn.st);
             if !outs.is_empty() {
                 self.panel_out(outs);
             }
