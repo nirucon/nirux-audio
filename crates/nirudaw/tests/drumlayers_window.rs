@@ -380,9 +380,10 @@ fn the_sample_panel_goes_back_up_and_kit_to_tracks_makes_piece_tracks() {
     click_b(&c, root, w, 120, 166, 3);
     pause();
     snap("drumlayers-6-track-menu-xvfb.png");
-    // KIT TO TRACKS (ONE MIDI TRACK): the row after TIME OFFSET (339 px
-    // at 1366x768: the menu is pushed up to fit the screen).
-    click(&c, root, w, 200, 339);
+    // KIT TO TRACKS (ONE MIDI TRACK): the row after TIME OFFSET (351 px
+    // at 1366x768: the menu is pushed up to fit the screen; 1.19 added
+    // LOCK above it).
+    click(&c, root, w, 200, 351);
     std::thread::sleep(Duration::from_millis(900));
     snap("drumlayers-7-piece-tracks-xvfb.png");
     let _ = wh;
@@ -487,12 +488,12 @@ fn kit_outputs_from_the_track_menu_make_a_track_per_drum() {
         }
     };
     let pause = || std::thread::sleep(Duration::from_millis(400));
-    // The track menu: KIT TO TRACKS at 339 px, SPLIT CLIPS, then KIT
+    // The track menu: KIT TO TRACKS at 351 px, SPLIT CLIPS, then KIT
     // OUTPUTS two rows (22 px) further.
     click_b(&c, root, w, 120, 166, 3);
     pause();
     snap("kitoutputs-1-track-menu-xvfb.png");
-    click(&c, root, w, 200, 383);
+    click(&c, root, w, 200, 395);
     std::thread::sleep(Duration::from_millis(900));
     snap("kitoutputs-2-output-tracks-xvfb.png");
     // The KICK output's menu (the second track row): BAKE TO AUDIO.

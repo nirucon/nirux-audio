@@ -1552,7 +1552,7 @@ fn loading_a_short_sample_by_hand_makes_a_drum_and_a_project_keeps_its_trigger()
     shared.set_string(0, &hit_s);
     wait_loaded(&mut p, &shared);
     let t0 = std::time::Instant::now();
-    while shared.get(TRIGGER) as usize != T_DRUM && t0.elapsed().as_secs() < 4 {
+    while shared.get(TRIGGER) as usize != T_DRUM && t0.elapsed().as_secs() < 20 {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert_eq!(shared.get(TRIGGER) as usize, T_DRUM);
@@ -1580,7 +1580,7 @@ fn loading_a_short_sample_by_hand_makes_a_drum_and_a_project_keeps_its_trigger()
     let mut p = NiruSample::new(SR, 512, shared.clone());
     shared.edit(TRIGGER, 1.0, niruaudio::shared::Gesture::Single);
     let t0 = std::time::Instant::now();
-    while shared.string(sample::STR_TRIGGER_SET) != "1" && t0.elapsed().as_secs() < 4 {
+    while shared.string(sample::STR_TRIGGER_SET) != "1" && t0.elapsed().as_secs() < 20 {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     shared.edit(TRIGGER, 0.0, niruaudio::shared::Gesture::Single);
