@@ -37,6 +37,8 @@ mod tempotrack;
 pub mod bassfollow;
 // 1.13.0 trigger
 pub mod trigger;
+// 1.21 stems
+mod stems;
 
 /// A tool with a dialog (or, for MAKE AN INSTRUMENT, none).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,6 +117,10 @@ pub enum Tool {
     /// TRIGGER: samples or synth layers on the hits of drum tracks (a
     /// track's tool, not a clip's: `trigger::request`).
     Trigger,
+    // 1.21 stems
+    /// STEM SPLIT: the recording split into vocals, drums, bass and the
+    /// rest (`crate::stems`).
+    Stems,
 }
 
 // 1.5.1 align
@@ -170,6 +176,7 @@ impl Tool {
             Tool::TempoTrack => "TEMPO MAP FROM TRACK",
             Tool::BassFollow => "BASS FOLLOW", // 1.12.0 bass-follow
             Tool::Trigger => "TRIGGER",        // 1.13.0 trigger
+            Tool::Stems => "STEM SPLIT",       // 1.21 stems
         }
     }
 }
@@ -331,6 +338,8 @@ pub fn rows<A>(clip: &Clip, ctx: &Ctx, wrap: impl Fn(ToolAct) -> A) -> Vec<Row<A
         o(Tool::Varispeed),
         o(Tool::Freeze),
         o(Tool::Lofi),
+        // 1.21 stems
+        o(Tool::Stems),
     ];
     let extra = vec![(
         CLEAN_UP,
@@ -401,13 +410,16 @@ pub const CLEAN_UP: &str = "CLEAN UP";
 pub const MIDI_AND_INSTRUMENTS: &str = "MIDI AND INSTRUMENTS";
 // 1.10.0 texture
 pub const TEXTURE: &str = "TEXTURE";
-pub const GROUPS: [&str; 6] = [
+// 1.21 stems
+pub const STEMS: &str = "STEMS";
+pub const GROUPS: [&str; 7] = [
     TIME_AND_PITCH,
     ALIGN,
     VOCAL,
     CLEAN_UP,
     MIDI_AND_INSTRUMENTS,
     TEXTURE,
+    STEMS,
 ];
 
 impl Tool {
@@ -441,6 +453,7 @@ impl Tool {
             | Tool::Varispeed
             | Tool::Freeze
             | Tool::Lofi => TEXTURE,
+            Tool::Stems => STEMS, // 1.21 stems
         }
     }
 }
@@ -818,6 +831,8 @@ pub struct Dialog {
     bf: Option<bassfollow::State>,
     // 1.13.0 trigger
     tg: Option<trigger::State>,
+    // 1.21 stems
+    st: Option<stems::State>,
     // 1.20 free time
     /// Opened after a FREE TIME take: KEEP and DISCARD.
     free: bool,
@@ -924,6 +939,7 @@ fn params_of(t: Tool, ctx: &Ctx) -> Vec<Param> {
         Tool::TempoTrack => tempotrack::params(),
         Tool::BassFollow => bassfollow::params(), // 1.12.0 bass-follow
         Tool::Trigger => trigger::params(),       // 1.13.0 trigger
+        Tool::Stems => stems::params(),           // 1.21 stems
         // 1.5.1 align
         Tool::Align => vec![
             Param::named("GUIDE", Vec::new()),
@@ -1017,6 +1033,10 @@ impl Dialog {
         // 1.13.0 trigger: a tool of the picked tracks.
         if r.tool == Tool::Trigger {
             return trigger::open(ctx, out);
+        }
+        // 1.21 stems
+        if r.tool == Tool::Stems {
+            return stems::open(&r, ctx, out);
         }
         // 1.11.0 quant2: TIMING CHECK is QUANTIZE AUDIO with its report.
         let report = r.tool == Tool::Timing;
@@ -1286,6 +1306,7 @@ impl Dialog {
             tt: None,
             bf: None,
             tg: None,
+            st: None,
         };
         // 1.11.0 quant2
         if tool == Tool::Quantize {
@@ -1356,6 +1377,7 @@ impl Dialog {
             tt: None,
             bf: None,
             tg: None,
+            st: None,
         }
     }
 
@@ -1370,6 +1392,7 @@ impl Dialog {
             || self.tt_busy()
             || self.bf_busy()
             || self.tg_busy()
+            || self.st_busy()
     }
 
     /// Take the worker's result: true when the look changed.
@@ -1381,7 +1404,8 @@ impl Dialog {
                 | self.q2_poll(ctx)
                 | self.tt_poll(ctx)
                 | self.bf_poll(ctx)
-                | self.tg_poll(ctx);
+                | self.tg_poll(ctx)
+                | self.st_poll(ctx);
         };
         match rx.try_recv() {
             Ok(Ok(d)) => {
@@ -1523,6 +1547,10 @@ impl Dialog {
         // 1.13.0 trigger
         if self.tool == Tool::Trigger {
             self.tg_update(ctx);
+            return;
+        }
+        // 1.21 stems: nothing to preview.
+        if self.tool == Tool::Stems {
             return;
         }
         // 1.5.1 tune: a new SOURCE brings its tolerance and length.
@@ -1692,9 +1720,12 @@ impl Dialog {
                 Preview::Phrases(ph)
             }
             // 1.10.0 quant (1.11.0: in `quant2::q2_preview`); 1.11.0 tempo-from.
-            Tool::Quantize | Tool::Timing | Tool::TempoTrack | Tool::BassFollow | Tool::Trigger => {
-                Preview::None
-            }
+            Tool::Quantize
+            | Tool::Timing
+            | Tool::TempoTrack
+            | Tool::BassFollow
+            | Tool::Trigger
+            | Tool::Stems => Preview::None,
             Tool::Beats => {
                 let near = v(0);
                 if (near - self.tracked_near).abs() > 0.05 {
@@ -1851,6 +1882,7 @@ impl Dialog {
 
     /// The dialog closes: the preview stops and its files go.
     pub fn stop(&mut self) -> Vec<Action> {
+        self.st_stop(); // 1.21 stems
         let mut out = self.take_sends();
         let vocal = self.vocal_played() || self.tex_played();
         if let Some(v) = self.voc.as_mut() {
@@ -2121,6 +2153,10 @@ impl Dialog {
         // 1.13.0 trigger
         if self.tool == Tool::Trigger {
             return self.tg_summary(ctx);
+        }
+        // 1.21 stems
+        if self.tool == Tool::Stems {
+            return self.st_summary(ctx);
         }
         let rate = ctx.project.sample_rate.max(1) as f64;
         let secs = |f: u64| f as f64 / rate;
@@ -2837,6 +2873,10 @@ impl Dialog {
             MouseEv::Smooth { .. } => return None,
             MouseEv::Down { button, double } => {
                 if !l.b.contains(m.x, m.y) {
+                    // 1.21 stems: not while a split runs (CANCEL stops it).
+                    if self.st_busy() {
+                        return None;
+                    }
                     // A click outside closes it without a change.
                     return Some(Vec::new());
                 }
@@ -2989,6 +3029,10 @@ impl Dialog {
         // 1.13.0 trigger
         if self.tool == Tool::Trigger {
             return self.tg_apply(ctx);
+        }
+        // 1.21 stems
+        if self.tool == Tool::Stems {
+            return self.st_apply(ctx);
         }
         let mut out = Vec::new();
         let Some((t, c)) = ctx.project.find_clip(self.clip) else {
@@ -3349,9 +3393,10 @@ impl Dialog {
         let ready = (self.data.is_some()
             && !matches!(
                 self.tool,
-                Tool::TempoTrack | Tool::BassFollow | Tool::Trigger
+                Tool::TempoTrack | Tool::BassFollow | Tool::Trigger | Tool::Stems
             ))
             || matches!(self.tool, Tool::Tempo | Tool::Pitch)
+            || self.st_ready()
             || self.tt_found()
             || self.bf_ready()
             || self.tg_ready();
@@ -3395,7 +3440,13 @@ impl Dialog {
             c,
             l.apply,
             pal,
-            if self.free { "KEEP" } else { "APPLY" },
+            if self.free {
+                "KEEP"
+            } else if self.tool == Tool::Stems {
+                self.st_apply_label() // 1.21 stems
+            } else {
+                "APPLY"
+            },
             self.hover == Some(Hit::Apply),
             ready,
         );
@@ -3516,6 +3567,11 @@ impl Dialog {
         // 1.13.0 trigger
         if self.tool == Tool::Trigger {
             self.tg_draw(c, pr, ctx);
+            return;
+        }
+        // 1.21 stems
+        if self.tool == Tool::Stems {
+            self.st_draw(c, pr, ctx);
             return;
         }
         // 1.5.1 align

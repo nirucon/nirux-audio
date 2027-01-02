@@ -1019,7 +1019,8 @@ the key that does the same, where there is one:
   TAKE PER PHRASE), CLEAN UP (REMOVE CLICKS, DENOISE, REMOVE HUM, CLEAN
   TOMS, CLEAR GAIN ENVELOPE), MIDI AND INSTRUMENTS (MAKE AN INSTRUMENT,
   DRUMS TO MIDI), TEXTURE (REVERSE REVERB, TAPE STOP, TAPE START,
-  VARISPEED, FREEZE, LOFI; see Clip effects),
+  VARISPEED, FREEZE, LOFI; see Clip effects), STEMS (STEM SPLIT, 1.21;
+  see Stem split),
   CHANNELS (the channels and POLARITY FLIPPED) and CROSSFADES (AUTO
   CROSSFADES, this clip's XFADE and LENGTH); see Audio tools. PROCESS
   SELECTION uses the same groups; its CLEAN UP also has LEARN NOISE FROM
@@ -3490,6 +3491,81 @@ The rest of PROCESS works at once:
   New projects have
   AUTO CROSSFADES on; projects from before 1.4 keep their sound until it
   is turned on.
+
+### Stem split: a finished recording in vocals, drums, bass and the rest
+
+STEM SPLIT (1.21, PROCESS > STEMS on an audio clip, or PROCESS SELECTION
+> STEMS for a part of it, also in TOOLS > AUDIO and COMMANDS) splits a
+finished recording, a demo, a rehearsal on the phone, an old idea
+bounced to one file, into VOCALS, DRUMS, BASS and OTHER, or with MODEL
+5 STEMS (+ PIANO) also PIANO. APPLY adds them as new audio tracks in a
+folder NAME STEMS right under the track, each stem a clip at the same
+place as the original, to the frame, with the clip's fades, gain,
+envelope and channel settings; the original clip (or the selection, cut
+out of it) is muted, not deleted. It is one undo step. The stems add up
+to the recording exactly: OTHER is what is left when the others are
+taken away, so the folder with all stems on sounds like the clip did
+(through the folder instead of the track's effects: put the effects on
+the folder, or copy them to the stems).
+
+The work runs on a worker thread of its own at the lowest priority
+(nice 19), never on the audio thread, with a progress bar and the time
+left; CANCEL (Esc) stops it and leaves nothing behind. It does not start
+while the project records, and when a recording starts while a split
+runs, the split waits until the recording stops. THREADS is how many
+cores it may use (all but one to start with, at most 8). Long recordings
+go in pieces of 12 seconds that overlap by 3 seconds and are crossfaded,
+so the network's work never needs more memory than one piece; the audio
+and the stems are kept whole (see below for how much; STEM SPLIT says so
+and asks for a selection when there is not enough memory free). A comped clip has to be flattened first, a looped clip is
+split as its loop (a selection of it: unloop it first).
+
+The model is Spleeter's (Deezer Research), the 4 or 5 stem U-Nets, whose
+code and trained models are under the MIT license. It is not part of
+NIRUX: the first STEM SPLIT says that it is not on this computer and its
+size, and APPLY fetches it once from Deezer's release on GitHub (146 MB
+download and 157 MB on disk for 4 stems, 183 and 197 MB for 5), checks
+its SHA-256 and unpacks only the two model files into
+`~/.local/share/nirudaw/models/spleeter-4stems` (or `-5stems`, with a
+SOURCE.txt saying where it came from); after that everything is offline.
+From a shell: `nirudaw stems` (status), `nirudaw stems install 4` (or 5;
+a package step can run this), `nirudaw stems remove 4` and `nirudaw
+stems split FILE [--model 4|5] [--out DIR] [--threads N]`, which writes
+FILE-vocals.wav and so on and says how long it took.
+`$NIRUDAW_STEMS_DIR` puts the models elsewhere. The models belong to one
+computer and are not synced by NIRUVAULT (fetch them on each computer).
+
+NIRUDAW runs the networks with its own code (no Python, TensorFlow or
+other runtime; the same results as TensorFlow to a few millionths): the
+recording at 44.1 kHz, a 4096 point spectrum every 1024 samples, one
+network per stem giving its magnitude, soft masks that add up to one,
+and the masked spectra back to sound at the project's rate, nothing
+delayed. Above 11 kHz, where the networks do not look, each stem keeps
+the share it has at the top of their range (so cymbals and breath stay
+with drums and voice instead of all going to OTHER).
+
+What to expect: this is a separation for practising, remixing a demo,
+taking the vocals down in an old rough mix or hearing what the bass
+plays, not a studio multitrack. Vocals and drums come out best, bass
+well where it has its own low end; OTHER holds guitars, keys and the
+rest together. Every stem keeps a little of the others (cymbal wash in
+the vocals, a breath of voice in OTHER), and a dense mix separates less
+well: wall-of-sound black metal guitars with blast beats and buried
+vocals leave more drums in OTHER and more guitar in the vocals than a
+sparse mix does, and distorted bass under distorted guitars often ends
+up in OTHER. PIANO (5 stems) is the weakest stem. Newer models separate
+better than Spleeter (Demucs v4 by about 3 dB), but their trained
+weights are for research only and are not offered.
+
+Time and memory: a 4 minute stereo song at 48 kHz takes about 25 s with
+8 threads on urdr (an i7-11700K, while other builds kept it busy: the
+split yields to them), about 30 s with 4 and about a minute on one core;
+a CPU without AVX2 is several times slower. The window's estimate
+starts from these numbers and then follows the real progress. Memory
+peaks at about 0.9 GB for that song (the 4 stem model takes 160 MB of
+it; the rest is the audio and the stems, about 200 MB a minute at 48 kHz
+stereo), so on an 8 GB computer split a long rehearsal a selection of
+20 minutes or so at a time.
 
 ### The gain envelope
 

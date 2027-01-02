@@ -94,6 +94,7 @@ pub mod setlist;
 pub mod smf;
 pub mod songs;
 pub mod soundcheck;
+pub mod stems; // 1.21 stems
 pub mod strip;
 pub mod strips; // 1.8.0 strips
 pub mod taketools;
