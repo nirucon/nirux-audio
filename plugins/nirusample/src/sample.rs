@@ -892,6 +892,13 @@ pub fn spawn(
     // 1.17: loading until the loader's first pass is done (a host never
     // sees the instance ready before its sample was read).
     shared.watch_loading();
+    // 1.7.0 timing: the sample the instance was made with (a project's,
+    // a preset's) keeps its trigger; one loaded later may become a drum
+    // (`auto_drum`). Read here, not in the thread: a thread that starts
+    // late on a busy machine would take a sample set after `new` for the
+    // one it was made with.
+    let made_with = shared.string(0);
+    let trigger0 = shared.get(TRIGGER);
     let run = move || {
         let mut seen = u64::MAX;
         // Not a possible path: the first pass always loads (the built-in
@@ -902,11 +909,8 @@ pub fn spawn(
             String::from("\0")
         };
         let mut rest = niruaudio::idle::Backoff::new(Duration::from_millis(20));
-        // 1.7.0 timing: the sample the instance was made with (a project's,
-        // a preset's) keeps its trigger; one loaded later may become a
-        // drum (`auto_drum`). A trigger changed while it runs was chosen.
-        let made_with = shared.string(0);
-        let mut trigger = shared.get(TRIGGER);
+        // A trigger changed while it runs was chosen.
+        let mut trigger = trigger0;
         while !q.load(Ordering::Acquire) {
             let t = shared.get(TRIGGER);
             if t != trigger {
