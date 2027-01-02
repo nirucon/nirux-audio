@@ -107,10 +107,10 @@ every file and release, and your own instruments sampled into packs.
 - **RELEASE CHECK** also says the dynamics left (PLR, LRA) and warns
   when a master is too flat for its genre.
 - **Loudness tools**: next to NORMALIZE (the peak to -1 dBFS) the clip
-  menu has NORMALIZE TO LOUDNESS: -14, -18 or -23 LUFS, or MATCH
+  menu has LOUDNESS >: NORMALIZE TO -14, -18 or -23 LUFS, or MATCH
   SELECTED (every clip as loud as the first), as clip gain in one undo
   step, with a note when a clip then peaks over 0 dBFS. ANALYSE LOUDNESS
-  for clips (clip menu), a track (track menu, RENDER submenu) and the
+  for clips (the same submenu), a track (track menu, RENDER submenu) and the
   mix over a range (Export panel): LUFS-I, S-max, M-max, LRA and true
   peak.
 - `nirudaw export` flags: `--bundle mp3|vinyl|tape|all`, `--genre`,

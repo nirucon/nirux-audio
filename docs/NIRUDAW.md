@@ -4766,11 +4766,11 @@ field is being typed in. From the top:
   DELIVERABLES** (the built-in recipe: ALL of the songs, or of the
   project, at the level chosen).
 - **Clip loudness (1.19)**: next to NORMALIZE (the peak to -1 dBFS) the
-  clip menu has **NORMALIZE TO LOUDNESS**: -14, -18 or -23 LUFS
+  clip menu has **LOUDNESS >**: **NORMALIZE TO** -14, -18 or -23 LUFS
   integrated, or **MATCH SELECTED** (every selected clip as loud as the
   one clicked), set as clip gain in one undo step; the status line says
   when a clip then peaks over 0 dBFS. **ANALYSE LOUDNESS** in the clip
-  menu measures the clips as they play (take, gain and fades), in the
+  menu's LOUDNESS submenu measures the clips as they play (take, gain and fades), in the
   track menu's RENDER submenu the track with its effects over the
   project, and in the Export panel the mix over the RANGE.
 - **NEED MORE? NIRUMASTERLAB** (bottom row, after an export, when

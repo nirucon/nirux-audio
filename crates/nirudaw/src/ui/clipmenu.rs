@@ -802,8 +802,8 @@ fn clip_rows(clip: &Clip, ctx: &Ctx, here: Option<f64>) -> Vec<Row<ClipAct>> {
         ));
     }
     v.push(Row::item("NORMALIZE", ClipAct::Normalize));
-    // 1.19 export: NORMALIZE to a loudness or to the first clip; ANALYSE
-    // LOUDNESS.
+    // 1.19 export: LOUDNESS: NORMALIZE to a loudness or to the first
+    // clip, and ANALYSE LOUDNESS (one row, so the menu fits 720 lines).
     let audio = clips.iter().filter(|c| !c.is_midi()).count();
     if audio > 0 {
         let mut norm: Vec<Row<ClipAct>> = [-14i8, -18, -23]
@@ -818,8 +818,8 @@ fn clip_rows(clip: &Clip, ctx: &Ctx, here: Option<f64>) -> Vec<Row<ClipAct>> {
         } else {
             Row::off("MATCH SELECTED (NORMALIZE TO THE FIRST)")
         });
-        v.push(Row::sub("NORMALIZE TO LOUDNESS", norm));
-        v.push(Row::item("ANALYSE LOUDNESS", ClipAct::AnalyseLoud));
+        norm.push(Row::item("ANALYSE LOUDNESS", ClipAct::AnalyseLoud));
+        v.push(Row::sub("LOUDNESS", norm));
     }
     v.push(Row::item("REVERSE", ClipAct::Fx(ClipFx::Reverse)));
     v.push(Row::sub(
