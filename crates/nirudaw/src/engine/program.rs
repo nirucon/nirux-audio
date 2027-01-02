@@ -1093,7 +1093,8 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
         limiter: p.master.limiter,
         ceiling: db_to_gain(p.master.ceiling_db),
         looping,
-        click_on: p.click.on,
+        // 1.20 free time: no click while FREE TIME records.
+        click_on: p.click.sounds(),
         click_out: p.click.out,
         click_gain: db_to_gain(p.click.volume_db),
         click_sound: p.click.sound,

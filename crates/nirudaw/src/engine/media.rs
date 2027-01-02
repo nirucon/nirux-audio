@@ -282,7 +282,96 @@ pub struct StreamWriter {
     /// The first write that failed (a full disk): the file keeps what was
     /// written before it, with a right header.
     error: Arc<std::sync::Mutex<Option<String>>>,
+    // 1.20 recover
+    /// Why the second copy stopped (or never started), if it did.
+    second_error: Arc<std::sync::Mutex<Option<String>>>,
+    /// The second copy's thread (it finishes on its own after the take).
+    second_thread: Option<std::thread::JoinHandle<()>>,
     thread: Option<std::thread::JoinHandle<Result<u64, String>>>,
+}
+
+// 1.20 recover
+/// The writer's end of the second copy: the bytes go to its thread.
+struct SecondTx {
+    tx: std::sync::mpsc::Sender<Vec<u8>>,
+    /// Bytes sent and not written yet.
+    queued: Arc<AtomicU64>,
+}
+
+/// The most the second copy may lag behind the take (bytes) before it is
+/// let go: about 20 minutes of a stereo input at 48 kHz.
+const SECOND_MAX_BEHIND: u64 = 512 << 20;
+
+/// The second copy's thread: the file made, the bytes written as they
+/// come, the header right every few seconds and at the end (the same
+/// header as the take's, so the copy is the same file). A failure is
+/// said in `err` and the rest is let go.
+fn second_copy(
+    path: &Path,
+    channels: u16,
+    rate: u32,
+    rx: std::sync::mpsc::Receiver<Vec<u8>>,
+    queued: &AtomicU64,
+    err: &std::sync::Mutex<Option<String>>,
+) {
+    let fail = |e: std::io::Error| {
+        if let Ok(mut m) = err.lock() {
+            *m = Some(format!("{}: {e}", path.display()));
+        }
+    };
+    let made = path
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|_| File::create(path))
+        .and_then(|mut x| {
+            x.write_all(&float_header(channels, rate, 0))?;
+            Ok(x)
+        });
+    let mut f = match made {
+        Ok(f) => f,
+        Err(e) => {
+            fail(e);
+            // Drain, so the writer never waits on a full channel.
+            for b in rx {
+                queued.fetch_sub(b.len() as u64, Ordering::Relaxed);
+            }
+            return;
+        }
+    };
+    let mut data: u64 = 0;
+    let mut last_head = std::time::Instant::now();
+    let mut ok = true;
+    let head = |f: &mut File, data: u64| -> std::io::Result<()> {
+        f.seek(SeekFrom::Start(0))?;
+        f.write_all(&float_header(channels, rate, data))?;
+        f.seek(SeekFrom::End(0)).map(|_| ())
+    };
+    for b in rx {
+        queued.fetch_sub(b.len() as u64, Ordering::Relaxed);
+        if !ok {
+            continue;
+        }
+        if let Err(e) = f.write_all(&b) {
+            ok = false;
+            fail(e);
+            continue;
+        }
+        data += b.len() as u64;
+        if last_head.elapsed() >= std::time::Duration::from_secs(3) {
+            last_head = std::time::Instant::now();
+            if let Err(e) = head(&mut f, data) {
+                ok = false;
+                fail(e);
+            } else {
+                let _ = f.sync_data();
+            }
+        }
+    }
+    if ok {
+        if let Err(e) = head(&mut f, data).and_then(|_| f.sync_all()) {
+            fail(e);
+        }
+    }
 }
 
 /// A sample at or above this (absolute) is a clip (-0.01 dBFS).
@@ -343,6 +432,24 @@ impl StreamWriter {
         Self::create_capped(path, channels, rate, seconds, cap)
     }
 
+    // 1.20 recover
+    /// `create`, with a second copy of the file written to `second` (the
+    /// same bytes, by the same writer thread, never the audio thread). A
+    /// second copy that cannot be made or written is let go: the main
+    /// file records on, and `second_error` says why.
+    pub fn create_with_copy(
+        path: &Path,
+        channels: usize,
+        rate: u32,
+        seconds: f32,
+        second: Option<&Path>,
+    ) -> Result<(StreamWriter, StreamTap), String> {
+        let cap = std::env::var("NIRUDAW_TEST_DISK_BYTES")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok());
+        Self::create_full(path, channels, rate, seconds, cap, second)
+    }
+
     /// `create`, with a test disk that is full after `cap` bytes of audio.
     pub fn create_capped(
         path: &Path,
@@ -351,12 +458,43 @@ impl StreamWriter {
         seconds: f32,
         disk_cap: Option<u64>,
     ) -> Result<(StreamWriter, StreamTap), String> {
+        Self::create_full(path, channels, rate, seconds, disk_cap, None)
+    }
+
+    fn create_full(
+        path: &Path,
+        channels: usize,
+        rate: u32,
+        seconds: f32,
+        disk_cap: Option<u64>,
+        second: Option<&Path>,
+    ) -> Result<(StreamWriter, StreamTap), String> {
         if let Some(d) = path.parent() {
             std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
         }
         let mut f = File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
         f.write_all(&float_header(channels as u16, rate, 0))
             .map_err(|e| e.to_string())?;
+        // 1.20 recover: the second copy has a thread of its own (a slow
+        // or sleeping disk never holds up the take).
+        let second_error = Arc::new(std::sync::Mutex::new(None::<String>));
+        let mut second_thread = None;
+        let mut copy: Option<SecondTx> = None;
+        if let Some(sp) = second {
+            let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+            let queued = Arc::new(AtomicU64::new(0));
+            let (q2, se) = (queued.clone(), second_error.clone());
+            let sp = sp.to_path_buf();
+            let ch = channels as u16;
+            if let Ok(h) = std::thread::Builder::new()
+                .name("nirudaw-rec2".into())
+                .spawn(move || second_copy(&sp, ch, rate, rx, &q2, &se))
+            {
+                second_thread = Some(h);
+                copy = Some(SecondTx { tx, queued });
+            }
+        }
+        let se2 = second_error.clone();
         let cap = ((rate as f32 * seconds) as usize).max(4096) * channels;
         let (prod, mut cons) = niruio::ring::ring::<f32>(cap);
         let stop = Arc::new(AtomicBool::new(false));
@@ -413,6 +551,24 @@ impl StreamWriter {
                             }
                             continue;
                         }
+                        // 1.20 recover: the same bytes to the second copy's
+                        // thread; one too far behind (or gone) is let go,
+                        // the main file goes on.
+                        if let Some(x) = copy.as_ref() {
+                            let behind = x.queued.load(Ordering::Relaxed);
+                            let sent =
+                                behind <= SECOND_MAX_BEHIND && x.tx.send(bytes.clone()).is_ok();
+                            if sent {
+                                x.queued.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+                            } else {
+                                copy = None;
+                                if let Ok(mut m) = se2.lock() {
+                                    m.get_or_insert_with(|| {
+                                        "the second copy's disk is too slow: it stopped".into()
+                                    });
+                                }
+                            }
+                        }
                         for (k, fr) in buf[..got].chunks_exact(channels).enumerate() {
                             for v in fr {
                                 acc.1 = acc.1.min(*v);
@@ -468,6 +624,8 @@ impl StreamWriter {
                 f.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
                 f.write_all(&h).map_err(|e| e.to_string())?;
                 f.sync_all().map_err(|e| e.to_string())?;
+                // The second copy's thread ends when its channel closes.
+                drop(copy);
                 Ok(total)
             })
             .map_err(|e| e.to_string())?;
@@ -482,6 +640,8 @@ impl StreamWriter {
                 keep_peaks,
                 clips,
                 error,
+                second_error,
+                second_thread,
                 thread: Some(thread),
             },
             StreamTap {
@@ -530,6 +690,31 @@ impl StreamWriter {
     /// Why the file stopped growing (a full disk), if it did.
     pub fn error(&self) -> Option<String> {
         self.error.lock().ok().and_then(|e| e.clone())
+    }
+
+    // 1.20 recover
+    /// Wait until the second copy is written to its end (after `finish`
+    /// the take is done; its copy may still be on its way).
+    pub fn wait_second(handle: Option<std::thread::JoinHandle<()>>) {
+        if let Some(h) = handle {
+            let _ = h.join();
+        }
+    }
+
+    /// The second copy's thread, to wait for (tests).
+    pub fn take_second_thread(&mut self) -> Option<std::thread::JoinHandle<()>> {
+        self.second_thread.take()
+    }
+
+    /// Where the second copy's failure is kept (it may come after
+    /// `finish`).
+    pub fn second_error_handle(&self) -> Arc<std::sync::Mutex<Option<String>>> {
+        self.second_error.clone()
+    }
+
+    /// Why the second copy is not being written, if it is not.
+    pub fn second_error(&self) -> Option<String> {
+        self.second_error.lock().ok().and_then(|e| e.clone())
     }
 
     /// Write what is left, fix the header and close; the frames written.

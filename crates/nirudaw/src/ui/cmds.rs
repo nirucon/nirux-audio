@@ -73,6 +73,9 @@ pub enum AppCmd {
     /// A note: NOTES on its tab (0 project, 1 track, 2 clip) with the
     /// track or clip selected.
     Note(u8, u32),
+    // 1.20 free time
+    /// FREE TIME RECORDING on or off (the selected track guides).
+    FreeTime,
 }
 
 /// What an export row of TOOLS opens the Export panel on.
@@ -177,6 +180,11 @@ fn layout() -> Vec<(&'static str, Vec<T>)> {
                 K("stop_keep", "STOP, KEEP THE TAKE"),
                 Sep,
                 K("rec_mode", "RECORD MODE"),
+                // 1.20 free time
+                A(
+                    "FREE TIME RECORDING (NO CLICK, TEMPO FROM THE TAKE)",
+                    AppCmd::FreeTime,
+                ),
                 Sub(
                     "PUNCH",
                     vec![

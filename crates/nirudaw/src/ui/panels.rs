@@ -87,6 +87,9 @@ enum Field {
     Addr,
     TrackName,
     Artist,
+    // 1.20 recover
+    /// Settings > Device: the second copy's folder.
+    SecondCopy,
     /// 1.6.0 ui: the ASSIST question (or a recipe's goal).
     Ask,
     // 1.6.5 io
@@ -193,6 +196,8 @@ enum Hit {
     ClockPort,
     ClockInMode(&'static str),
     Retro(u32),
+    // 1.20 recover: Settings > Device: the second copy's folder on or off.
+    SecondCopy(bool),
     // 1.5.2 perf-ui
     Remeasure,
     ClockInPort,
@@ -220,6 +225,8 @@ enum Hit {
     // 1.5.0 recmode
     RecMode(u8),
     AutoReview,
+    // 1.20 free time: Settings > TIME > Record mode: FREE TIME on or off.
+    FreeTime,
     Format(ExportFormat),
     /// EXPORT ALBUM: the gap after each song (steps 0, 2, 4 s).
     Gap,
@@ -374,6 +381,9 @@ pub struct Panels {
     /// The artist of an MP3 export (seeded from settings.json).
     artist: TextEdit,
     artist_seeded: bool,
+    // 1.20 recover
+    /// Settings > Device: the second copy's folder.
+    second_copy: TextEdit,
     sel: usize,
     /// New-track preset step: the NO PRESET row is chosen (the default,
     /// so Enter never picks a preset by accident).
@@ -724,6 +734,7 @@ impl Panels {
             io_name: TextEdit::new("").with_max_len(crate::iomap::NAME_MAX),
             io: Default::default(),
             artist: TextEdit::new("").with_max_len(60),
+            second_copy: TextEdit::new("").with_max_len(400),
             artist_seeded: false,
             sel: 0,
             none_sel: false,
@@ -1061,6 +1072,7 @@ impl Panels {
             Field::Addr => &self.addr,
             Field::TrackName => &self.track_name,
             Field::Artist => &self.artist,
+            Field::SecondCopy => &self.second_copy,
             Field::Ask => &self.ask,
             Field::IoName => &self.io_name,
             Field::StripName => &self.strip_name,
@@ -1092,6 +1104,7 @@ impl Panels {
             Field::Addr => &mut self.addr,
             Field::TrackName => &mut self.track_name,
             Field::Artist => &mut self.artist,
+            Field::SecondCopy => &mut self.second_copy,
             Field::Ask => &mut self.ask,
             Field::IoName => &mut self.io_name,
             Field::StripName => &mut self.strip_name,
@@ -2470,6 +2483,51 @@ impl Panels {
                         Hit::Retro(*secs),
                     );
                 }
+                // 1.20 recover: a second copy of every recording.
+                y += 34.0;
+                Self::section(
+                    c,
+                    b.x,
+                    y,
+                    pal,
+                    "Second copy while recording (a folder on another disk)",
+                );
+                y += 16.0;
+                if self.focus != Some(Field::SecondCopy) {
+                    let now = st.second_copy.clone().unwrap_or_default();
+                    if self.second_copy.text() != now {
+                        self.second_copy.set_text(&now);
+                    }
+                }
+                self.field(c, R::new(b.x, y, 320.0, 22.0), pal, Field::SecondCopy);
+                if self.second_copy.is_empty() && self.focus != Some(Field::SecondCopy) {
+                    c.text(
+                        Face::Sans,
+                        10.0,
+                        b.x + 8.0,
+                        y + 5.0,
+                        Align::Left,
+                        pal.label,
+                        0.8,
+                        "Off: type a folder, e.g. /media/usbdata/rec-copy",
+                    );
+                }
+                self.btn(
+                    c,
+                    R::new(b.x + 326.0, y, 62.0, 22.0),
+                    pal,
+                    "USE",
+                    st.second_copy.is_some(),
+                    Hit::SecondCopy(true),
+                );
+                self.btn(
+                    c,
+                    R::new(b.x + 392.0, y, 62.0, 22.0),
+                    pal,
+                    "OFF",
+                    st.second_copy.is_none(),
+                    Hit::SecondCopy(false),
+                );
                 // 1.5.2 perf-ui: what this machine is, and the profile
                 // chosen from it.
                 y += 34.0;
@@ -3110,10 +3168,20 @@ impl Panels {
                     ck.auto_review,
                     Hit::AutoReview,
                 );
+                // 1.20 free time
+                self.btn(
+                    c,
+                    R::new(b.x + 456.0, y, 120.0, 24.0),
+                    pal,
+                    "FREE TIME",
+                    ck.free_time,
+                    Hit::FreeTime,
+                );
                 let lines = [
                     "FROM CURSOR: recording starts at the play position; the count-in is recorded too, hidden before the clip (drag its left edge out).",
                     "PUNCH RANGE: the range on the ruler (Alt+drag; Alt+click removes it). PUNCH CLIP: the selected clips' span.",
                     "AUTO REVIEW plays a punch once from the pre-roll. REHEARSE (Ctrl+Shift+E) plays the punch without recording.",
+                    "FREE TIME: no click or count-in; the selected track guides, and after its take TEMPO FROM PLAYING offers the map (KEEP, DISCARD).",
                 ];
                 for (k, t) in lines.iter().enumerate() {
                     c.text(
@@ -5032,6 +5100,7 @@ impl Panels {
                     (_, Some(Field::TplRename)) => Some(Hit::Ptpl(projtpl_page::PHit::RenameOk)),
                     (_, Some(Field::NewName)) => Some(Hit::Template(Template::Empty)),
                     (_, Some(Field::Addr)) => Some(Hit::Follow),
+                    (_, Some(Field::SecondCopy)) => Some(Hit::SecondCopy(true)),
                     (PanelKind::Assist, _) if self.assist.page == super::assist_ui::Page::Ask => {
                         Some(Hit::Assist(AHit::Ask))
                     }
@@ -5475,6 +5544,17 @@ impl Panels {
                 send(out, ToEngine::ClockPorts);
             }
             Hit::Retro(secs) => send(out, ToEngine::SetRetro { secs }),
+            // 1.20 recover
+            Hit::SecondCopy(on) => {
+                let dir = self.second_copy.text().trim().to_string();
+                self.focus = None;
+                send(
+                    out,
+                    ToEngine::SetSecondCopy {
+                        dir: (on && !dir.is_empty()).then_some(dir),
+                    },
+                );
+            }
             Hit::Remeasure => out.push(PanelOut::Remeasure),
             Hit::ClockInMode(m) => {
                 send(out, ToEngine::SetClockIn { mode: m.into() });
@@ -5650,6 +5730,12 @@ impl Panels {
                 if let Some(op) = crate::recmode::set_mode_op(ctx.project, m) {
                     out.push(PanelOut::Op(op));
                 }
+            }
+            // 1.20 free time
+            Hit::FreeTime => {
+                let (op, say) = crate::recmode::free_time_op(ctx.project, ctx.ui.track);
+                out.push(PanelOut::Op(op));
+                out.push(PanelOut::Say(say, false));
             }
             Hit::AutoReview => {
                 let mut c = ctx.project.click.clone();

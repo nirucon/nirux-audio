@@ -1762,6 +1762,24 @@ pub struct Click {
     /// eighth note, 16 every sixteenth.
     #[serde(default, skip_serializing_if = "is_zero_u8")]
     pub sub: u8,
+    // 1.20 free time
+    /// FREE TIME recording (off by default): no click and no count-in;
+    /// after a take on the guide track NIRUDAW offers the tempo map from
+    /// it (TEMPO FROM PLAYING), KEEP turns this off again.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub free_time: bool,
+    /// The track whose playing sets the tempo (None: the first audio
+    /// track recorded).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free_guide: Option<u32>,
+}
+
+impl Click {
+    // 1.20 free time
+    /// The click sounds (on, and not in FREE TIME recording).
+    pub fn sounds(&self) -> bool {
+        self.on && !self.free_time
+    }
 }
 
 /// The click's level range in the CLICK menu and Settings (dB).
@@ -1881,6 +1899,8 @@ impl Default for Click {
             sound: ClickSound::Beep,
             accent_db: CLICK_ACCENT_DB,
             sub: 0,
+            free_time: false,
+            free_guide: None,
         }
     }
 }

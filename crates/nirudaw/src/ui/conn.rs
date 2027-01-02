@@ -57,6 +57,14 @@ pub struct EngineState {
     pub retro_secs: u32,
     /// The artist of MP3 exports (settings.json).
     pub artist: String,
+    // 1.20 recover
+    /// The second copy's folder (settings.json `second_copy`).
+    pub second_copy: Option<String>,
+    /// RECOVER n TAKES: the takes offered (a new list opens the dialog).
+    pub recover: Option<Vec<crate::recjournal::Offer>>,
+    // 1.20 free time
+    /// A FREE TIME take on the guide: TEMPO FROM PLAYING opens on it.
+    pub free_take: Option<u32>,
     /// 1.6.0 assist-tools: ASSIST's cards and tool answers.
     pub assist: crate::assist::wire::Inbox,
     /// Keys a controller pressed (`FromEngine::Key`), for the window.
@@ -129,6 +137,9 @@ impl Default for EngineState {
             pads_live: false,
             retro_secs: 120,
             artist: String::new(),
+            second_copy: None,
+            recover: None,
+            free_take: None,
             assist: Default::default(),
             keys_in: Vec::new(),
             editors: Vec::new(),
@@ -311,11 +322,23 @@ impl EngineState {
                 pads_live,
                 artist,
                 retro_secs,
+                second_copy,
             } => {
+                self.second_copy = second_copy;
                 self.bindings = list;
                 self.pads_live = pads_live;
                 self.retro_secs = retro_secs;
                 self.artist = artist;
+                ch.other = true;
+            }
+            // 1.20 recover
+            FromEngine::Recover { offers } => {
+                self.recover = Some(offers);
+                ch.other = true;
+            }
+            // 1.20 free time
+            FromEngine::FreeTimeTake { clip } => {
+                self.free_take = Some(clip);
                 ch.other = true;
             }
             FromEngine::Editors { open } => {
