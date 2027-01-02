@@ -48,6 +48,7 @@ pub mod glide;
 pub mod handles;
 pub mod inserts; // 1.6.6 mix
 pub mod keymap;
+pub mod kitsui; // 1.20 kits
 pub mod lanes;
 pub mod live;
 pub mod loadui;

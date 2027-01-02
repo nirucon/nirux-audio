@@ -1196,6 +1196,13 @@ pub enum ToEngine {
         #[serde(default)]
         color: bool,
     },
+    // 1.20 kits
+    /// Keep tracks `tracks` as user kit `name` (`kits::Kit::of`,
+    /// `kits::save`).
+    SaveKit {
+        tracks: Vec<u32>,
+        name: String,
+    },
     /// The level match of a strip or master preset A/B: the master heard
     /// `db` louder or quieter (not saved, not an undo step; 0: off).
     AbTrim {

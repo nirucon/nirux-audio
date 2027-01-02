@@ -86,6 +86,7 @@ pub mod rpp;
 pub mod scales;
 pub mod session; // 1.17 session
                  // 1.5.2 lyrics
+pub mod kits; // 1.20 kits
 pub mod lyricsync;
 pub mod setlist;
 pub mod smf;

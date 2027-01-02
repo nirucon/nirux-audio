@@ -104,6 +104,12 @@ pub enum PanelKind {
     },
     /// MASTER PRESETS: a target and characters on the master.
     MasterPresets,
+    // 1.20 kits
+    /// STRIP KITS: a kit for the picked tracks, `track`'s folder or every
+    /// track (`track`: the one whose menu opened it).
+    Kits {
+        track: Option<u32>,
+    },
     // 1.9.0 hw
     /// A HARDWARE INSERT's settings, PING, PRINT and CAPTURE.
     Hw {
@@ -4437,6 +4443,19 @@ impl App {
             let (changed, outs) = {
                 let st = &self.conn.st;
                 self.panels.strips.poll(&st.status, st.version)
+            };
+            if !outs.is_empty() {
+                self.panel_out(outs);
+            }
+            if changed {
+                self.slots[0].full = true;
+            }
+        }
+        // 1.20 kits: BALANCE listening.
+        if self.panels.kits.listen.is_some() {
+            let (changed, outs) = {
+                let st = &self.conn.st;
+                self.panels.kits_poll(&st.status, &st.project)
             };
             if !outs.is_empty() {
                 self.panel_out(outs);

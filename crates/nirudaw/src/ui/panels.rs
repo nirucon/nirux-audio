@@ -39,15 +39,19 @@ mod projtpl_page;
 // 1.19 editx
 mod editx_page;
 pub use editx_page::{mark_rows, MarkRow, XHit};
+mod kits_page; // 1.20 kits
 mod strips_page; // 1.8.0 strips // 1.11.0 proj
 pub use projtpl_page::save_template_next;
 #[cfg(test)]
-mod strips_shots; // 1.8.0 strips // 1.9.0 hw
+mod kits_shots;
+#[cfg(test)]
+mod strips_shots; // 1.8.0 strips // 1.9.0 hw // 1.20 kits
 pub use assist_page::{assist_outs, AHit};
 pub use export_page::{
     open_on, open_on_clips, open_on_info, open_on_songs, open_on_track, open_on_versions,
     smart_default, take_open_request, Rng as ExportRng, Source as ExportSource,
 };
+pub use kits_page::KHit; // 1.20 kits
 pub use strips_page::SHit; // 1.11.0 export
 
 /// What a panel wants done.
@@ -95,6 +99,9 @@ enum Field {
     // 1.8.0 strips
     /// STRIPS: the name SAVE AS keeps the channel under.
     StripName,
+    // 1.20 kits
+    /// STRIP KITS: the name SAVE KIT keeps the tracks under.
+    KitName,
     // 1.9.0 hw
     /// HARDWARE INSERT: its name.
     HwName,
@@ -142,6 +149,8 @@ enum Hit {
     Mod(mod_page::MHit),
     // 1.8.0 strips
     Strip(SHit),
+    // 1.20 kits
+    Kit(KHit),
     // 1.19 own instrument
     /// SAMPLE MY INSTRUMENT's buttons.
     Own(ownsample_page::OHit),
@@ -341,6 +350,12 @@ pub struct Panels {
     /// SAMPLE MY INSTRUMENT (kept while NIRUDAW runs).
     pub own: ownsample_page::OwnUi,
     strip_name: TextEdit,
+    // 1.20 kits
+    /// STRIP KITS (its A/B is `strips`'), the SAVE KIT name, and a new
+    /// opening (the picked tracks are read at the first draw).
+    pub kits: super::kitsui::KitsUi,
+    kit_name: TextEdit,
+    kits_fresh: bool,
     // 1.9.0 hw
     /// HARDWARE INSERT: the name typed, and to take the insert's when
     /// the panel opens.
@@ -703,6 +718,9 @@ impl Panels {
             strips: Default::default(),
             own: Default::default(),
             strip_name: TextEdit::new("").with_max_len(40),
+            kits: Default::default(),
+            kit_name: TextEdit::new("").with_max_len(40),
+            kits_fresh: false,
             hw_name: TextEdit::new("").with_max_len(24),
             hw_prefill: false,
             ask: TextEdit::new("").with_max_len(400),
@@ -846,8 +864,9 @@ impl Panels {
             // stays).
             if matches!(
                 self.open,
-                Some(PanelKind::Strips { .. } | PanelKind::MasterPresets)
+                Some(PanelKind::Strips { .. } | PanelKind::MasterPresets | PanelKind::Kits { .. })
             ) {
+                self.kits.listen = None;
                 for o in self.strips.end_ab() {
                     if let PanelOut::Send(m) = o {
                         self.sends.push(m);
@@ -933,6 +952,11 @@ impl Panels {
                 }
             }
             PanelKind::MasterPresets => None,
+            // 1.20 kits
+            PanelKind::Kits { .. } => {
+                self.kits_fresh = true;
+                None
+            }
             PanelKind::Hw { .. } => {
                 self.hw_prefill = true;
                 None
@@ -1064,6 +1088,7 @@ impl Panels {
             Field::Ask => &self.ask,
             Field::IoName => &self.io_name,
             Field::StripName => &self.strip_name,
+            Field::KitName => &self.kit_name,
             Field::HwName => &self.hw_name,
             Field::TplName => &self.ptpl.name,
             Field::TplRename => &self.ptpl.rename,
@@ -1095,6 +1120,7 @@ impl Panels {
             Field::Ask => &mut self.ask,
             Field::IoName => &mut self.io_name,
             Field::StripName => &mut self.strip_name,
+            Field::KitName => &mut self.kit_name,
             Field::HwName => &mut self.hw_name,
             Field::TplName => &mut self.ptpl.name,
             Field::TplRename => &mut self.ptpl.rename,
@@ -1152,6 +1178,7 @@ impl Panels {
             PanelKind::Tracks => "TRACKS",
             PanelKind::Strips { .. } => "STRIPS",
             PanelKind::MasterPresets => "MASTER PRESETS",
+            PanelKind::Kits { .. } => "STRIP KITS",
             PanelKind::Hw { .. } => "HARDWARE INSERT",
             PanelKind::OwnSample { .. } => "SAMPLE MY INSTRUMENT",
         };
@@ -1206,6 +1233,7 @@ impl Panels {
             PanelKind::Tracks => self.draw_tracks(c, body, ctx),
             PanelKind::Strips { track, .. } => self.draw_strips(c, body, track, ctx),
             PanelKind::MasterPresets => self.draw_master_presets(c, body, ctx),
+            PanelKind::Kits { track } => self.draw_kits(c, body, track, ctx),
             PanelKind::Hw { slot } => self.draw_hw(c, body, slot, st, ctx),
             PanelKind::OwnSample { track } => self.draw_own(c, body, track, st, ctx),
         }
@@ -4911,6 +4939,10 @@ impl Panels {
         {
             return true;
         }
+        // 1.20 kits
+        if matches!(kind, PanelKind::Kits { .. }) && self.kits_key(k, st, ctx, out) {
+            return true;
+        }
         // 1.9.0 hw
         if let PanelKind::Hw { slot } = kind {
             if self.hw_key(k, slot, st, ctx, out) {
@@ -4963,6 +4995,7 @@ impl Panels {
             PanelKind::Tracks => tracks_page::track_rows(ctx.project, self.filter.text()).len(),
             PanelKind::Strips { .. } => self.strips_rows().len(),
             PanelKind::MasterPresets => super::stripsui::StripsUi::master_rows().len(),
+            PanelKind::Kits { .. } => self.kits.shown().len(),
             _ => 0,
         };
         // The setlist: Alt+Up/Down move the song, Delete removes it.
@@ -5247,6 +5280,7 @@ impl Panels {
             Hit::Assist(h) => self.assist_hit(h, st, ctx, out),
             Hit::Mod(h) => self.mods_hit(h, ctx, out),
             Hit::Strip(h) => self.strips_hit(h, st, ctx, out),
+            Hit::Kit(h) => self.kits_hit(h, st, ctx, out),
             Hit::Ptpl(h) => self.ptpl_hit(h, out),
             // 1.19 editx
             Hit::Edx(h) => self.ex_hit(h, ctx, out),

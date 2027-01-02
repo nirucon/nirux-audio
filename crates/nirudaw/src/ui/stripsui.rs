@@ -302,6 +302,18 @@ impl StripsUi {
         v
     }
 
+    /// 1.20 kits: a kit's APPLY starts its A/B here (track `KIT_AB`).
+    pub(crate) fn start_ab(
+        &mut self,
+        track: u32,
+        name: &str,
+        op: crate::ops::Op,
+        say: String,
+        version: u64,
+    ) -> Vec<PanelOut> {
+        self.start(track, name, op, say, version)
+    }
+
     /// Our last step is still on its way (a load waits for it).
     pub fn busy(&self) -> bool {
         self.ab.as_ref().is_some_and(|a| a.waiting)

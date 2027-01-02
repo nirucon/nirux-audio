@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased (NIRUDAW 1.20)
+
+### Strip kits
+
+- **STRIP KIT...** in the track menu opens STRIP KITS: matched strips
+  for the picked tracks, a folder's tracks or every track, applied as
+  one undo step with the routing they need (a new DRUMS, GUITARS,
+  VOCALS or BASS folder for a bus part nothing matched, tracks routed
+  in) and shared returns made when missing (DRUM ROOM, a genre's VERB
+  and DLY). Track names are read in English and Swedish (KICK, SNR,
+  VIRVEL, GTR L, VÄNSTER, VOX, SÅNG, KÖR, SKRIK, BAS ...) into a confirm
+  list you can change row by row; unmatched tracks stay untouched.
+- Group kits DRUMS, GUITAR PACK, VOCALS and BASS; genre band kits DOOM,
+  BLACK METAL, DEATH/DOOM, POST-BLACK, DARK AMBIENT (with death
+  industrial), PAGAN/RITUAL and AMBIENT, each with a KIT EQ that carves
+  room (guitars leave the low end to the bass, the bass dips under the
+  kick's sub, a presence pocket for the vocal) and genre returns.
+- Whole-kit A/B at matched loudness (`Ctrl+B`), BALANCE (fader moves
+  toward the genre's balance while the song plays, ACCEPT as one undo
+  step), SAVE KIT to `~/.config/nirudaw/kits/NAME.json` (self
+  contained; listed by `nirudaw library` for NIRUVAULT).
+- Each kit part names a NIRUSMARTEQ role and style (`smarteq` in the
+  kit file); where NIRUSMARTEQ is in the build APPLY puts it first in
+  the chain (SMART EQ in the panel turns that off).
+- A render test checks every factory kit part and bus: no clipping,
+  never silent, a sane level, the same bits every time.
+
 ## 0.69.0 (2027-01-02, NIRUDAW 1.19.0)
 
 NIRUDAW 1.19: the load of every plugin, a console with its returns at
