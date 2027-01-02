@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Perf tools
+
+- **No real time, no verdict**: `nirudaw rtbench`, `nirudaw perf-gate` and
+  `tools/reaper-compare.sh` print a loud WARNING, at the start and at the
+  end, when the real-time priority limit is 0 (`ulimit -r`, as in a
+  Tailscale SSH login), with the fix (`prlimit --pid $$ --rtprio=95`, with
+  sudo when the hard limit is 0 too). The perf gate then says `perf gate:
+  INVALID` and exits 3, and reaper-compare says `results: INVALID` and
+  exits 3. All three warn when NIRUSCREENSAVER is running.
+- **reaper-compare.sh**: `--anticipative` and `--rtbench-extra "ARGS"` (or
+  `RTBENCH_EXTRA`) pass flags to NIRUDAW's engine runs; REAPER's files
+  come from `REAL_HOME` (`--real-home`), by default the account's home,
+  also when `HOME` is overridden; `--dry-run`. Test:
+  `tests/reaper-compare.sh`.
+
 ## 0.70.0 (2027-01-02, NIRUDAW 1.20.0)
 
 NIRUDAW 1.20: takes that survive a crash, recording without a click,

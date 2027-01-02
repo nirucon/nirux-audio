@@ -7,7 +7,9 @@
 //! recording) at 128 frames (recording) and 256 (mixing) while a synthetic
 //! desktop load runs beside it, and compares the callback times and the
 //! dropouts with a threshold file (`gate/perf-gate.txt`). Exit 0 passes, 1
-//! fails, 2 is a usage error.
+//! fails, 2 is a usage error, 3 (1.21) is INVALID: the real-time priority
+//! limit was 0 (`ulimit -r`, a Tailscale SSH login), so no audio thread
+//! could run real time and the numbers say nothing about the machine.
 //!
 //! The desktop load (`nirudaw perf-gate --child-load`, process name
 //! `nirux-deskload`) is a separate process in the normal class, as a
@@ -97,6 +99,39 @@ pub struct Report {
     pub power: String,
     pub runs: Vec<Run>,
     pub pass: bool,
+    /// 1.21 perf: `RLIMIT_RTPRIO` (soft) of the gate, None unlimited.
+    pub rtprio_limit: Option<i32>,
+    /// 1.21 perf: the hard limit (whether the fix needs sudo).
+    pub rtprio_hard_limit: Option<i32>,
+    /// 1.21 perf: why the numbers do not count (the real-time priority
+    /// limit is 0): the gate then neither passes nor fails (`INVALID`,
+    /// exit 3).
+    pub invalid: Vec<String>,
+    /// 1.21 perf: what may have made the numbers worse without making
+    /// them invalid (an animated screensaver running).
+    pub warnings: Vec<String>,
+}
+
+impl Report {
+    /// 1.21 perf: PASS, FAIL or INVALID.
+    pub fn verdict(&self) -> &'static str {
+        if !self.invalid.is_empty() {
+            "INVALID"
+        } else if self.pass {
+            "PASS"
+        } else {
+            "FAIL"
+        }
+    }
+}
+
+/// 1.21 perf: the reasons a run with these real-time limits does not count.
+pub fn invalid_reasons(rtprio_soft: Option<i32>) -> Vec<String> {
+    if rtprio_soft == Some(0) {
+        vec!["the real-time priority limit is 0 (ulimit -r)".into()]
+    } else {
+        Vec::new()
+    }
 }
 
 /// The first CPU's governor and energy preference.
@@ -954,6 +989,17 @@ fn hostname() -> String {
 /// Run the gate: every mode at every size, with the load (and without it
 /// with `baseline`).
 pub fn run(o: &Opts, limits: &[Limit]) -> Result<Report, String> {
+    // 1.21 perf: loud at the start, so a run that cannot count is stopped
+    // before it takes minutes.
+    let (rt_soft, rt_hard) = crate::engine::pool::rtprio_limits();
+    if let Some(w) = super::bench::rtprio_warning(rt_soft, rt_hard) {
+        eprintln!("{w}WARNING: the perf gate marks this run INVALID.");
+    }
+    let mut warnings = Vec::new();
+    if let Some(w) = super::bench::screensaver_note() {
+        eprint!("{w}");
+        warnings.push(w.trim_start_matches("WARNING: ").trim().to_string());
+    }
     let dir = std::env::temp_dir().join(format!("nirudaw-perfgate-{}", std::process::id()));
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     // Calibrated now, before any load runs.
@@ -1001,6 +1047,10 @@ pub fn run(o: &Opts, limits: &[Limit]) -> Result<Report, String> {
         power: power_state(Path::new("/sys/devices/system/cpu")),
         runs,
         pass,
+        rtprio_limit: rt_soft,
+        rtprio_hard_limit: rt_hard,
+        invalid: invalid_reasons(rt_soft),
+        warnings,
     })
 }
 
@@ -1052,15 +1102,26 @@ pub fn text(r: &Report) -> String {
         s += " (the CPUs clock down between blocks: studio mode selects performance; runs without the load look worse)";
     }
     s += "\n";
+    s += &format!(
+        "real time: limit {}\n",
+        r.rtprio_limit
+            .map_or("unlimited".to_string(), |l| l.to_string())
+    );
+    if let Some(w) = super::bench::rtprio_warning(r.rtprio_limit, r.rtprio_hard_limit) {
+        s += &w;
+    }
+    for w in &r.warnings {
+        s += &format!("WARNING: {w}\n");
+    }
     for run in &r.runs {
         s += &line(run);
         s += "\n";
     }
-    s += if r.pass {
-        "perf gate: PASS\n"
+    if r.invalid.is_empty() {
+        s += &format!("perf gate: {}\n", r.verdict());
     } else {
-        "perf gate: FAIL\n"
-    };
+        s += &format!("perf gate: INVALID ({})\n", r.invalid.join("; "));
+    }
     s
 }
 
@@ -1201,10 +1262,10 @@ pub fn cli(args: &[String]) -> i32 {
                     }
                 }
             }
-            if r.pass {
-                0
-            } else {
-                1
+            match r.verdict() {
+                "PASS" => 0,
+                "INVALID" => 3,
+                _ => 1,
             }
         }
         Err(e) => {
@@ -1413,6 +1474,33 @@ mod tests {
         assert_eq!(judge_as(&run("plain", 128, 0.1, 1), &l, "nosmt").len(), 1);
         assert!(parse_gate("vm:engine.128.p99 = 1\n").is_err());
         assert_eq!((host_class(6, 12), host_class(6, 6)), ("smt", "nosmt"));
+    }
+
+    #[test]
+    fn a_run_without_real_time_is_invalid_not_a_pass() {
+        assert!(invalid_reasons(None).is_empty());
+        assert!(invalid_reasons(Some(95)).is_empty());
+        assert_eq!(invalid_reasons(Some(0)).len(), 1);
+        let mut r = Report {
+            pass: true,
+            rtprio_limit: Some(95),
+            ..Report::default()
+        };
+        assert_eq!(r.verdict(), "PASS");
+        assert!(text(&r).contains("perf gate: PASS"));
+        assert!(text(&r).contains("real time: limit 95"));
+        r.rtprio_limit = Some(0);
+        r.invalid = invalid_reasons(Some(0));
+        assert_eq!(r.verdict(), "INVALID");
+        let t = text(&r);
+        assert!(t.contains("perf gate: INVALID (the real-time priority limit is 0"), "{t}");
+        assert!(t.contains("WARNING: the real-time priority limit"), "{t}");
+        r.pass = false;
+        assert_eq!(r.verdict(), "INVALID", "INVALID wins over FAIL");
+        r.invalid.clear();
+        r.warnings.push("NIRUSCREENSAVER is running".into());
+        assert_eq!(r.verdict(), "FAIL");
+        assert!(text(&r).contains("WARNING: NIRUSCREENSAVER is running"));
     }
 
     #[test]

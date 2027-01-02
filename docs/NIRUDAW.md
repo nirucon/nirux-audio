@@ -5751,6 +5751,29 @@ without the busy desktop, `--shield` lets studio mode's shield (NIRUWM
 prints the CPU's power setting too: without `performance` the CPU
 clocks down between blocks (studio mode selects it while a DAW is open).
 
+Real time must be allowed for the numbers to mean anything (1.21): a
+shell whose real-time priority limit is 0 (`ulimit -r`; a Tailscale SSH
+login has it, and othala's numbers from one were far worse than the
+desktop's) cannot give the audio thread and the workers SCHED_FIFO.
+`rtbench`, `perf-gate` and `tools/reaper-compare.sh` then print a loud
+WARNING at the start and at the end with the fix, `prlimit --pid $$
+--rtprio=95` in that shell (with sudo when the hard limit is 0 too), or
+a run from a desktop login. The perf gate reports `perf gate: INVALID`
+and exits 3 instead of passing or failing, and `reaper-compare.sh` says
+`results: INVALID` and exits 3. All three also warn when NIRUSCREENSAVER
+is running (an animated screensaver raised the worst blocks on studio;
+NIRUWM 0.61 keeps it off while studio mode is on, so turn studio mode on
+before measuring; `--shield` shields only the test's own programs and
+does not).
+
+`tools/reaper-compare.sh` runs NIRUDAW's engine with anticipative
+rendering with `--anticipative`, and passes any other `rtbench` flags
+with `--rtbench-extra "ARGS"` (or `RTBENCH_EXTRA` in the environment).
+REAPER's license, `reaper.ini` and CLAPs (`~/.clap`) are read from
+`REAL_HOME` (or `--real-home DIR`), by default the account's home from
+the password database, so a run with `HOME` pointed at a private folder
+still finds them. `--dry-run` prints what it would run and exits.
+
 After a `--jack` run the gate checks that PipeWire's graph still runs: it
 plays a second of silence to the default output and looks at `pw-top`.
 A driver that runs no cycles while streams wait on it (a stuck graph: no

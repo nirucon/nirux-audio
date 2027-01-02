@@ -23,12 +23,31 @@
 #
 # Usage: tools/reaper-compare.sh --nirudaw BIN [--niructl BIN]
 #          [--frames "128 256"] [--secs 20] [--warm 3] [--cases "none load shield"]
-#          [--modes "plain engine reaper"] [--work DIR]
+#          [--modes "plain engine reaper"] [--work DIR] [--anticipative]
+#          [--rtbench-extra "ARGS"] [--real-home DIR] [--dry-run]
 # The work folder (default /dev/shm/nirudaw-reaper-$$) is removed at the end.
+#
+# --anticipative runs NIRUDAW's engine with anticipative rendering (1.18);
+# --rtbench-extra "ARGS" (or RTBENCH_EXTRA in the environment) passes more
+# flags to every `nirudaw rtbench` (the engine mode), e.g. "--ahead-ms 150
+# --workers 2". REAL_HOME (or --real-home) is the home REAPER's license,
+# reaper.ini and CLAPs (~/.clap) are read from; without it the account's home
+# from the password database is used, so a run with HOME pointed elsewhere
+# (a private HOME in /dev/shm) still finds them. --dry-run prints what would
+# run (and the warnings) and exits.
+#
+# Real time: a shell whose real-time priority limit is 0 (`ulimit -r`; a
+# Tailscale SSH login has it) cannot give the audio threads SCHED_FIFO, so
+# every number is worse than the studio's. The script then says so loudly,
+# at the start and at the end, and marks the results INVALID. Fix:
+# `prlimit --pid $$ --rtprio=95` in that shell (sudo when the hard limit is
+# 0 too), or run from a desktop login (PAM limits, rtkit).
 set -u
 NIRUDAW=; NIRUCTL=; FRAMES="128 256"; SECS=20; WARM=3
 CASES="none load shield"; MODES="plain engine reaper"; WORK=
 REAPER_BIN=${REAPER_BIN:-}
+RTBENCH_EXTRA=${RTBENCH_EXTRA:-}
+DRY=0
 while [ $# -gt 0 ]; do
   case $1 in
     --nirudaw) NIRUDAW=$2; shift ;;
@@ -39,6 +58,10 @@ while [ $# -gt 0 ]; do
     --cases) CASES=$2; shift ;;
     --modes) MODES=$2; shift ;;
     --work) WORK=$2; shift ;;
+    --anticipative) RTBENCH_EXTRA="$RTBENCH_EXTRA --anticipative" ;;
+    --rtbench-extra) RTBENCH_EXTRA="$RTBENCH_EXTRA $2"; shift ;;
+    --real-home) REAL_HOME=$2; shift ;;
+    --dry-run) DRY=1 ;;
     *) echo "usage: see the head of $0" >&2; exit 2 ;;
   esac
   shift
@@ -59,10 +82,50 @@ case " $MODES " in
       MODES=$(echo " $MODES " | sed 's/ reaper / /')
     fi ;;
 esac
+# The flags for every engine run, one word each.
+read -r -a RTX <<< "$RTBENCH_EXTRA"
+# The home REAPER's files come from: REAL_HOME, else the account's own home
+# (not $HOME, which a caller may have pointed at a private folder).
+if [ -z "${REAL_HOME:-}" ]; then
+  REAL_HOME=$(getent passwd "$(id -u)" 2>/dev/null | cut -d: -f6)
+  REAL_HOME=${REAL_HOME:-$HOME}
+fi
+[ "$REAL_HOME" = "$HOME" ] || echo "note: HOME is $HOME; REAPER's license, reaper.ini and CLAPs are read from REAL_HOME=$REAL_HOME"
+# The real-time priority limit of this shell (soft and hard).
+RT_SOFT=$(ulimit -r 2>/dev/null || echo "?"); RT_HARD=$(ulimit -Hr 2>/dev/null || echo "?")
+INVALID=
+rt_warning() {
+  echo "#############################################################################"
+  echo "WARNING: the real-time priority limit of this shell is 0 (ulimit -r, hard $RT_HARD)."
+  echo "  The audio threads cannot run SCHED_FIFO: these results are INVALID and worse"
+  echo "  than the studio's. A Tailscale SSH login has this limit. Fix, then run again:"
+  if [ "$RT_HARD" = 0 ]; then
+    # shellcheck disable=SC2016 # $$ is for the user to type
+    echo '    sudo prlimit --pid $$ --rtprio=95    (the hard limit is 0 too)'
+  else
+    # shellcheck disable=SC2016
+    echo '    prlimit --pid $$ --rtprio=95'
+  fi
+  echo "  (in the shell that starts this script), or run it from a desktop login"
+  echo "  (PAM limits for the audio group, rtkit)."
+  echo "#############################################################################"
+}
+if [ "$RT_SOFT" = 0 ]; then
+  INVALID="the real-time priority limit is 0 (ulimit -r)"
+  rt_warning
+fi
+if pgrep -x niruscreensaver >/dev/null 2>&1; then
+  echo "WARNING: NIRUSCREENSAVER is running: an animated screensaver raises the worst blocks (niructl studio on keeps it off from NIRUWM 0.61)"
+fi
+if [ "$DRY" = 1 ]; then
+  echo "dry run: nirudaw $NIRUDAW, frames $FRAMES, cases $CASES, modes $MODES"
+  echo "dry run: rtbench extra:${RTX[*]:+ ${RTX[*]}}"
+  echo "dry run: REAL_HOME $REAL_HOME, rtprio $RT_SOFT (hard $RT_HARD)${INVALID:+, INVALID}"
+  exit 0
+fi
 command -v pw-top >/dev/null || { echo "pw-top (PipeWire) is needed" >&2; exit 2; }
 WORK=${WORK:-/dev/shm/nirudaw-reaper-$$}
 mkdir -p "$WORK"
-REAL_HOME=${REAL_HOME:-$HOME}
 # NIRUDAW and the clients run with a home of their own: nothing of yours
 # is read or written (REAPER gets its own below).
 mkdir -p "$WORK/home"
@@ -163,7 +226,7 @@ shield() { NIRUWM_SHIELD_ONLY_UNDER=$$ NIRUWM_SHIELD_STATE=$WORK/shield.state "$
 
 # One run: mode frames case -> one result line.
 one() {
-  local mode=$1 fr=$2 case=$3 node pid own="-" ready=0 t total e0 e1 d0 d1
+  local mode=$1 fr=$2 case=$3 node pid own="-" ready=0 total e0 e1 d0 d1
   total=$(awk -v w="$WARM" -v s="$SECS" 'BEGIN { print w + s + 6 }')
   [ "$case" = none ] || start_load "$((${total%.*} + 30))"
   [ "$case" = shield ] && shield apply
@@ -177,7 +240,7 @@ one() {
     engine)
       node=nirudaw-rtbench
       TMPDIR=$WORK "$NIRUDAW" rtbench --jack --json --frames "$fr" --secs "$((SECS + 2))" --warm "$WARM" --idle 2 \
-        > "$WORK/engine.json" 2>/dev/null &
+        "${RTX[@]}" > "$WORK/engine.json" 2>/dev/null &
       pid=$! ;;
     reaper)
       node=REAPER
@@ -190,7 +253,7 @@ one() {
   esac
   PIDS+=("$pid")
   # Ready: the node is in the graph (REAPER: and recording).
-  for t in $(seq 600); do
+  for _ in $(seq 600); do
     if [ "$mode" = reaper ]; then
       grep -q '^recording' "$WORK/reaper-status.txt" 2>/dev/null && ready=1
     else
@@ -261,7 +324,7 @@ case " $MODES " in *" reaper "*)
 esac
 declare -A STAGES
 for fr in $FRAMES; do STAGES[$fr]=$(calibrate "$fr"); done
-echo "host $(hostname), $(nproc) CPUs, $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null)/$(cat /sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference 2>/dev/null)"
+echo "host $(hostname), $(nproc) CPUs, $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null)/$(cat /sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference 2>/dev/null), rtprio limit $RT_SOFT${RTX[*]:+, rtbench ${RTX[*]}}"
 [ -n "$REAPER_BIN" ] && echo "REAPER $(tr -d '\0' < "$REAL_HOME/.config/REAPER/reaper-install-rev.txt" 2>/dev/null | head -1) ($REAPER_BIN)"
 for fr in $FRAMES; do
   for case in $CASES; do
@@ -270,8 +333,13 @@ for fr in $FRAMES; do
     done
   done
 done
+if [ -n "$INVALID" ]; then
+  rt_warning
+  echo "results: INVALID ($INVALID)"
+fi
 if [ "${STUCK:-0}" = 1 ]; then
   echo "the PipeWire graph: STUCK after a run (see above)"
   exit 1
 fi
 echo "the PipeWire graph: cycles after every run"
+[ -z "$INVALID" ] || exit 3
