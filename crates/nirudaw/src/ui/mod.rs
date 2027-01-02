@@ -71,6 +71,7 @@ pub mod quitask; // 1.12.1 quit
 pub mod reclive;
 pub mod record;
 pub mod recover; // 1.20 recover
+pub mod refs_ui; // 1.20 refs
 pub mod routing; // 1.19 mix
 pub mod samples;
 pub mod scrollbar; // 1.11.0 nav

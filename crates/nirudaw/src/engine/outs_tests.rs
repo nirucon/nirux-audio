@@ -169,6 +169,9 @@ fn renders_ignore_the_cue_mixes_and_the_monitor() {
             speaker: 0,
             dim_gain: 0.1,
             trims: [0.5, 1.0, 1.0],
+            // 1.20 listen: nor LISTEN.
+            listen: crate::outs::Listen::Crossfeed,
+            ..MonitorCmd::default()
         }))
     });
     assert_eq!(got, want);
@@ -246,6 +249,7 @@ fn cue_mixes_and_the_monitor_never_allocate() {
         phone: true,
         dim: true,
         speaker: 2,
+        listen: crate::outs::Listen::Mid,
         ..MonitorCmd::default()
     }));
     let before = crate::alloc_count::this_thread();

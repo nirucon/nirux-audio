@@ -4040,20 +4040,90 @@ device remembers the speaker set; the rest starts off each time. Each of
 them is a key in Settings > KEYS, so a controller button (a nanoKONTROL2
 button, for example) can be learned for MONO or DIM.
 
+#### LISTEN: one more way to hear the mix
+
+The **LISTEN** chip, between PHONE and the speaker sets, holds the other
+checks in one place so the header stays clean. A click opens its menu,
+**`Alt+L`** goes to the next mode, **`Alt+Shift+L`** (or a right click on
+the chip) turns it off. The chip shows the mode while one is on, and the
+status line says LISTEN and the mode.
+
+- **SIDE**: L minus R, what MONO takes away (reverb tails, wide
+  guitars, anything out of phase). A centred vocal or kick disappears.
+- **LEFT**, **RIGHT**: one side in both speakers. **L-R SWAP**: the
+  sides swapped, to hear whether the mix leans.
+- **LOW**, **MID**, **HIGH**: a band solo. The bands are split with
+  Linkwitz-Riley filters at two points, by default 150 Hz and 2.5 kHz
+  (under 150 Hz the kick and the bass, above 2.5 kHz the pick attack,
+  the fizz and the cymbals); the menu's chips set them (80 to 250 Hz and
+  1.5 to 5 kHz). The device remembers them.
+- **EARBUDS**, **LAPTOP**, **CAR**: approximations in the style of
+  PHONE, not measurements of any real product. EARBUDS: little deep
+  bass, a mid-bass bump and a hard peak around 3 kHz. LAPTOP: nothing
+  under 200 Hz, a boxy middle and a narrow image. CAR: the cabin lifts
+  the lows, a muddy low middle, the highs rolled off and the image half
+  as wide.
+- **X-FEED** (headphone crossfeed): a little of each side, low passed,
+  in the other ear, after Bauer (the bs2b filters at 700 Hz and 4.5 dB),
+  so a hard-panned guitar on headphones sounds more like speakers.
+
+LISTEN works after MONO and PHONE and before DIM and the speaker set, on
+the speakers only: never the headphones, an export, a render or a
+recording. A change fades out and in like the speaker sets, and with
+LISTEN off nothing runs.
+
 ### Reference A/B
 
 Drop a finished song (WAV, FLAC, MP3, Ogg) on the Mix view to compare
 your mix with it (one file; several files become new tracks). The REF button in the Mix header shows its name and
 the gain used to match it. **Ctrl+Alt+R** (or a click on REF) switches
 between your mix and the reference, with a short crossfade, at the same
-place in the song; HEARING REF is lit while you hear it. Right-click REF
-to unload it.
+place in the song; HEARING REF is lit while you hear it. A right click
+on REF opens its menu (below).
 
 The two are loudness-matched: the reference is measured once (integrated
 LUFS) and played at your mix's integrated loudness since play started
 (or at -14 LUFS before the mix has been measured), so you compare sound,
 not volume. The reference is mixed after the master and only to your
 speakers: it never reaches an export, a render or a recording.
+
+#### Four references, a loop region, COMPARE (1.20)
+
+- **Four slots.** Each song dropped on Mix takes the next free slot (up
+  to four; with four, it takes the place of the one heard). The REF
+  button says which one plays (`REF 2/3`). **`Ctrl+Alt+Shift+R`** goes to
+  the next slot, with a short fade when you are hearing the reference;
+  the REF menu picks one. Every slot is matched to the mix's loudness on
+  its own. The project keeps its references (and opens with them).
+- **A loop region of the reference's own.** Open **COMPARE** and drag on
+  the reference's overview to loop a part of it, for example its chorus.
+  While you hear it, the region plays from its start where your song
+  started playing (or looped back), whatever the song position, so your
+  chorus (with the song's loop on it) meets its chorus. WHOLE SONG (or
+  LOOP: THE WHOLE SONG in the REF menu) goes back to playing the whole
+  song at the song position.
+- **COMPARE** (`Ctrl+Alt+Shift+C`, or COMPARE... in the REF menu): the
+  spectrum of the mix and of the reference over each other (1/6 octave,
+  smoothed, the reference moved to the mix's level so the curves show
+  tone, not volume), and side by side the width (the side share, also
+  under 150 Hz), the correlation, the crest (peak to RMS), the loudness
+  range of the short-term loudness and the integrated loudness, with a
+  few words where they differ. The mix is measured from where play
+  starts (RESET MIX starts again), from a copy of the master taken while
+  COMPARE is open, off the audio thread; the reference's loop region (or
+  the whole song) is measured once on a thread of its own, with the same
+  analyser as NIRUREF.
+- **The personal reference library.** ADD n TO THE LIBRARY in the REF
+  menu copies the song into `~/.config/nirudaw/references/` (the library
+  keeps its loop region too, in `library.json` there); the project then
+  names it in the library, so it is found on every computer the library
+  follows you to with NIRUVAULT. FROM THE LIBRARY puts a library song in
+  the next slot, with its loop region. A song dropped from that folder is
+  named in the library as well.
+
+The REF menu also has TAKE n OUT. A song that is not there (moved, or a
+library not synced yet) shows why in the menu and stays in the project.
+
 ### Slow shapes: ramps, sines and drift over many bars
 
 The chip at the bottom right of every automation lane's header picks how a
@@ -5731,6 +5801,9 @@ The defaults:
 | `Alt+M` | monitor: MONO | | `Alt+Shift+M` | monitor: DIM |
 | `Alt+Shift+P` | monitor: PHONE check | | `Ctrl+Alt+0` | monitor: speakers off |
 | `Ctrl+Alt+1` to `3` | speakers A, B, C | | `Alt+Shift+C` | Mix: the next cue mix |
+| `Alt+L` | monitor: the next LISTEN mode | | `Alt+Shift+L` | monitor: LISTEN off |
+| `Ctrl+Alt+R` | Mix A/B: the reference or the mix | | `Ctrl+Alt+Shift+R` | the next reference slot |
+| `Ctrl+Alt+Shift+C` | COMPARE the mix with the reference | | | |
 | `Ctrl+Alt+W` | MODULATORS for the selected track | | `Alt+N` | snap: GRID, BAR, FREE |
 | `1` to `7`, `0` | Record: the grid 1/1 to 1/64, ADAPTIVE | | `Shift+T` | Record: straight, triplet, dotted grid |
 | `Ctrl+J` | glue the selected clips (or the range) | | `Ctrl` + drag on an empty lane | a time range |

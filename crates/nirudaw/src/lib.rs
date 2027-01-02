@@ -81,6 +81,7 @@ pub mod quitsig; // 1.12.1 quit
 pub mod recjournal; // 1.20 recover
 pub mod recmode;
 pub mod recsafety;
+pub mod refs; // 1.20 refs
 pub mod release; // 1.19 export
 pub mod retime;
 pub mod rpp;

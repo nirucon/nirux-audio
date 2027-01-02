@@ -21,6 +21,34 @@
   TEMPO FROM PLAYING opens with PREVIEW (a click on the map found), KEEP
   (the map, and FREE TIME off in the same undo step) and DISCARD.
   TEMPO FROM PLAYING has PREVIEW and A/B (`Space`, `A`) in general now.
+### Monitor
+
+- **LISTEN** chip in the Mix header (menu; `Alt+L` next mode,
+  `Alt+Shift+L` or a right click off): SIDE (L minus R), LEFT, RIGHT,
+  L-R SWAP, band solo LOW / MID / HIGH (Linkwitz-Riley at 150 Hz and
+  2.5 kHz, settable in the menu, kept per device as `xover` in
+  devices.json), EARBUDS, LAPTOP and CAR approximations, headphone
+  CROSSFEED (Bauer, bs2b 700 Hz / 4.5 dB). Speakers only, never an
+  export; fades on change; nothing runs while it is off.
+
+### References
+
+- **Four reference slots** per project (optional project field
+  `references`), each loudness-matched on its own;
+  `Ctrl+Alt+Shift+R` goes to the next, the REF chip says which
+  (`REF 2/3`) and its right click opens the REF menu (slots, library,
+  loop region, COMPARE, TAKE OUT).
+- **Loop region per reference**, set by dragging on its overview in
+  COMPARE: it plays from the region's start where the song started
+  playing, independent of the song position.
+- **COMPARE** (`Ctrl+Alt+Shift+C`): mix and reference spectrum overlaid
+  (1/6 octave, smoothed, level-aligned), width, low width, correlation,
+  crest, loudness range and loudness side by side, with words where they
+  differ. The mix is measured from a tap of the master read off the
+  audio thread, only while COMPARE is open.
+- **Personal reference library** in `<config>/references/` (songs plus
+  `library.json` with their loop regions); projects name its songs
+  `library:<file>`, so they resolve on every computer NIRUVAULT syncs.
 
 ## 0.69.0 (2027-01-02, NIRUDAW 1.19.0)
 

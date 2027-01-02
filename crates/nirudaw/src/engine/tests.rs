@@ -1263,20 +1263,33 @@ fn never_allocates_with(workers: usize, ahead: bool) {
     // another and unloaded while playing (the old ones go back).
     let refclip = |v: f32| {
         Box::new(super::rt::RefClip {
-            l: vec![v; 48_000],
-            r: vec![v; 48_000],
+            l: std::sync::Arc::new(vec![v; 48_000]),
+            r: std::sync::Arc::new(vec![v; 48_000]),
         })
     };
     host.send(Cmd::Play);
-    host.send(Cmd::Reference(Some(refclip(0.1))));
+    host.send(Cmd::Reference(0, Some(refclip(0.1))));
     host.send(Cmd::RefListen(true));
     total += step(&mut rt, &mut host, 40);
-    host.send(Cmd::RefGain(0.5));
-    host.send(Cmd::Reference(Some(refclip(0.2))));
+    host.send(Cmd::RefGain(0, 0.5));
+    host.send(Cmd::Reference(0, Some(refclip(0.2))));
     total += step(&mut rt, &mut host, 40);
+    // 1.20 refs: another slot heard (faded over), a loop region, and
+    // COMPARE's tap swapped while playing.
+    host.send(Cmd::Reference(2, Some(refclip(0.3))));
+    host.send(Cmd::RefRegion(2, Some((100, 20_000))));
+    host.send(Cmd::RefSlot(2));
+    host.send(Cmd::CompareTap(Some(std::sync::Arc::new(
+        crate::refs::CompareTap::default(),
+    ))));
+    total += step(&mut rt, &mut host, 40);
+    host.send(Cmd::CompareTap(None));
+    host.send(Cmd::RefSlot(0));
+    total += step(&mut rt, &mut host, 10);
     host.send(Cmd::RefListen(false));
     total += step(&mut rt, &mut host, 10);
-    host.send(Cmd::Reference(None));
+    host.send(Cmd::Reference(0, None));
+    host.send(Cmd::Reference(2, None));
     host.send(Cmd::LiveMode(false));
     // Audio retro capture rings filled, swapped and given back; MIDI
     // clock in starting, ticking, jumping and stopping the transport.

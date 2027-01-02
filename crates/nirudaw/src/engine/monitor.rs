@@ -9,6 +9,7 @@
 //! the device outputs are left exactly as they were.
 use super::program::BLOCK;
 use crate::cues::MAX_CUES;
+use crate::outs::Listen;
 use niruio::audio::MAX_BLOCK;
 
 /// The monitor controls (from the control thread).
@@ -24,6 +25,9 @@ pub struct MonitorCmd {
     pub dim_gain: f32,
     /// Each speaker set's calibration trim (linear).
     pub trims: [f32; 3],
+    /// 1.20 listen: the LISTEN mode and the band solo's crossovers (Hz).
+    pub listen: Listen,
+    pub xover: [f32; 2],
 }
 
 impl Default for MonitorCmd {
@@ -36,6 +40,8 @@ impl Default for MonitorCmd {
             speaker: 0,
             dim_gain: 0.1,
             trims: [1.0; 3],
+            listen: Listen::Off,
+            xover: crate::outs::XOVER,
         }
     }
 }
@@ -49,6 +55,7 @@ impl MonitorCmd {
             && !self.phone
             && self.speaker == 0
             && self.trims[0] == 1.0
+            && self.listen == Listen::Off
     }
 }
 
@@ -166,6 +173,167 @@ impl Phone {
     }
 }
 
+/// 1.20 listen: headphone crossfeed after Bauer (the bs2b filters, its
+/// default of 700 Hz and 4.5 dB): each ear gets the other side low passed
+/// and lower, and its own side with the highs a little lifted so the sum
+/// stays flat.
+#[derive(Clone, Copy, Default)]
+pub struct Crossfeed {
+    a0_lo: f32,
+    b1_lo: f32,
+    a0_hi: f32,
+    a1_hi: f32,
+    b1_hi: f32,
+    lo: [f32; 2],
+    hi: [f32; 2],
+    asis: [f32; 2],
+}
+
+impl Crossfeed {
+    pub fn new(rate: f32) -> Crossfeed {
+        let (fc, feed) = (700.0f32, 4.5f32);
+        let gb_lo = feed * -5.0 / 6.0 - 3.0;
+        let gb_hi = feed / 6.0 - 3.0;
+        let g_lo = 10f32.powf(gb_lo / 20.0);
+        let g_hi = 1.0 - 10f32.powf(gb_hi / 20.0);
+        let fc_hi = fc * 2f32.powf((gb_lo - 20.0 * g_hi.log10()) / 12.0);
+        let x = (-std::f32::consts::TAU * fc / rate).exp();
+        let y = (-std::f32::consts::TAU * fc_hi / rate).exp();
+        Crossfeed {
+            a0_lo: g_lo * (1.0 - x),
+            b1_lo: x,
+            a0_hi: 1.0 - g_hi * (1.0 - y),
+            a1_hi: -y,
+            b1_hi: y,
+            ..Crossfeed::default()
+        }
+    }
+
+    #[inline]
+    pub fn run(&mut self, l: f32, r: f32) -> (f32, f32) {
+        for (c, x) in [l, r].into_iter().enumerate() {
+            self.lo[c] = self.a0_lo * x + self.b1_lo * self.lo[c];
+            self.hi[c] = self.a0_hi * x + self.a1_hi * self.asis[c] + self.b1_hi * self.hi[c];
+            self.asis[c] = x;
+        }
+        (self.hi[0] + self.lo[1], self.hi[1] + self.lo[0])
+    }
+}
+
+/// 1.20 listen: the filters of one LISTEN mode (set while it is silent,
+/// between the fade out and the fade in).
+#[derive(Clone, Copy)]
+pub struct ListenDsp {
+    f: [[Biquad; 6]; 2],
+    n: usize,
+    /// How wide the image stays (1 as mixed, 0 mono).
+    width: f32,
+    xf: Crossfeed,
+    rate: f32,
+}
+
+impl ListenDsp {
+    pub fn new(rate: f32) -> ListenDsp {
+        ListenDsp {
+            f: [[Biquad::default(); 6]; 2],
+            n: 0,
+            width: 1.0,
+            xf: Crossfeed::new(rate),
+            rate,
+        }
+    }
+
+    /// Set up `mode` (crossovers `xo`, Hz), its state cleared.
+    pub fn set(&mut self, mode: Listen, xo: [f32; 2]) {
+        let rate = self.rate;
+        let bw = std::f32::consts::FRAC_1_SQRT_2;
+        // (kind, Hz, Q, dB): 0 high pass, 1 low pass, 2 peak.
+        let chain: &[(u8, f32, f32, f32)] = match mode {
+            // Linkwitz-Riley (two Butterworths), so the bands add up.
+            Listen::Low => &[(1, xo[0], bw, 0.0), (1, xo[0], bw, 0.0)],
+            Listen::Mid => &[
+                (0, xo[0], bw, 0.0),
+                (0, xo[0], bw, 0.0),
+                (1, xo[1], bw, 0.0),
+                (1, xo[1], bw, 0.0),
+            ],
+            Listen::High => &[(0, xo[1], bw, 0.0), (0, xo[1], bw, 0.0)],
+            // Cheap earbuds: little deep bass, a mid-bass bump, a hard
+            // peak in the presence, the air gone.
+            Listen::Earbuds => &[
+                (0, 90.0, bw, 0.0),
+                (2, 180.0, 0.9, 2.5),
+                (2, 3000.0, 1.6, 4.0),
+                (2, 7000.0, 2.0, -3.0),
+                (1, 13_000.0, bw, 0.0),
+            ],
+            // Laptop speakers: nothing under 200 Hz, a boxy middle, a
+            // narrow image.
+            Listen::Laptop => &[
+                (0, 200.0, 0.541, 0.0),
+                (0, 200.0, 1.307, 0.0),
+                (2, 900.0, 1.2, 4.0),
+                (2, 3500.0, 1.5, 2.0),
+                (1, 9000.0, bw, 0.0),
+            ],
+            // A car: the cabin lifts the lows, a muddy low middle, the
+            // highs rolled off, the image half as wide.
+            Listen::Car => &[
+                (0, 35.0, bw, 0.0),
+                (2, 60.0, 0.7, 6.0),
+                (2, 250.0, 1.0, -3.0),
+                (2, 3000.0, 1.0, 1.5),
+                (1, 11_000.0, bw, 0.0),
+            ],
+            _ => &[],
+        };
+        for ch in self.f.iter_mut() {
+            for (b, &(k, hz, q, db)) in ch.iter_mut().zip(chain) {
+                *b = Biquad::new(k, hz, q, db, rate);
+            }
+        }
+        self.n = chain.len();
+        self.width = match mode {
+            Listen::Laptop => 0.4,
+            Listen::Car => 0.6,
+            _ => 1.0,
+        };
+        self.xf = Crossfeed::new(rate);
+    }
+
+    #[inline]
+    pub fn run(&mut self, mode: Listen, a: f32, z: f32) -> (f32, f32) {
+        match mode {
+            Listen::Off => (a, z),
+            Listen::Side => {
+                let s = 0.5 * (a - z);
+                (s, s)
+            }
+            Listen::Left => (a, a),
+            Listen::Right => (z, z),
+            Listen::Swap => (z, a),
+            Listen::Crossfeed => self.xf.run(a, z),
+            _ => {
+                let (mut a, mut z) = (a, z);
+                if self.width < 1.0 {
+                    let m = 0.5 * (a + z);
+                    let s = 0.5 * (a - z) * self.width;
+                    a = m + s;
+                    z = m - s;
+                }
+                let n = self.n;
+                for b in self.f[0][..n].iter_mut() {
+                    a = b.run(a);
+                }
+                for b in self.f[1][..n].iter_mut() {
+                    z = b.run(z);
+                }
+                (a, z)
+            }
+        }
+    }
+}
+
 /// The master's stereo correlation, smoothed over about 300 ms: 1 mono,
 /// 0 wide, below 0 out of phase (it will cancel in mono).
 #[derive(Clone, Copy, Default)]
@@ -207,6 +375,12 @@ pub struct Studio {
     spk: u8,
     spk_g: f32,
     phone: Phone,
+    /// 1.20 listen: the mode heard (with its crossovers) and its fade
+    /// (a change fades out, then in, like the speaker sets).
+    lis: Listen,
+    lis_xo: [f32; 2],
+    lis_g: f32,
+    lis_dsp: ListenDsp,
     pub corr: Corr,
     /// The cue mixes of one slice (`BLOCK`), summed by `mix_track`.
     pub mix: Box<[[Vec<f32>; 2]; MAX_CUES]>,
@@ -230,6 +404,10 @@ impl Studio {
             spk: 0,
             spk_g: 1.0,
             phone: Phone::new(rate),
+            lis: Listen::Off,
+            lis_xo: crate::outs::XOVER,
+            lis_g: 1.0,
+            lis_dsp: ListenDsp::new(rate),
             corr: Corr::default(),
             mix: Box::new(std::array::from_fn(|_| pair(BLOCK))),
             out: Box::new(std::array::from_fn(|_| pair(MAX_BLOCK))),
@@ -246,6 +424,8 @@ impl Studio {
             && self.phone_x == 0.0
             && self.spk == 0
             && self.spk_g == 1.0
+            && self.lis == Listen::Off
+            && self.lis_g == 1.0
     }
 
     /// The monitor on the main outputs (in place); speakers B and C are
@@ -274,6 +454,13 @@ impl Studio {
         if self.phone_x == 0.0 && cmd.phone {
             self.phone.reset();
         }
+        // 1.20 listen: the crossovers only matter to a band solo.
+        let lis_xo = if cmd.listen.band() {
+            cmd.xover
+        } else {
+            self.lis_xo
+        };
+        let listen = cmd.listen != Listen::Off || self.lis != Listen::Off || self.lis_g < 1.0;
         let n = l.len().min(r.len());
         for k in 0..n {
             // The speaker set: fade out, switch, fade in.
@@ -306,8 +493,25 @@ impl Studio {
                     z += (p - z) * self.phone_x;
                 }
             }
-            let g = self.g * self.spk_g;
+            let mut g = self.g * self.spk_g;
+            if listen {
+                // 1.20 listen: fade out, switch, fade in.
+                if self.lis != cmd.listen || self.lis_xo != lis_xo {
+                    self.lis_g -= step;
+                    if self.lis_g <= 0.0 {
+                        self.lis_g = 0.0;
+                        self.lis = cmd.listen;
+                        self.lis_xo = lis_xo;
+                        self.lis_dsp.set(self.lis, lis_xo);
+                    }
+                } else if self.lis_g < 1.0 {
+                    self.lis_g = (self.lis_g + step).min(1.0);
+                }
+                (a, z) = self.lis_dsp.run(self.lis, a, z);
+                g *= self.lis_g;
+            }
             let (a, z) = (a * g, z * g);
+
             match self.spk {
                 0 => {
                     l[k] = a;
@@ -417,6 +621,108 @@ mod tests {
         assert!(mid > -3.0 && mid < 5.0, "{mid}");
         assert!(lo < mid - 30.0, "{lo}");
         assert!(hi < mid - 30.0, "{hi}");
+    }
+
+    /// The level (dB) of a sine at `f` through LISTEN `mode` (left out).
+    fn listen_level(mode: Listen, f: f32, left_only: bool) -> (f32, f32) {
+        let rate = 48_000.0;
+        let mut st = Studio::new(rate);
+        st.cmd.listen = mode;
+        let n = 48_000;
+        let x: Vec<f32> = (0..n)
+            .map(|k| (std::f32::consts::TAU * f * k as f32 / rate).sin() * 0.5)
+            .collect();
+        let (mut a, mut b) = (x.clone(), if left_only { vec![0.0; n] } else { x });
+        st.monitor(&mut a, &mut b, None, None);
+        let pk = |v: &[f32]| v[24_000..].iter().fold(0.0f32, |m, x| m.max(x.abs()));
+        let db = |p: f32| 20.0 * (p / 0.5).max(1e-9).log10();
+        (db(pk(&a)), db(pk(&b)))
+    }
+
+    #[test]
+    fn listen_side_left_right_and_swap() {
+        let mut st = Studio::new(48_000.0);
+        st.cmd.listen = Listen::Side;
+        // A centred (mono) signal has no side.
+        let (a, b, ..) = run(&mut st, 4800, 0.5, 0.5);
+        assert!(a[4799].abs() < 1e-6 && b[4799].abs() < 1e-6);
+        let (a, b, ..) = run(&mut st, 480, 0.5, -0.5);
+        assert!((a[479] - 0.5).abs() < 1e-6 && (b[479] - 0.5).abs() < 1e-6);
+        st.cmd.listen = Listen::Swap;
+        let _ = run(&mut st, 4800, 0.8, 0.2);
+        let (a, b, ..) = run(&mut st, 480, 0.8, 0.2);
+        assert!((a[479] - 0.2).abs() < 1e-6 && (b[479] - 0.8).abs() < 1e-6);
+        st.cmd.listen = Listen::Right;
+        let _ = run(&mut st, 4800, 0.8, 0.2);
+        let (a, b, ..) = run(&mut st, 480, 0.8, 0.2);
+        assert!((a[479] - 0.2).abs() < 1e-6 && (b[479] - 0.2).abs() < 1e-6);
+        // Off again: back at rest, the outputs exactly the mix.
+        st.cmd.listen = Listen::Off;
+        let _ = run(&mut st, 4800, 0.8, 0.2);
+        assert!(st.at_rest());
+        let (a, b, ..) = run(&mut st, 480, 0.8, 0.2);
+        assert_eq!((a[479], b[479]), (0.8, 0.2));
+    }
+
+    #[test]
+    fn listen_changes_fade_without_a_click() {
+        let mut st = Studio::new(48_000.0);
+        let _ = run(&mut st, 480, 0.5, 0.5);
+        st.cmd.listen = Listen::Left;
+        let (a, ..) = run(&mut st, 4800, 0.5, -0.5);
+        let jump = a
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0, f32::max);
+        assert!(jump < 0.01, "{jump}");
+        // It dipped to silence on the way (out, switch, in).
+        assert!(a.iter().any(|x| x.abs() < 0.01));
+        assert!((a[4799] - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn listen_band_solo_splits_at_the_crossovers() {
+        let (lo60, _) = listen_level(Listen::Low, 60.0, false);
+        let (hi60, _) = listen_level(Listen::High, 60.0, false);
+        let (mid1k, _) = listen_level(Listen::Mid, 1000.0, false);
+        let (lo1k, _) = listen_level(Listen::Low, 1000.0, false);
+        let (hi8k, _) = listen_level(Listen::High, 8000.0, false);
+        let (mid8k, _) = listen_level(Listen::Mid, 8000.0, false);
+        assert!(lo60.abs() < 1.0, "{lo60}");
+        assert!(hi60 < -40.0, "{hi60}");
+        assert!(mid1k.abs() < 1.0, "{mid1k}");
+        assert!(lo1k < -30.0, "{lo1k}");
+        assert!(hi8k.abs() < 1.0, "{hi8k}");
+        assert!(mid8k < -20.0, "{mid8k}");
+        // At a crossover point both bands are 6 dB down (Linkwitz-Riley).
+        let (lo150, _) = listen_level(Listen::Low, 150.0, false);
+        assert!((lo150 + 6.0).abs() < 0.5, "{lo150}");
+    }
+
+    #[test]
+    fn listen_approximations_shape_like_their_speakers() {
+        let (lap60, _) = listen_level(Listen::Laptop, 60.0, false);
+        let (lap1k, _) = listen_level(Listen::Laptop, 1000.0, false);
+        assert!(lap60 < lap1k - 20.0, "{lap60} {lap1k}");
+        let (car60, _) = listen_level(Listen::Car, 60.0, false);
+        let (car1k, _) = listen_level(Listen::Car, 1000.0, false);
+        assert!(car60 > car1k + 3.0, "{car60} {car1k}");
+        let (ear30, _) = listen_level(Listen::Earbuds, 30.0, false);
+        let (ear3k, _) = listen_level(Listen::Earbuds, 3000.0, false);
+        assert!(ear3k > ear30 + 10.0, "{ear30} {ear3k}");
+        // The laptop's image is narrow: a hard-left sound reaches the right.
+        let (l, r) = listen_level(Listen::Laptop, 1000.0, true);
+        // (40 % of the width: the other side about 7.4 dB down.)
+        assert!(r > l - 9.0 && r < l - 5.0, "{l} {r}");
+    }
+
+    #[test]
+    fn crossfeed_puts_the_lows_of_one_side_in_the_other_ear() {
+        let (l, r) = listen_level(Listen::Crossfeed, 200.0, true);
+        // bs2b at 4.5 dB: the other ear about 5 to 8 dB down in the lows.
+        assert!(r < l - 3.0 && r > l - 12.0, "{l} {r}");
+        let (l, r) = listen_level(Listen::Crossfeed, 8000.0, true);
+        assert!(r < l - 15.0, "{l} {r}");
     }
 
     #[test]

@@ -1064,6 +1064,11 @@ pub enum ToEngine {
     RefListen {
         on: bool,
     },
+    // 1.20 refs
+    /// The reference slots, their loop regions, the library and COMPARE.
+    RefCmd {
+        cmd: RefCmd,
+    },
     /// HEAT compare: on, every HEAT stage is heard clean at the same
     /// loudness (the stages keep running to match it); export is never
     /// affected.
@@ -1603,6 +1608,66 @@ fn no_harm() -> f32 {
     -120.0
 }
 
+/// 1.20 refs: what the REF chip's menu and the COMPARE page ask.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RefCmd {
+    /// Hear slot n (when it is heard; else the one REF plays next).
+    Slot { slot: u8 },
+    /// The next loaded slot (the cycle key).
+    Next,
+    /// Take slot n out of the project.
+    Remove { slot: u8 },
+    /// Slot n's loop region (seconds into the song; None: the whole song
+    /// at the song position).
+    Region { slot: u8, region: Option<[f64; 2]> },
+    /// Copy slot n's song into the personal library (the project then
+    /// names it there, so it is found on every computer).
+    AddToLibrary { slot: u8 },
+    /// A library song into slot n (n past the last: a new slot).
+    FromLibrary { slot: u8, name: String },
+    /// COMPARE open or closed (the tap of the mix runs only while open).
+    Compare { on: bool },
+    /// Measure the mix from now on again.
+    CompareReset,
+}
+
+/// 1.20 refs: one reference slot in the status.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct RefSlotStatus {
+    pub name: String,
+    /// Decoded and ready.
+    #[serde(default)]
+    pub ready: bool,
+    /// Why it could not be read (a missing file, for example).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub library: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<[f64; 2]>,
+}
+
+/// 1.20 refs: what the COMPARE page shows (while it is open).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CompareData {
+    /// The slot compared (the one REF plays) and its song.
+    pub slot: u8,
+    pub name: String,
+    pub secs: f64,
+    pub region: Option<[f64; 2]>,
+    /// The song's overview (`refs::OVERVIEW` columns, 0..255).
+    pub overview: Vec<u8>,
+    /// Where in the song it plays while heard (seconds).
+    pub at: Option<f64>,
+    /// The mix since play started (or RESET), and the reference's loop
+    /// region (the whole song without one).
+    pub mix: Option<crate::refs::Side>,
+    pub reference: Option<crate::refs::Side>,
+    /// The reference's region is being measured.
+    pub measuring: bool,
+}
+
 /// The reference song (Mix A/B).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RefStatus {
@@ -1617,6 +1682,12 @@ pub struct RefStatus {
     /// Matched to the mix as measured since play started (else to
     /// -14 LUFS until the mix has been measured).
     pub matched: bool,
+    // 1.20 refs
+    /// The slot heard (`slots[slot]` is the one above) and every slot.
+    #[serde(default)]
+    pub slot: u8,
+    #[serde(default)]
+    pub slots: Vec<RefSlotStatus>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -1959,6 +2030,12 @@ pub enum FromEngine {
     Soundcheck {
         state: crate::soundcheck::State,
     },
+    // 1.20 refs
+    /// COMPARE's measurements (a few times a second while it is open).
+    Compare {
+        data: CompareData,
+    },
+
     /// The controls learned (action name, "port: CC 41" ...), on hello
     /// and after a learn or a forget.
     Bindings {

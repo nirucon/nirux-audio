@@ -404,6 +404,21 @@ pub const ACTIONS: &[ActionDef] = &[
         &["Ctrl+Alt+R"],
         None,
     ),
+    // 1.20 refs
+    a(
+        "ref_next",
+        G,
+        "Mix A/B: the next reference slot",
+        &["Ctrl+Alt+Shift+R"],
+        None,
+    ),
+    a(
+        "ref_compare",
+        G,
+        "Mix A/B: COMPARE the mix with the reference (spectrum, width, dynamics)",
+        &["Ctrl+Alt+Shift+C"],
+        None,
+    ),
     // 1.6.1 outs
     a(
         "monitor_mono",
@@ -431,6 +446,21 @@ pub const ACTIONS: &[ActionDef] = &[
         G,
         "Monitor: PHONE check (a small speaker in mono)",
         &["Alt+Shift+P"],
+        None,
+    ),
+    // 1.20 listen
+    a(
+        "listen_next",
+        G,
+        "Monitor: the next LISTEN mode (SIDE, L/R, bands, EARBUDS, LAPTOP, CAR, CROSSFEED)",
+        &["Alt+L"],
+        None,
+    ),
+    a(
+        "listen_off",
+        G,
+        "Monitor: LISTEN off (the mix as it is)",
+        &["Alt+Shift+L"],
         None,
     ),
     a(

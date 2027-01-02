@@ -323,6 +323,9 @@ pub struct Status {
     /// The master's stereo correlation (-1..1; `NO_CORRELATION` while
     /// it is too quiet to tell).
     pub correlation: AF,
+    /// 1.20 refs: where in the heard reference it plays (frames; -1 not
+    /// heard).
+    pub ref_at: std::sync::atomic::AtomicI64,
     // 1.6.1 mod
     /// Each modulator's value at the start of the last slice (by its
     /// place in the program), for the screen.
@@ -499,6 +502,7 @@ impl Status {
             chain_skips: AtomicU64::new(0),
             prewakes: AtomicU64::new(0),
             correlation: AF::new(NO_CORRELATION),
+            ref_at: std::sync::atomic::AtomicI64::new(-1),
             mod_now: (0..crate::modulate::MAX_MODS)
                 .map(|_| AF::default())
                 .collect(),
@@ -956,12 +960,21 @@ pub enum Cmd {
         gain: f32,
         frames: u32,
     },
-    /// The reference track for Mix A/B (None: unload it).
-    Reference(Option<Box<RefClip>>),
+    /// The reference in slot n for Mix A/B (None: unload it).
+    Reference(u8, Option<Box<RefClip>>),
     /// Hear the reference instead of the mix (crossfaded in 20 ms).
     RefListen(bool),
-    /// The reference's gain (linear), matching its loudness to the mix.
-    RefGain(f32),
+    /// Slot n's gain (linear), matching its loudness to the mix.
+    RefGain(u8, f32),
+    // 1.20 refs
+    /// The reference heard (a switch while heard fades out and in).
+    RefSlot(u8),
+    /// Slot n's loop region (frames into the song; None: the whole song
+    /// at the song position).
+    RefRegion(u8, Option<(usize, usize)>),
+    /// COMPARE's tap of the master before the reference (None: off; the
+    /// old one comes back, `Back::CompareTap`).
+    CompareTap(Option<Arc<crate::refs::CompareTap>>),
     /// The header tuners' input rings (None: off); the old ones come
     /// back (`Back::Tuner`).
     Tuner(Option<std::sync::Arc<super::tuner::TunerTap>>),
@@ -1047,9 +1060,12 @@ impl Capture {
 
 /// A reference song at the engine's rate, played at the song position
 /// instead of the mix while it is heard (never recorded or exported).
+/// 1.20 refs: the samples are shared with the control thread, which
+/// measures the loop region for COMPARE (the audio thread gives the clip
+/// back, so it never frees them).
 pub struct RefClip {
-    pub l: Vec<f32>,
-    pub r: Vec<f32>,
+    pub l: Arc<Vec<f32>>,
+    pub r: Arc<Vec<f32>>,
 }
 
 pub enum Back {
@@ -1059,6 +1075,8 @@ pub enum Back {
     Record(Box<RecordSet>),
     Preview(Box<niruaudio::preview::Clip>),
     Reference(Box<RefClip>),
+    // 1.20 refs
+    CompareTap(Arc<crate::refs::CompareTap>),
     Retro(Box<Retro>),
     Tuner(std::sync::Arc<super::tuner::TunerTap>),
     // 1.7.0 timing
@@ -1212,13 +1230,25 @@ pub struct Rt {
     out_gain: f32,
     out_to: f32,
     out_step: f32,
-    /// Mix A/B: the reference, whether it is heard, its gain (target and
-    /// smoothed) and the crossfade between the mix (0) and it (1).
-    reference: Option<Box<RefClip>>,
+    /// Mix A/B: the references (1.20 refs: four slots), whether one is
+    /// heard, each one's gain, the gain heard (smoothed) and the
+    /// crossfade between the mix (0) and it (1).
+    refs: [Option<Box<RefClip>>; crate::refs::SLOTS],
     ref_on: bool,
-    ref_gain: f32,
+    ref_gains: [f32; crate::refs::SLOTS],
     ref_g: f32,
     ref_x: f32,
+    /// 1.20 refs: the slot heard and the one asked for (a switch fades
+    /// out, then in), each slot's loop region, and where the song
+    /// position started rolling last (a region plays from its start
+    /// there) with the position the next slice continues at.
+    ref_slot: u8,
+    ref_want: u8,
+    ref_regions: [Option<(usize, usize)>; crate::refs::SLOTS],
+    ref_anchor: i64,
+    ref_next: i64,
+    ref_rolled: bool,
+    cmp_tap: Option<Arc<crate::refs::CompareTap>>,
     /// MIDI clock in: the leader's position and tempo, which ports it may
     /// come from, the output delay, and whether the leader started the
     /// transport (its Stop stops it then).
@@ -1470,11 +1500,18 @@ impl Rt {
             out_gain: 1.0,
             out_to: 1.0,
             out_step: 0.0,
-            reference: None,
+            refs: Default::default(),
             ref_on: false,
-            ref_gain: 1.0,
+            ref_gains: [1.0; crate::refs::SLOTS],
             ref_g: 1.0,
             ref_x: 0.0,
+            ref_slot: 0,
+            ref_want: 0,
+            ref_regions: [None; crate::refs::SLOTS],
+            ref_anchor: 0,
+            ref_next: i64::MIN,
+            ref_rolled: false,
+            cmp_tap: None,
             clock_in: niruio::clockin::ClockIn::new(),
             tick_fit: TickFit::new(),
             follow: false,
@@ -2392,15 +2429,35 @@ impl Rt {
                 Cmd::ClickPreview(sound, accent) => self.click_preview = Some((sound, accent)),
                 Cmd::Nudge(n) => self.nudge += n,
                 Cmd::HeatCompare(on) => self.heat_compare = on,
-                Cmd::Reference(p) => {
-                    if let Some(old) = std::mem::replace(&mut self.reference, p) {
+                Cmd::Reference(k, p) => {
+                    let k = (k as usize).min(crate::refs::SLOTS - 1);
+                    if let Some(old) = std::mem::replace(&mut self.refs[k], p) {
                         self.give_back(Back::Reference(old));
                     }
-                    self.ref_x = 0.0;
-                    self.ref_g = self.ref_gain;
+                    if k == self.ref_slot as usize {
+                        self.ref_x = 0.0;
+                        self.ref_g = self.ref_gains[k];
+                    }
                 }
                 Cmd::RefListen(on) => self.ref_on = on,
-                Cmd::RefGain(g) => self.ref_gain = g,
+                Cmd::RefGain(k, g) => {
+                    self.ref_gains[(k as usize).min(crate::refs::SLOTS - 1)] = g;
+                }
+                Cmd::RefSlot(k) => {
+                    self.ref_want = k.min(crate::refs::SLOTS as u8 - 1);
+                    if self.ref_x == 0.0 {
+                        self.ref_slot = self.ref_want;
+                        self.ref_g = self.ref_gains[self.ref_slot as usize];
+                    }
+                }
+                Cmd::RefRegion(k, r) => {
+                    self.ref_regions[(k as usize).min(crate::refs::SLOTS - 1)] = r;
+                }
+                Cmd::CompareTap(t) => {
+                    if let Some(old) = std::mem::replace(&mut self.cmp_tap, t) {
+                        self.give_back(Back::CompareTap(old));
+                    }
+                }
                 Cmd::Retro(r) => {
                     if let Some(old) = std::mem::replace(&mut self.retro, r) {
                         self.give_back(Back::Retro(old));
@@ -3556,23 +3613,51 @@ impl Rt {
                 }
             }
         }
+        // 1.20 refs: COMPARE's tap (the mix without the reference) and
+        // where the song started rolling (a reference's loop region
+        // plays from its start there; a loop or a jump starts it again).
+        if !self.offline {
+            if rolling && (!self.ref_rolled || pos != self.ref_next) {
+                self.ref_anchor = pos;
+            }
+            self.ref_rolled = rolling;
+            self.ref_next = pos + len as i64;
+            if let Some(t) = self.cmp_tap.as_deref().filter(|_| rolling) {
+                t.push(mlb, mrb);
+            }
+        }
         // Mix A/B: the reference at the song position instead of the mix
         // (after the meters and the Live recording, never offline).
         if !self.offline && (self.ref_on || self.ref_x > 0.0) {
-            match self.reference.as_deref() {
+            match self.refs[self.ref_slot as usize].as_deref() {
                 Some(rf) => {
                     let step = 1.0 / (0.02 * self.rate);
                     let gs = 1.0 - (-1.0 / (0.05 * self.rate)).exp();
-                    let target = if self.ref_on { 1.0 } else { 0.0 };
+                    let region = self.ref_regions[self.ref_slot as usize];
+                    let mut at = -1i64;
                     for k in 0..len {
+                        // 1.20 refs: another slot fades out, then in.
+                        let target = if self.ref_on && self.ref_want == self.ref_slot {
+                            1.0
+                        } else {
+                            0.0
+                        };
                         self.ref_x = if self.ref_x < target {
                             (self.ref_x + step).min(1.0)
                         } else {
                             (self.ref_x - step).max(0.0)
                         };
-                        self.ref_g += (self.ref_gain - self.ref_g) * gs;
-                        let i = pos + k as i64;
+                        let gain = self.ref_gains[self.ref_slot as usize];
+                        self.ref_g += (gain - self.ref_g) * gs;
+                        let i = match region {
+                            Some((a, b)) if b > a => {
+                                a as i64
+                                    + (pos + k as i64 - self.ref_anchor).rem_euclid((b - a) as i64)
+                            }
+                            _ => pos + k as i64,
+                        };
                         let (a, b) = if rolling && i >= 0 && (i as usize) < rf.l.len() {
+                            at = i;
                             (rf.l[i as usize], rf.r[i as usize])
                         } else {
                             (0.0, 0.0)
@@ -3587,10 +3672,19 @@ impl Rt {
                     // loudness meters keep measuring the mix to match).
                     self.status.master_peak[0].raise(pk[0]);
                     self.status.master_peak[1].raise(pk[1]);
+                    self.status.ref_at.store(at, Ordering::Relaxed);
                 }
                 None => self.ref_x = 0.0,
             }
+            // 1.20 refs: faded out for a switch: the other slot now.
+            if self.ref_x == 0.0 && self.ref_want != self.ref_slot {
+                self.ref_slot = self.ref_want;
+                self.ref_g = self.ref_gains[self.ref_slot as usize];
+            }
+        } else if !self.offline && self.ref_x == 0.0 {
+            self.status.ref_at.store(-1, Ordering::Relaxed);
         }
+
         // The click.
         let click = &mut self.click_buf[..len];
         click.fill(0.0);

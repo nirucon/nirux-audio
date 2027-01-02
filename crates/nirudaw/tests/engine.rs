@@ -4311,6 +4311,134 @@ fn the_reference_is_heard_and_never_exported() {
     assert_eq!(e.wait_exit(10), Some(0));
 }
 
+/// 1.20 refs: four slots, the next key, a loop region heard wherever the
+/// song is, COMPARE's measurements and the personal library.
+#[test]
+fn reference_slots_loop_regions_compare_and_the_library() {
+    use nirudaw::engine::media::write_wav_f32;
+    let mut e = Engine::start("refslots", &[("NIRUIO_TEST_INPUT", "silence")]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "REFS".into(),
+        template: Template::Empty,
+    });
+    let _ = c.project();
+    let sine = |f: f32, a: f32, from: usize| -> Vec<f32> {
+        (0..48_000 * 20)
+            .map(|i| {
+                if i < from {
+                    0.0
+                } else {
+                    a * (std::f32::consts::TAU * f * i as f32 / 48_000.0).sin()
+                }
+            })
+            .collect()
+    };
+    let fa = e.root.join("one.wav");
+    let fb = e.root.join("two.wav");
+    let a = sine(220.0, 0.1, 0);
+    // The second song is silent for 10 s, then a tone.
+    let b = sine(880.0, 0.1, 48_000 * 10);
+    write_wav_f32(&fa, 48_000, &[&a, &a]).unwrap();
+    write_wav_f32(&fb, 48_000, &[&b, &b]).unwrap();
+    c.send(ToEngine::Reference { path: Some(fa) });
+    c.send(ToEngine::Reference { path: Some(fb) });
+    let t = Instant::now();
+    let rs = loop {
+        let st = c.status();
+        if let Some(r) = st
+            .reference
+            .filter(|r| r.slots.len() == 2 && r.slots.iter().all(|s| s.ready))
+        {
+            break r;
+        }
+        assert!(t.elapsed() < Duration::from_secs(20), "no references");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(rs.slot, 1);
+    assert_eq!(rs.name, "two.wav");
+    let refcmd = |c: &mut Conn, cmd: RefCmd| c.send(ToEngine::RefCmd { cmd });
+    refcmd(&mut c, RefCmd::Next);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(c.status().reference.unwrap().slot, 0);
+    refcmd(&mut c, RefCmd::Next);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(c.status().reference.unwrap().slot, 1);
+    // Heard from the start: the second song is silent there.
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Play,
+    });
+    c.send(ToEngine::RefListen { on: true });
+    std::thread::sleep(Duration::from_millis(400));
+    let heard = (0..5).map(|_| c.status().master[0]).fold(0.0f32, f32::max);
+    assert!(heard < 0.001, "the song's first seconds: {heard}");
+    // A loop region on its tone: heard at once, at the song's start.
+    refcmd(
+        &mut c,
+        RefCmd::Region {
+            slot: 1,
+            region: Some([12.0, 14.0]),
+        },
+    );
+    let refs = c.wait(10.0, |m| match m {
+        FromEngine::Applied {
+            op: Op::SetRefs { refs },
+            ..
+        } => Some(refs.clone()),
+        _ => None,
+    });
+    assert_eq!(refs.len(), 2);
+    assert_eq!(refs[1].region, Some([12.0, 14.0]));
+    std::thread::sleep(Duration::from_millis(400));
+    let heard = (0..5).map(|_| c.status().master[0]).fold(0.0f32, f32::max);
+    assert!(heard > 0.1, "the loop region: {heard}");
+    // COMPARE: the reference's region measured (its tone at 880 Hz) and
+    // the song's overview.
+    refcmd(&mut c, RefCmd::Compare { on: true });
+    let data = c.wait(20.0, |m| match m {
+        FromEngine::Compare { data } if data.reference.is_some() => Some(data.clone()),
+        _ => None,
+    });
+    assert_eq!(data.slot, 1);
+    assert_eq!(data.overview.len(), nirudaw::refs::OVERVIEW);
+    assert!((data.secs - 20.0).abs() < 0.1, "{}", data.secs);
+    let side = data.reference.unwrap();
+    let top = (0..side.bands.len())
+        .max_by(|&x, &y| side.bands[x].total_cmp(&side.bands[y]))
+        .unwrap();
+    assert!((nirudaw::refs::band_hz(top) / 880.0 - 1.0).abs() < 0.15);
+    assert!(side.width < 1.0, "{side:?}");
+    refcmd(&mut c, RefCmd::Compare { on: false });
+    // Into the library: copied, named there, its region kept.
+    refcmd(&mut c, RefCmd::AddToLibrary { slot: 1 });
+    let refs = c.wait(10.0, |m| match m {
+        FromEngine::Applied {
+            op: Op::SetRefs { refs },
+            ..
+        } => Some(refs.clone()),
+        _ => None,
+    });
+    assert_eq!(refs[1].path, "library:two.wav");
+    let lib = e.root.join("config").join("references");
+    assert!(lib.join("two.wav").is_file());
+    let idx = std::fs::read_to_string(lib.join("library.json")).unwrap();
+    assert!(idx.contains("two.wav") && idx.contains("12.0"), "{idx}");
+    // The first one out: the second moves up and stays heard, not read
+    // again (ready at once).
+    refcmd(&mut c, RefCmd::Remove { slot: 0 });
+    std::thread::sleep(Duration::from_millis(150));
+    let rs = c.status().reference.unwrap();
+    assert_eq!(rs.slots.len(), 1);
+    assert!(rs.slots[0].ready && rs.slots[0].library);
+    assert_eq!(rs.name, "two.wav");
+    let heard = (0..5).map(|_| c.status().master[0]).fold(0.0f32, f32::max);
+    assert!(heard > 0.1, "still the loop region: {heard}");
+    c.send(ToEngine::RefListen { on: false });
+    c.send(ToEngine::Bye { quit: true });
+    assert_eq!(e.wait_exit(10), Some(0));
+}
+
 /// A clock leader on its own thread: ticks at `bpm` (24 a beat, sent on
 /// an absolute schedule with a little jitter, as a USB MIDI port has),
 /// and start, stop, continue and song position when told.
