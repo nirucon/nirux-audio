@@ -517,6 +517,9 @@ pub struct App {
     cmdpal: Option<super::cmdpal::CmdPalette>,
     /// 1.12.1 quit: the dialog a close request opened (`quitask`).
     quit_ask: Option<super::quitask::QuitAsk>,
+    // 1.20 recover
+    /// RECOVER n TAKES (`recover`): takes a crash kept from the project.
+    recover_ask: Option<super::recover::RecoverAsk>,
     // 1.16 feel
     /// The FEEL chooser (open) and the project version it last followed.
     feel_ui: Option<(super::feelui::FeelPanel, u64)>,
@@ -667,6 +670,7 @@ impl App {
             tools_menu: None,
             cmdpal: None,
             quit_ask: None,
+            recover_ask: None,
             feel_ui: None,
             feel_b: false,
             alt_held: false,
@@ -1125,6 +1129,19 @@ impl App {
             if matches!(self.panels.kind(), Some(PanelKind::History)) {
                 self.conn.send(&ToEngine::History);
             }
+        }
+        // 1.20 free time: the guide's take: TEMPO FROM PLAYING on it.
+        if let Some(clip) = self.conn.st.free_take.take() {
+            if self.conn.st.project.find_clip(clip).is_some() {
+                super::cliptools::open_free_time(clip);
+                self.all_full();
+            }
+        }
+        // 1.20 recover: the engine offers takes (or says they are answered).
+        if let Some(offers) = self.conn.st.recover.take() {
+            self.recover_ask =
+                (!offers.is_empty()).then(|| super::recover::RecoverAsk::new(offers));
+            self.all_full();
         }
         // Keys a controller pressed (MIDI learned for a key).
         for id in std::mem::take(&mut self.conn.st.keys_in) {
@@ -1728,6 +1745,10 @@ impl App {
             if let Some(q) = &self.quit_ask {
                 let area = R::new(0.0, TOP, size.0, (size.1 - TOP - STATUS).max(0.0));
                 q.draw(&mut c, area, &pal);
+            } else if let Some(q) = &self.recover_ask {
+                // 1.20 recover
+                let area = R::new(0.0, TOP, size.0, (size.1 - TOP - STATUS).max(0.0));
+                q.draw(&mut c, area, &pal);
             }
         }
         let _ = c;
@@ -1771,6 +1792,7 @@ impl App {
             && (self.panels.modal()
                 || self.help
                 || self.quit_ask.is_some()
+                || self.recover_ask.is_some()
                 || self.feel_ui.is_some());
         let views = !modal && (force || look != self.slots[i].ov_look);
         let frame = kind == Kind::Main && (force || flook != self.slots[i].ov_frame_look);
@@ -2122,6 +2144,12 @@ impl App {
         if let Some(mut q) = self.quit_ask.take() {
             let o = q.key(&k);
             self.quit_out(q, o);
+            return;
+        }
+        // 1.20 recover: RECOVER n TAKES takes every key while it is open.
+        if let Some(mut q) = self.recover_ask.take() {
+            let o = q.key(&k);
+            self.recover_out(q, o);
             return;
         }
         // 1.16 feel: the FEEL chooser takes the main window's keys.
@@ -2998,6 +3026,24 @@ impl App {
         }
     }
 
+    // 1.20 free time
+    /// FREE TIME RECORDING on (the selected track guides) or off.
+    fn free_time_toggle(&mut self) {
+        let (op, say) = crate::recmode::free_time_op(&self.conn.st.project, self.ui.track);
+        self.op(op);
+        self.say(&say, false);
+    }
+
+    // 1.20 recover
+    /// What a key or a click in RECOVER n TAKES did.
+    fn recover_out(&mut self, q: super::recover::RecoverAsk, o: super::recover::Out) {
+        match o {
+            super::recover::Out::Keep => self.recover_ask = Some(q),
+            super::recover::Out::Done(m) => self.conn.send(&m),
+        }
+        self.all_full();
+    }
+
     /// What a key or a click in the quit dialog did.
     fn quit_out(&mut self, q: super::quitask::QuitAsk, o: super::quitask::Out) {
         use super::quitask::{Choice, Out};
@@ -3164,6 +3210,8 @@ impl App {
                 self.perf.pin = true;
                 self.perf.hide();
             }
+            // 1.20 free time
+            Run::App(AppCmd::FreeTime) => self.free_time_toggle(),
             Run::App(AppCmd::Export(at)) => {
                 use super::cmds::ExportAt;
                 use super::panels::ExportRng;
@@ -3383,6 +3431,20 @@ impl App {
                 self.feel_ui = Some((f, v));
             }
         }
+        // 1.20 recover: RECOVER n TAKES takes the main window's mouse.
+        if kind == Kind::Main && self.quit_ask.is_none() && self.recover_ask.is_some() {
+            if let Some(mut q) = self.recover_ask.take() {
+                let area = R::new(0.0, TOP, size.0, (size.1 - TOP - STATUS).max(0.0));
+                let before = q.hover;
+                let o = q.mouse(&m, area);
+                let moved = matches!(m.ev, MouseEv::Move) && q.hover == before;
+                self.recover_out(q, o);
+                if moved {
+                    self.slots[0].full = false;
+                }
+            }
+            return;
+        }
         // 1.12.1 quit: the dialog takes the main window's mouse.
         if kind == Kind::Main && self.quit_ask.is_some() {
             if let Some(mut q) = self.quit_ask.take() {
@@ -3519,6 +3581,19 @@ impl App {
             {
                 self.conn.send(&ToEngine::LowLatency { on: false });
                 self.say("Low latency off (Ctrl+Alt+L, TOOLS > RECORD)", false);
+            }
+            // 1.20 free time: the FREE TIME chip turns it off.
+            MouseEv::Down { .. }
+                if kind == Kind::Main
+                    && !self.panels.modal()
+                    && m.y >= size.1 - STATUS
+                    && self.conn.st.project.click.free_time
+                    && self
+                        .chip_hits
+                        .iter()
+                        .any(|(r, t)| t.starts_with("FREE TIME REC") && r.contains(m.x, m.y)) =>
+            {
+                self.free_time_toggle();
             }
             MouseEv::Down { .. } => {
                 let t = self.target_at(slot, size, m.x, m.y);
@@ -6083,6 +6158,10 @@ fn status_chips(conn: &Conn, pal: &Palette, ui: &UiState) -> Vec<Chip> {
         }
         if m.punches() {
             chips.push((m.rec_label().into(), Rgb(236, 64, 48), st.recording));
+        }
+        // 1.20 free time: a click on the chip turns it off.
+        if let Some(t) = crate::recmode::free_time_chip(p) {
+            chips.push((t, pal.warn, true));
         }
     }
     // 1.6.1 outs: what only the listener hears differs from the mix.

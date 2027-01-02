@@ -396,6 +396,11 @@ struct Recording {
     cue: Option<i64>,
     /// REHEARSE: nothing records.
     rehearse: bool,
+    // 1.20 recover
+    /// The recording's entry in the record journal.
+    journal: Option<String>,
+    /// A failing second copy was said.
+    second_warned: bool,
 }
 
 struct LiveRec {
@@ -627,6 +632,10 @@ pub struct Engine {
     autosaved: u64,
     /// When the last autosave version was written (versions/auto-*).
     versioned: Option<Instant>,
+    // 1.20 recover
+    /// Takes of the record journal the open project does not have
+    /// (`recjournal`), offered until answered.
+    recover: Vec<crate::recjournal::Offer>,
     host: Host,
     audio: Audio,
     profiles: Profiles,
@@ -917,6 +926,7 @@ impl Engine {
             changed_at: None,
             autosaved: 0,
             versioned: None,
+            recover: Vec::new(),
             host,
             audio,
             profiles: Profiles::load(),
@@ -1049,6 +1059,9 @@ impl Engine {
         // still bring a newer version (reloaded when nothing changed).
         e.vault_dir = Some(e.dir.clone());
         e.vault_after = crate::vault::open_async(&e.dir).map(|rx| (e.dir.clone(), rx));
+        // 1.20 recover: takes a crash kept from it (the window hears at
+        // its hello).
+        e.recover = crate::recjournal::offers(&e.dir, &e.project);
         e
     }
 
@@ -2814,7 +2827,15 @@ impl Engine {
                 rel = format!("media/{base}-{stamp}-{k}.wav");
                 k += 1;
             }
-            match StreamWriter::create(&self.dir.join(&rel), chans, rate, 10.0) {
+            // 1.20 recover: a second copy on another disk, when set.
+            let second = self.second_copy_path(&rel);
+            match StreamWriter::create_with_copy(
+                &self.dir.join(&rel),
+                chans,
+                rate,
+                10.0,
+                second.as_deref(),
+            ) {
                 Ok((w, tap)) => {
                     set.inputs.push((t.id, tap));
                     writers.push((t.id, w, rel));
@@ -2887,7 +2908,8 @@ impl Engine {
             )
         });
         set.fly = playing && punch.is_none() && !rehearse;
-        set.count = !playing;
+        // 1.20 free time: no count-in either (nothing gives a tempo).
+        set.count = !playing && !p.click.free_time;
         // FROM CURSOR: the count-in is recorded as hidden handles.
         set.x.handles = mode == crate::recmode::RecMode::Cursor && !playing && !rehearse;
         let cue = set.x.handles.then_some(set.start);
@@ -2942,7 +2964,13 @@ impl Engine {
             punches: Vec::new(),
             cue,
             rehearse,
+            journal: None,
+            second_warned: false,
         });
+        // 1.20 recover: the journal knows where this records, before a
+        // sample is written.
+        self.journal_begin();
+        self.second_copy_warn();
         if rehearse {
             self.message("REHEARSE: the punch plays, nothing records", false);
         }
@@ -3108,6 +3136,23 @@ impl Engine {
 
     /// Auto punch's post-roll: the transport stops when it is over.
     fn punch_tick(&mut self) {
+        // 1.20 recover: a second copy that fails while it records is said
+        // once; the take goes on.
+        if self.rec.as_ref().is_some_and(|r| !r.second_warned) {
+            let e = self
+                .rec
+                .as_ref()
+                .and_then(|r| r.writers.iter().find_map(|w| w.1.second_error()));
+            if let Some(e) = e {
+                if let Some(r) = self.rec.as_mut() {
+                    r.second_warned = true;
+                }
+                self.message(
+                    &format!("The second copy stopped (the take records on): {e}"),
+                    true,
+                );
+            }
+        }
         let stop = self.rec.as_ref().is_some_and(|r| {
             !r.stopping && r.started && r.auto_stop.is_some_and(|s| self.pos() >= s)
         });
@@ -3216,9 +3261,21 @@ impl Engine {
         let mut plans: Vec<PunchPlan> = Vec::new();
         let mut marks: Vec<(String, Vec<u64>)> = Vec::new();
         let mut clipped: Vec<(String, usize)> = Vec::new();
+        // 1.20 recover: a second copy that stopped is said once more.
+        let second_failed: Vec<String> = r
+            .writers
+            .iter()
+            .filter_map(|w| w.1.second_error())
+            .collect();
+        let mut kept_any = false;
+        let mut kept: Vec<(u32, String)> = Vec::new();
         for (track, w, rel) in std::mem::take(&mut r.writers) {
             let cl = w.clips();
             let n = w.finish().unwrap_or(0);
+            if !(r.retake || n == 0 || !r.started) {
+                kept_any = true;
+                kept.push((track, rel.clone()));
+            }
             if !cl.is_empty() && !r.retake && n > 0 && r.started {
                 let name = self
                     .project
@@ -3413,6 +3470,30 @@ impl Engine {
                 self.apply_live(Op::Batch { ops });
             }
         }
+        // 1.20 recover: the journal's entry ends (the clips are in the
+        // project; a save takes it away), or goes with a take thrown away.
+        if let Some(id) = r.journal.take() {
+            if kept_any {
+                let g = journal_geom(&r);
+                crate::recjournal::update_later(&self.dir, &id, move |e| {
+                    e.geom = g;
+                    e.started = true;
+                    e.ended = true;
+                });
+            } else {
+                crate::recjournal::forget_later(&self.dir, vec![id]);
+            }
+        }
+        if let Some(e) = second_failed.first() {
+            self.message(
+                &format!("The second copy stopped (the take itself is fine): {e}"),
+                true,
+            );
+        }
+        // 1.20 free time: the guide's take sets the tempo map, if kept.
+        if self.project.click.free_time && !r.again {
+            self.free_time_offer(&kept);
+        }
         // After the clips: the screen swaps the growing clip for the
         // real one without a gap.
         self.broadcast(&FromEngine::RecLive {
@@ -3422,6 +3503,193 @@ impl Engine {
                 ..Default::default()
             },
         });
+    }
+
+    // 1.20 free time
+    /// After a FREE TIME take: the clip on the guide track (the one set,
+    /// else the first audio track recorded) is offered to TEMPO FROM
+    /// PLAYING with a preview, KEEP and DISCARD (the window opens it).
+    fn free_time_offer(&mut self, kept: &[(u32, String)]) {
+        let guide = match self.project.click.free_guide {
+            Some(g) => kept.iter().any(|k| k.0 == g).then_some(g),
+            None => kept.first().map(|k| k.0),
+        };
+        let Some(g) = guide else {
+            if !kept.is_empty() || self.project.click.free_guide.is_some() {
+                self.message(
+                    "FREE TIME: the guide track did not record, so there is no tempo to find",
+                    false,
+                );
+            }
+            return;
+        };
+        let Some(rel) = kept.iter().find(|k| k.0 == g).map(|k| k.1.clone()) else {
+            return;
+        };
+        let clip = self.project.track(g).and_then(|t| {
+            t.clips
+                .iter()
+                .rev()
+                .find(|c| match &c.data {
+                    ClipData::Audio { takes, .. } => takes.iter().any(|tk| tk.file == rel),
+                    _ => false,
+                })
+                .map(|c| c.id)
+        });
+        if let Some(clip) = clip {
+            self.broadcast(&FromEngine::FreeTimeTake { clip });
+        }
+    }
+
+    // 1.20 recover
+    /// The record journal's entry for the recording that starts now.
+    fn journal_begin(&mut self) {
+        let Some(r) = self.rec.as_ref() else { return };
+        if r.rehearse || r.writers.is_empty() {
+            return;
+        }
+        let d_rt = self.audio.round_trip();
+        let d = d_rt + self.host.mix_delay as i64;
+        let tracks = r
+            .writers
+            .iter()
+            .map(|(track, _, rel)| crate::recjournal::JTrack {
+                track: *track,
+                name: self
+                    .project
+                    .track(*track)
+                    .map(|t| t.name.clone())
+                    .unwrap_or_default(),
+                file: rel.clone(),
+                channels: self
+                    .project
+                    .track(*track)
+                    .map(|t| if t.stereo() { 2 } else { 1 })
+                    .unwrap_or(1),
+                d: if self.reamp_of(*track).is_some() {
+                    d_rt
+                } else {
+                    d
+                },
+            })
+            .collect();
+        let id = format!("{}-{}", crate::recjournal::session(), r.serial);
+        let e = crate::recjournal::Entry {
+            id: id.clone(),
+            session: crate::recjournal::session().to_string(),
+            when: project::now_secs(),
+            rate: self.audio.rate(),
+            geom: journal_geom(r),
+            take_each: self.project.click.loop_takes,
+            started: false,
+            ended: false,
+            tracks,
+        };
+        // On the journal's thread: the recording starts at once.
+        crate::recjournal::begin_later(&self.dir, e);
+        if let Some(r) = self.rec.as_mut() {
+            r.journal = Some(id);
+        }
+    }
+
+    /// Where the recording began and its loop passes, into its entry.
+    fn journal_geom(&mut self) {
+        let Some(r) = self.rec.as_ref() else { return };
+        let Some(id) = r.journal.clone() else { return };
+        let (g, started) = (journal_geom(r), r.started);
+        crate::recjournal::update_later(&self.dir, &id, move |e| {
+            e.geom = g;
+            e.started = started;
+        });
+    }
+
+    /// The second copy of a recording's file `rel` (settings.json
+    /// `second_copy`): the folder, the project's folder name, `rel`.
+    fn second_copy_path(&self, rel: &str) -> Option<PathBuf> {
+        let base = self.settings.second_copy.as_deref()?.trim();
+        if base.is_empty() {
+            return None;
+        }
+        let name = self.dir.file_name()?;
+        Some(PathBuf::from(base).join(name).join(rel))
+    }
+
+    /// A second copy that could not start is said at once (the
+    /// recording goes on without it).
+    fn second_copy_warn(&mut self) {
+        let e = self
+            .rec
+            .as_ref()
+            .and_then(|r| r.writers.iter().find_map(|w| w.1.second_error()));
+        if let Some(e) = e {
+            if let Some(r) = self.rec.as_mut() {
+                r.second_warned = true;
+            }
+            self.message(
+                &format!("No second copy (the take records as always): {e}"),
+                true,
+            );
+        }
+    }
+
+    /// The takes the journal has that the open project does not: offered.
+    fn recover_check(&mut self) {
+        self.recover = crate::recjournal::offers(&self.dir, &self.project);
+        let m = FromEngine::Recover {
+            offers: self.recover.clone(),
+        };
+        self.broadcast(&m);
+    }
+
+    /// RECOVER: the takes `picks` placed where they were recorded (one
+    /// undo step); `forget`: the other offered takes are discarded (their
+    /// files stay until CLEAN UP UNUSED AUDIO). Neither: LATER.
+    fn recover_takes(&mut self, picks: Vec<(String, String)>, forget: bool) {
+        let mut done: Vec<String> = Vec::new();
+        if !picks.is_empty() {
+            let r = crate::recjournal::recover_ops(&self.dir, &self.project, &picks);
+            let n = r.placed;
+            if !r.ops.is_empty() {
+                for f in picks.iter().map(|p| p.1.clone()) {
+                    let _ = crate::engine::media::Peaks::for_file(&self.dir.join(&f));
+                    self.broadcast(&FromEngine::Media { file: f });
+                }
+                self.apply_live(Op::Batch { ops: r.ops });
+            }
+            let mut text = match n {
+                0 => "No take was recovered".to_string(),
+                1 => "Recovered 1 take where it was recorded (Ctrl+Z undoes)".to_string(),
+                n => format!("Recovered {n} takes where they were recorded (Ctrl+Z undoes)"),
+            };
+            if let Some(p) = r.problems.first() {
+                text.push_str(&format!("; {p}"));
+            }
+            self.message(&text, !r.problems.is_empty());
+            done.extend(picks.iter().map(|p| p.0.clone()));
+        }
+        if forget {
+            done.extend(self.recover.iter().map(|o| o.entry.clone()));
+            if picks.is_empty() {
+                self.message(
+                    "The takes were not recovered (CLEAN UP UNUSED AUDIO removes their files)",
+                    false,
+                );
+            }
+        }
+        // Entries whose takes are all in the project now, or discarded,
+        // go; the rest stay for the next open.
+        if forget {
+            done.sort();
+            done.dedup();
+            crate::recjournal::forget_later(&self.dir, done);
+        }
+        self.recover.clear();
+        if !forget {
+            // LATER, or some recovered: what is still missing is offered
+            // at the next open (entries fully used go then).
+            let _ = crate::recjournal::offers(&self.dir, &self.project);
+        }
+        self.broadcast(&FromEngine::Recover { offers: Vec::new() });
     }
 
     // ------------------------------------------------------------ live
@@ -5646,6 +5914,7 @@ impl Engine {
             pads_live: self.settings.pads_live,
             artist: self.settings.artist.clone(),
             retro_secs: self.settings.retro_secs,
+            second_copy: self.settings.second_copy.clone(),
         }
     }
 
@@ -5796,6 +6065,13 @@ impl Engine {
                 // 1.6.5 io
                 let m = self.io_msg();
                 self.reply(client, &m);
+                // 1.20 recover
+                if !self.recover.is_empty() {
+                    let m = FromEngine::Recover {
+                        offers: self.recover.clone(),
+                    };
+                    self.reply(client, &m);
+                }
                 self.send_status(Some(client));
             }
             ToEngine::Setlist { cmd } => self.setlist_cmd(client, cmd),
@@ -6209,6 +6485,22 @@ impl Engine {
             ToEngine::Midi { data, track } => self.host.send(midi_cmd(track, data)),
             ToEngine::CaptureAudio => self.capture_audio(),
             ToEngine::PartSnap { part } => self.part_snap(part),
+            // 1.20 recover
+            ToEngine::RecoverTakes { picks, forget } => self.recover_takes(picks, forget),
+            ToEngine::SetSecondCopy { dir } => {
+                let dir = dir.map(|d| d.trim().to_string()).filter(|d| !d.is_empty());
+                let text = match &dir {
+                    Some(d) => format!("While recording, a second copy goes to {d}"),
+                    None => "Second copy: off".to_string(),
+                };
+                self.settings.second_copy = dir;
+                if let Err(e) = self.settings.save() {
+                    self.message(&format!("settings.json: {e}"), true);
+                }
+                self.message(&text, false);
+                let m = self.bindings_msg();
+                self.broadcast(&m);
+            }
             ToEngine::SetRetro { secs } => {
                 self.settings.retro_secs = secs.min(600);
                 if let Err(e) = self.settings.save() {
@@ -6793,6 +7085,8 @@ impl Engine {
                 self.dirty = false;
                 self.changed_at = None;
                 self.history.seal();
+                // 1.20 recover: the saved project has this engine's takes.
+                crate::recjournal::saved_later(&self.dir);
                 crate::vault::notify("saved", &self.dir);
                 self.broadcast(&FromEngine::Message {
                     text: format!("Saved {}", self.project.name),
@@ -6849,6 +7143,8 @@ impl Engine {
         self.need_sync = false;
         self.send_input_track();
         self.send_project();
+        // 1.20 recover: takes a crash kept from the project are offered.
+        self.recover_check();
         // 1.6.5 io
         self.follow_input_names();
     }
@@ -10022,11 +10318,13 @@ impl Engine {
                         r.started = true;
                         r.start = sample;
                     }
+                    self.journal_geom();
                 }
                 Event::Looped { frames } => {
                     if let Some(r) = self.rec.as_mut() {
                         r.looped.push(frames);
                     }
+                    self.journal_geom();
                 }
                 Event::Punch { sample, on } => {
                     if let Some(r) = self.rec.as_mut() {
@@ -10296,6 +10594,7 @@ impl Engine {
                 Ok(()) => {
                     saved = true;
                     self.dirty = false;
+                    crate::recjournal::saved_later(&self.dir);
                     crate::vault::notify("saved", &self.dir);
                     eprintln!(
                         "nirudaw engine: saved {} ({}) before stopping",
@@ -10311,6 +10610,8 @@ impl Engine {
                 eprintln!("nirudaw engine: autosave: {e}");
             }
         }
+        // 1.20 recover: the record journal is on the disk before exit.
+        crate::recjournal::flush();
         self.editors.clear();
         self.clock = None;
         // 1.16.2 quit fix: the workers leave the audio thread first (one
@@ -10505,97 +10806,20 @@ fn audio_clip(
     d: i64,
     take_each: bool,
 ) -> Option<Clip> {
-    let clip = |start: f64, frames: u64, takes: Vec<AudioTake>| Clip {
-        color: None,
-        comp: Vec::new(),
-        x: Default::default(),
-        id: 0,
-        start,
-        name: "rec".into(),
-        mute: false,
-        take: takes.len().saturating_sub(1),
-        data: ClipData::Audio {
-            frames,
-            takes,
-            fade_in: 0,
-            fade_out: 0,
-            gain_db: 0.0,
-            fade_curve: 0,
-            looped: None,
-            ext: Default::default(),
-        },
-    };
-    if let (Some((ls, le)), false) = (r.loop_range, r.looped.is_empty()) {
-        let l = (le - ls).max(1) as u64;
-        // Pass k starts (at the loop start) at file frame looped[k-1]; the
-        // first pass counts when it began at the loop start.
-        let mut starts: Vec<u64> = Vec::new();
-        // (With handles the take began at the cue, not the count-in.)
-        if r.cue.unwrap_or(r.start) <= ls {
-            starts.push((ls - r.start) as u64);
-        }
-        starts.extend(r.looped.iter().copied());
-        let mut takes: Vec<AudioTake> = starts
-            .iter()
-            .map(|s| s + d.max(0) as u64)
-            .filter(|s| s + l <= n)
-            .map(|src| AudioTake {
-                file: rel.to_string(),
-                src,
-            })
-            .collect();
-        if !take_each && takes.len() > 1 {
-            takes = takes.split_off(takes.len() - 1);
-        }
-        if !takes.is_empty() {
-            return Some(clip(tm.sample_to_beat(ls as f64), l, takes));
-        }
+    // 1.20 recover: the same clip a recovered take gets.
+    crate::recjournal::clip_of(tm, rel, n, &journal_geom(r), d, take_each)
+}
+
+// 1.20 recover
+/// What the record journal keeps of where `r` records.
+fn journal_geom(r: &Recording) -> crate::recjournal::Geom {
+    crate::recjournal::Geom {
+        start: r.start,
+        cue: r.cue,
+        punch: r.punch,
+        loop_range: r.loop_range,
+        looped: r.looped.clone(),
     }
-    // A straight take: file frame 0 was played at timeline sample start - d.
-    let mut cs = r.start - d;
-    let mut src = 0u64;
-    let mut frames = n as i64;
-    if cs < 0 {
-        src = (-cs) as u64;
-        frames += cs;
-        cs = 0;
-    }
-    // FROM CURSOR: the clip starts at the cue; the count-in before it
-    // stays in the file as a handle (drag the left edge out to use it).
-    // Without a cue (1.5.1) the clip starts where recording started: what
-    // the round trip brought in before it is a handle too, never a part of
-    // the clip before the cursor.
-    if let Some(cue) = Some(r.cue.unwrap_or(r.start)).filter(|c| *c > cs) {
-        let d = (cue - cs).min(frames);
-        src += d as u64;
-        frames -= d;
-        cs += d;
-        if frames <= 0 {
-            return None;
-        }
-    }
-    if let Some((pa, pb)) = r.punch {
-        let (ps, pe) = (
-            tm.beat_to_sample(pa).round() as i64,
-            tm.beat_to_sample(pb).round() as i64,
-        );
-        let s = cs.max(ps);
-        let e = (cs + frames).min(pe);
-        if e <= s {
-            return None;
-        }
-        src += (s - cs) as u64;
-        frames = e - s;
-        cs = s;
-    }
-    if frames <= 0 {
-        return None;
-    }
-    let takes = vec![AudioTake {
-        file: rel.to_string(),
-        src,
-    }];
-    Some(clip(tm.sample_to_beat(cs as f64), frames as u64, takes))
 }
 
 /// `old` with the takes of `new` added on top (the new one chosen), when
@@ -10976,33 +11200,7 @@ fn midi_punch_take(t: &Track, c: &Clip) -> Option<Clip> {
 }
 
 fn stack_take(old: &Clip, new: &Clip) -> Option<Clip> {
-    let mut c = old.clone();
-    match (&mut c.data, &new.data) {
-        (
-            ClipData::Audio { frames, takes, .. },
-            ClipData::Audio {
-                frames: nf,
-                takes: nt,
-                ..
-            },
-        ) => {
-            *frames = (*frames).max(*nf);
-            takes.extend(nt.iter().cloned());
-            c.take = takes.len().saturating_sub(1);
-        }
-        (
-            ClipData::Midi { len, takes, .. },
-            ClipData::Midi {
-                len: nl, takes: nt, ..
-            },
-        ) => {
-            *len = len.max(*nl);
-            takes.extend(nt.iter().cloned());
-            c.take = takes.len().saturating_sub(1);
-        }
-        _ => return None,
-    }
-    Some(c)
+    crate::recjournal::stack_take(old, new)
 }
 
 /// The clip of the MIDI recorded (moved earlier by the output latency
@@ -12028,6 +12226,8 @@ mod tests {
             punches: Vec::new(),
             cue: None,
             rehearse: false,
+            journal: None,
+            second_warned: false,
         }
     }
 

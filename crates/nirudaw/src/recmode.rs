@@ -246,6 +246,55 @@ pub fn step_post(n: u8, back: bool) -> u8 {
     }
 }
 
+// 1.20 free time
+/// FREE TIME recording on or off: the Op and what to say. Turned on, the
+/// guide is the track `selected` when it is an audio track, else the
+/// first armed audio track, else none yet (the first audio track that
+/// records then guides).
+pub fn free_time_op(p: &Project, selected: Option<u32>) -> (Op, String) {
+    use crate::model::TrackKind;
+    let mut c = p.click.clone();
+    if c.free_time {
+        c.free_time = false;
+        let say = if c.on {
+            "FREE TIME off: the click is back"
+        } else {
+            "FREE TIME off"
+        };
+        return (Op::SetClick { click: c }, say.into());
+    }
+    let audio = |id: u32| p.track(id).filter(|t| t.kind == TrackKind::Audio);
+    let guide = selected
+        .and_then(audio)
+        .or_else(|| {
+            p.tracks
+                .iter()
+                .find(|t| t.arm && t.kind == TrackKind::Audio)
+        })
+        .map(|t| (t.id, t.name.clone()));
+    c.free_time = true;
+    c.free_guide = guide.as_ref().map(|g| g.0);
+    let say = match guide {
+        Some((_, name)) => format!(
+            "FREE TIME on: no click, no count-in; {} guides the tempo (after the take: PREVIEW, KEEP or DISCARD)",
+            name.to_uppercase()
+        ),
+        None => "FREE TIME on: no click, no count-in; the first audio track recorded guides the tempo".into(),
+    };
+    (Op::SetClick { click: c }, say)
+}
+
+/// The FREE TIME chip in the status line (None: off).
+pub fn free_time_chip(p: &Project) -> Option<String> {
+    if !p.click.free_time {
+        return None;
+    }
+    Some(match p.click.free_guide.and_then(|g| p.track(g)) {
+        Some(t) => format!("FREE TIME REC · GUIDE {}", t.name.to_uppercase()),
+        None => "FREE TIME REC".into(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -327,5 +376,68 @@ mod tests {
         assert!(punch_span(&p, &[], &t).is_err());
         apply(&mut p, |p| set_mode_op(p, RecMode::Cursor));
         assert_eq!(punch_span(&p, &[], &t), Ok(None));
+    }
+
+    // 1.20 free time
+    #[test]
+    fn free_time_picks_a_guide_and_turns_off_again() {
+        use crate::model::TrackKind;
+        let mut p = Project::new("t");
+        for (k, n) in [
+            (TrackKind::Instrument, "SYNTH"),
+            (TrackKind::Audio, "DRUM"),
+            (TrackKind::Audio, "VOX"),
+        ] {
+            crate::ops::apply(
+                &mut p,
+                &Op::AddTrack {
+                    kind: k,
+                    name: n.into(),
+                    plugin: None,
+                    index: None,
+                },
+            )
+            .expect("add");
+        }
+        let id = |n: &str| {
+            p.tracks
+                .iter()
+                .find(|t| t.name == n)
+                .map(|t| t.id)
+                .expect("t")
+        };
+        let (drum, vox, synth) = (id("DRUM"), id("VOX"), id("SYNTH"));
+        assert!(free_time_chip(&p).is_none());
+        // Off by default, and saved as before.
+        assert!(!serde_json::to_string(&p.click).expect("j").contains("free"));
+        // The selected audio track guides.
+        let (op, say) = free_time_op(&p, Some(drum));
+        assert!(say.contains("DRUM guides"), "{say}");
+        let mut q = p.clone();
+        crate::ops::apply(&mut q, &op).expect("op");
+        assert!(q.click.free_time && !q.click.sounds());
+        assert_eq!(q.click.free_guide, Some(drum));
+        assert_eq!(
+            free_time_chip(&q).as_deref(),
+            Some("FREE TIME REC · GUIDE DRUM")
+        );
+        // A MIDI track selected: the first armed audio track instead.
+        crate::ops::apply(
+            &mut p,
+            &Op::SetTrack {
+                id: vox,
+                field: crate::ops::TrackField::Arm(true),
+            },
+        )
+        .expect("arm");
+        let (op, _) = free_time_op(&p, Some(synth));
+        let mut q2 = p.clone();
+        crate::ops::apply(&mut q2, &op).expect("op");
+        assert_eq!(q2.click.free_guide, Some(vox));
+        // Again: off, and the click sounds as it was set.
+        q.click.on = true;
+        let (op, say) = free_time_op(&q, None);
+        crate::ops::apply(&mut q, &op).expect("op");
+        assert!(!q.click.free_time && q.click.sounds(), "{say}");
     }
 }

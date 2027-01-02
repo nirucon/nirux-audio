@@ -1137,6 +1137,22 @@ pub enum ToEngine {
     SetRetro {
         secs: u32,
     },
+    // 1.20 recover
+    /// RECOVER n TAKES answered: the takes `picks` (journal entry, file)
+    /// go where they were recorded (one undo step); `forget`: the other
+    /// offered takes are discarded. No picks and no forget: LATER.
+    RecoverTakes {
+        #[serde(default)]
+        picks: Vec<(String, String)>,
+        #[serde(default)]
+        forget: bool,
+    },
+    /// The folder a second copy of every recording goes to (None: off;
+    /// settings.json `second_copy`).
+    SetSecondCopy {
+        #[serde(default)]
+        dir: Option<String>,
+    },
     /// A MIDI message from the UI's keyboard: to `track`'s instrument
     /// only (the Edit view's piano keys), or none: as a MIDI input does.
     Midi {
@@ -1956,6 +1972,23 @@ pub enum FromEngine {
         /// Seconds retro capture keeps (0: off).
         #[serde(default)]
         retro_secs: u32,
+        // 1.20 recover
+        /// The second copy's folder (settings.json), if any.
+        #[serde(default)]
+        second_copy: Option<String>,
+    },
+    // 1.20 free time
+    /// A FREE TIME take on the guide track: the window opens TEMPO FROM
+    /// PLAYING on the clip (PREVIEW, KEEP, DISCARD).
+    FreeTimeTake {
+        clip: u32,
+    },
+    // 1.20 recover
+    /// Takes of the record journal the open project does not have (a
+    /// crash in or just after a take): RECOVER n TAKES. Empty: answered.
+    Recover {
+        #[serde(default)]
+        offers: Vec<crate::recjournal::Offer>,
     },
     // 1.6.0 assist-tools
     /// ASSIST: a tool's answer, or the action cards.

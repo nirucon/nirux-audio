@@ -78,6 +78,7 @@ pub mod punch;
 pub mod pwgraph; // 1.17 graph check
 pub mod quantize; // 1.11.0 quant2
 pub mod quitsig; // 1.12.1 quit
+pub mod recjournal; // 1.20 recover
 pub mod recmode;
 pub mod recsafety;
 pub mod release; // 1.19 export

@@ -207,6 +207,8 @@ thread_local! {
 /// frame shows the dialog once the view's actions are done.
 pub fn open(clip: u32, tool: Tool, range: Option<(u64, u64)>) {
     REQ.with(|r| *r.borrow_mut() = Some(Req { clip, tool, range }));
+    // 1.20 free time: only `open_free_time` asks for KEEP and DISCARD.
+    FREE.with(|f| f.set(false));
     ALSO.with(|a| a.borrow_mut().clear());
 }
 
@@ -232,6 +234,22 @@ thread_local! {
 pub fn open_across(clip: u32, tool: Tool, range: Option<(u64, u64)>, others: Vec<u32>) {
     ACROSS.with(|a| *a.borrow_mut() = others);
     open(clip, tool, range);
+}
+
+// 1.20 free time
+thread_local! {
+    static FREE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// FREE TIME: TEMPO FROM PLAYING for the guide's take `clip`, with KEEP
+/// (the map, and FREE TIME off: later takes follow it) and DISCARD.
+pub fn open_free_time(clip: u32) {
+    open(clip, Tool::Beats, None);
+    FREE.with(|f| f.set(true));
+}
+
+fn take_free() -> bool {
+    FREE.with(|f| f.replace(false))
 }
 
 /// The tool asked for (once).
@@ -800,6 +818,9 @@ pub struct Dialog {
     bf: Option<bassfollow::State>,
     // 1.13.0 trigger
     tg: Option<trigger::State>,
+    // 1.20 free time
+    /// Opened after a FREE TIME take: KEEP and DISCARD.
+    free: bool,
 }
 
 /// The settings each tool has.
@@ -1258,6 +1279,7 @@ impl Dialog {
             tex: None,
             tex_preset: 1,
             also: take_also(),
+            free: tool == Tool::Beats && take_free(),
             midi: false,
             noise: ctx.project.noise.as_deref().cloned(),
             q2: Default::default(),
@@ -1327,6 +1349,7 @@ impl Dialog {
             tex: None,
             tex_preset: 1,
             also: take_also(),
+            free: false,
             midi: true,
             noise: None,
             q2: Default::default(),
@@ -1889,6 +1912,12 @@ impl Dialog {
             self.tt_play(ctx);
             return;
         }
+        // 1.20 free time: the take with a click on the map found (A/B:
+        // the map as it is).
+        if self.tool == Tool::Beats {
+            self.beats_play(ctx);
+            return;
+        }
         // 1.12.0 bass-follow: the sources with the line, or alone.
         if self.tool == Tool::BassFollow {
             self.bf_play(ctx);
@@ -2000,7 +2029,75 @@ impl Dialog {
         // 1.5.1: only the take's span changes (groove/span.rs).
         let times = crate::groove::smoothed(&times, smooth);
         let m = crate::groove::span::span_map(ctx.project, &times, num, q, down, 0.002)?;
-        Ok((crate::groove::span::span_ops(ctx.project, &m), m.shift))
+        let mut ops = crate::groove::span::span_ops(ctx.project, &m);
+        // 1.20 free time: KEEP turns FREE TIME off in the same step, so
+        // what is recorded next follows the map (with the click).
+        if self.free {
+            let mut click = ctx.project.click.clone();
+            click.free_time = false;
+            ops.push(Op::SetClick { click });
+        }
+        Ok((ops, m.shift))
+    }
+
+    // 1.20 free time
+    /// PREVIEW of TEMPO FROM PLAYING: the take (at most two minutes) with
+    /// a click on the map APPLY (KEEP) would set, or on the map as it is
+    /// (A/B).
+    fn beats_play(&mut self, ctx: &Ctx) {
+        let (Some(d), Some(new), Preview::Beats(b)) = (&self.data, self.listen, &self.preview)
+        else {
+            return;
+        };
+        let rate = ctx.project.sample_rate.max(8000);
+        let time = if new {
+            let Ok((ops, _)) = self.beats_ops(ctx, b) else {
+                return;
+            };
+            let mut p = ctx.project.clone();
+            for op in &ops {
+                let _ = crate::ops::apply(&mut p, op);
+            }
+            p.time
+        } else {
+            ctx.project.time.clone()
+        };
+        // After a KEEP that moves everything later (whole bars lead in),
+        // the take sounds that much later on the new map.
+        let s_old = ctx.tm.beat_to_sample(self.clip_start(ctx)) + self.range.0 as f64;
+        let shift = if new {
+            self.beats_ops(ctx, b).map(|x| x.1).unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        let s0 = (s_old + shift * rate as f64).max(0.0) as u64;
+        let n = d.mono.len().min(120 * rate as usize);
+        let x = tempotrack::with_click(&d.mono[..n], s0, &time, rate);
+        let path = self.listen_path(new);
+        if crate::engine::media::write_wav_f32(&path, rate, &[&x]).is_ok() {
+            self.sends
+                .push(Action::Send(ToEngine::Audition { path: Some(path) }));
+        }
+    }
+
+    #[cfg(test)]
+    fn clone_discarded(&self) -> String {
+        match self.discarded().first() {
+            Some(Action::Say(s)) => s.clone(),
+            _ => String::new(),
+        }
+    }
+
+    /// CANCEL or Escape: after a FREE TIME take, DISCARD says what stays.
+    fn discarded(&self) -> Vec<Action> {
+        if self.free {
+            vec![Action::Say(
+                "FREE TIME: the tempo map was not changed; FREE TIME stays on (RECORD > FREE TIME RECORDING turns it off)"
+                    .into(),
+            )]
+        } else {
+            Vec::new()
+        }
     }
 
     /// A line under the preview: what APPLY will do.
@@ -2425,6 +2522,15 @@ impl Dialog {
                 return Some(Hit::Save);
             }
         }
+        // 1.20 free time: TEMPO FROM PLAYING's PREVIEW and A/B.
+        if self.tool == Tool::Beats && matches!(self.preview, Preview::Beats(_)) {
+            if l.listen.contains(x, y) {
+                return Some(Hit::Listen);
+            }
+            if l.ab.contains(x, y) {
+                return Some(Hit::Ab);
+            }
+        }
         // 1.11.0 tempo-from: its PREVIEW and A/B.
         if self.tool == Tool::TempoTrack && self.tt_found() {
             if l.listen.contains(x, y) {
@@ -2611,7 +2717,7 @@ impl Dialog {
             return None;
         }
         match k.key {
-            Some(Key::Escape) => return Some(Vec::new()),
+            Some(Key::Escape) => return Some(self.discarded()),
             Some(Key::Enter) => return self.apply(ctx),
             // 1.5.1 vocal
             _ if self.tool.is_vocal()
@@ -2670,7 +2776,7 @@ impl Dialog {
             }
             _ if matches!(
                 self.tool,
-                Tool::Quantize | Tool::TempoTrack | Tool::BassFollow | Tool::Trigger
+                Tool::Quantize | Tool::TempoTrack | Tool::BassFollow | Tool::Trigger | Tool::Beats
             ) && !k.ctrl
                 && !k.alt
                 && matches!(k.text.as_deref(), Some(" " | "a" | "A")) =>
@@ -2736,7 +2842,7 @@ impl Dialog {
                 }
                 match self.hit(area, m.x, m.y) {
                     Some(Hit::Apply) => return self.apply(ctx),
-                    Some(Hit::Cancel) => return Some(Vec::new()),
+                    Some(Hit::Cancel) => return Some(self.discarded()),
                     Some(Hit::Listen) => self.toggle_listen(ctx),
                     Some(Hit::Ab) => self.flip_ab(ctx),
                     // 1.11.0 quant2
@@ -3117,7 +3223,11 @@ impl Dialog {
                 Ok((ops, shift)) => {
                     let (a, z) = self.beats_bpm(ctx, b).unwrap_or((0.0, 0.0));
                     out.push(Action::Op(Op::Batch { ops }));
-                    out.push(Action::Say(if shift > 0.0005 {
+                    out.push(Action::Say(if self.free {
+                        format!(
+                            "FREE TIME: the tempo map follows the playing ({a:.1} to {z:.1} BPM) and FREE TIME is off: the click and later takes follow the map (Ctrl+Z undoes)"
+                        )
+                    } else if shift > 0.0005 {
                         format!(
                             "The tempo map follows the playing ({a:.1} to {z:.1} BPM); everything moved {shift:.2} s later so whole bars lead in (Ctrl+Z undoes)"
                         )
@@ -3176,7 +3286,11 @@ impl Dialog {
             Align::Left,
             pal.text,
             1.0,
-            &format!("{}  ·  {}", self.tool.name(), self.name),
+            &if self.free {
+                format!("FREE TIME: {}  ·  {}", self.tool.name(), self.name)
+            } else {
+                format!("{}  ·  {}", self.tool.name(), self.name)
+            },
         );
         w::text_in(
             c,
@@ -3268,11 +3382,12 @@ impl Dialog {
                 false,
             );
         }
+        // 1.20 free time: KEEP and DISCARD after a FREE TIME take.
         w::button(
             c,
             l.cancel,
             pal,
-            "CANCEL",
+            if self.free { "DISCARD" } else { "CANCEL" },
             self.hover == Some(Hit::Cancel),
             false,
         );
@@ -3280,10 +3395,35 @@ impl Dialog {
             c,
             l.apply,
             pal,
-            "APPLY",
+            if self.free { "KEEP" } else { "APPLY" },
             self.hover == Some(Hit::Apply),
             ready,
         );
+        if self.tool == Tool::Beats && matches!(self.preview, Preview::Beats(_)) {
+            w::button(
+                c,
+                l.listen,
+                pal,
+                if self.listen.is_some() {
+                    "STOP"
+                } else {
+                    "PREVIEW"
+                },
+                self.hover == Some(Hit::Listen),
+                self.listen.is_some(),
+            );
+            w::button(
+                c,
+                l.ab,
+                pal,
+                match self.listen {
+                    Some(false) => "A/B: MAP AS IT IS",
+                    _ => "A/B: MAP FOUND",
+                },
+                self.hover == Some(Hit::Ab),
+                self.listen == Some(false),
+            );
+        }
         if self.tool == Tool::Quantize && self.data.is_some() {
             w::button(
                 c,
@@ -5130,6 +5270,67 @@ mod tests {
     use crate::ui::edit_tests::{demo, tmpdir, Fx, AUDIO};
 
     /// The dialog for `tool` on the demo's voice clip, analysed.
+    // 1.20 free time
+    /// After a FREE TIME take: TEMPO FROM PLAYING with PREVIEW (a click on
+    /// the map found), KEEP (the map and FREE TIME off, one step) and
+    /// DISCARD (nothing changes, FREE TIME stays on).
+    #[test]
+    fn free_time_offers_tempo_from_playing_with_preview_keep_and_discard() {
+        let dir = tmpdir("free-time-dialog");
+        let mut fx = demo(&dir);
+        let mut x = vec![0.0f32; 48_000 * 8];
+        for k in 0..12 {
+            burst(&mut x, 12_000 + k * 28_800, 0.6, 1500.0);
+        }
+        with_sound(&mut fx, &x);
+        fx.p.click.free_time = true;
+        open_free_time(AUDIO);
+        let r = take_request().expect("asked");
+        assert_eq!(r.tool, Tool::Beats);
+        let ctx = fx.ctx();
+        let mut out = Vec::new();
+        let mut d = Dialog::new(r, &ctx, &mut out).expect("a dialog");
+        while d.busy() {
+            d.poll(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(d.free);
+        // The next dialog is a plain one again.
+        assert!(!take_free());
+        // PREVIEW: the take with the click on the map found.
+        let space = KeyEvent {
+            text: Some(" ".into()),
+            ..Default::default()
+        };
+        assert!(d.key(&space, &ctx).is_none());
+        let sent = std::mem::take(&mut d.sends);
+        let path = sent.iter().find_map(|a| match a {
+            Action::Send(ToEngine::Audition { path: Some(p) }) => Some(p.clone()),
+            _ => None,
+        });
+        let path = path.expect("a preview");
+        let m = crate::engine::media::Media::open(&path).expect("preview wav");
+        assert!(m.frames > 48_000, "{}", m.frames);
+        let _ = std::fs::remove_file(&path);
+        // DISCARD says what stays.
+        let said = d.clone_discarded();
+        assert!(said.contains("FREE TIME stays on"), "{said}");
+        // KEEP: the map and FREE TIME off in one undo step.
+        let out = d.apply(&ctx).expect("kept");
+        let batch = ops(&out);
+        let Some(Op::Batch { ops: inner }) = batch.first() else {
+            panic!("{out:?}")
+        };
+        assert!(inner
+            .iter()
+            .any(|o| matches!(o, Op::SetClick { click } if !click.free_time)));
+        assert!(
+            inner.iter().any(|o| !matches!(o, Op::SetClick { .. })),
+            "the map changes"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn ready(fx: &Fx, tool: Tool) -> Dialog {
         let ctx = fx.ctx();
         let mut out = Vec::new();

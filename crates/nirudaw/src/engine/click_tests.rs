@@ -310,3 +310,17 @@ fn old_projects_load_with_the_old_click() {
     .unwrap();
     let _: crate::ops::Op = serde_json::from_str(&s).unwrap();
 }
+
+// 1.20 free time
+#[test]
+fn free_time_recording_has_no_click_and_the_click_comes_back_after() {
+    let mut p = click_project(ClickSound::Wood);
+    assert!(peak(&play(&p, 60)) > 0.05, "the click sounds");
+    p.click.free_time = true;
+    assert!(
+        play(&p, 60).iter().all(|v| *v == 0.0),
+        "no click in FREE TIME"
+    );
+    p.click.free_time = false;
+    assert!(peak(&play(&p, 60)) > 0.05, "back after KEEP or off");
+}

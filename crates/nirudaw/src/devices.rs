@@ -396,6 +396,11 @@ pub struct Settings {
         skip_serializing_if = "crate::assist::AssistSettings::is_default"
     )]
     pub assist: crate::assist::AssistSettings,
+    // 1.20 recover
+    /// A second copy of every recording goes to this folder (another
+    /// disk), under the project's folder name; absent: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub second_copy: Option<String>,
     /// 1.5.2 perf-ui: what this machine measured at the first start (the
     /// profile and its suggestions, `crate::machine`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -432,6 +437,7 @@ impl Default for Settings {
             render_ahead_ms: None,
             ahead_threads: None,
             assist: Default::default(),
+            second_copy: None,
             machine: None,
         }
     }
