@@ -80,6 +80,7 @@ pub mod quantize; // 1.11.0 quant2
 pub mod quitsig; // 1.12.1 quit
 pub mod recmode;
 pub mod recsafety;
+pub mod release; // 1.19 export
 pub mod retime;
 pub mod rpp;
 pub mod scales;

@@ -518,6 +518,8 @@ enum SongMenu {
     Go,
     Colour,
     Album,
+    /// 1.19 export: RELEASE INFO... (the Export panel's tab).
+    Info,
 }
 
 /// What a colour menu colours.
@@ -3073,6 +3075,11 @@ impl RecordView {
             SongMenu::Album => {
                 // 1.11.0 export: Export opens on SONGS.
                 super::panels::open_on_songs();
+                self.reqs.borrow_mut().push(Req::Open(PanelKind::Export))
+            }
+            SongMenu::Info => {
+                // 1.19 export: Export opens on RELEASE INFO.
+                super::panels::open_on_info();
                 self.reqs.borrow_mut().push(Req::Open(PanelKind::Export))
             }
         }
@@ -7722,13 +7729,13 @@ impl RecordView {
     }
 
     /// A row of the clip menu picked (the menu, TOOLS or COMMANDS) for
-    /// `clip` (and the selection it is in); `at`: where a menu that
-    /// follows opens.
+    /// `clip` (and the selection it is in); `_at`: where a menu that
+    /// follows would open (1.19: EXPORT CLIP... opens the Export panel).
     fn clip_pick(
         &mut self,
         clip: u32,
         a: super::clipmenu::ClipAct,
-        at: (f32, f32),
+        _at: (f32, f32),
         ctx: &Ctx,
         out: &mut Vec<Action>,
     ) {
@@ -7780,16 +7787,10 @@ impl RecordView {
                     self.comp_open.insert(t);
                 }
             }
-            Local::Export(track, clips) => {
-                if let Some(t) = ctx.project.track(track) {
-                    self.track_menu = Some(super::trackmenu::TrackMenu::export_clips(
-                        t,
-                        &clips,
-                        at.0,
-                        at.1,
-                        self.last_r.get(),
-                    ));
-                }
+            // 1.19 export: EXPORT CLIP... opens the Export panel on EACH
+            // CLIP with the clips.
+            Local::Export(_track, clips) => {
+                super::panels::open_on_clips(clips);
             }
             Local::Color(ids, ci) => Self::apply_color(&ColorOf::Clips(ids), ci, ctx, out),
             Local::ClearSel => self.sel = None,
@@ -11171,6 +11172,11 @@ fn song_items(s: &Song, ctx: &Ctx) -> Vec<(String, MenuAct)> {
     v.push((
         "EXPORT ALBUM (ONE FILE PER SONG)...".into(),
         MenuAct::SongEdit(id, SongMenu::Album),
+    ));
+    // 1.19 export: titles, ISRCs, pregaps and the album's info.
+    v.push((
+        "RELEASE INFO...".into(),
+        MenuAct::SongEdit(id, SongMenu::Info),
     ));
     let rest: Vec<Song> = p.songs.iter().filter(|q| q.id != id).cloned().collect();
     v.push((

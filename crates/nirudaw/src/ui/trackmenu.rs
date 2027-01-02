@@ -34,6 +34,8 @@ pub enum Item {
     RenderDry,
     /// EXPORT TRACK...: the menu turns into the export choices.
     ExportTrack,
+    /// 1.19 export: ANALYSE LOUDNESS of the track (with its effects).
+    AnalyseLoud,
     /// Edit groups (`groups`): with the next track, with the armed
     /// tracks, into group n, out, the whole group apart, and group
     /// editing off or on again for a while.
@@ -293,6 +295,7 @@ impl Item {
             Item::Render => "RENDER IN PLACE",
             Item::RenderDry => "RENDER IN PLACE, DRY",
             Item::ExportTrack => "EXPORT TRACK...",
+            Item::AnalyseLoud => "ANALYSE LOUDNESS",
             Item::GroupNext => "GROUP WITH THE NEXT TRACK",
             Item::GroupArmed => "GROUP WITH THE ARMED TRACKS",
             Item::Join(g) => JOIN.get(g as usize - 1).copied().unwrap_or("JOIN GROUP"),
@@ -1148,12 +1151,10 @@ impl TrackMenu {
     fn choose(&mut self, p: Pos) -> Out {
         match p {
             Pos::Swatch(k) => Out::Pick(Pick::Color(k as u8)),
+            // 1.19 export: the Export panel opens set for this track.
             Pos::Item(i) if self.items[i] == Item::ExportTrack => {
-                let e =
-                    super::trackexport::open(&self.name, &[], self.at.x, self.at.y, self.bounds);
-                self.at = e.at;
-                self.export = Some(e);
-                Out::Keep
+                super::panels::open_on_track(self.track);
+                Out::Pick(Pick::Export)
             }
             Pos::Item(i) => match self.items[i] {
                 // 1.17 drums: "Restore the source track NAME?" first.
@@ -1264,7 +1265,13 @@ impl TrackMenu {
                 // 1.6.6 tracks
                 Item::RenderMenu => {
                     self.main = std::mem::take(&mut self.items);
-                    self.items = vec![Item::Render, Item::RenderDry, Item::ExportTrack, Item::Back];
+                    self.items = vec![
+                        Item::Render,
+                        Item::RenderDry,
+                        Item::ExportTrack,
+                        Item::AnalyseLoud,
+                        Item::Back,
+                    ];
                     self.hover = Some(Pos::Item(0));
                     self.fit();
                     Out::Keep
@@ -1565,6 +1572,10 @@ pub fn act(
         }
         // The track menu turns into the export choices itself.
         Pick::Item(Item::ExportTrack) | Pick::Item(Item::RenderMenu) => {}
+        // 1.19 export
+        Pick::Item(Item::AnalyseLoud) => out.push(Action::Send(ToEngine::AnalyseLoudness {
+            what: crate::release::LoudWhat::Track(id),
+        })),
         // 1.6.6 tracks
         Pick::Item(Item::InsertBelow) => {
             let inputs = super::record::INPUTS.with(|c| c.get());
@@ -1856,6 +1867,9 @@ pub fn act(
                     "Exporting {} to the export folder ...",
                     super::widgets::track_name(track)
                 )));
+            } else {
+                // 1.19 export: the panel opens (`panels::open_on_track`).
+                out.push(Action::Redraw);
             }
         }
         Pick::Item(Item::Delete) => {
@@ -2175,7 +2189,13 @@ mod tests {
         assert_eq!(m.click(rr.cx(), rr.cy()), Out::Keep);
         assert_eq!(
             m.items,
-            vec![Item::Render, Item::RenderDry, Item::ExportTrack, Item::Back]
+            vec![
+                Item::Render,
+                Item::RenderDry,
+                Item::ExportTrack,
+                Item::AnalyseLoud,
+                Item::Back
+            ]
         );
     }
 

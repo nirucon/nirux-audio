@@ -43,7 +43,10 @@ pub use projtpl_page::save_template_next;
 #[cfg(test)]
 mod strips_shots; // 1.8.0 strips // 1.9.0 hw
 pub use assist_page::{assist_outs, AHit};
-pub use export_page::{open_on, open_on_songs, open_on_versions, Rng as ExportRng};
+pub use export_page::{
+    open_on, open_on_clips, open_on_info, open_on_songs, open_on_track, open_on_versions,
+    smart_default, take_open_request, Rng as ExportRng, Source as ExportSource,
+};
 pub use strips_page::SHit; // 1.11.0 export
 
 /// What a panel wants done.
@@ -99,6 +102,9 @@ enum Field {
     /// name.
     TplName,
     TplRename,
+    // 1.19 export
+    /// Export > RELEASE INFO: field `n` (the album's, then per song).
+    Rel(u16),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -206,9 +212,7 @@ enum Hit {
     // 1.5.0 recmode
     RecMode(u8),
     AutoReview,
-    What(ExportWhat),
     Format(ExportFormat),
-    Norm(Option<f32>),
     /// EXPORT ALBUM: the gap after each song (steps 0, 2, 4 s).
     Gap,
     // 1.11.0 export
@@ -1034,7 +1038,11 @@ impl Panels {
 
     fn field(&mut self, c: &mut Canvas, r: R, pal: &Palette, f: Field) {
         let focused = self.focus == Some(f);
+        if let Field::Rel(i) = f {
+            self.rel_edit(i);
+        }
         let ed = match f {
+            Field::Rel(i) => &self.ex.rel[i as usize],
             Field::SaveAs => &self.save_as,
             Field::NewName => &self.new_name,
             Field::Filter => &self.filter,
@@ -1063,6 +1071,7 @@ impl Panels {
 
     fn edit_mut(&mut self, f: Field) -> &mut TextEdit {
         match f {
+            Field::Rel(i) => self.rel_edit(i),
             Field::SaveAs => &mut self.save_as,
             Field::NewName => &mut self.new_name,
             Field::Filter => &mut self.filter,
@@ -4894,6 +4903,11 @@ impl Panels {
         if self.ex_key(k, &kind, ctx, out) {
             return true;
         }
+        // 1.19 export: keys 1 to 7 choose the RANGE; RELEASE INFO's
+        // fields go on with Enter and Tab.
+        if kind == PanelKind::Export && self.export_key(k, st, ctx, out) {
+            return true;
+        }
         if k.key == Some(Key::Escape) {
             if self.focus.is_some()
                 && !matches!(
@@ -5087,6 +5101,10 @@ impl Panels {
             let taken = edit_key(self.edit_mut(f), k);
             if taken {
                 self.focus = Some(f);
+                // 1.19 export: RELEASE INFO is kept as it is typed.
+                if matches!(f, Field::Rel(_)) && self.edit_mut(f).text() != before {
+                    self.rel_typed(ctx, out);
+                }
                 if f == Field::Filter && self.filter.text() != before {
                     self.sel = 0;
                     self.scroll = 0;
@@ -5619,12 +5637,10 @@ impl Panels {
                 c.loop_takes = !c.loop_takes;
                 out.push(PanelOut::Op(Op::SetClick { click: c }));
             }
-            Hit::What(x) => self.what = x,
             Hit::Format(f) => self.format = f,
             Hit::NoMp3 => out.push(PanelOut::Say(crate::mp3::MISSING_HINT.into(), true)),
             // 1.11.0 nav: taken in `mouse` (never activated).
             Hit::ListBar(..) => {}
-            Hit::Norm(n) => self.norm = n,
             Hit::Gap => {
                 self.gap = match self.gap as u32 {
                     0 => 2.0,

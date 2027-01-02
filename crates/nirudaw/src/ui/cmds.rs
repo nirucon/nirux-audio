@@ -495,26 +495,22 @@ fn layout() -> Vec<(&'static str, Vec<T>)> {
     ]
 }
 
-/// The QUICK MASTER bundles (one click, a folder of files).
+/// The QUICK MASTER bundles (one click, a folder of files; 1.19 export:
+/// the deliverables, MP3 320, VINYL, TAPE and ALL).
 fn quick_master() -> Vec<T> {
-    vec![
-        A(
-            "QUICK MASTER: BANDCAMP",
-            AppCmd::Export(ExportAt::Bundle(crate::ipc::Bundle::Bandcamp)),
-        ),
-        A(
-            "QUICK MASTER: STREAMING",
-            AppCmd::Export(ExportAt::Bundle(crate::ipc::Bundle::Streaming)),
-        ),
-        A(
-            "QUICK MASTER: CD",
-            AppCmd::Export(ExportAt::Bundle(crate::ipc::Bundle::Cd)),
-        ),
-        A(
-            "QUICK MASTER: DEMO",
-            AppCmd::Export(ExportAt::Bundle(crate::ipc::Bundle::Demo)),
-        ),
+    use crate::ipc::Bundle as B;
+    [
+        ("QUICK MASTER: BANDCAMP", B::Bandcamp),
+        ("QUICK MASTER: STREAMING", B::Streaming),
+        ("QUICK MASTER: MP3 320", B::Demo),
+        ("QUICK MASTER: CD", B::Cd),
+        ("QUICK MASTER: VINYL", B::Vinyl),
+        ("QUICK MASTER: TAPE", B::Tape),
+        ("QUICK MASTER: ALL DELIVERABLES", B::All),
     ]
+    .into_iter()
+    .map(|(n, b)| A(n, AppCmd::Export(ExportAt::Bundle(b))))
+    .collect()
 }
 
 /// The kinds of the TOOLS menu, in order.
@@ -628,9 +624,9 @@ fn app_why_not(a: AppCmd, h: &Here) -> Option<String> {
         AppCmd::Export(ExportAt::Parts) if ctx.project.parts.is_empty() => {
             say("No parts: double-click Record's parts lane first")
         }
-        AppCmd::Export(ExportAt::Bundle(
-            crate::ipc::Bundle::Bandcamp | crate::ipc::Bundle::Demo,
-        )) if !crate::mp3::available() => say(crate::mp3::MISSING_HINT),
+        AppCmd::Export(ExportAt::Bundle(b)) if b.needs_mp3() && !crate::mp3::available() => {
+            say(crate::mp3::MISSING_HINT)
+        }
         // 1.17 drums
         AppCmd::BakeAllDrums if crate::drumkit::bake::drum_targets(ctx.project).is_empty() => {
             say("No drum track to bake: a NIRUDRUMS track with notes")

@@ -174,6 +174,13 @@ pub enum ClipAct {
     Curve(u8),
     Gain(f32),
     Normalize,
+    // 1.19 export
+    /// NORMALIZE to this many LUFS (integrated).
+    NormLufs(i8),
+    /// NORMALIZE: MATCH SELECTED (every clip as loud as the first).
+    NormMatch,
+    /// ANALYSE LOUDNESS of the clips.
+    AnalyseLoud,
     Fx(ClipFx),
     Take(usize),
     CompLanes,
@@ -795,6 +802,25 @@ fn clip_rows(clip: &Clip, ctx: &Ctx, here: Option<f64>) -> Vec<Row<ClipAct>> {
         ));
     }
     v.push(Row::item("NORMALIZE", ClipAct::Normalize));
+    // 1.19 export: NORMALIZE to a loudness or to the first clip; ANALYSE
+    // LOUDNESS.
+    let audio = clips.iter().filter(|c| !c.is_midi()).count();
+    if audio > 0 {
+        let mut norm: Vec<Row<ClipAct>> = [-14i8, -18, -23]
+            .iter()
+            .map(|l| Row::item(format!("NORMALIZE TO {l} LUFS"), ClipAct::NormLufs(*l)))
+            .collect();
+        norm.push(if audio > 1 {
+            Row::item(
+                "MATCH SELECTED (NORMALIZE TO THE FIRST)",
+                ClipAct::NormMatch,
+            )
+        } else {
+            Row::off("MATCH SELECTED (NORMALIZE TO THE FIRST)")
+        });
+        v.push(Row::sub("NORMALIZE TO LOUDNESS", norm));
+        v.push(Row::item("ANALYSE LOUDNESS", ClipAct::AnalyseLoud));
+    }
     v.push(Row::item("REVERSE", ClipAct::Fx(ClipFx::Reverse)));
     v.push(Row::sub(
         "CLIP FX",
@@ -1242,6 +1268,28 @@ pub fn act(a: &ClipAct, clip: u32, ctx: &Ctx, out: &mut Vec<Action>) -> Local {
                 out.push(Action::Send(ToEngine::Normalize { clips: audio }));
             }
         }
+        // 1.19 export
+        ClipAct::NormLufs(_) | ClipAct::NormMatch | ClipAct::AnalyseLoud => {
+            // The clip clicked first (MATCH matches the others to it).
+            let mut audio: Vec<u32> = vec![clip];
+            audio.extend(ids.iter().copied().filter(|id| *id != clip));
+            audio.retain(|id| p.find_clip(*id).is_some_and(|(_, c)| !c.is_midi()));
+            if !audio.is_empty() {
+                out.push(Action::Send(match a {
+                    ClipAct::NormLufs(l) => ToEngine::NormalizeLoud {
+                        clips: audio,
+                        lufs: Some(*l as f32),
+                    },
+                    ClipAct::NormMatch => ToEngine::NormalizeLoud {
+                        clips: audio,
+                        lufs: None,
+                    },
+                    _ => ToEngine::AnalyseLoudness {
+                        what: crate::release::LoudWhat::Clips(audio),
+                    },
+                }));
+            }
+        }
         ClipAct::Fx(fx) => {
             for id in &ids {
                 out.push(Action::Send(ToEngine::ClipFx { clip: *id, fx: *fx }));
@@ -1330,12 +1378,13 @@ pub fn act(a: &ClipAct, clip: u32, ctx: &Ctx, out: &mut Vec<Action>) -> Local {
                 }));
             }
         }
+        // 1.19 export: every selected clip goes to EACH CLIP.
         ClipAct::Export => {
             if let Some((t, _)) = p.find_clip(clip) {
                 let on: Vec<u32> = ids
                     .iter()
                     .copied()
-                    .filter(|id| p.find_clip(*id).is_some_and(|(x, _)| x.id == t.id))
+                    .filter(|id| p.find_clip(*id).is_some())
                     .collect();
                 return Local::Export(t.id, on);
             }

@@ -63,6 +63,63 @@
   so a 1.19 project without them opens in 1.18 unchanged; 1.18 ignores
   them when present (and drops them if it saves the project).
 
+## Unreleased (NIRUDAW 1.19, Track C: export, mastering, loudness)
+
+### Export
+
+- **One Export panel for every export.** RANGE (keys 1 to 7): PROJECT,
+  SELECTION, LOOP, SONGS, PARTS, **MARKERS** (a file from each marker to
+  the next) and **SIDES** (the songs on the sides of a 12", 10", 7" or a
+  C46, C60 or C90 tape, a file per side, with warnings for long sides,
+  odd record sides and more than one tape). SOURCE: MIX, **PICKED
+  TRACKS** (one submix, through the master, with effects or dry),
+  STEMS (optionally **through the master**), **BUS STEMS** (busses and
+  returns only) and **EACH CLIP**. EXPORT TRACK... and EXPORT CLIP...
+  open the panel set for the track or the clips instead of their own
+  menus. Ctrl+E chooses from what is selected: a time selection, the
+  selected clips (each clip on its own when they share a track), the
+  songs, else the project with TAIL AUTO.
+- **The summary sentence** above EXPORT says what will be written (files,
+  range, source, format, level, tail, length in all); `nirudaw export`
+  prints it too.
+- **Genre levels**: AMBIENT -14, PAGAN -13, INDUSTRIAL -11, DOOM -10.5
+  and BLACK -10 LUFS, all -1 dBTP, with master presets of the same names
+  (DARK AMBIENT -14, PAGAN ACOUSTIC -13, DEATH INDUSTRIAL -11, DOOM
+  DEATH-DOOM -10.5, BLACK METAL -10) built on NIRUMASTER's genre presets.
+- **Deliverables**: BANDCAMP, STREAMING (how loud Spotify, YouTube,
+  Tidal, Amazon, Deezer, Apple Music and SoundCloud play it), **MP3 320**
+  (was DEMO), CD (at most -0.3 dBTP; with songs also the album as one
+  WAV with a CUE sheet with CD-TEXT and ISRCs, and a DDP image),
+  **VINYL** (1.75 LU under, bass mono below 150 Hz, sibilance tamed, a
+  file per side), **TAPE** (2.5 LU under, a gentle top, sides A and B, a
+  mono check) and **ALL** (every one, a folder each).
+- **ONE FILE + CUE**: SONGS can also write the album as one continuous
+  file with a CUE sheet.
+- **RELEASE INFO** tab: artist, album, year, genre, UPC/EAN, cover and
+  comment, and per song title, ISRC and pregap; written as BWF bext,
+  LIST/INFO and axml (WAV), Vorbis comments and PICTURE (FLAC) and
+  ID3v2.3 with APIC (MP3). Invalid ISRCs and UPCs are named and left
+  out. A `cover.jpg` or `cover.png` in the project folder is used when
+  no cover is set.
+- **QUEUE** tab: ADD TO QUEUE keeps an export as a named recipe in the
+  project; RUN, RUN ALL, REMOVE and the built-in ALL DELIVERABLES.
+  `nirudaw export DIR --queue` runs it, `--recipe NAME` one recipe.
+- **RELEASE CHECK** also says the dynamics left (PLR, LRA) and warns
+  when a master is too flat for its genre.
+- **Loudness tools**: next to NORMALIZE (the peak to -1 dBFS) the clip
+  menu has NORMALIZE TO LOUDNESS: -14, -18 or -23 LUFS, or MATCH
+  SELECTED (every clip as loud as the first), as clip gain in one undo
+  step, with a note when a clip then peaks over 0 dBFS. ANALYSE LOUDNESS
+  for clips (clip menu), a track (track menu, RENDER submenu) and the
+  mix over a range (Export panel): LUFS-I, S-max, M-max, LRA and true
+  peak.
+- `nirudaw export` flags: `--bundle mp3|vinyl|tape|all`, `--genre`,
+  `--markers`, `--sides`, `--album-file`, `--picked`, `--sound`,
+  `--only`, `--bus-stems`, `--stems-master`, `--each-clip`, `--queue`,
+  `--recipe`.
+- Older projects open unchanged: the release info and the queue are
+  new optional fields.
+
 ## 0.68.0 (2027-01-01, NIRUDAW 1.18.0)
 
 ### Anticipative rendering

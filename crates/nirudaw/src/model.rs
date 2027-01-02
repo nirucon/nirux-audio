@@ -2052,6 +2052,11 @@ pub struct Project {
     /// a slot not here is at 100 %. Empty in projects from before.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub fx_mix: std::collections::BTreeMap<u32, f32>,
+    // 1.19 export
+    /// The release info (album, songs' titles, ISRCs, cover) and the
+    /// export queue (`release`; None: never used).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<Box<crate::release::Release>>,
 }
 
 impl Project {
@@ -2103,6 +2108,7 @@ impl Project {
             feel: None,
             mixing: None,
             fx_mix: std::collections::BTreeMap::new(),
+            release: None,
         }
     }
 

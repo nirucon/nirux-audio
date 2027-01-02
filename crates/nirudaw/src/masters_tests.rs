@@ -9,7 +9,11 @@ fn master_plugins(p: &Project) -> Vec<String> {
 
 #[test]
 fn every_master_preset_builds_its_plugin() {
-    assert_eq!(TARGETS.len(), 9);
+    assert_eq!(TARGETS.len(), 14);
+    // 1.19 export: every genre has its master.
+    for g in crate::release::GENRES {
+        assert!(target(g.target).is_some(), "{}", g.target);
+    }
     assert_eq!(CHARACTERS.len(), OLD_CHARACTERS + RACK_CHARACTERS.len());
     for t in TARGETS {
         let st = target_state(t).unwrap_or_else(|| panic!("{}", t.name));

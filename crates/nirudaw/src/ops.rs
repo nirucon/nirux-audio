@@ -495,6 +495,12 @@ pub enum Op {
         #[serde(default)]
         mixing: Option<crate::mixversions::Mixing>,
     },
+    // 1.19 export
+    /// The release info and the export queue (`release`).
+    SetRelease {
+        #[serde(default)]
+        release: Option<crate::release::Release>,
+    },
     /// FEEL off (or on again) for these clips without baking.
     ClipFeel {
         clips: Vec<u32>,
@@ -600,6 +606,8 @@ impl Op {
             Op::SetAmount { index, .. } => Some(format!("amount:{index}")),
             // 1.16 feel: a knob's drag is one step.
             Op::SetFeel { .. } => Some("feel".into()),
+            // 1.19 export: typing the release info is one step.
+            Op::SetRelease { .. } => Some("release".into()),
             Op::SetClickLevel { .. } => Some("click:level".into()),
             // 1.19 editx
             Op::SetNotes { .. } => Some("notes:project".into()),
@@ -738,6 +746,7 @@ impl Op {
             },
             Op::BakeFeel { .. } => "Bake feel".into(),
             Op::SetMixing { .. } => "Mix versions".into(),
+            Op::SetRelease { .. } => "Release info".into(),
             Op::RestoreFeel { .. } => "Restore pre-feel".into(),
             Op::DiscardPreFeel { .. } => "Discard pre-feel".into(),
             Op::ClipFeel { off: true, .. } => "Feel off for clip".into(),
@@ -1899,6 +1908,10 @@ fn apply_op(p: &mut Project, op: &Op) -> Result<(), String> {
             for (id, st) in states {
                 p.slot_mut(*id).ok_or("no such plugin")?.state = st.clone();
             }
+        }
+        // 1.19 export
+        Op::SetRelease { release } => {
+            p.release = release.clone().filter(|r| !r.is_empty()).map(Box::new);
         }
         // 1.17 mix
         Op::SetMixing { mixing } => {

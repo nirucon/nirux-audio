@@ -296,6 +296,10 @@ fn bext_body(m: &WavMeta, rate: u32, channels: u16, format: SampleFormat) -> Vec
 
 /// The LIST/INFO body ("INFO" and the subchunks), or None when empty.
 fn info_body(m: &WavMeta, isrc: &str) -> Vec<u8> {
+    info_body_by(m, isrc, "NIRUMASTERLAB")
+}
+
+fn info_body_by(m: &WavMeta, isrc: &str, software: &str) -> Vec<u8> {
     let mut b = b"INFO".to_vec();
     for (id, v) in [
         (b"INAM", m.title.as_str()),
@@ -307,7 +311,7 @@ fn info_body(m: &WavMeta, isrc: &str) -> Vec<u8> {
         (b"ITRK", m.track.as_str()),
         (b"ICOP", m.copyright.as_str()),
         (b"ISRC", isrc),
-        (b"ISFT", "NIRUMASTERLAB"),
+        (b"ISFT", software),
     ] {
         let v = v.trim_matches('\0');
         if v.is_empty() {
@@ -323,6 +327,36 @@ fn info_body(m: &WavMeta, isrc: &str) -> Vec<u8> {
         }
     }
     b
+}
+
+/// The metadata chunks a file with `meta` carries (bext, LIST/INFO with
+/// ISFT `software`, and axml when there is an ISRC), each padded to an
+/// even size, for a writer of its own that puts them between `fmt ` and
+/// `data` (NIRUDAW's exports). Fails on an invalid ISRC.
+pub fn meta_chunks(
+    meta: &WavMeta,
+    rate: u32,
+    channels: u16,
+    format: SampleFormat,
+    software: &str,
+) -> Result<Vec<u8>, String> {
+    let isrc = if meta.isrc.trim().is_empty() {
+        String::new()
+    } else {
+        normalize_isrc(&meta.isrc).ok_or_else(|| {
+            format!(
+                "the ISRC {} must look like CC-XXX-YY-NNNNN (for example SE-ABC-26-00001)",
+                meta.isrc.trim()
+            )
+        })?
+    };
+    let mut h = Vec::with_capacity(2048);
+    chunk(&mut h, b"bext", &bext_body(meta, rate, channels, format));
+    chunk(&mut h, b"LIST", &info_body_by(meta, &isrc, software));
+    if !isrc.is_empty() {
+        chunk(&mut h, b"axml", &axml_body(&isrc));
+    }
+    Ok(h)
 }
 
 /// The axml body carrying the ISRC as EBU Tech 3352 example 1 shows it.

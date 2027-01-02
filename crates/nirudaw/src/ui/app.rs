@@ -4242,6 +4242,11 @@ impl App {
                 self.act(out);
             }
         }
+        // 1.19 export: EXPORT TRACK..., EXPORT CLIP... and RELEASE INFO...
+        // open the Export panel set for them.
+        if super::panels::take_open_request() {
+            self.open_panel(PanelKind::Export);
+        }
     }
 
     fn panel_out(&mut self, out: Vec<PanelOut>) {

@@ -173,6 +173,42 @@ pub const TARGETS: &[Target] = &[
         preset: "Vinyl Pre-master",
         set: &[],
     },
+    // 1.19 export: the genre masters. The tone comes from the preset; the
+    // export's level (the same genre in Export) lands the loudness.
+    Target {
+        name: "DARK AMBIENT -14",
+        description: "Dark ambient and ambient towards -14 LUFS at -1 dBTP, the dynamics kept",
+        preset: "Dark Ambient Headroom",
+        set: &[("lim_ceiling", -1.0)],
+    },
+    Target {
+        name: "PAGAN ACOUSTIC -13",
+        description: "Pagan, folk and acoustic towards -13 LUFS, the drum hits left open",
+        preset: "Pagan Folk Master",
+        set: &[("lim_ceiling", -1.0)],
+    },
+    Target {
+        name: "DEATH INDUSTRIAL -11",
+        description: "Death industrial towards -11 LUFS: dense and heavy, the noise held in",
+        preset: "Death Industrial Crush",
+        set: &[("lim_ceiling", -1.0)],
+    },
+    Target {
+        name: "DOOM DEATH-DOOM -10.5",
+        description: "Doom and death/doom towards -10.5 LUFS, the low end mono and held still",
+        preset: "Doom Master Loud",
+        set: &[
+            ("lim_ceiling", -1.0),
+            ("lim_gain", 12.5),
+            ("st_mono_below", 140.0),
+        ],
+    },
+    Target {
+        name: "BLACK METAL -10",
+        description: "Black metal and post-black towards -10 LUFS, bright without fizz",
+        preset: "Black Metal Master",
+        set: &[("lim_ceiling", -1.0)],
+    },
 ];
 
 // Characters: everything else of the plugin is out, so it adds only its
