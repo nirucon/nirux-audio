@@ -205,7 +205,13 @@ fn marker_spans_run_to_the_next_marker() {
     let mut p = Project::new("Markers");
     let tm = TempoMap::new(&p.time, p.sample_rate);
     assert!(marker_spans(&p, &tm).is_empty());
-    for (i, (b, n)) in [(8.0, "Riff"), (0.0, "Intro"), (8.5, "blip"), (16.0, "")]
+    for (i, (b, n)) in [
+        (8.0, "Riff"),
+        (0.0, "Intro"),
+        (8.5, "blip"),
+        (16.0, ""),
+        (12.0, "GOOD 1"),
+    ]
         .iter()
         .enumerate()
     {
@@ -223,6 +229,11 @@ fn marker_spans_run_to_the_next_marker() {
     assert!(names.contains(&"blip"), "{names:?}");
     // "Riff" is half a beat long: left out.
     assert!(!names.contains(&"Riff"), "{names:?}");
+    // A GOOD moment marks a take, not the form: no span starts or ends
+    // there ("blip" runs on past it to 16).
+    assert!(!names.iter().any(|n| n.starts_with("GOOD")), "{names:?}");
+    let blip = s.iter().find(|x| x.0 == "blip").unwrap();
+    assert_eq!((blip.1, blip.2), (8.5, 16.0));
 }
 
 /// The release info: problems in plain words, tags with the song's title

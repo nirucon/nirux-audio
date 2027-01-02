@@ -451,30 +451,26 @@ pub fn side_warnings(sides: &[Side], m: Medium) -> Vec<String> {
 // ------------------------------------------------------------ markers
 
 /// MARKERS: one span per marker, from it to the next marker (the last to
-/// the end of the project), named after the marker ("02 Riff"); spans
-/// shorter than a beat are left out.
-///
-/// 1.19 note: Track B adds the marker-span API (`markers::spans` on
-/// rel119-b); this small function uses the marker model as it is and is
-/// the one to replace with it when both are merged.
+/// the end of the project; the render adds the tail after it), named
+/// after the marker ("02 Riff"). The spans are `editx::marker_spans`
+/// (GOOD moments left out: they mark takes, not the form); spans shorter
+/// than a beat are left out here, and a marker without a name is
+/// MARKER n.
 pub fn marker_spans(p: &Project, tm: &TempoMap) -> Vec<(String, f64, f64)> {
-    let mut m: Vec<&crate::model::Marker> = p.markers.iter().collect();
-    m.sort_by(|a, b| a.beat.total_cmp(&b.beat));
     let end = p.end_beat(tm);
-    let mut out = Vec::new();
-    for (i, k) in m.iter().enumerate() {
-        let b = m.get(i + 1).map_or(end, |n| n.beat);
-        if b - k.beat < 1.0 - 1e-9 {
-            continue;
-        }
-        let name = if k.name.trim().is_empty() {
-            format!("MARKER {}", i + 1)
-        } else {
-            k.name.trim().to_string()
-        };
-        out.push((name, k.beat.max(0.0), b));
-    }
-    out
+    crate::editx::marker_spans(p, Some(end))
+        .into_iter()
+        .enumerate()
+        .filter(|(_, s)| s.end - s.start >= 1.0 - 1e-9)
+        .map(|(i, s)| {
+            let name = if s.name.trim().is_empty() {
+                format!("MARKER {}", i + 1)
+            } else {
+                s.name.trim().to_string()
+            };
+            (name, s.start.max(0.0), s.end)
+        })
+        .collect()
 }
 
 // ------------------------------------------------------------ streaming

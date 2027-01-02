@@ -13,6 +13,8 @@
 //! - `<config>/keys.toml`: changed key bindings, one key each;
 //! - `<config>/action-chains.json`: ACTION CHAINS (1.19), one entry
 //!   each;
+//! - `<ui>/media-stars.txt`: the media explorer's favourites (1.19), one
+//!   line each;
 //! - `<ui>/ui.json`: only [`DESK_KEYS`] and the entries of [`DESK_MAPS`];
 //! - `<config>/settings.json`: only [`SETTINGS_KEYS`];
 //! - `<data>/nirux-audio/presets/<plugin>/*.toml`: plugin presets (saved
@@ -67,6 +69,8 @@ pub struct Paths {
     pub keys: PathBuf,
     // 1.19 editx
     pub chains: PathBuf,
+    /// 1.19 browse: the media explorer's favourites.
+    pub stars: PathBuf,
     pub ui: PathBuf,
     pub settings: PathBuf,
     pub presets: PathBuf,
@@ -90,6 +94,7 @@ pub fn paths() -> Paths {
         quantize: crate::quantize::presets_path(),
         keys: crate::ui::keymap::Keymap::load().path().to_path_buf(),
         chains: crate::ui::chains::path(),
+        stars: crate::ui::config::dir().join("media-stars.txt"),
         ui: crate::ui::config::dir().join("ui.json"),
         settings: crate::devices::Settings::path(),
         presets,
@@ -115,6 +120,7 @@ pub fn cli(args: &[String]) -> i32 {
         ("quantize", &p.quantize, "quantize presets"),
         ("keys", &p.keys, "key bindings"),
         ("chains", &p.chains, "action chains"),
+        ("stars", &p.stars, "favourites in the media explorer"),
         ("desk", &p.ui, "desk settings (some keys)"),
         (
             "settings",

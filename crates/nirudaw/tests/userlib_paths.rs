@@ -41,6 +41,8 @@ fn the_user_library_resolves_where_niruvault_looks() {
     assert_eq!(p(&v, "keys"), cfg.join("keys.toml"));
     // 1.19 editx
     assert_eq!(p(&v, "chains"), cfg.join("action-chains.json"));
+    // 1.19 browse
+    assert_eq!(p(&v, "stars"), cfg.join("media-stars.txt"));
     assert_eq!(p(&v, "desk"), cfg.join("ui.json"));
     assert_eq!(p(&v, "settings"), cfg.join("settings.json"));
     assert_eq!(p(&v, "devices"), cfg.join("devices.json"));
@@ -86,6 +88,8 @@ fn the_user_library_resolves_where_niruvault_looks() {
     let xdg = home.join("xdg");
     let v = paths(&home, &[("XDG_CONFIG_HOME", &xdg)]);
     assert_eq!(p(&v, "desk"), xdg.join("nirudaw/ui.json"));
+    assert_eq!(p(&v, "stars"), xdg.join("nirudaw/media-stars.txt"));
+    assert_eq!(p(&v, "chains"), cfg.join("action-chains.json"));
     assert_eq!(p(&v, "strips"), cfg.join("strips"));
     let _ = std::fs::remove_dir_all(&home);
 }
