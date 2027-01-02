@@ -42,7 +42,10 @@ pub fn look(_id: u32, shared: &Shared) -> u64 {
     ] {
         h = mix(h, sc[s].get().to_bits() as u64);
     }
-    for p in [SCALE, ROOT, CLOCK, TEMPO, FOLLOW, LOCK] {
+    for p in [
+        SCALE, ROOT, CLOCK, TEMPO, FOLLOW, LOCK, MODE, FAN_ON, FAN_CH, DBL_ON, DBL_CH, DRM_ON,
+        DRM_CH,
+    ] {
         h = mix(h, shared.get(p).to_bits() as u64);
     }
     let n = (sc[scope::COUNT].get() as usize).min(scope::NOTE_MAX);
@@ -77,6 +80,9 @@ fn lane_look(l: usize, pal: &Palette) -> (niruaudio::gui::theme::Rgb, f32, f32) 
         MELODY => (pal.accent, 0.95, 4.0),
         CHORDS => (pal.lcd_on, 0.7, 5.0),
         BASS => (pal.warn, 0.85, 5.0),
+        FANFARE => (pal.warn, 0.55, 3.0),
+        DOUBLE => (pal.accent, 0.45, 3.0),
+        DRUMS => (pal.lcd_on, 0.5, 3.0),
         _ => (pal.lcd_on, 0.35, 6.0),
     }
 }
@@ -100,7 +106,13 @@ pub fn draw(_id: u32, c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     let scale = Scale::new(root, mode);
     // The header.
     let ty = rect.y + 8.0;
-    let key = format!("{} {}", NOTE_NAMES[root], SCALE_NAMES[mode].to_uppercase());
+    let dungeon = shared.get(MODE).round() as usize == MODE_DUNGEON;
+    let key = format!(
+        "{} {}{}",
+        NOTE_NAMES[root],
+        SCALE_NAMES[mode].to_uppercase(),
+        if dungeon { "  DUNGEON" } else { "" }
+    );
     c.text(
         Face::Mono,
         9.0,
@@ -224,7 +236,7 @@ pub fn draw(_id: u32, c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     let shift = view_now - now;
     for k in 0..n {
         let s = scope::NOTES + 4 * k;
-        let l = (sc[s].get() as usize).min(LANES - 1);
+        let l = (sc[s].get() as usize).min(ALL_LANES - 1);
         let key = sc[s + 1].get() as i32;
         let t0 = sc[s + 2].get() + shift;
         let t1 = sc[s + 3].get() + shift;
@@ -252,17 +264,29 @@ pub fn draw(_id: u32, c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     // The legend.
     let ly = rr.bottom() + 4.0;
     let mut lx = rr.x;
+    // DUNGEON shows its three lanes too, closer together.
+    let (shown, step) = if dungeon {
+        (ALL_LANES, 96.0)
+    } else {
+        (LANES, 110.0)
+    };
     #[allow(clippy::needless_range_loop)]
-    for l in 0..LANES {
+    for l in 0..shown {
         let (col, a, _) = lane_look(l, pal);
-        let lane_on = shared.get(lane(l, L_ON)) >= 0.5;
-        let ch = shared.get(lane(l, L_CHANNEL)).round() as u32 + 1;
+        let (on_p, ch_p) = match l {
+            FANFARE => (FAN_ON, FAN_CH),
+            DOUBLE => (DBL_ON, DBL_CH),
+            DRUMS => (DRM_ON, DRM_CH),
+            _ => (lane(l, L_ON), lane(l, L_CHANNEL)),
+        };
+        let lane_on = shared.get(on_p) >= 0.5;
+        let ch = shared.get(ch_p).round() as u32 + 1;
         c.rect(
             R::new(lx, ly + 3.0, 10.0, 3.0),
             col,
             if lane_on { a } else { 0.15 },
         );
-        let t = format!("{} CH {ch}", LANE_NAMES[l].to_uppercase());
+        let t = format!("{} CH {ch}", ALL_LANE_NAMES[l].to_uppercase());
         c.text(
             Face::Mono,
             7.0,
@@ -273,7 +297,7 @@ pub fn draw(_id: u32, c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
             if lane_on { 0.7 } else { 0.3 },
             &t,
         );
-        lx += 110.0;
+        lx += step;
     }
     let past = "PLAYED  |  TO COME";
     c.text(Face::Mono, 7.0, rr.right(), ly, Align::Right, on, 0.5, past);

@@ -63,7 +63,7 @@ pub struct Engine {
     was_hold: bool,
     /// The last step each lane played (its index), so a step on a block
     /// edge is never played twice.
-    last_step: [Option<i64>; LANES],
+    last_step: [Option<i64>; ALL_LANES],
 }
 
 fn sig_of(values: &[f32]) -> u64 {
@@ -73,6 +73,15 @@ fn sig_of(values: &[f32]) -> u64 {
         RUN, CLOCK, ROOT, SCALE, SEED, LOCK, CYCLE, FOLLOW, SIZE, WALK, DRONE,
     ] {
         add(values[i]);
+    }
+    // DUNGEON (1.21): what changes the notes that play.
+    for i in [
+        MODE, VOICING, FAN_ON, FAN_CH, FAN_RATE, FAN_FIG, FAN_OCT, DBL_ON, DBL_CH, DBL_INT, DRM_ON,
+        DRM_CH, DRM_FIG,
+    ] {
+        if let Some(v) = values.get(i) {
+            add(*v);
+        }
     }
     for l in 0..LANES {
         for p in [L_ON, L_CHANNEL, L_RATE, L_OCTAVE] {
@@ -99,7 +108,7 @@ impl Engine {
             view_at: None,
             publish_left: 0,
             was_hold: false,
-            last_step: [None; LANES],
+            last_step: [None; ALL_LANES],
         }
     }
 
@@ -111,7 +120,7 @@ impl Engine {
         self.last_end = None;
         self.held = [false; 128];
         self.view_at = None;
-        self.last_step = [None; LANES];
+        self.last_step = [None; ALL_LANES];
     }
 
     pub fn running(&self) -> bool {
@@ -234,7 +243,7 @@ impl Engine {
         if !playing || jumped || sig != self.sig {
             self.all_off(0);
             self.sig = sig;
-            self.last_step = [None; LANES];
+            self.last_step = [None; ALL_LANES];
         }
         if !playing {
             self.last_end = None;
@@ -259,7 +268,7 @@ impl Engine {
         }
         let hum = (values[HUMANIZE] / 100.0).clamp(0.0, 1.0) as f64;
         let mut sc = Scratch::default();
-        for l in 0..LANES {
+        for l in 0..ALL_LANES {
             let ln = cfg.lanes[l];
             if !ln.on {
                 continue;
@@ -394,15 +403,19 @@ impl Engine {
         let span = VIEW_BARS * cfg.bar;
         let mut count = 0;
         let mut scr = Scratch::default();
-        'lanes: for l in 0..LANES {
+        'lanes: for l in 0..ALL_LANES {
             let ln = cfg.lanes[l];
-            if !ln.on {
+            // The drums are keys of a kit, not notes of the key: not drawn.
+            if !ln.on || l == DRUMS {
                 continue;
             }
             // Steps that may still sound in the view (long notes start early).
-            let first = ((now - span - 2.0 * ln.step * 4.0) / ln.step)
-                .floor()
-                .max(0.0);
+            let back = if l == FANFARE {
+                16.0
+            } else {
+                2.0 * ln.step * 4.0
+            };
+            let first = ((now - span - back) / ln.step).floor().max(0.0);
             let mut k = first;
             loop {
                 let t = k * ln.step;

@@ -55,3 +55,21 @@
 54	Chord Change	0	100	0
 55	Bass Walk	0	2	1
 56	Pedal Notes	0	3	1
+57	Mode	0	1	1
+58	Chord Voicing	0	2	1
+59	Fanfare On	0	1	1
+60	Fanfare Channel	0	15	1
+61	Fanfare Rate	0	3	1
+62	Fanfare Figure	0	4	1
+63	Fanfare Rest	0	95	0
+64	Fanfare Velocity	1	100	0
+65	Fanfare Octave	0	6	1
+66	Double On	0	1	1
+67	Double Channel	0	15	1
+68	Double Interval	0	4	1
+69	Double Velocity	1	100	0
+70	Drums On	0	1	1
+71	Drums Channel	0	15	1
+72	Drums Figure	0	4	1
+73	Drums Velocity	1	100	0
+74	Drums Fill	0	100	0

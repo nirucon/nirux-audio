@@ -47,6 +47,70 @@ length); off, each cycle is new music from the same seed, with returns.
 **Humanize** plays notes up to 30 ms late and moves the velocity, chord
 notes spread a little more (also reproducible).
 
+## DUNGEON mode (1.21)
+
+**Mode** switches between OMEN (everything above, exactly as before) and
+DUNGEON, for dungeon synth: medieval, modal, slow. OMEN plays the same notes
+it always played; the DUNGEON settings do nothing there, and a state saved
+before 1.21 opens as OMEN.
+
+In DUNGEON:
+
+- **Harmony** walks modal progressions of four chords from the tonic: i VI
+  VII i, i iv i VII, i VII VI VII, i VI iv v, i iv v i, i VII iv i, i VI III
+  VII and i i VI VII (degrees of the scale you choose; Aeolian, Dorian,
+  Phrygian and Harmonic minor suit it best). The degree weights pick among
+  them; Chord Change is the chance the next four chords take another
+  progression (otherwise the last one returns, as the genre does). Memory
+  and Vary return and change whole progressions.
+- **Chord Voicing** (in both modes): Thirds (voice-led, as before), Open
+  fifths (root, fifth and octave) or Bare fifths (root and fifth). The
+  fifths move in parallel, the medieval sound. Where the scale's fifth is
+  diminished it is left out (root and octave), so it stays in the key and
+  never sounds the tritone.
+- **Fanfare**: brass calls on the chord that sounds where they start, one
+  every Rate (2 to 16 bars) unless it rests: Call, Herald, Procession (four
+  bars), Horn fifths (two voices) or Any (the seed picks each time). The
+  first note is a little harder. Silences leave whole fanfares out.
+- **Double**: the melody again, note for note, a fixed interval away:
+  fifth below, fourth below, octave below or above, or fifth and octave
+  below (organum). Parallel fifths and octaves, softer by its Velocity.
+- **Drums** on General MIDI drum keys: Procession (a big drum on one, a
+  second on three), March (with a processional snare and rolls), War
+  (heavy war drums, tom fills), Timpani (tonic and fifth, rolls that
+  swell) and Heartbeat (a slow pair). Fill is the chance the fourth bar of
+  four gets its fill or roll. A gong opens most cycles (not with
+  Heartbeat). The drums rest in the long silences with the rest.
+
+The keys (channel 10 by default): 35 the big war drum, 36 a second war
+drum, 38 the processional snare, 41 and 43 timpani low and high (tonic and
+fifth), 49 a crash, 52 the gong. Any General MIDI kit plays them; a
+NIRUDDS drum part maps them the same way.
+
+### The NIRUDDS performance layout
+
+The channels DUNGEON plays on by default are the layout of a NIRUDDS
+performance (and of a general MIDI module), so one NIRUOMEN in front of
+one NIRUDDS plays a whole piece:
+
+| Channel | Lane | A NIRUDDS part for it |
+| --- | --- | --- |
+| 1 | Melody | lead: flute, recorder, organ lead, choir "ah" |
+| 2 | Chords | pad: strings, choir, organ |
+| 3 | Bass | low strings, organ pedal, bass synth |
+| 4 | Pedal | the drone or bordun |
+| 5 | Fanfare | brass, horns |
+| 6 | Double | a second lead: strings, harpsichord, bells |
+| 10 | Drums | war drums, timpani, gong (GM keys above) |
+
+Channels 7 to 9 and 11 to 16 are free for your own parts (bells, harp,
+atmosphere, a second choir). Every lane's channel can be changed.
+
+Eight DUNGEON presets: Torchlit Procession (classic), Frozen Keep
+(winter), Crypt Bordun, Banners at Dusk, War Drums Below, Hearth and
+Candle (comfy), Before the Storm (an intro for black metal) and Abyss
+Throne (the darkest and heaviest).
+
 ## Clock, Follow, Hold
 
 - **Clock Host** follows the song: it plays while the transport runs and
@@ -128,6 +192,15 @@ notes coming in as well; Replace MIDI bus passes only NIRUOMEN's notes.
 | Bass Walk | Root, Root and fifth, Walking | What the bass plays |
 | Pedal Notes | Tonic, Fifth, Tonic and fifth, Octaves | What the pedal holds |
 | Degree 1 to 7 | 0 to 100 % | How much the melody (and harmony) like each degree |
+| Mode | Omen, Dungeon | Slow and dark, or medieval with fanfares, a double and drums |
+| Chord Voicing | Thirds, Open fifths, Bare fifths | How the chords are stacked |
+| Fanfare: On, Channel | toggle, 1 to 16 | DUNGEON's brass calls (channel 5) |
+| Fanfare: Rate, Figure | 2 to 16 bars; Call, Herald, Procession, Horn fifths, Any | How often, and which call |
+| Fanfare: Rest, Velocity, Octave | 0 to 95 %, 1 to 100 %, 0 to 6 | Silent fanfares, strength, register |
+| Double: On, Channel | toggle, 1 to 16 | The melody in parallel (channel 6) |
+| Double: Interval, Velocity | fifth, fourth or octave below, octave above, fifth and octave below; 1 to 100 % | How far, how hard |
+| Drums: On, Channel | toggle, 1 to 16 | DUNGEON's drums (channel 10) |
+| Drums: Figure, Velocity, Fill | Procession, March, War, Timpani, Heartbeat; 1 to 100 %; 0 to 100 % | What they play, how hard, how often a fill |
 
 ## CPU
 
@@ -136,5 +209,6 @@ view a few times a second).
 
 ## Presets
 
-16 presets: Start, Ambient, Noir, Industrial, Drone and Live (Follow my
-hand, a free-time ritual, a walking bass for a drum machine).
+24 presets: Start, Ambient, Noir, Industrial, Drone, Live (Follow my
+hand, a free-time ritual, a walking bass for a drum machine) and Dungeon
+(eight for the DUNGEON mode).

@@ -1,0 +1,21 @@
+name = "Hearth and Candle"
+category = "Dungeon"
+# Comfy: D dorian in thirds, small steps, the melody with an octave above,
+# no drums and no horns. For the quiet songs between the battles.
+
+[params]
+mode = "Dungeon"
+root = "D"
+scale = "Dorian"
+mel_rate = "1/2"
+mel_rest = 30
+leap = 10
+chd_rate = "2 bars"
+size = "3 notes"
+dbl_int = "Octave above"
+dbl_vel = 32
+fan_on = "Off"
+drm_on = "Off"
+ped_on = "On"
+drone = "Tonic"
+silence = 10

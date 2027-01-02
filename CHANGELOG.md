@@ -43,6 +43,32 @@
   track menu of a NIRUDDS track: an audio track per part that played,
   those parts off the main output (their To Main switch), one undo step.
 
+### Dungeon synth companions
+
+- **NIRUOMEN DUNGEON mode** (new `mode` parameter, OMEN by default and
+  unchanged note for note): modal progressions of four chords (i VI VII i,
+  i iv i VII, i VII VI VII ...), **Chord Voicing** (Thirds, Open fifths,
+  Bare fifths; the fifths move in parallel and never sound a tritone) and
+  three lanes: **Fanfare** (Call, Herald, Procession, Horn fifths or Any,
+  on the chord, every 2 to 16 bars), **Double** (the melody in parallel
+  fifths, fourths or octaves, or fifth and octave) and **Drums** on
+  General MIDI keys, channel 10 (Procession, March, War, Timpani,
+  Heartbeat, fills and rolls, a gong on the cycle). Default channels match
+  a NIRUDDS performance: melody 1, chords 2, bass 3, pedal 4, fanfare 5,
+  double 6, drums 10. 8 new presets (Torchlit Procession, Frozen Keep,
+  Crypt Bordun, Banners at Dusk, War Drums Below, Hearth and Candle,
+  Before the Storm, Abyss Throne). 18 parameters appended (ids 57 to 74);
+  the editor grows a row. Gate: ids appended, golden lines for the new
+  presets only.
+- **STRIP KITS: DUNGEON SYNTH and DUNGEON WINTER**: organ, choir, strings,
+  brass, lead, drone, drums and atmosphere into a bus with a cassette,
+  their own big dark reverb (CRYPT The Abyss, FROST Frozen Glacier) and a
+  murky delay, KIT EQ carving and balance targets, NIRUSMARTEQ roles keys,
+  chant, pad, synth, drone, perc, texture and mix_bus with the DARK
+  AMBIENT style. Kit parts may carry `words` of their own (ORGAN, KÖR,
+  HORN, TIMPANI, WIND, NIRUDDS ...), tried before the roles; the roles of
+  track names and the other kits are unchanged.
+
 ## 0.70.0 (2027-01-02, NIRUDAW 1.20.0)
 
 NIRUDAW 1.20: takes that survive a crash, recording without a click,

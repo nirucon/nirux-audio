@@ -1,0 +1,26 @@
+name = "Torchlit Procession"
+category = "Dungeon"
+# D aeolian in open fifths: a slow march of drums, a processional horn every eight bars,
+# the melody doubled an octave below, a tonic and fifth bordun under it all.
+
+[params]
+mode = "Dungeon"
+root = "D"
+scale = "Aeolian"
+voicing = "Open fifths"
+mel_rate = "1 bar"
+mel_rest = 35
+chd_rate = "2 bars"
+chd_len = 110
+change = 45
+ped_on = "On"
+ped_rate = "8 bars"
+drone = "Tonic and fifth"
+fan_fig = "Procession"
+fan_rate = "8 bars"
+dbl_int = "Octave below"
+drm_fig = "Procession"
+drm_fill = 25
+leap = 12
+silence = 10
+humanize = 20

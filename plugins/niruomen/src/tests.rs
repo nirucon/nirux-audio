@@ -364,3 +364,232 @@ fn no_step_is_played_twice() {
         }
     }
 }
+
+// ---------------------------------------------------------------- 1.21 DUNGEON
+
+/// A fingerprint of everything a setting plays over 32 bars (ons and
+/// offs, time, channel, key).
+fn fingerprint(v: &[f32]) -> u64 {
+    let ev = play(&mut engine(), v, 0.0, 32.0, 512);
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for e in &ev {
+        for x in [e.0, e.1 as u64, e.2 as u64, e.3 as u64] {
+            h = (h ^ x).wrapping_mul(0x100_0000_01b3);
+        }
+    }
+    h ^ ev.len() as u64
+}
+
+fn preset(name: &str) -> Vec<f32> {
+    let text = FACTORY
+        .iter()
+        .find(|t| parse_preset(&PARAMS, t, true).name == name)
+        .unwrap_or_else(|| panic!("{name}"));
+    let mut v = parse_preset(&PARAMS, text, true).values;
+    v[CLOCK] = CLK_HOST as f32;
+    v
+}
+
+#[test]
+fn omen_plays_exactly_what_it_played_before_dungeon() {
+    // Taken from 0.70.0 (NIRUDAW 1.20), before the DUNGEON mode.
+    let want: [(&str, u64); 17] = [
+        ("Init", 0x696863f6c442d826),
+        ("Vigil in Aeolian", 0xf91aa14a07a2f0e4),
+        ("Procession of the Hooded", 0x4abbc233f68d40c0),
+        ("Locrian Catacomb", 0x5ef059cdebea5bac),
+        ("Hungarian Requiem", 0xeb95b3af2f58291d),
+        ("Whole-Tone Fog", 0x8321f6d7d1712b40),
+        ("Rain on the Detective", 0x249a84214a9313d),
+        ("Smoke and Minor Sixths", 0x9db4d14a2ea977a5),
+        ("Foundry Bells", 0x7f96814dc5019811),
+        ("Rite of the Iron Choir", 0x6a0f3280b2308eb1),
+        ("Sermon in a Dead Tongue", 0x845038614c993734),
+        ("Pedal and Ash", 0x9e74d3c63376656c),
+        ("The Same Dream Again", 0xe92431c59d2b832b),
+        ("Follow My Hand", 0xec91a119bf9a59fe),
+        ("Free-Time Ritual", 0xd3fb596b153136b3),
+        ("Bass and Bones", 0xeb3adbc36a90743b),
+        ("(pedal)", 0xb087412a45065d9b),
+    ];
+    assert_eq!(fingerprint(&defaults()), want[0].1);
+    for (name, fp) in &want[..16] {
+        assert_eq!(fingerprint(&preset(name)), *fp, "{name}");
+    }
+    let mut v = defaults();
+    v[lane(PEDAL, L_ON)] = 1.0;
+    assert_eq!(fingerprint(&v), want[16].1);
+    // A state saved before 1.21 (57 values) is OMEN with the new lanes off.
+    let old: Vec<f32> = defaults()[..57].to_vec();
+    let cfg = Cfg::new(&old, 4.0, None, Held::default());
+    assert!(!cfg.dungeon);
+    assert!(!cfg.lanes[FANFARE].on && !cfg.lanes[DOUBLE].on && !cfg.lanes[DRUMS].on);
+    // The dungeon lanes' settings do nothing in OMEN.
+    let mut v = defaults();
+    v[FAN_FIG] = 1.0;
+    v[DRM_FIG] = 2.0;
+    v[DBL_INT] = 3.0;
+    assert_eq!(fingerprint(&v), want[0].1);
+}
+
+#[test]
+fn dungeon_plays_seven_lanes_on_the_nirudds_layout() {
+    let v = preset("Torchlit Procession");
+    let mut e = engine();
+    let mut ev = play(&mut e, &v, 0.0, 64.0, 512);
+    let on = ons(&ev);
+    let scale = Scale::new(2, 0); // D aeolian
+    let per = |ch: u8| on.iter().filter(|o| o.1 == ch).count();
+    // Melody 1, chords 2, bass 3, pedal 4, fanfare 5, double 6, drums 10.
+    for ch in [0u8, 1, 2, 3, 4, 5, 9] {
+        assert!(per(ch) > 2, "channel {}: {} notes", ch + 1, per(ch));
+    }
+    for o in on.iter().filter(|o| o.1 != 9) {
+        assert!(scale.contains(o.2 as i32), "ch {} key {}", o.1 + 1, o.2);
+    }
+    use crate::params::drum_keys as dk;
+    let kit = [
+        dk::WAR_LOW,
+        dk::WAR,
+        dk::SNARE,
+        dk::TIMP_LOW,
+        dk::TIMP_HIGH,
+        dk::CRASH,
+        dk::GONG,
+    ];
+    for o in on.iter().filter(|o| o.1 == 9) {
+        assert!(kit.contains(&o.2), "drum key {}", o.2);
+    }
+    // The double is the melody an octave below, note for note.
+    let mel: Vec<u8> = on.iter().filter(|o| o.1 == 0).map(|o| o.2).collect();
+    let dbl: Vec<u8> = on.iter().filter(|o| o.1 == 5).map(|o| o.2 + 12).collect();
+    assert_eq!(mel, dbl);
+    // Slow and dark: a procession, not a stream.
+    assert!(per(9) < 64 * 6, "{} drum hits", per(9));
+    e.process(&v, &tr(false, 0.0), &[], 512);
+    for nt in &e.out {
+        if let NoteKind::Off { key, .. } = nt.kind {
+            ev.push((u64::MAX, nt.channel, key, false));
+        }
+    }
+    check_pairs(&ev);
+}
+
+#[test]
+fn dungeon_harmony_walks_modal_progressions_in_parallel_fifths() {
+    let mut v = defaults();
+    v[MODE] = MODE_DUNGEON as f32;
+    v[VOICING] = VOI_OPEN as f32;
+    v[MEMORY] = 0.0;
+    v[lane(CHORDS, L_RATE)] = 3.0; // a bar
+    v[lane(CHORDS, L_REST)] = 0.0;
+    let cfg = Cfg::new(&v, 4.0, None, Held::default());
+    assert!(cfg.dungeon);
+    let mut sc = Scratch::default();
+    // Every group of four chords is one of the progressions (from the
+    // tonic), in A aeolian.
+    let mut roots = Vec::new();
+    for k in 0..16 {
+        let (r, _) = sc.chord_at(&cfg, k as f64 * 4.0);
+        roots.push(r);
+    }
+    for g in roots.chunks(4) {
+        assert_eq!(g[0], 0, "{roots:?}");
+        assert!(g.iter().all(|d| (0..7).contains(d)), "{roots:?}");
+    }
+    assert!(roots.iter().any(|r| *r != 0), "it moves: {roots:?}");
+    // Open fifths: root, fifth, octave (or root and octave where the
+    // scale's fifth is diminished), the same shape on every chord.
+    let mut shapes = 0;
+    for k in 0..16 {
+        if let Some(h) = gen::step(&cfg, CHORDS, k as f64 * 4.0, &mut sc) {
+            let mut keys: Vec<i32> = h.keys[..h.n].iter().map(|k| *k as i32).collect();
+            keys.sort();
+            let iv: Vec<i32> = keys.iter().map(|k| k - keys[0]).collect();
+            assert!(iv == [0, 7, 12] || iv == [0, 12], "{keys:?}");
+            shapes += 1;
+        }
+    }
+    assert!(shapes > 8);
+    // Bare fifths: two notes.
+    v[VOICING] = VOI_BARE as f32;
+    let cfg = Cfg::new(&v, 4.0, None, Held::default());
+    let h = gen::step(&cfg, CHORDS, 0.0, &mut Scratch::default()).unwrap();
+    assert_eq!(h.n, 2);
+    assert_eq!(h.keys[1] as i32 - h.keys[0] as i32, 7);
+}
+
+#[test]
+fn fanfares_start_on_their_period_and_the_gong_opens_a_cycle() {
+    let mut v = defaults();
+    v[MODE] = MODE_DUNGEON as f32;
+    v[FAN_REST] = 0.0;
+    v[FAN_RATE] = 1.0; // 4 bars
+    v[FAN_FIG] = 0.0; // Call
+    v[SILENCE] = 0.0;
+    v[HUMANIZE] = 0.0;
+    v[lane(MELODY, L_ON)] = 0.0;
+    let cfg = Cfg::new(&v, 4.0, None, Held::default());
+    let mut sc = Scratch::default();
+    let mut starts = Vec::new();
+    for k in 0..(16 * 16) {
+        let t = k as f64 * gen::FIG_CELL;
+        if gen::step(&cfg, FANFARE, t, &mut sc).is_some() {
+            starts.push(t);
+        }
+    }
+    // The call: four notes at 0, 1.5, 2 and 4 quarters of every 4 bars.
+    assert_eq!(starts.len(), 16, "{starts:?}");
+    for (i, t) in starts.iter().enumerate() {
+        let period = (i / 4) as f64 * 16.0;
+        assert_eq!(*t - period, [0.0, 1.5, 2.0, 4.0][i % 4], "{starts:?}");
+    }
+    // The drums: the cycle starts with the war drum (and most often the gong).
+    let h = gen::step(&cfg, DRUMS, 0.0, &mut sc).unwrap();
+    assert_eq!(h.keys[0], crate::params::drum_keys::WAR_LOW);
+    // Drums off, fanfare off: nothing on those lanes.
+    v[DRM_ON] = 0.0;
+    v[FAN_ON] = 0.0;
+    let cfg = Cfg::new(&v, 4.0, None, Held::default());
+    assert!(gen::step(&cfg, DRUMS, 0.0, &mut sc).is_none());
+    assert!(gen::step(&cfg, FANFARE, 0.0, &mut sc).is_none());
+}
+
+#[test]
+fn dungeon_is_the_same_whatever_the_block_and_never_hangs() {
+    for name in [
+        "Torchlit Procession",
+        "War Drums Below",
+        "Before the Storm",
+        "Abyss Throne",
+    ] {
+        let v = preset(name);
+        let a = play(&mut engine(), &v, 0.0, 24.0, 64);
+        let b = play(&mut engine(), &v, 0.0, 24.0, 1000);
+        assert_eq!(ons(&a), ons(&b), "{name}");
+        let on = ons(&a);
+        let mut seen = std::collections::HashSet::new();
+        for o in &on {
+            assert!(seen.insert((o.0 / 64, o.1, o.2)), "{name}: {o:?} twice");
+        }
+    }
+    // Switching the mode and the figures mid-song ends what sounds.
+    let mut v = preset("Torchlit Procession");
+    let mut e = engine();
+    let mut ev = play(&mut e, &v, 0.0, 6.3, 333);
+    v[MODE] = MODE_OMEN as f32;
+    ev.extend(play(&mut e, &v, 6.3, 4.0, 333));
+    v[MODE] = MODE_DUNGEON as f32;
+    v[DRM_FIG] = 2.0;
+    ev.extend(play(&mut e, &v, 10.3, 4.0, 333));
+    v[FAN_CH] = 7.0;
+    ev.extend(play(&mut e, &v, 14.3, 4.0, 333));
+    e.process(&v, &tr(false, 0.0), &[], 512);
+    for nt in &e.out {
+        if let NoteKind::Off { key, .. } = nt.kind {
+            ev.push((u64::MAX, nt.channel, key, false));
+        }
+    }
+    assert!(!e.sounding());
+    check_pairs(&ev);
+}

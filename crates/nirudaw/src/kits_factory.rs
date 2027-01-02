@@ -85,6 +85,7 @@ fn part(role: &str, strip: StripPreset) -> KitPart {
         role: role.into(),
         also: Vec::new(),
         names: Vec::new(),
+        words: Vec::new(),
         smarteq: super::smarteq_role(role).map(|r| SmartEq {
             role: r.into(),
             style: None,
@@ -112,6 +113,11 @@ impl KitPart {
     }
     fn also(mut self, r: &[&str]) -> Self {
         self.also = r.iter().map(|x| x.to_string()).collect();
+        self
+    }
+    /// Track-name words it takes before the roles (1.21).
+    fn words(mut self, w: &[&str]) -> Self {
+        self.words = w.iter().map(|x| x.to_string()).collect();
         self
     }
     fn pan(mut self, p: f32) -> Self {
@@ -1010,6 +1016,334 @@ fn ambient_kit() -> Kit {
     styled(k)
 }
 
+// ---------------------------------------------------------------- dungeon synth
+
+/// A DUNGEON SYNTH kit (1.21): the parts of a dungeon synth piece as
+/// NIRUDDS plays them on its own tracks (multi-out) or as separate
+/// instruments: organ, choir, strings, brass, a lead, the drone, drums
+/// and the atmosphere, into one bus with a cassette on it, and a big dark
+/// reverb and a murky delay of their own.
+struct Dungeon {
+    name: &'static str,
+    description: &'static str,
+    /// The strips' name start ("DUNGEON", "WINTER").
+    tag: &'static str,
+    verb: (&'static str, &'static str, f32, f32),
+    dly: (&'static str, &'static str, f32, f32),
+    bus: &'static [Fx],
+    /// KIT EQ per part: organ, choir, strings, brass, lead, drone, drums,
+    /// atmosphere.
+    carve: [Set; 8],
+    /// BALANCE per part, same order.
+    bal: [f32; 8],
+    /// Sends to the reverb per part, same order (dB).
+    wet: [f32; 8],
+}
+
+const DUNGEON: Dungeon = Dungeon {
+    name: "DUNGEON SYNTH",
+    description:
+        "Dungeon synth: organ, choir, strings, brass, drone and war drums into a cassette, a crypt",
+    tag: "DUNGEON",
+    verb: ("CRYPT", "The Abyss", 150.0, 5500.0),
+    dly: ("CRYPT DLY", "BBD Murk", 250.0, 4000.0),
+    bus: &[
+        ("nirutape", "Lo-fi Cassette", &[]),
+        ("nirucomp", "Drone Glue", &[]),
+    ],
+    carve: [
+        &[("lowcut_freq", 45.0), ("lm_freq", 300.0), ("lm_gain", -1.5)],
+        &[
+            ("lowcut_freq", 120.0),
+            ("hm_freq", 3000.0),
+            ("hm_gain", -1.5),
+        ],
+        &[
+            ("lowcut_freq", 90.0),
+            ("lm_freq", 250.0),
+            ("lm_gain", -1.0),
+            ("hm_freq", 3500.0),
+            ("hm_gain", -2.0),
+        ],
+        &[
+            ("lowcut_freq", 100.0),
+            ("lm_freq", 350.0),
+            ("lm_gain", -1.5),
+            ("highcut_freq", 9000.0),
+        ],
+        &[
+            ("lowcut_freq", 150.0),
+            ("hm_freq", 2800.0),
+            ("hm_gain", 1.0),
+        ],
+        &[("lowcut_freq", 25.0), ("lm_freq", 250.0), ("lm_gain", -1.5)],
+        &[("lowcut_freq", 35.0), ("lm_freq", 400.0), ("lm_gain", -2.0)],
+        &[
+            ("lowcut_freq", 60.0),
+            ("hm_freq", 3000.0),
+            ("hm_gain", -2.0),
+            ("highcut_freq", 9000.0),
+        ],
+    ],
+    bal: [-1.0, -3.0, -2.0, -3.0, -1.0, -1.0, -2.0, -7.0],
+    wet: [-10.0, -7.0, -9.0, -9.0, -11.0, -12.0, -8.0, -6.0],
+};
+
+const DUNGEON_WINTER: Dungeon = Dungeon {
+    name: "DUNGEON WINTER",
+    description:
+        "Winter dungeon synth: colder and wider, air on the strings and choir, a frozen hall, tape",
+    tag: "WINTER",
+    verb: ("FROST", "Frozen Glacier", 200.0, 8000.0),
+    dly: ("FROST DLY", "Frozen Loop", 300.0, 6000.0),
+    bus: &[
+        ("nirutape", "4-Track Demo 1987", &[]),
+        ("nirucomp", "Pad Breathe", &[]),
+    ],
+    carve: [
+        &[("lowcut_freq", 70.0), ("lm_freq", 300.0), ("lm_gain", -2.0)],
+        &[
+            ("lowcut_freq", 150.0),
+            ("lm_freq", 300.0),
+            ("lm_gain", -1.5),
+        ],
+        &[
+            ("lowcut_freq", 120.0),
+            ("lm_freq", 250.0),
+            ("lm_gain", -2.0),
+        ],
+        &[
+            ("lowcut_freq", 110.0),
+            ("lm_freq", 350.0),
+            ("lm_gain", -1.5),
+            ("highcut_freq", 10000.0),
+        ],
+        &[
+            ("lowcut_freq", 180.0),
+            ("hm_freq", 3000.0),
+            ("hm_gain", 1.0),
+        ],
+        &[("lowcut_freq", 30.0), ("lm_freq", 250.0), ("lm_gain", -2.0)],
+        &[("lowcut_freq", 40.0), ("lm_freq", 400.0), ("lm_gain", -2.5)],
+        &[("lowcut_freq", 80.0), ("lm_freq", 300.0), ("lm_gain", -1.5)],
+    ],
+    bal: [-2.0, -2.0, -1.0, -4.0, -1.0, -2.0, -4.0, -5.0],
+    wet: [-9.0, -6.0, -7.0, -9.0, -10.0, -12.0, -9.0, -5.0],
+};
+
+fn dungeon_kit(d: &Dungeon) -> Kit {
+    let mut k = kit(d.name, "GENRE", d.description, Some("dark_ambient"));
+    k.returns = vec![
+        ret(
+            d.verb.0,
+            Return::Reverb,
+            ("niruverb", d.verb.1, &[]),
+            d.verb.2,
+            d.verb.3,
+        ),
+        ret(
+            d.dly.0,
+            Return::Delay,
+            ("nirudelay", d.dly.1, &[]),
+            d.dly.2,
+            d.dly.3,
+        ),
+    ];
+    let name = |what: &str| format!("{} {what}", d.tag);
+    let strip = |what: &str, desc: &str, fx: &[Fx], vol: f32| {
+        own(&name(what), desc, fx, &[], vol, None, false)
+    };
+    let sends = |i: usize, dly: Option<f32>| {
+        let mut v = vec![(d.verb.0, Return::Reverb, d.wet[i])];
+        if let Some(db) = dly {
+            v.push((d.dly.0, Return::Delay, db));
+        }
+        v
+    };
+    let bus_role = "dds_bus";
+    let mut parts = vec![
+        part(
+            "organ",
+            strip(
+                "ORGAN",
+                "Organs and harmoniums: the weight of a funeral organ, breathing",
+                &[
+                    ("nirustrip", "Funeral Organ Weight", &[]),
+                    ("nirucomp", "Pad Breathe", &[]),
+                ],
+                -2.0,
+            ),
+        )
+        .words(&["ORGAN*", "ORGEL*", "ORGL*", "HARMONIUM*", "PIPE*"])
+        .also(&["keys"])
+        .sends(&sends(0, None)),
+        part(
+            "choir",
+            strip(
+                "CHOIR",
+                "Choirs and voices: warm, glued, far back in the vault",
+                &[
+                    ("nirustrip", "Choir and Strings Warmth", &[]),
+                    ("nirucomp", "Doom Chant", &[]),
+                ],
+                -2.0,
+            ),
+        )
+        .words(&[
+            "CHOIR*", "KOR", "KOREN", "KORER", "CHANT*", "VOICES", "ROSTER", "AAH*", "OOH*",
+        ])
+        .also(&["vox_double", "vox_lead"])
+        .sends(&sends(1, Some(-20.0))),
+        part(
+            "strings",
+            strip(
+                "STRINGS",
+                "String ensembles and cellos: warmth, the top softened",
+                &[
+                    ("nirustrip", "Choir and Strings Warmth", &[]),
+                    ("nirucomp", "Pad Breathe", &[]),
+                ],
+                -2.0,
+            ),
+        )
+        .words(&[
+            "STRING*",
+            "STRAK*",
+            "VIOLIN*",
+            "VIOLA*",
+            "CELLO*",
+            "FIOL*",
+            "ENSEMBLE*",
+        ])
+        .also(&["pad", "natural"])
+        .sends(&sends(2, None)),
+        part(
+            "brass",
+            strip(
+                "BRASS",
+                "Horns, trumpets and tubas: fanfares with an edge, a long hall",
+                &[
+                    ("nirustrip", "Retro Dark Lead", &[]),
+                    ("nirucomp", "Synth Lead", &[]),
+                ],
+                -3.0,
+            ),
+        )
+        .words(&[
+            "BRASS*", "HORN*", "TRUMPET*", "TROMBON*", "TUBA*", "FANFAR*", "MASSING*", "LUR*",
+        ])
+        .sends(&sends(3, Some(-18.0))),
+        part(
+            "lead",
+            strip(
+                "LEAD",
+                "The melody: flutes, recorders, harpsichord, a synth lead, with an echo",
+                &[
+                    ("nirustrip", "Retro Dark Lead", &[]),
+                    ("nirucomp", "Synth Lead", &[]),
+                ],
+                -1.0,
+            ),
+        )
+        .words(&[
+            "FLUTE*",
+            "FLOJT*",
+            "RECORDER*",
+            "BLOCKFLOJT*",
+            "LEAD*",
+            "MELOD*",
+            "HARPSICH*",
+            "CEMBAL*",
+            "HARP*",
+            "BELLS",
+        ])
+        .also(&["natural", "gtr_lead"])
+        .sends(&sends(4, Some(-14.0))),
+        part("drone", fs("DRONE"))
+            .words(&["BORDUN*", "PEDAL*", "DRONE*"])
+            .also(&["bass_di", "bass_amp"])
+            .sends(&sends(5, None)),
+        part(
+            "perc",
+            strip(
+                "DRUMS",
+                "War drums, timpani and gongs: weight kept, a stone room",
+                &[
+                    ("nirustrip", "Ritual Drum Channel", &[]),
+                    ("nirucomp", "Doom Drum Weight", &[]),
+                ],
+                -2.0,
+            ),
+        )
+        .words(&[
+            "TIMP*", "PAUK*", "WAR", "WARDRUM*", "DRUM*", "TRUMM*", "GONG*", "TAIKO*", "TAMTAM*",
+            "PERC*",
+        ])
+        .also(&["kick", "snare", "tom", "frame_drum", "oh", "room"])
+        .sends(&sends(6, None)),
+        part(
+            "atmos",
+            strip(
+                "ATMOS",
+                "Wind, rain, caves and noise beds: the dark drone strip, glued, very wet",
+                &[
+                    ("nirustrip", "Dark Ambient Drone", &[]),
+                    ("nirucomp", "Drone Glue", &[]),
+                ],
+                -4.0,
+            ),
+        )
+        .words(&[
+            "ATMO*",
+            "AMBIEN*",
+            "WIND*",
+            "VIND*",
+            "STORM*",
+            "FOG*",
+            "DIMMA*",
+            "RAIN*",
+            "REGN*",
+            "FIELD*",
+            "SOUNDSCAPE*",
+            "TEXTUR*",
+            "NOISE*",
+            "CAVE*",
+            "GROTTA*",
+            "FX",
+        ])
+        .sends(&sends(7, Some(-16.0))),
+    ];
+    for (i, p) in parts.iter_mut().enumerate() {
+        *p = p.clone().carve(d.carve[i]).bal(d.bal[i]).into_bus(bus_role);
+    }
+    parts.push(
+        part(
+            bus_role,
+            own(
+                &name("BUS"),
+                "The whole piece on a cassette: tape colour and a slow glue",
+                d.bus,
+                &[],
+                0.0,
+                None,
+                true,
+            ),
+        )
+        .words(&[
+            "DUNGEON*",
+            "DDS",
+            "NIRUDDS",
+            "SYNTH*",
+            "ORCH*",
+            "ORKEST*",
+            "KEYS*",
+            "ENSEMBLE*",
+        ]),
+    );
+    k.parts = parts;
+    styled(k)
+}
+
 thread_local! {
     static FACTORY: std::cell::RefCell<Option<std::rc::Rc<Vec<Kit>>>> =
         const { std::cell::RefCell::new(None) };
@@ -1038,6 +1372,8 @@ fn build() -> Vec<Kit> {
         dark_ambient_kit(),
         pagan_kit(),
         ambient_kit(),
+        dungeon_kit(&DUNGEON),
+        dungeon_kit(&DUNGEON_WINTER),
     ];
     for k in &mut v {
         k.factory = true;

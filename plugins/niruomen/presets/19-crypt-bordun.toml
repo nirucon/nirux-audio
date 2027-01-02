@@ -1,0 +1,24 @@
+name = "Crypt Bordun"
+category = "Dungeon"
+# C phrygian below ground: bare fifths, a melody every two bars in fifth and octave,
+# a slow heartbeat and the bordun that never lets go.
+
+[params]
+mode = "Dungeon"
+root = "C"
+scale = "Phrygian"
+voicing = "Bare fifths"
+mel_rate = "2 bars"
+mel_oct = "3"
+chd_rate = "4 bars"
+chd_oct = "2"
+bas_on = "Off"
+ped_on = "On"
+ped_rate = "8 bars"
+drone = "Tonic and fifth"
+fan_on = "Off"
+dbl_int = "Fifth and octave below"
+drm_fig = "Heartbeat"
+drm_vel = 55
+silence = 30
+humanize = 15

@@ -70,6 +70,8 @@ fn every_factory_kit_is_complete() {
         "DARK AMBIENT",
         "PAGAN/RITUAL",
         "AMBIENT",
+        "DUNGEON SYNTH",
+        "DUNGEON WINTER",
     ] {
         assert!(names.contains(&want), "{want} missing: {names:?}");
     }
@@ -809,4 +811,88 @@ fn factory_kits_render_clean_sane_and_the_same_every_time() {
         println!("{r}");
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// 1.21: a dungeon synth session as NIRUDDS multi-out or separate
+/// instruments would name it, in English and Swedish.
+fn dungeon_session() -> Project {
+    let mut p = Project::new("DUNGEON");
+    for n in [
+        "ORGAN", "Kör", "STRINGS", "HORN", "Flöjt", "Bordun", "Timpani", "WIND", "PAD", "CLICK",
+    ] {
+        audio(&mut p, n);
+    }
+    p
+}
+
+#[test]
+fn the_dungeon_synth_kits_take_their_own_words_and_make_their_crypt() {
+    // The kit's own words come first; the roles elsewhere are as before.
+    assert_eq!(role("ORGAN"), Some("keys"));
+    assert_eq!(role("Kör"), Some("vox_double"));
+    assert_eq!(role("HORN"), Some("natural"));
+    assert_eq!(role("Timpani"), None);
+    for (kit_name, tag, verb, verb_preset) in [
+        ("DUNGEON SYNTH", "DUNGEON", "CRYPT", "The Abyss"),
+        ("DUNGEON WINTER", "WINTER", "FROST", "Frozen Glacier"),
+    ] {
+        let mut p = dungeon_session();
+        let k = kit(kit_name);
+        assert_eq!(k.style.as_deref(), Some("dark_ambient"));
+        let (t, _) = targets(&p, None, &[]);
+        let rows = propose(&p, &k, &t);
+        let got = |n: &str| part_name(&k, &rows, &p, n);
+        for (track, part) in [
+            ("ORGAN", "ORGAN"),
+            ("Kör", "CHOIR"),
+            ("STRINGS", "STRINGS"),
+            ("HORN", "BRASS"),
+            ("Flöjt", "LEAD"),
+            ("Timpani", "DRUMS"),
+            ("WIND", "ATMOS"),
+            ("PAD", "STRINGS"),
+        ] {
+            assert_eq!(
+                got(track),
+                Some(format!("{tag} {part}")),
+                "{kit_name}: {track}"
+            );
+        }
+        assert_eq!(got("Bordun").as_deref(), Some("DRONE"));
+        assert_eq!(got("CLICK"), None, "unmatched: untouched");
+        // The bus folder, the crypt reverb and its delay, one undo step.
+        let nb = new_busses(&p, &k, &rows, Opts::default());
+        assert_eq!(nb.len(), 1);
+        assert_eq!(nb[0].name, format!("{tag} BUS"));
+        assert_eq!(nb[0].members.len(), 9);
+        let before = p.clone();
+        let a = apply_ops(&p, &k, &rows, Opts::default()).unwrap();
+        let mut h = History::default();
+        h.apply(&mut p, &a.op).unwrap();
+        let v = p.tracks.iter().find(|t| t.name == verb).expect("reverb");
+        let slot = v.fx.iter().find(|s| s.plugin == "niruverb").unwrap();
+        let (name, _) = crate::ui::presets::state_preset(&slot.state);
+        assert_eq!(name, verb_preset);
+        assert!(p.tracks.iter().any(|t| t.name == format!("{verb} DLY")));
+        let bus = p
+            .tracks
+            .iter()
+            .find(|t| t.name == format!("{tag} BUS"))
+            .unwrap();
+        assert!(bus.x.folder && bus.fx.iter().any(|s| s.plugin == "nirutape"));
+        let organ = p.tracks.iter().find(|t| t.name == "ORGAN").unwrap();
+        assert_eq!(organ.x.parent, Some(bus.id));
+        assert!(organ.sends.iter().any(|s| s.to == v.id), "the crypt send");
+        h.undo(&mut p).unwrap();
+        assert_eq!(p, before);
+    }
+    // A bus named for the synth takes the bus part by the kit's words.
+    let mut p = Project::new("F");
+    let f = add(&mut p, TrackKind::Bus, "NIRUDDS");
+    let k = kit("DUNGEON SYNTH");
+    let rows = propose(&p, &k, &[f]);
+    assert_eq!(
+        part_name(&k, &rows, &p, "NIRUDDS").as_deref(),
+        Some("DUNGEON BUS")
+    );
 }

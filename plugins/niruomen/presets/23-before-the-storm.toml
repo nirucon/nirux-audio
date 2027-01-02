@@ -1,0 +1,23 @@
+name = "Before the Storm"
+category = "Dungeon"
+# An intro for black metal: E phrygian, a call every four bars, timpani rolls,
+# open fifths that move each bar, the melody with its fifth below.
+
+[params]
+mode = "Dungeon"
+root = "E"
+scale = "Phrygian"
+voicing = "Open fifths"
+mel_rate = "1/2"
+chd_rate = "1 bar"
+change = 80
+fan_fig = "Call"
+fan_rate = "4 bars"
+fan_rest = 15
+dbl_int = "Fifth below"
+drm_fig = "Timpani"
+drm_fill = 80
+ped_on = "On"
+ped_rate = "4 bars"
+cycle = "8 bars"
+silence = 0

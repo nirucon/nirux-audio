@@ -52,7 +52,19 @@ pub struct Cfg {
     /// A bar and a cycle in quarter notes.
     pub bar: f64,
     pub cycle: f64,
-    pub lanes: [Lane; LANES],
+    /// The four lanes, then (DUNGEON) fanfare, double and drums; those
+    /// three are off in OMEN.
+    pub lanes: [Lane; ALL_LANES],
+    /// DUNGEON mode: modal progressions for the harmony.
+    pub dungeon: bool,
+    pub voicing: usize,
+    /// How often a fanfare may start, in quarter notes.
+    pub fan_period: f64,
+    pub fan_fig: usize,
+    /// The double's intervals in semitones (0: none).
+    pub dbl: [i32; 2],
+    pub drm_fig: usize,
+    pub drm_fill: f32,
     pub tie: f32,
     pub leap: f32,
     pub range: i32,
@@ -82,8 +94,8 @@ impl Cfg {
             rest: 0.0,
             vel: 0.6,
             oct: 3,
-        }; LANES];
-        for (l, ln) in lanes.iter_mut().enumerate() {
+        }; ALL_LANES];
+        for (l, ln) in lanes.iter_mut().enumerate().take(LANES) {
             let g = |p: usize| values[lane(l, p)];
             *ln = Lane {
                 on: g(L_ON) >= 0.5,
@@ -100,6 +112,37 @@ impl Cfg {
             *w = (values[WEIGHT + d] / 100.0).clamp(0.0, 1.0);
         }
         let root = root.map(|r| r as usize).unwrap_or(ix(values[ROOT]) % 12);
+        // DUNGEON's lanes (a state from before 1.21 has no values for
+        // them: OMEN, the lanes off).
+        let get = |i: usize, d: f32| values.get(i).copied().unwrap_or(d);
+        let dungeon = ix(get(MODE, 0.0)) == MODE_DUNGEON;
+        let chan = |i: usize| ix(get(i, 0.0)).min(15) as u8;
+        let pct = |i: usize| (get(i, 0.0) / 100.0).clamp(0.0, 1.0);
+        let mel = lanes[MELODY];
+        lanes[FANFARE] = Lane {
+            on: dungeon && get(FAN_ON, 0.0) >= 0.5,
+            ch: chan(FAN_CH),
+            step: FIG_CELL,
+            len: 0.92,
+            rest: pct(FAN_REST).min(0.95),
+            vel: pct(FAN_VEL),
+            oct: ix(get(FAN_OCT, 3.0)).min(OCTAVES.len() - 1) as i32,
+        };
+        lanes[DOUBLE] = Lane {
+            on: dungeon && mel.on && get(DBL_ON, 0.0) >= 0.5,
+            ch: chan(DBL_CH),
+            vel: pct(DBL_VEL),
+            ..mel
+        };
+        lanes[DRUMS] = Lane {
+            on: dungeon && get(DRM_ON, 0.0) >= 0.5,
+            ch: chan(DRM_CH),
+            step: FIG_CELL,
+            len: 1.8,
+            rest: 0.0,
+            vel: pct(DRM_VEL),
+            oct: 0,
+        };
         Cfg {
             seed: hash(ix(values[SEED]) as u32, 0x0e11) | 1,
             lock: values[LOCK] >= 0.5,
@@ -119,6 +162,13 @@ impl Cfg {
             drone: ix(values[DRONE]).min(DRONES.len() - 1),
             silence: (values[SILENCE] / 100.0).clamp(0.0, 1.0),
             held,
+            dungeon,
+            voicing: ix(get(VOICING, 0.0)).min(VOICINGS.len() - 1),
+            fan_period: FAN_RATE_BARS[ix(get(FAN_RATE, 2.0)).min(FAN_RATE_BARS.len() - 1)] * bar,
+            fan_fig: ix(get(FAN_FIG, FAN_ANY as f32)).min(FAN_FIGS.len() - 1),
+            dbl: DBL_SEMIS[ix(get(DBL_INT, 0.0)).min(DBL_SEMIS.len() - 1)],
+            drm_fig: ix(get(DRM_FIG, 0.0)).min(DRM_FIGS.len() - 1),
+            drm_fill: pct(DRM_FILL),
         }
     }
 
@@ -204,17 +254,82 @@ fn next_chord(c: &Cfg, prev: i8, u: f32) -> i8 {
     pick(&ws[..len as usize], u) as i8
 }
 
+/// DUNGEON's progressions: four chords on scale degrees (0 the tonic),
+/// the modal turns of the genre (i VI VII i, i iv i VII ...).
+const PROGRESSIONS: [[i8; 4]; 8] = [
+    [0, 5, 6, 0],
+    [0, 3, 0, 6],
+    [0, 6, 5, 6],
+    [0, 5, 3, 4],
+    [0, 3, 4, 0],
+    [0, 6, 3, 0],
+    [0, 5, 2, 6],
+    [0, 0, 5, 6],
+];
+
+/// A progression by the degree weights (the degrees it visits).
+fn pick_progression(c: &Cfg, u: f32) -> usize {
+    let mut ws = [0.0f32; PROGRESSIONS.len()];
+    for (w, p) in ws.iter_mut().zip(PROGRESSIONS.iter()) {
+        let sum: f32 = p[1..].iter().map(|d| c.weight(*d as i32)).sum();
+        *w = 0.2 + sum / 3.0;
+    }
+    pick(&ws, u)
+}
+
+/// Fill the chord steps from `from` with progressions, four steps each:
+/// a group keeps the one before unless Change moves it.
+fn dungeon_groups(c: &Cfg, n: usize, u: &dyn Fn(u64) -> f32, out: &mut [i8]) {
+    let len = c.len().max(1);
+    let mut pat = pick_progression(c, u(3000));
+    for g in 0..n.div_ceil(4) {
+        if g > 0 && u(3100 + g as u64) < c.change {
+            pat = pick_progression(c, u(3200 + g as u64));
+        }
+        for (i, o) in out
+            .iter_mut()
+            .enumerate()
+            .take((4 * g + 4).min(n))
+            .skip(4 * g)
+        {
+            *o = (PROGRESSIONS[pat][i % 4] as i32 % len) as i8;
+        }
+    }
+}
+
 fn harmony(c: &Cfg, ck: u64, depth: u32, out: &mut [i8; HARM_MAX]) -> usize {
     let n = steps_in(c.cycle, c.lanes[CHORDS].step).min(HARM_MAX);
     let u = |j: u64| unit(c.seed, key(1, ck, j));
     if ck > 0 && depth < DEPTH && u(4000) < c.memory * 0.8 {
         let back = 1 + (ck > 1 && u(4001) < 0.4) as u64;
         harmony(c, ck - back, depth + 1, out);
+        if c.dungeon {
+            // A returning harmony: now and then a group takes another turn.
+            let len = c.len().max(1);
+            for g in 0..n.div_ceil(4) {
+                if u(5000 + g as u64) < c.vary * 0.5 {
+                    let pat = pick_progression(c, u(6000 + g as u64));
+                    for (i, o) in out
+                        .iter_mut()
+                        .enumerate()
+                        .take((4 * g + 4).min(n))
+                        .skip(4 * g)
+                    {
+                        *o = (PROGRESSIONS[pat][i % 4] as i32 % len) as i8;
+                    }
+                }
+            }
+            return n;
+        }
         for i in 1..n {
             if u(5000 + i as u64) < c.vary * 0.5 {
                 out[i] = next_chord(c, out[i - 1], u(6000 + i as u64));
             }
         }
+        return n;
+    }
+    if c.dungeon {
+        dungeon_groups(c, n, &u, &mut out[..]);
         return n;
     }
     out[0] = 0;
@@ -258,9 +373,49 @@ fn chord_pcs(c: &Cfg, r: i32, out: &mut [i32; 8]) -> usize {
         }
         return n;
     }
+    if c.voicing != VOI_THIRDS {
+        out[0] = c.scale.note(r).rem_euclid(12);
+        match perfect_fifth(c, r) {
+            Some(f) => {
+                out[1] = f.rem_euclid(12);
+                return 2;
+            }
+            None => return 1,
+        }
+    }
     let n = c.size.min(VOICES);
     for (k, o) in out.iter_mut().take(n).enumerate() {
         *o = c.scale.note(r + 2 * k as i32).rem_euclid(12);
+    }
+    n
+}
+
+/// The scale's fifth above degree `r` when it is a perfect one (the key
+/// `r` is played at plus 7), else None (a diminished fifth is left out:
+/// open fifths stay in the key and never sound the tritone).
+fn perfect_fifth(c: &Cfg, r: i32) -> Option<i32> {
+    let a = c.scale.note(r);
+    let f = c.scale.note(r + 4);
+    (f - a == 7).then_some(f)
+}
+
+/// Open or bare fifths on degree `r`, near the lane's register: they
+/// move in parallel (the medieval sound), no voice leading.
+fn fifths_voicing(c: &Cfg, r: i32, center_deg: i32, out: &mut [i32; VOICES]) -> usize {
+    let len = c.len();
+    // Stay within about a fourth of the register's root.
+    let rr = if r > len / 2 { r - len } else { r };
+    let root = c.scale.note(center_deg + rr);
+    let mut n = 0;
+    out[n] = root;
+    n += 1;
+    if let Some(f) = perfect_fifth(c, center_deg + rr) {
+        out[n] = f;
+        n += 1;
+    }
+    if c.voicing == VOI_OPEN || n == 1 {
+        out[n] = root + 12;
+        n += 1;
     }
     n
 }
@@ -468,6 +623,26 @@ pub fn step(c: &Cfg, lane_i: usize, t: f64, sc: &mut Scratch) -> Option<Hit> {
     if !ln.on {
         return None;
     }
+    match lane_i {
+        FANFARE => return fanfare(c, t, sc),
+        DRUMS => return drums(c, t),
+        DOUBLE => {
+            let mut m = step(c, MELODY, t, sc)?;
+            let n = m.n;
+            let keys = m.keys;
+            m.n = 0;
+            for &k in &keys[..n] {
+                for s in c.dbl {
+                    if s != 0 {
+                        m.push(k as i32 + s);
+                    }
+                }
+            }
+            m.vel = ln.vel;
+            return (m.n > 0).then_some(m);
+        }
+        _ => {}
+    }
     if lane_i != PEDAL && silent(c, t) {
         return None;
     }
@@ -548,6 +723,13 @@ pub fn step(c: &Cfg, lane_i: usize, t: f64, sc: &mut Scratch) -> Option<Hit> {
             hit.len = ln.step * steps as f64 * ln.len as f64;
             // Voice-lead from the cycle's first chord.
             let mut v = [0i32; VOICES];
+            if !held && c.voicing != VOI_THIRDS {
+                let nv = fifths_voicing(c, h[i] as i32, center, &mut v);
+                for &k in &v[..nv] {
+                    hit.push(k);
+                }
+                return Some(hit);
+            }
             let mut nv = root_voicing(c, h[0] as i32, center, &mut v);
             if !held {
                 let mut pcs = [0i32; 8];
@@ -624,6 +806,228 @@ pub fn step(c: &Cfg, lane_i: usize, t: f64, sc: &mut Scratch) -> Option<Hit> {
     } else {
         Some(hit)
     }
+}
+
+// ---- DUNGEON: fanfares and drums
+
+/// The grid the figures are written on: a sixteenth note (in quarters).
+pub const FIG_CELL: f64 = 0.25;
+
+/// A figure's tone against the chord's root.
+#[derive(Clone, Copy, PartialEq)]
+enum Tone {
+    N,
+    Root,
+    Third,
+    Fifth,
+    Octave,
+    /// The fifth an octave lower (a fourth under the root).
+    Under,
+}
+use Tone::*;
+
+/// A fanfare's note: its cell, its length in cells, up to two tones.
+type Ev = (u16, u16, [Tone; 2]);
+
+/// The fanfares (cells of a sixteenth): a call, a herald, a slow
+/// procession and a horn call in two voices.
+const FIGURES: [&[Ev]; 4] = [
+    &[
+        (0, 6, [Root, N]),
+        (6, 2, [Root, N]),
+        (8, 8, [Fifth, N]),
+        (16, 14, [Octave, N]),
+    ],
+    &[
+        (0, 2, [Root, N]),
+        (2, 2, [Root, N]),
+        (4, 2, [Root, N]),
+        (6, 2, [Fifth, N]),
+        (8, 8, [Octave, N]),
+        (16, 4, [Fifth, N]),
+        (20, 4, [Third, N]),
+        (24, 8, [Root, N]),
+    ],
+    &[
+        (0, 16, [Root, N]),
+        (16, 8, [Third, N]),
+        (24, 8, [Fifth, N]),
+        (32, 16, [Octave, N]),
+        (48, 14, [Fifth, Root]),
+    ],
+    &[
+        (0, 8, [Octave, Fifth]),
+        (8, 8, [Fifth, Third]),
+        (16, 14, [Root, Under]),
+    ],
+];
+
+fn tone_key(c: &Cfg, r: i32, center: i32, t: Tone) -> Option<i32> {
+    let len = c.len();
+    let rr = if r > len / 2 { r - len } else { r };
+    let root = c.scale.note(center + rr);
+    let fifth = perfect_fifth(c, center + rr).unwrap_or(root + 12);
+    Some(match t {
+        N => return None,
+        Root => root,
+        Third => c.scale.note(center + rr + 2),
+        Fifth => fifth,
+        Octave => root + 12,
+        Under => fifth - 12,
+    })
+}
+
+/// The fanfare's note at `t` (a sixteenth of the grid): a figure starts
+/// on every period of the lane's rate (unless it rests or a silence
+/// falls there), on the chord that sounds where it starts.
+fn fanfare(c: &Cfg, t: f64, sc: &mut Scratch) -> Option<Hit> {
+    let ln = c.lanes[FANFARE];
+    let (ck, cs) = c.cycle_at(t);
+    let period = c.fan_period.max(FIG_CELL);
+    let pi = ((t - cs) / period + 1e-9).floor().max(0.0);
+    let ps = cs + pi * period;
+    let cell = ((t - ps) / FIG_CELL).round() as i64;
+    let pi = pi as u64;
+    if silent(c, ps) || unit(c.seed, key(10, ck, pi)) < ln.rest {
+        return None;
+    }
+    let fig = if c.fan_fig >= FIGURES.len() {
+        (hash(c.seed, key(11, ck, pi)) as usize) % FIGURES.len()
+    } else {
+        c.fan_fig
+    };
+    let cells_in = (period / FIG_CELL).round() as i64;
+    let (at, len, tones) = *FIGURES[fig].iter().find(|e| e.0 as i64 == cell)?;
+    if cell >= cells_in {
+        return None;
+    }
+    let (r, _) = sc.chord_at(c, ps);
+    let center = c.len() * (ln.oct + 1);
+    let end = (at as i64 + len as i64).min(cells_in);
+    let mut hit = Hit {
+        vel: if at == 0 {
+            (ln.vel * 1.1).min(1.0)
+        } else {
+            ln.vel * 0.9
+        },
+        len: (end - at as i64) as f64 * FIG_CELL * ln.len as f64,
+        ..Hit::default()
+    };
+    for tn in tones {
+        if let Some(k) = tone_key(c, r, center, tn) {
+            hit.push(k);
+        }
+    }
+    (hit.n > 0).then_some(hit)
+}
+
+/// A drum figure's hit: its cell in the bar, key and strength.
+type Beat = (u8, u8, f32);
+
+mod dk {
+    pub use crate::params::drum_keys::*;
+}
+
+/// The drum figures, one bar each (sixteenths), and their fills for the
+/// end of four bars: a procession, a march, war drums, timpani and a
+/// slow heartbeat.
+const DRUM_BARS: [(&[Beat], &[Beat]); 5] = [
+    (
+        &[(0, dk::WAR_LOW, 1.0), (8, dk::WAR, 0.6)],
+        &[
+            (0, dk::WAR_LOW, 1.0),
+            (8, dk::WAR, 0.6),
+            (12, dk::WAR, 0.55),
+            (14, dk::WAR, 0.7),
+        ],
+    ),
+    (
+        &[
+            (0, dk::WAR_LOW, 1.0),
+            (4, dk::SNARE, 0.45),
+            (8, dk::WAR, 0.7),
+            (12, dk::SNARE, 0.45),
+            (14, dk::SNARE, 0.3),
+        ],
+        &[
+            (0, dk::WAR_LOW, 1.0),
+            (4, dk::SNARE, 0.45),
+            (8, dk::SNARE, 0.5),
+            (10, dk::SNARE, 0.6),
+            (12, dk::SNARE, 0.7),
+            (13, dk::SNARE, 0.75),
+            (14, dk::SNARE, 0.85),
+            (15, dk::SNARE, 0.9),
+        ],
+    ),
+    (
+        &[
+            (0, dk::WAR_LOW, 1.0),
+            (3, dk::WAR_LOW, 0.6),
+            (6, dk::WAR, 0.7),
+            (8, dk::WAR_LOW, 1.0),
+            (11, dk::WAR_LOW, 0.6),
+            (14, dk::WAR, 0.8),
+        ],
+        &[
+            (0, dk::WAR_LOW, 1.0),
+            (3, dk::WAR_LOW, 0.6),
+            (6, dk::WAR, 0.7),
+            (8, dk::TIMP_HIGH, 0.7),
+            (10, dk::TIMP_HIGH, 0.75),
+            (12, dk::TIMP_LOW, 0.85),
+            (14, dk::TIMP_LOW, 0.95),
+        ],
+    ),
+    (
+        &[(0, dk::TIMP_LOW, 0.9), (8, dk::TIMP_HIGH, 0.65)],
+        &[
+            (0, dk::TIMP_LOW, 0.9),
+            (8, dk::TIMP_LOW, 0.3),
+            (9, dk::TIMP_LOW, 0.38),
+            (10, dk::TIMP_LOW, 0.46),
+            (11, dk::TIMP_LOW, 0.54),
+            (12, dk::TIMP_LOW, 0.62),
+            (13, dk::TIMP_LOW, 0.7),
+            (14, dk::TIMP_LOW, 0.8),
+            (15, dk::TIMP_LOW, 0.9),
+        ],
+    ),
+    (
+        &[(0, dk::WAR_LOW, 0.9), (3, dk::WAR_LOW, 0.55)],
+        &[(0, dk::WAR_LOW, 0.9), (3, dk::WAR_LOW, 0.55)],
+    ),
+];
+const HEARTBEAT: usize = 4;
+
+/// The drums' hit at `t` (a sixteenth of the grid).
+fn drums(c: &Cfg, t: f64) -> Option<Hit> {
+    let ln = c.lanes[DRUMS];
+    let (ck, cs) = c.cycle_at(t);
+    let bi = ((t - cs) / c.bar + 1e-9).floor().max(0.0);
+    let bs = cs + bi * c.bar;
+    let cell = ((t - bs) / FIG_CELL).round() as i64;
+    let bi = bi as u64;
+    if !(0..=255).contains(&cell) || silent(c, bs) {
+        return None;
+    }
+    let (plain, fill) = DRUM_BARS[c.drm_fig.min(DRUM_BARS.len() - 1)];
+    let filled = bi % 4 == 3 && unit(c.seed, key(12, ck, bi)) < c.drm_fill;
+    let bar = if filled { fill } else { plain };
+    let mut hit = Hit {
+        len: ln.step * ln.len as f64,
+        ..Hit::default()
+    };
+    if let Some(b) = bar.iter().find(|b| b.0 as i64 == cell) {
+        hit.push(b.1 as i32);
+        hit.vel = ln.vel * b.2;
+    }
+    // The gong at a cycle's start.
+    if bi == 0 && cell == 0 && c.drm_fig != HEARTBEAT && unit(c.seed, key(13, ck, 0)) < 0.7 {
+        hit.push(dk::GONG as i32);
+        hit.vel = hit.vel.max(ln.vel * 0.7);
+    }
+    (hit.n > 0).then_some(hit)
 }
 
 #[cfg(test)]

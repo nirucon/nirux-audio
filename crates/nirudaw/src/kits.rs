@@ -75,6 +75,12 @@ pub struct KitPart {
     /// this part first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub names: Vec<String>,
+    /// 1.21: words of track names this part takes before the roles are
+    /// looked at (the DUNGEON SYNTH kit: ORGAN*, CHOIR*, BRASS*). Each
+    /// entry is words that must all be in the name; a word ending in `*`
+    /// is the start of one (as `ROLES`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub words: Vec<String>,
     pub strip: StripPreset,
     /// The bus part (its role) this part plays into.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -97,6 +103,13 @@ impl KitPart {
     /// Whether it takes role `r`.
     pub fn takes(&self, r: &str) -> bool {
         self.role == r || self.also.iter().any(|a| a == r)
+    }
+
+    /// Whether its own words find track-name words `w`.
+    pub fn named_by(&self, w: &[String]) -> bool {
+        self.words
+            .iter()
+            .any(|a| a.split_whitespace().all(|p| word_hit(w, p)))
     }
 
     /// The name the lists show ("KICK", "GUITAR WALL L").
@@ -558,13 +571,23 @@ pub fn propose(p: &Project, k: &Kit, tracks: &[u32]) -> Vec<PlanRow> {
         };
         let bussy = t.kind == TrackKind::Bus || t.x.folder;
         let mut role = role_of(t);
-        let named = k.parts.iter().position(|pt| {
-            pt.is_bus() == bussy
-                && pt
-                    .names
+        let named = k
+            .parts
+            .iter()
+            .position(|pt| {
+                pt.is_bus() == bussy
+                    && pt
+                        .names
+                        .iter()
+                        .any(|n| n.eq_ignore_ascii_case(t.name.trim()))
+            })
+            .or_else(|| {
+                // A part's own words (1.21), before the roles.
+                let w = words(&t.name);
+                k.parts
                     .iter()
-                    .any(|n| n.eq_ignore_ascii_case(t.name.trim()))
-        });
+                    .position(|pt| pt.is_bus() == bussy && pt.named_by(&w))
+            });
         if role == Some("gtr") {
             let want = if next_side < 0 { "gtr_l" } else { "gtr_r" };
             if k.part_for(want).is_some() {
@@ -979,6 +1002,11 @@ pub const SMARTEQ_ROLES: &[(&str, &[&str])] = &[
     ("guitar_bus", &["guitarbus", "guitars"]),
     ("vocal_bus", &["vocalbus", "vocals"]),
     ("bass_bus", &["bassbus"]),
+    // 1.21 DUNGEON SYNTH kits.
+    ("chant", &["choir"]),
+    ("synth", &[]),
+    ("texture", &["atmos", "atmosphere"]),
+    ("mix_bus", &["mixbus"]),
 ];
 
 /// The styles (the kits' genres). NIRUSMARTEQ reads each by its id;
@@ -1190,6 +1218,7 @@ impl Kit {
                 role,
                 also: Vec::new(),
                 names: vec![t.name.trim().to_string()],
+                words: Vec::new(),
                 strip,
                 bus,
                 balance_db: None,
@@ -1230,6 +1259,13 @@ pub fn smarteq_role(role: &str) -> Option<&'static str> {
         "frame_drum" => "frame_drum",
         "perc" => "perc",
         "natural" => "acoustic",
+        // 1.21 DUNGEON SYNTH kits.
+        "organ" => "keys",
+        "choir" => "chant",
+        "strings" => "pad",
+        "brass" | "lead" => "synth",
+        "atmos" => "texture",
+        "dds_bus" => "mix_bus",
         _ => return None,
     })
 }

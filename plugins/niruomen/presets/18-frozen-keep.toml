@@ -1,0 +1,27 @@
+name = "Frozen Keep"
+category = "Dungeon"
+# Winter: E aeolian, long chords in thirds, no drums, a lone call every sixteen bars,
+# the melody in fifths, held octaves below.
+
+[params]
+mode = "Dungeon"
+root = "E"
+scale = "Aeolian"
+mel_rate = "1/2"
+mel_rest = 40
+tie = 45
+chd_rate = "4 bars"
+chd_len = 120
+bas_rate = "4 bars"
+ped_on = "On"
+ped_rate = "16 bars"
+drone = "Octaves"
+fan_fig = "Call"
+fan_rate = "16 bars"
+fan_rest = 50
+dbl_int = "Fifth below"
+dbl_vel = 38
+drm_on = "Off"
+cycle = "32 bars"
+silence = 25
+memory = 70

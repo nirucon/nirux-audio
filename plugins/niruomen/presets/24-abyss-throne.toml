@@ -1,0 +1,26 @@
+name = "Abyss Throne"
+category = "Dungeon"
+# The darkest and heaviest: C# aeolian an octave down, bare fifths, octave pedal,
+# horn fifths low, war drums hard, the melody doubled an octave under.
+
+[params]
+mode = "Dungeon"
+root = "C#"
+scale = "Aeolian"
+voicing = "Bare fifths"
+mel_rate = "1 bar"
+mel_oct = "3"
+chd_rate = "4 bars"
+chd_oct = "2"
+bas_oct = "1"
+ped_on = "On"
+ped_oct = "0"
+ped_rate = "8 bars"
+drone = "Octaves"
+fan_fig = "Horn fifths"
+fan_oct = "2"
+dbl_int = "Octave below"
+drm_fig = "War"
+drm_vel = 90
+cycle = "32 bars"
+silence = 15
