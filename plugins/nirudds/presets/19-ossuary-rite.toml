@@ -1,0 +1,21 @@
+# An ossuary drone, chanting monks and a singing bowl. Hold low notes.
+name = "Ossuary Rite"
+category = "Crypt And Ritual"
+
+[params]
+midi_mode = "Keyboard"
+space = 75
+darkness = 50
+rev_type = "Cavern"
+rev_time = 12000
+atmos_kind = "Cave Drip"
+atmos_level = -22
+p01_voice = "OSSUARY DRONE"
+p01_level = -5
+p02_voice = "MONK CHANT"
+p02_level = -7
+p02_kbd = "On"
+p03_voice = "SINGING BOWL"
+p03_key_hi = 47
+p03_level = -10
+p03_kbd = "On"

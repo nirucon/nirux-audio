@@ -1,0 +1,9 @@
+# The Temple Gong voice alone on part 1, in its own space.
+name = "Temple Gong"
+category = "Voice"
+
+[params]
+p01_voice = "TEMPLE GONG"
+rev_type = "Cavern"
+space = 65
+darkness = 40

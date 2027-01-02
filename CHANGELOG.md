@@ -1,5 +1,42 @@
 # Changelog
 
+## Unreleased (NIRUDAW 1.21)
+
+### NIRUDDS (new instrument)
+
+- New instrument NIRUDDS (`nirudds`, CLAP and VST3, `io.github.nirucon.nirudds`):
+  a dungeon synth ROMpler with sixteen parts on MIDI channels 1 to 16
+  and an output per part. 153 voices in twelve categories (organ, choir,
+  strings, brass, winds, plucked, keys, bells, drums, pads, atmos,
+  heavy), rendered once from the suite's own engines into looped 16-bit
+  multisamples and cached in `~/.cache/nirux-audio/nirudds/`; no vendor
+  ROM samples. Per part: voice and layer, TVF, TVA, LFO, portamento,
+  Poly/Mono/Legato, key range, insert EQ and drive, level, pan, sends,
+  era, its own output.
+- ERA engine: HOME KEYBOARD 85, ROMPLER 91, GM MODULE 95 and CLEAN (rate,
+  word, interpolation, DAC filter, noise and output stage) per instance
+  or per part.
+- Master: HALL, CATHEDRAL, CAVERN and DUNGEON reverbs with freeze, BBD or
+  digital chorus, tape delay, cassette (wow, flutter, hiss, saturation,
+  generation loss), EQ, glue, limiter; the ATMOS part (wind, fire, rain,
+  cave drip, deep earth); macros DARKNESS, AGE, SPACE and MOTION.
+- MIDI modes CHANNELS, KEYBOARD (splits and layers from one keyboard) and
+  SELECTED; program change, mod wheel, volume, pan, expression, sustain,
+  CC 91 and 93 per part.
+- Own sounds per part: SFZ, SoundFont 2 (a new reader), WAV (root and loop
+  from `smpl`), FLAC, AIFF, Ogg, or a folder named by notes. Library
+  folder `~/.local/share/nirux-audio/nirudds/samples`.
+- Editor pages MAIN, PARTS (a page per part), FX and ERA, an LCD patch
+  display, a voice list, and a small pixel scene that can be turned off.
+- 59 factory presets: 32 performances and 26 voice presets, plus Init.
+
+### NIRUDAW
+
+- NIRUDDS built in (43 plugins; it loads in the background, so renders
+  with it run on one thread). PART OUTPUTS (A TRACK PER PART) in the
+  track menu of a NIRUDDS track: an audio track per part that played,
+  those parts off the main output (their To Main switch), one undo step.
+
 ## 0.70.0 (2027-01-02, NIRUDAW 1.20.0)
 
 NIRUDAW 1.20: takes that survive a crash, recording without a click,

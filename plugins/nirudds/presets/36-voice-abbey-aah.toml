@@ -1,0 +1,9 @@
+# The Abbey Aah voice alone on part 1, in its own space.
+name = "Abbey Aah"
+category = "Voice"
+
+[params]
+p01_voice = "ABBEY AAH"
+rev_type = "Cathedral"
+space = 55
+darkness = 30

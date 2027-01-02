@@ -1,0 +1,17 @@
+# Castle organ on the left hand, a wizard flute above middle C. A split for melody over chords.
+name = "Torchlit Corridor"
+category = "Classic Dungeon"
+
+[params]
+midi_mode = "Keyboard"
+space = 45
+rev_type = "Dungeon"
+tape_gen = "2nd"
+p01_voice = "CASTLE ORGAN"
+p01_key_hi = 59
+p01_level = -3
+p02_voice = "WIZARD FLUTE"
+p02_key_lo = 60
+p02_level = -4
+p02_vibrato = 8
+p02_kbd = "On"

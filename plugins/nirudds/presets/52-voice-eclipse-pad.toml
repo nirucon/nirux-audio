@@ -1,0 +1,9 @@
+# The Eclipse Pad voice alone on part 1, in its own space.
+name = "Eclipse Pad"
+category = "Voice"
+
+[params]
+p01_voice = "ECLIPSE PAD"
+rev_type = "Cathedral"
+space = 60
+darkness = 35

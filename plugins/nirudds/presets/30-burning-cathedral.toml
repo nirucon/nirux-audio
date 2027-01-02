@@ -1,0 +1,16 @@
+# A burning drone and cursed pipes with the fire roaring.
+name = "Burning Cathedral"
+category = "Heavy"
+
+[params]
+midi_mode = "Keyboard"
+space = 65
+darkness = 45
+rev_type = "Cathedral"
+atmos_kind = "Fire"
+atmos_level = -14
+p01_voice = "BURNING DRONE"
+p01_level = -5
+p02_voice = "CURSED PIPES"
+p02_level = -7
+p02_kbd = "On"

@@ -1,0 +1,22 @@
+# Reed organ and hammered dulcimer, a frame drum below C2.
+name = "Tavern At Dusk"
+category = "Comfy"
+
+[params]
+midi_mode = "Keyboard"
+space = 30
+darkness = 10
+rev_type = "Dungeon"
+rev_time = 2200
+p01_voice = "REED ORGAN"
+p01_key_lo = 36
+p01_level = -5
+p02_voice = "HAMMER DULCIMER"
+p02_key_lo = 36
+p02_level = -7
+p02_kbd = "On"
+p03_voice = "FRAME DRUM"
+p03_key_hi = 35
+p03_octave = "+1"
+p03_level = -4
+p03_kbd = "On"

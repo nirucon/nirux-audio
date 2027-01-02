@@ -54,6 +54,7 @@ const PLUGINS: &[&str] = &[
     "niru4tdarkness",
     "nirudecay",
     "niruomen",
+    "nirudds",
     "nirupulse",
     "nirusvartsynth",
     "nirurig",

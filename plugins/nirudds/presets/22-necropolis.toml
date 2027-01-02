@@ -1,0 +1,21 @@
+# Necropolis wind, whispers and an iron gong. Texture more than notes.
+name = "Necropolis"
+category = "Crypt And Ritual"
+
+[params]
+midi_mode = "Keyboard"
+space = 80
+darkness = 55
+rev_type = "Cavern"
+rev_time = 14000
+atmos_kind = "Deep Earth"
+atmos_level = -22
+p01_voice = "NECROPOLIS WIND"
+p01_level = -5
+p02_voice = "WHISPERS"
+p02_level = -10
+p02_kbd = "On"
+p03_voice = "IRON GONG"
+p03_key_hi = 47
+p03_level = -8
+p03_kbd = "On"

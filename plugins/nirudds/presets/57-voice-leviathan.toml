@@ -1,0 +1,9 @@
+# The Leviathan voice alone on part 1, in its own space.
+name = "Leviathan"
+category = "Voice"
+
+[params]
+p01_voice = "LEVIATHAN"
+rev_type = "Cavern"
+space = 55
+darkness = 60

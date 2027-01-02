@@ -1,0 +1,17 @@
+# A 93 winter pad and frost maidens over wind.
+name = "Frozen Steppe"
+category = "Winter"
+
+[params]
+midi_mode = "Keyboard"
+space = 70
+darkness = 20
+atmos_kind = "Wind"
+atmos_level = -18
+scene = "On"
+p01_voice = "WINTER PAD 93"
+p01_level = -4
+p02_voice = "FROST MAIDENS"
+p02_level = -9
+p02_attack = 30
+p02_kbd = "On"

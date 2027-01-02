@@ -1,0 +1,9 @@
+# The Bronze Lur voice alone on part 1, in its own space.
+name = "Bronze Lur"
+category = "Voice"
+
+[params]
+p01_voice = "BRONZE LUR"
+rev_type = "Cavern"
+space = 55
+darkness = 40

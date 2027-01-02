@@ -825,6 +825,7 @@ registry!(
     nirupulse::NiruPulse,
     nirusoundscapes::NiruSoundscapes,
     nirusynth::NiruSynth,
+    nirudds::NiruDds,
     niru4tdarkness::Niru4T,
     nirudamb::NiruDamb,
     nirukeys::NiruKeys,
@@ -875,6 +876,7 @@ pub const LOADS_IN_BACKGROUND: &[&str] = &[
     "niru4tdarkness",
     "nirubeat",
     "nirudamb",
+    "nirudds",
     "nirudecay",
     "nirudrums",
     "nirukeys",
@@ -1055,13 +1057,16 @@ mod tests {
     #[test]
     fn every_plugin_is_there_once() {
         let all = all();
-        assert_eq!(all.len(), 42);
+        assert_eq!(all.len(), 43);
         let mut slugs: Vec<&str> = all.iter().map(|e| e.slug).collect();
         slugs.sort();
         slugs.dedup();
-        assert_eq!(slugs.len(), 42);
+        assert_eq!(slugs.len(), 43);
         assert!(instruments().count() >= 13);
         assert!(find("niruomen").unwrap().note_output);
+        // 1.21: NIRUDDS, an instrument with an output per part.
+        assert!(instruments().any(|e| e.slug == "nirudds"));
+        assert_eq!(find("nirudds").unwrap().aux_outputs.len(), 16);
         // NIRUBASS is built in, an instrument, with its keyswitch names.
         let bass = find("nirubass").unwrap();
         assert!(instruments().any(|e| e.slug == "nirubass"));

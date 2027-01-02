@@ -1,0 +1,16 @@
+# The black monolith and a static storm.
+name = "Black Monolith"
+category = "Death Industrial"
+
+[params]
+midi_mode = "Keyboard"
+space = 55
+darkness = 65
+age = 55
+rev_type = "Cavern"
+glue = 40
+p01_voice = "BLACK MONOLITH"
+p01_level = -4
+p02_voice = "STATIC STORM"
+p02_level = -12
+p02_kbd = "On"

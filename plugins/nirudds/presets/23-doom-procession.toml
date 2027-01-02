@@ -1,0 +1,23 @@
+# Doom brass over an abyss organ, war drums below C2. Slow and very heavy.
+name = "Doom Procession"
+category = "Doom Intro"
+
+[params]
+midi_mode = "Keyboard"
+space = 60
+darkness = 55
+glue = 35
+rev_type = "Cathedral"
+rev_time = 8000
+p01_voice = "DOOM BRASS"
+p01_key_lo = 36
+p01_level = -5
+p02_voice = "ABYSS ORGAN"
+p02_key_lo = 36
+p02_level = -6
+p02_kbd = "On"
+p03_voice = "WAR DRUMS"
+p03_key_hi = 35
+p03_octave = "+1"
+p03_level = -2
+p03_kbd = "On"

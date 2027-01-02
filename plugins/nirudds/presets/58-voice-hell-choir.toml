@@ -1,0 +1,9 @@
+# The Hell Choir voice alone on part 1, in its own space.
+name = "Hell Choir"
+category = "Voice"
+
+[params]
+p01_voice = "HELL CHOIR"
+rev_type = "Cathedral"
+space = 60
+darkness = 55

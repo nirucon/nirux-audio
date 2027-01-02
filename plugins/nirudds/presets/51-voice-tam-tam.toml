@@ -1,0 +1,9 @@
+# The Tam Tam voice alone on part 1, in its own space.
+name = "Tam Tam"
+category = "Voice"
+
+[params]
+p01_voice = "TAM TAM"
+rev_type = "Cathedral"
+space = 60
+darkness = 40

@@ -1,0 +1,18 @@
+# Tar pit, a doom sub and a shortwave requiem from far off.
+name = "Tar Pit"
+category = "Death Industrial"
+
+[params]
+midi_mode = "Keyboard"
+space = 50
+darkness = 70
+age = 50
+p01_voice = "TAR PIT"
+p01_level = -5
+p02_voice = "DOOM SUB"
+p02_level = -6
+p02_key_hi = 52
+p02_kbd = "On"
+p03_voice = "SHORTWAVE REQUIEM"
+p03_level = -12
+p03_kbd = "On"

@@ -19,6 +19,8 @@ budget nirudamb 25 35
 budget niru4tdarkness 25 35
 # NIRUPULSE is eight pads of up to twelve players with their spaces and a master bus.
 budget nirupulse 20 35
+# NIRUDDS is sixteen parts with their eras and a master bus of five effects.
+budget nirudds 25 35
 
 # fix SLUG Param VALUE    hold a parameter in every instance the gate makes.
 # NIRUSTRIP gives every new instance its own console unit (its tolerances)
@@ -27,7 +29,7 @@ fix nirustrip Unit 1
 
 # wow-delay SLUG...       plugins whose sound rides a modulated delay (tape and
 #                         vinyl wow) around a few samples: not a latency to report.
-wow-delay nirulofi nirudamb niru4tdarkness nirupulse
+wow-delay nirulofi nirudamb niru4tdarkness nirupulse nirudds
 
 # The block size matrix, the preset fingerprints and the state check
 # render offline (CLAP render mode), as a bounce does: what a plugin
@@ -102,3 +104,35 @@ no-click nirubass:Wound
 no-click nirubass:A4
 no-click nirubass:Bend Range
 no-click nirubass:Low Notes
+# NIRUDDS: a part's voice, layer, pitch, era, mode, MIDI and keys are new
+# sounds, pitches or routes by design; so are the reverb and chorus types,
+# the atmosphere, the tape generation, the delay's time and the era.
+no-click nirudds:Part * Voice
+no-click nirudds:Part * Layer
+no-click nirudds:Part * Layer Tune
+no-click nirudds:Part * MIDI Channel
+no-click nirudds:Part * Keyboard
+no-click nirudds:Part * Key Low
+no-click nirudds:Part * Key High
+no-click nirudds:Part * Octave
+no-click nirudds:Part * Transpose
+no-click nirudds:Part * Fine Tune
+no-click nirudds:Part * Mode
+no-click nirudds:Part * Portamento
+no-click nirudds:Part * To Main
+no-click nirudds:Part * Era
+no-click nirudds:Part * LFO Rate
+no-click nirudds:Part * Vibrato
+no-click nirudds:MIDI Mode
+no-click nirudds:Selected Part
+no-click nirudds:Era
+no-click nirudds:Reverb
+no-click nirudds:Reverb Freeze
+no-click nirudds:Chorus
+no-click nirudds:Delay Time
+no-click nirudds:Delay Sync
+no-click nirudds:Generation
+no-click nirudds:Atmos
+no-click nirudds:Cassette
+no-click nirudds:Limiter
+no-click nirudds:Bend Range

@@ -1,0 +1,9 @@
+# The Tagelharpa voice alone on part 1, in its own space.
+name = "Tagelharpa"
+category = "Voice"
+
+[params]
+p01_voice = "TAGELHARPA"
+rev_type = "Dungeon"
+space = 40
+darkness = 35

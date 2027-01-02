@@ -1,0 +1,9 @@
+# The Thunder Drum voice alone on part 1, in its own space.
+name = "Thunder Drum"
+category = "Voice"
+
+[params]
+p01_voice = "THUNDER DRUM"
+rev_type = "Cavern"
+space = 50
+darkness = 40

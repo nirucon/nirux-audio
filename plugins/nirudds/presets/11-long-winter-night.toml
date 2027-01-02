@@ -1,0 +1,15 @@
+# A night sky pad with a celesta of dust, quiet and slow.
+name = "Long Winter Night"
+category = "Winter"
+
+[params]
+midi_mode = "Keyboard"
+space = 70
+darkness = 30
+tape_hiss = 30
+p01_voice = "NIGHT SKY"
+p01_level = -4
+p02_voice = "CELESTA OF DUST"
+p02_level = -10
+p02_rev = 55
+p02_kbd = "On"

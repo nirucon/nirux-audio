@@ -1,0 +1,5 @@
+# Sixteen parts on channels 1 to 16, the default voices, a cathedral and the cassette.
+name = "Init"
+category = "Init"
+
+[params]

@@ -1,0 +1,14 @@
+# Candlelight pad and a music box.
+name = "Candlelit Study"
+category = "Comfy"
+
+[params]
+midi_mode = "Keyboard"
+space = 45
+age = 40
+p01_voice = "CANDLELIGHT"
+p01_level = -5
+p02_voice = "MUSIC BOX"
+p02_level = -10
+p02_rev = 45
+p02_kbd = "On"

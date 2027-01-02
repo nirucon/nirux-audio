@@ -1,0 +1,17 @@
+# Gothic strings and a black clarinet in a cold hall.
+name = "Cold Stone Prelude"
+category = "Black Metal Intro"
+
+[params]
+midi_mode = "Keyboard"
+space = 60
+darkness = 40
+rev_type = "Hall"
+rev_time = 6000
+p01_voice = "GOTHIC STRINGS"
+p01_level = -5
+p02_voice = "BLACK CLARINET"
+p02_key_lo = 55
+p02_level = -7
+p02_vibrato = 5
+p02_kbd = "On"

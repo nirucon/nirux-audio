@@ -1,0 +1,9 @@
+# The Obsidian Brass voice alone on part 1, in its own space.
+name = "Obsidian Brass"
+category = "Voice"
+
+[params]
+p01_voice = "OBSIDIAN BRASS"
+rev_type = "Cathedral"
+space = 55
+darkness = 45

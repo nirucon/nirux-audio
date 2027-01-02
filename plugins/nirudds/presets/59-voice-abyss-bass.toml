@@ -1,0 +1,9 @@
+# The Abyss Bass voice alone on part 1, in its own space.
+name = "Abyss Bass"
+category = "Voice"
+
+[params]
+p01_voice = "ABYSS BASS"
+rev_type = "Dungeon"
+space = 30
+darkness = 50

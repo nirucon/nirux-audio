@@ -294,6 +294,7 @@ dependencies = [
  "nirucomp",
  "nirudamb",
  "nirudark",
+ "nirudds",
  "nirudecay",
  "nirudelay",
  "nirudist",
@@ -336,6 +337,13 @@ dependencies = [
  "serde_json",
  "tiny-skia",
  "x11rb",
+]
+
+[[package]]
+name = "nirudds"
+version = "0.70.0"
+dependencies = [
+ "niruaudio",
 ]
 
 [[package]]

@@ -1,0 +1,21 @@
+# A pale moon pad with a ghost choir, war drums on the low keys.
+name = "Under The Pale Moon"
+category = "Black Metal Intro"
+
+[params]
+midi_mode = "Keyboard"
+space = 65
+darkness = 50
+age = 35
+p01_voice = "PALE MOON"
+p01_key_lo = 36
+p01_level = -5
+p02_voice = "GHOST CHOIR"
+p02_key_lo = 36
+p02_level = -8
+p02_kbd = "On"
+p03_voice = "WAR DRUMS"
+p03_key_hi = 35
+p03_octave = "+1"
+p03_level = -3
+p03_kbd = "On"

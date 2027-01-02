@@ -1,0 +1,16 @@
+# Leviathan and a tuba dirge. Play the lowest octaves.
+name = "Leviathan Rising"
+category = "Doom Intro"
+
+[params]
+midi_mode = "Keyboard"
+space = 55
+darkness = 60
+rev_type = "Cavern"
+rev_time = 9000
+p01_voice = "LEVIATHAN"
+p01_level = -4
+p02_voice = "TUBA DIRGE"
+p02_level = -8
+p02_octave = "-1"
+p02_kbd = "On"

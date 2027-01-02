@@ -1,0 +1,9 @@
+# The Carillon voice alone on part 1, in its own space.
+name = "Carillon"
+category = "Voice"
+
+[params]
+p01_voice = "CARILLON"
+rev_type = "Cathedral"
+space = 60
+darkness = 25

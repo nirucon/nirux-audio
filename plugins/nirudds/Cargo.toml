@@ -1,0 +1,17 @@
+[package]
+name = "nirudds"
+description = "NIRUDDS: a dungeon synth ROMpler with its own synthesized ROM, sixteen parts, era engine, dark 90s effects and a cassette master (CLAP, VST3) for the NIRUX desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+niruaudio = { workspace = true, features = ["engines", "decoders"] }
+
+[dev-dependencies]
+niruaudio = { workspace = true, features = ["snap", "engines", "decoders"] }

@@ -1,0 +1,24 @@
+# An iron drone, an anvil and a struck iron rod on a cheap 85 keyboard, driven.
+name = "Iron Foundry"
+category = "Death Industrial"
+
+[params]
+midi_mode = "Keyboard"
+era = "Home Keyboard 85"
+space = 45
+darkness = 55
+age = 60
+rev_type = "Dungeon"
+tape_gen = "3rd"
+tape_sat = 60
+p01_voice = "IRON DRONE"
+p01_level = -5
+p01_drive = 35
+p02_voice = "ANVIL"
+p02_key_hi = 47
+p02_level = -8
+p02_kbd = "On"
+p03_voice = "IRON ROD"
+p03_key_lo = 72
+p03_level = -10
+p03_kbd = "On"
