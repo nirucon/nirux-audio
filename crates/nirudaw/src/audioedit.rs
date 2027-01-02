@@ -431,6 +431,23 @@ pub fn snap_zero(dir: &Path, c: &Clip, f: u64) -> u64 {
 }
 
 /// The peak (0..) of clip frames `f0..f1` of the take that plays.
+/// 1.19 export: frames f0..f1 of clip `c` as it plays from `m` (its take,
+/// its loop; no gain, no fades), as left and right.
+pub fn samples(m: &Media, c: &Clip, f0: u64, f1: u64) -> (Vec<f32>, Vec<f32>) {
+    let Some(t) = c.audio() else {
+        return (Vec::new(), Vec::new());
+    };
+    let n = f1.saturating_sub(f0) as usize;
+    let mut l = Vec::with_capacity(n);
+    let mut r = Vec::with_capacity(n);
+    for f in f0..f1 {
+        let s = t.src + src_off(c, f);
+        l.push(m.sample(s, 0));
+        r.push(m.sample(s, if m.channels > 1 { 1 } else { 0 }));
+    }
+    (l, r)
+}
+
 pub fn peak(m: &Media, c: &Clip, f0: u64, f1: u64) -> f32 {
     let Some(t) = c.audio() else {
         return 0.0;

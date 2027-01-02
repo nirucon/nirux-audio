@@ -45,8 +45,8 @@ use crate::engine::host::pair;
 use crate::engine::program::BLOCK;
 use crate::engine::rt::Cmd;
 use crate::ipc::{
-    Bundle, ExportFormat, ExportSpec, ExportWhat, FileCheck, ReleaseCheck, TrackJob, TrackRange,
-    TrackSound,
+    Bundle, ExportFormat, ExportSpec, ExportWhat, FileCheck, Medium, ReleaseCheck, TrackJob,
+    TrackRange, TrackSound,
 };
 use crate::model::{clip_end, Monitor, Project, Target, TrackKind};
 use crate::tempo::TempoMap;
@@ -178,6 +178,18 @@ pub fn check_only(
     run(p, dir, spec, None, true, progress).map(|r| r.check.unwrap_or_default())
 }
 
+/// How a run names and places its files beyond the spec.
+#[derive(Clone, Debug, Default)]
+struct RunOpts {
+    /// Files named as they read ("NIRUX TEST - SNARE.wav", made free with
+    /// " 2"), not "<name>-<stamp>" (PICKED TRACKS and EACH CLIP, as
+    /// EXPORT TRACK and EXPORT CLIP always were).
+    titled: bool,
+    /// The bundle's folder has this name (ALL: "BANDCAMP" ... inside
+    /// the ALL folder).
+    folder_name: Option<String>,
+}
+
 /// The export, or (`dry`) only its release check.
 fn run(
     p: &Project,
@@ -187,12 +199,69 @@ fn run(
     dry: bool,
     progress: &mut dyn FnMut(f32),
 ) -> Result<Report, String> {
+    run_with(p, dir, spec, only, dry, &RunOpts::default(), progress)
+}
+
+fn run_with(
+    p: &Project,
+    dir: &Path,
+    spec: &ExportSpec,
+    only: Option<&[u32]>,
+    dry: bool,
+    opts: &RunOpts,
+    progress: &mut dyn FnMut(f32),
+) -> Result<Report, String> {
     // 1.17 mix: every mix version asked for, one after the other.
     if !spec.versions.is_empty() {
         return versions(p, dir, spec, only, dry, progress);
     }
+    // 1.19 export: ALL deliverables, one folder each inside one folder.
+    if spec.bundle == Some(Bundle::All) {
+        return all_bundles(p, dir, spec, dry, progress);
+    }
+    // 1.19 export: PICKED TRACKS, one submix.
+    if !spec.picked.is_empty() && spec.what != ExportWhat::Stems {
+        let mut q = tracks_copy(
+            p,
+            &spec.picked,
+            spec.sound.unwrap_or(TrackSound::Master),
+            &[],
+        );
+        let names: Vec<String> = spec
+            .picked
+            .iter()
+            .filter_map(|id| p.track(*id))
+            .map(|t| {
+                if t.name.trim().is_empty() {
+                    "TRACK".to_string()
+                } else {
+                    t.name.clone()
+                }
+            })
+            .collect();
+        if names.is_empty() {
+            return Err("no such tracks".into());
+        }
+        q.name = format!("{} - {}", p.name, names.join(" + "));
+        let one = ExportSpec {
+            picked: Vec::new(),
+            ..spec.clone()
+        };
+        let o = RunOpts {
+            titled: true,
+            ..opts.clone()
+        };
+        return run_with(&q, dir, &one, only, dry, &o, progress);
+    }
     let tm = TempoMap::new(&p.time, p.sample_rate);
-    let pieces = pieces(p, spec, &tm)?;
+    let mut pieces = pieces(p, spec, &tm)?;
+    if opts.titled || !spec.each_clip.is_empty() {
+        pieces.titled = true;
+    }
+    // PICKED TRACKS: the one file is named "<Project> - A + B".
+    if opts.titled && pieces.folder.is_none() && pieces.list.len() == 1 {
+        pieces.list[0].name = file_title(&p.name);
+    }
     let outs = outs(spec);
     if outs.iter().any(|o| o.format.is_mp3()) && !crate::mp3::available() {
         return Err(crate::mp3::MISSING_HINT.into());
@@ -206,11 +275,34 @@ fn run(
         ..Report::default()
     };
     if spec.what == ExportWhat::Stems {
+        // 1.19 export: only some tracks, or the busses and returns.
+        let mut pick: Option<Vec<u32>> = only.map(|o| o.to_vec());
+        if !spec.only.is_empty() {
+            pick = Some(match pick {
+                Some(o) => o.into_iter().filter(|i| spec.only.contains(i)).collect(),
+                None => spec.only.clone(),
+            });
+        }
+        if spec.bus_stems {
+            let buses: Vec<u32> = p
+                .tracks
+                .iter()
+                .filter(|t| t.kind == TrackKind::Bus)
+                .map(|t| t.id)
+                .collect();
+            if buses.is_empty() {
+                return Err("No busses or returns in this project (BUS STEMS)".into());
+            }
+            pick = Some(match pick {
+                Some(o) => o.into_iter().filter(|i| buses.contains(i)).collect(),
+                None => buses,
+            });
+        }
         stems(
             p,
             dir,
             spec,
-            only,
+            pick.as_deref(),
             &tm,
             &pieces,
             &out,
@@ -227,12 +319,84 @@ fn run(
             &outs,
             &out,
             dry,
+            opts,
             &mut report,
             progress,
         )?;
     }
     progress(1.0);
     Ok(report)
+}
+
+// 1.19 export
+/// ALL: every deliverable (`Bundle::EVERY`) one after the other, each in
+/// its own folder inside "<Project>-all-<stamp>"; the reports joined.
+fn all_bundles(
+    p: &Project,
+    dir: &Path,
+    spec: &ExportSpec,
+    dry: bool,
+    progress: &mut dyn FnMut(f32),
+) -> Result<Report, String> {
+    let every: Vec<Bundle> = Bundle::EVERY
+        .into_iter()
+        .filter(|b| !b.needs_mp3() || crate::mp3::available())
+        .collect();
+    let out = spec.dir.clone().unwrap_or_else(|| dir.join("export"));
+    let top = out.join(format!("{}-all-{}", safe_name(&p.name), stamp()));
+    let n = every.len();
+    let mut all = Report::default();
+    let mut check: Option<ReleaseCheck> = None;
+    for (k, b) in every.into_iter().enumerate() {
+        let one = ExportSpec {
+            bundle: Some(b),
+            dir: Some(top.clone()),
+            ..spec.clone()
+        };
+        let o = RunOpts {
+            folder_name: Some(b.name().to_string()),
+            ..Default::default()
+        };
+        let base = k as f32 / n as f32;
+        let mut sub = |f: f32| progress((base + f / n as f32).min(0.999));
+        let r = run_with(p, dir, &one, None, dry, &o, &mut sub)?;
+        if k == 0 {
+            all.seconds = r.seconds;
+            all.normalized = r.normalized;
+            all.one_thread = r.one_thread;
+        }
+        all.files.extend(r.files);
+        if let Some(mut c) = r.check {
+            for f in c.files.iter_mut() {
+                f.name = format!("{}/{}", b.name(), f.name);
+            }
+            match check.as_mut() {
+                None => check = Some(c),
+                Some(acc) => {
+                    acc.files.extend(c.files);
+                    for w in c.warnings {
+                        let w = format!("{}: {w}", b.name());
+                        if !acc.warnings.contains(&w) {
+                            acc.warnings.push(w);
+                        }
+                    }
+                    acc.paths.extend(c.paths);
+                }
+            }
+        }
+    }
+    if let Some(c) = check.as_mut() {
+        // The first deliverable's warnings are named too.
+        let first = Bundle::EVERY[0].name();
+        for w in c.warnings.iter_mut() {
+            if !Bundle::EVERY.iter().any(|b| w.starts_with(b.name())) {
+                *w = format!("{first}: {w}");
+            }
+        }
+    }
+    all.check = check;
+    progress(1.0);
+    Ok(all)
 }
 
 // 1.17 mix
@@ -300,6 +464,9 @@ enum Iso {
     /// A range in the middle (selection, loop, part) with a tail: also
     /// the clips that play on over its end stop there (`cut_after`).
     Cut,
+    /// 1.19 export: EACH CLIP: clip `.1` of track `.0` alone through its
+    /// track.
+    Clip(u32, u32),
 }
 
 /// One file's worth of the project (a song, a part, the range).
@@ -316,6 +483,10 @@ struct Piece {
     iso: Iso,
     /// Silence after it (`spec.gap`; songs but the last).
     gap: bool,
+    // 1.19 export
+    /// The songs in it (indices into `Project::songs`): one for a song,
+    /// several for a side.
+    songs: Vec<usize>,
 }
 
 /// The pieces of an export and the folder kind (None: one file straight
@@ -323,13 +494,95 @@ struct Piece {
 struct Pieces {
     list: Vec<Piece>,
     folder: Option<&'static str>,
+    // 1.19 export
+    /// Names as they read, made free ("name 2.wav"; PICKED, EACH CLIP).
+    titled: bool,
+    /// Warnings from planning (side lengths).
+    warnings: Vec<String>,
+    /// SIDES: the medium.
+    medium: Option<Medium>,
+}
+
+impl Pieces {
+    fn of(list: Vec<Piece>, folder: Option<&'static str>) -> Pieces {
+        Pieces {
+            list,
+            folder,
+            titled: false,
+            warnings: Vec::new(),
+            medium: None,
+        }
+    }
+}
+
+/// The medium SIDES and the VINYL and TAPE bundles put songs on: the
+/// spec's when it is of the right kind, else a 12 inch LP or a C60.
+fn medium_of(spec: &ExportSpec) -> Option<Medium> {
+    match spec.bundle {
+        Some(Bundle::Vinyl) => Some(spec.sides.filter(|m| !m.is_tape()).unwrap_or(Medium::Lp12)),
+        Some(Bundle::Tape) => Some(spec.sides.filter(|m| m.is_tape()).unwrap_or(Medium::C60)),
+        _ => spec.sides,
+    }
 }
 
 /// What `spec` covers (docs/NIRUDAW.md, Export: RANGE).
 fn pieces(p: &Project, spec: &ExportSpec, tm: &TempoMap) -> Result<Pieces, String> {
     let tail = spec.tail;
     let bundle = spec.bundle.is_some();
-    if spec.what == ExportWhat::Album || !spec.songs.is_empty() {
+    // 1.19 export: EACH CLIP, a file per clip.
+    if !spec.each_clip.is_empty() {
+        let mut list = Vec::new();
+        for id in &spec.each_clip {
+            let Some((t, c)) = p.find_clip(*id) else {
+                continue;
+            };
+            let track = if t.name.trim().is_empty() {
+                "TRACK".to_string()
+            } else {
+                t.name.clone()
+            };
+            let clip = if c.name.trim().is_empty() {
+                "CLIP".to_string()
+            } else {
+                c.name.clone()
+            };
+            let title = format!("{} - {track} - {clip}", p.name);
+            list.push(Piece {
+                name: file_title(&title),
+                title,
+                track: String::new(),
+                a: c.start.max(0.0),
+                b: clip_end(c, tm),
+                iso: Iso::Clip(t.id, c.id),
+                gap: false,
+                songs: Vec::new(),
+            });
+        }
+        if list.is_empty() {
+            return Err("Nothing to export: no such clips".into());
+        }
+        let mut ps = Pieces::of(list, None);
+        ps.titled = true;
+        return Ok(ps);
+    }
+    // 1.19 export: SIDES (and VINYL and TAPE of songs): a file per side.
+    let songs_asked = spec.what == ExportWhat::Album || !spec.songs.is_empty();
+    let medium = medium_of(spec);
+    if let Some(m) = medium.filter(|_| {
+        spec.sides.is_some()
+            || (songs_asked && matches!(spec.bundle, Some(Bundle::Vinyl | Bundle::Tape)))
+    }) {
+        if p.songs.is_empty() {
+            if spec.bundle.is_none() {
+                return Err(
+                    "SIDES puts songs on sides: mark songs in Record's SONGS row first".into(),
+                );
+            }
+        } else {
+            return side_pieces(p, spec, tm, m);
+        }
+    }
+    if songs_asked {
         let all = crate::songs::album(p);
         if all.is_empty() {
             return Err(
@@ -350,19 +603,45 @@ fn pieces(p: &Project, spec: &ExportSpec, tm: &TempoMap) -> Result<Pieces, Strin
             .into_iter()
             .enumerate()
             .map(|(k, (i, (num, stem, a, b)))| Piece {
-                name: stem,
-                title: p.songs[i].name.clone(),
+                // 1.19 export: the RELEASE INFO title names the file too.
+                name: match crate::release::of(p).song(p.songs[i].id).title.trim() {
+                    "" => stem,
+                    t => format!("{num:02} {}", safe_name(t).replace('_', " ")),
+                },
+                title: crate::release::song_title(p, i),
                 track: format!("{num}/{n}"),
                 a,
                 b,
                 iso: Iso::Song,
                 gap: k < last,
+                songs: vec![i],
             })
             .collect();
-        return Ok(Pieces {
-            list,
-            folder: Some("album"),
-        });
+        return Ok(Pieces::of(list, Some("album")));
+    }
+    // 1.19 export: MARKERS, a file per span between markers.
+    if spec.markers {
+        let spans = crate::release::marker_spans(p, tm);
+        if spans.is_empty() {
+            return Err(
+                "No markers to export between: Shift+M adds one at the play position".into(),
+            );
+        }
+        let list = spans
+            .into_iter()
+            .enumerate()
+            .map(|(i, (name, a, b))| Piece {
+                name: format!("{:02} {}", i + 1, safe_name(&name).replace('_', " ")),
+                title: name,
+                track: String::new(),
+                a,
+                b,
+                iso: if tail { Iso::Cut } else { Iso::Whole },
+                gap: false,
+                songs: Vec::new(),
+            })
+            .collect();
+        return Ok(Pieces::of(list, Some("markers")));
     }
     if !spec.parts.is_empty() {
         let mut list = Vec::new();
@@ -379,15 +658,13 @@ fn pieces(p: &Project, spec: &ExportSpec, tm: &TempoMap) -> Result<Pieces, Strin
                 b: part.end,
                 iso: if tail { Iso::Cut } else { Iso::Whole },
                 gap: false,
+                songs: Vec::new(),
             });
         }
         if list.is_empty() {
             return Err("Nothing to export: no such parts".into());
         }
-        return Ok(Pieces {
-            list,
-            folder: Some("parts"),
-        });
+        return Ok(Pieces::of(list, Some("parts")));
     }
     let (a, b) = match (spec.what, spec.range) {
         (_, Some(r)) => r,
@@ -411,8 +688,8 @@ fn pieces(p: &Project, spec: &ExportSpec, tm: &TempoMap) -> Result<Pieces, Strin
     } else {
         format!("{}{kind}-{}", safe_name(&p.name), stamp())
     };
-    Ok(Pieces {
-        list: vec![Piece {
+    Ok(Pieces::of(
+        vec![Piece {
             name,
             title: p.name.clone(),
             track: String::new(),
@@ -420,9 +697,155 @@ fn pieces(p: &Project, spec: &ExportSpec, tm: &TempoMap) -> Result<Pieces, Strin
             b,
             iso: if ranged && tail { Iso::Cut } else { Iso::Whole },
             gap: false,
+            songs: Vec::new(),
         }],
-        folder: None,
+        None,
+    ))
+}
+
+/// SIDES: the (chosen) songs on the sides of `m`, one piece per side from
+/// its first song's start to its last song's end (the gaps as in the
+/// project), and the side length warnings.
+fn side_pieces(p: &Project, spec: &ExportSpec, tm: &TempoMap, m: Medium) -> Result<Pieces, String> {
+    let chosen: Vec<usize> = (0..p.songs.len())
+        .filter(|i| spec.songs.is_empty() || spec.songs.contains(i))
+        .collect();
+    if chosen.is_empty() {
+        return Err("Nothing to export: no such songs".into());
+    }
+    let secs = |a: f64, b: f64| tm.beat_to_secs(b) - tm.beat_to_secs(a);
+    // A song's length with the space before the next one.
+    let lengths: Vec<f64> = chosen
+        .iter()
+        .enumerate()
+        .map(|(k, &i)| {
+            let s = &p.songs[i];
+            match chosen.get(k + 1) {
+                Some(&j) => secs(s.start, p.songs[j].start.max(s.end)),
+                None => secs(s.start, s.end),
+            }
+        })
+        .collect();
+    let sides = crate::release::plan_sides(&lengths, m);
+    let warnings = crate::release::side_warnings(&sides, m);
+    let album = crate::release::album_title(p);
+    let list = sides
+        .iter()
+        .map(|sd| {
+            let songs: Vec<usize> = sd.songs.iter().map(|k| chosen[*k]).collect();
+            let first = &p.songs[songs[0]];
+            let last = &p.songs[*songs.last().unwrap_or(&songs[0])];
+            Piece {
+                name: format!("Side {}", sd.name),
+                title: format!("{album} (side {})", sd.name),
+                track: String::new(),
+                a: first.start,
+                b: last.end,
+                iso: Iso::Song,
+                gap: false,
+                songs,
+            }
+        })
+        .collect();
+    let mut ps = Pieces::of(list, Some("sides"));
+    ps.warnings = warnings;
+    ps.medium = Some(m);
+    Ok(ps)
+}
+
+/// 1.19 export: what an export will write, for the summary sentence.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Plan {
+    pub files: usize,
+    /// The stems (STEMS).
+    pub stems: usize,
+    /// The length in all (seconds, without the tails).
+    pub seconds: f64,
+    /// The range in words ("songs 1 to 4", "the whole project").
+    pub range: String,
+}
+
+/// What `spec` writes (files, stems, seconds), without rendering.
+pub fn plan(p: &Project, spec: &ExportSpec) -> Result<Plan, String> {
+    let tm = TempoMap::new(&p.time, p.sample_rate);
+    let ps = pieces(p, spec, &tm)?;
+    let secs: f64 = ps
+        .list
+        .iter()
+        .map(|pc| (tm.beat_to_secs(pc.b) - tm.beat_to_secs(pc.a)).max(0.0))
+        .sum();
+    let kinds = match spec.bundle {
+        Some(Bundle::All) => Bundle::EVERY
+            .iter()
+            .map(|b| {
+                outs(&ExportSpec {
+                    bundle: Some(*b),
+                    ..spec.clone()
+                })
+                .len()
+            })
+            .sum(),
+        _ => outs(spec).len(),
+    };
+    let mut stems = 0;
+    let files = if spec.what == ExportWhat::Stems {
+        stems = stem_list(p)
+            .into_iter()
+            .filter(|(id, _)| spec.only.is_empty() || spec.only.contains(id))
+            .filter(|(id, _)| {
+                !spec.bus_stems || p.track(*id).is_some_and(|t| t.kind == TrackKind::Bus)
+            })
+            .count();
+        stems * ps.list.len()
+    } else {
+        ps.list.len() * kinds
+    };
+    let nums = |v: &[usize]| -> String {
+        let v: Vec<String> = v.iter().map(|i| (i + 1).to_string()).collect();
+        v.join(", ")
+    };
+    let range = if !spec.each_clip.is_empty() {
+        "each selected clip".to_string()
+    } else if let Some(m) = ps.medium {
+        format!(
+            "{} side{} of {}",
+            ps.list.len(),
+            if ps.list.len() == 1 { "" } else { "s" },
+            m.name()
+        )
+    } else if ps.folder == Some("album") {
+        let n = p.songs.len();
+        if spec.songs.is_empty() || spec.songs.len() == n {
+            format!("all {n} song{}", if n == 1 { "" } else { "s" })
+        } else {
+            format!("songs {}", nums(&spec.songs))
+        }
+    } else if ps.folder == Some("markers") {
+        format!("{} spans between markers", ps.list.len())
+    } else if ps.folder == Some("parts") {
+        if spec.parts.len() == p.parts.len() {
+            format!("all {} parts", p.parts.len())
+        } else {
+            format!("parts {}", nums(&spec.parts))
+        }
+    } else if spec.range.is_some() || spec.what == ExportWhat::Region {
+        let pc = &ps.list[0];
+        let t = |b: f64| mmss_short(tm.beat_to_secs(b));
+        format!("{} to {}", t(pc.a), t(pc.b))
+    } else {
+        "the whole project".to_string()
+    };
+    Ok(Plan {
+        files,
+        stems,
+        seconds: secs,
+        range,
     })
+}
+
+/// "1:23" for seconds.
+fn mmss_short(s: f64) -> String {
+    crate::release::mmss(s)
 }
 
 /// One kind of file an export writes (a bundle writes several).
@@ -476,11 +899,16 @@ fn outs(spec: &ExportSpec) -> Vec<OutKind> {
         }
         Some(Bundle::Streaming) | Some(Bundle::Cd) => vec![one(ExportFormat::Wav16, Some(44100))],
         Some(Bundle::Demo) => vec![one(ExportFormat::Mp3Cbr320, spec.rate)],
+        // 1.19 export: the cutting and duplication masters at 24 bits.
+        Some(Bundle::Vinyl) | Some(Bundle::Tape) => vec![one(ExportFormat::Wav24, spec.rate)],
+        // ALL runs the others (`all_bundles`).
+        Some(Bundle::All) => Vec::new(),
     }
 }
 
-/// The loudness of `spec` (STREAMING: -14 LUFS, -1 dBTP, leveled; CD:
-/// a 2 s gap when none is set).
+/// The loudness of `spec` (1.19 export: each deliverable from the
+/// digital level, `release::deliverable_level`; CD: a 2 s gap when none
+/// is set).
 fn loud(spec: &ExportSpec) -> Loud {
     let mut l = Loud {
         target: spec.normalize,
@@ -489,14 +917,14 @@ fn loud(spec: &ExportSpec) -> Loud {
         gap: spec.gap.clamp(0.0, 30.0),
         shaped: spec.shaped,
     };
-    match spec.bundle {
-        Some(Bundle::Streaming) => {
-            l.target = Some(STREAMING_LUFS);
-            l.level = true;
-            l.ceiling = NORMALIZE_PEAK_DB;
+    if let Some(b) = spec.bundle {
+        let (t, c) = crate::release::deliverable_level(b, spec.normalize, spec.ceiling);
+        l.target = t;
+        l.ceiling = c.clamp(-12.0, 0.0);
+        l.level = spec.level || t.is_some();
+        if b == Bundle::Cd && l.gap == 0.0 {
+            l.gap = 2.0;
         }
-        Some(Bundle::Cd) if l.gap == 0.0 => l.gap = 2.0,
-        _ => {}
     }
     l
 }
@@ -511,11 +939,12 @@ fn tail_of(spec: &ExportSpec) -> Tail {
 }
 
 /// The project piece `pc` renders from (clips after it left out).
-fn piece_copy(p: &Project, pc: &Piece, tm: &TempoMap) -> Project {
+fn piece_copy(p: &Project, pc: &Piece, tm: &TempoMap, spec: &ExportSpec) -> Project {
     match pc.iso {
         Iso::Whole => offline_copy(p),
         Iso::Song => offline_copy(&crate::songs::alone(p, pc.b)),
         Iso::Cut => offline_copy(&cut_after(p, pc.b, tm)),
+        Iso::Clip(t, c) => tracks_copy(p, &[t], spec.sound.unwrap_or(TrackSound::Fx), &[c]),
     }
 }
 
@@ -537,6 +966,7 @@ fn mixes(
     outs: &[OutKind],
     out: &Path,
     dry: bool,
+    opts: &RunOpts,
     report: &mut Report,
     progress: &mut dyn FnMut(f32),
 ) -> Result<(), String> {
@@ -544,17 +974,46 @@ fn mixes(
     let tail = tail_of(spec);
     let base = safe_name(&p.name);
     let folder = match (spec.bundle, pieces.folder) {
-        (Some(b), _) => out.join(format!(
-            "{base}-{}-{}",
-            b.name().to_ascii_lowercase(),
-            stamp()
-        )),
+        (Some(_), _) if opts.folder_name.is_some() => {
+            out.join(opts.folder_name.clone().unwrap_or_default())
+        }
+        (Some(b), _) => out.join(format!("{base}-{}-{}", b.folder(), stamp())),
         (None, Some(kind)) => out.join(format!("{base}-{kind}-{}", stamp())),
         (None, None) => out.to_path_buf(),
     };
     let artist = spec.artist.clone().unwrap_or_default();
     let n = pieces.list.len();
     let rate = p.sample_rate;
+    let album_pieces = pieces.folder == Some("album") || pieces.folder == Some("sides");
+    // 1.19 export: the album as one file with a CUE sheet (and for a CD a
+    // DDP): each piece as written is kept on disk until the end.
+    let image =
+        if pieces.folder == Some("album") && (spec.album_file || spec.bundle == Some(Bundle::Cd)) {
+            outs.iter()
+                .find(|o| !o.format.is_mp3())
+                .cloned()
+                .or(Some(OutKind {
+                    sub: None,
+                    format: ExportFormat::Wav24,
+                    rate: spec.rate,
+                }))
+        } else {
+            None
+        };
+    let image_rate = image.as_ref().map(|o| o.rate.unwrap_or(rate));
+    let mut image_spill: Vec<(PathBuf, usize)> = Vec::new();
+    // The gap after piece k: the next song's own pregap, else the GAP.
+    let gap_after = |k: usize| -> f32 {
+        let next = pieces.list.get(k + 1);
+        let meta = next
+            .and_then(|pc| pc.songs.first())
+            .and_then(|i| p.songs.get(*i))
+            .map(|s| crate::release::of(p).song(s.id));
+        match meta.and_then(|m| m.pregap) {
+            Some(g) => g.clamp(0.0, 30.0),
+            None => lo.gap,
+        }
+    };
     // AS MIXED with LEVEL SONGS: the songs meet at their average
     // loudness, so every song is measured first.
     let mut target = lo.target;
@@ -564,14 +1023,20 @@ fn mixes(
     } else {
         0.0
     };
+    let prep = |l: &mut Vec<f32>, r: &mut Vec<f32>, at: u32| match spec.bundle {
+        Some(Bundle::Vinyl) => crate::release::vinyl_prep(l, r, at),
+        Some(Bundle::Tape) => crate::release::tape_prep(l, r, at),
+        _ => {}
+    };
     if share > 0.0 {
         let mut energy = Vec::new();
         for (k, pc) in pieces.list.iter().enumerate() {
             let (from, frames) = span(tm, pc.a, pc.b);
-            let copy = piece_copy(p, pc, tm);
-            let (l, r) = render(&copy, dir, None, from, frames, tail, &mut |f| {
+            let copy = piece_copy(p, pc, tm, spec);
+            let (mut l, mut r) = render(&copy, dir, None, from, frames, tail, &mut |f| {
                 progress((k as f32 + f) / n as f32 * share * 0.97)
             });
+            prep(&mut l, &mut r, rate);
             let lufs = loudness(&l, &r, rate);
             if lufs > -70.0 {
                 energy.push(lufs);
@@ -595,6 +1060,8 @@ fn mixes(
     let mut paths = Vec::new();
     let mut peak = f32::MIN;
     let mut first_norm: Option<Normalized> = None;
+    let mut warnings: Vec<String> = pieces.warnings.clone();
+    let mut listing: Vec<String> = Vec::new();
     if !dry {
         std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     }
@@ -605,12 +1072,19 @@ fn mixes(
                 Some(f) => spill_read(f)?,
                 None => {
                     let (from, frames) = span(tm, pc.a, pc.b);
-                    let copy = piece_copy(p, pc, tm);
-                    render(&copy, dir, None, from, frames, tail, &mut |f| {
+                    let copy = piece_copy(p, pc, tm, spec);
+                    let (mut l, mut r) = render(&copy, dir, None, from, frames, tail, &mut |f| {
                         progress(at(f * 0.9) * 0.97)
-                    })
+                    });
+                    prep(&mut l, &mut r, rate);
+                    (l, r)
                 }
             };
+            if matches!(spec.bundle, Some(Bundle::Vinyl | Bundle::Tape)) {
+                if let Some(w) = crate::release::mono_check(&pc.name, &l0, &r0, rate) {
+                    warnings.push(w);
+                }
+            }
             // Each rate once: converted, brought to the loudness, written
             // in every kind at that rate.
             let mut rates: Vec<u32> = Vec::new();
@@ -655,8 +1129,10 @@ fn mixes(
                         limited = level(&mut l, &mut r, orate, t, lo.ceiling).1;
                     }
                 }
-                if pc.gap && lo.gap > 0.0 {
-                    let g = (lo.gap as f64 * orate as f64) as usize;
+                let body = l.len();
+                let gap = gap_after(k);
+                if pc.gap && gap > 0.0 {
+                    let g = (gap as f64 * orate as f64) as usize;
                     l.resize(l.len() + g, 0.0);
                     r.resize(r.len() + g, 0.0);
                 }
@@ -667,7 +1143,19 @@ fn mixes(
                     .map(|o| format!("{}.{}", pc.name, ext_of(o)))
                     .unwrap_or_default();
                 if ri == 0 {
-                    checks.push(file_check(&first, &l, &r, orate, limited));
+                    checks.push(file_check(&first, &l[..body], &r[..body], orate, limited));
+                }
+                if pieces.medium.is_some() {
+                    listing.push(side_listing(p, tm, pc, l.len() as f64 / orate as f64));
+                }
+                if Some(orate) == image_rate && !dry {
+                    let tmp = std::env::temp_dir().join(format!(
+                        "nirudaw-image-{}-{k}-{}.f32",
+                        std::process::id(),
+                        stamp()
+                    ));
+                    spill_write(&tmp, &l, &r)?;
+                    image_spill.push((tmp, l.len() - body));
                 }
                 if dry {
                     continue;
@@ -679,17 +1167,25 @@ fn mixes(
                     };
                     std::fs::create_dir_all(&into)
                         .map_err(|e| format!("{}: {e}", into.display()))?;
-                    let path = into.join(format!("{}.{}", pc.name, ext_of(o)));
-                    let tags = crate::mp3::Tags {
-                        title: pc.title.clone(),
-                        artist: artist.clone(),
-                        album: if pc.track.is_empty() {
-                            String::new()
-                        } else {
-                            p.name.clone()
-                        },
-                        track: pc.track.clone(),
+                    let path = if pieces.titled {
+                        free_path(&into, &pc.name, ext_of(o))
+                    } else {
+                        into.join(format!("{}.{}", pc.name, ext_of(o)))
                     };
+                    let song = if pc.songs.len() == 1 {
+                        pc.songs.first().copied()
+                    } else {
+                        None
+                    };
+                    let tags = crate::release::tags(
+                        p,
+                        dir,
+                        &pc.title,
+                        &artist,
+                        &pc.track,
+                        song,
+                        album_pieces,
+                    );
                     write_as(&path, o.format, orate, lo.shaped, &l, &r, &tags)?;
                     if report.files.is_empty() {
                         report.seconds = l.len() as f64 / orate as f64;
@@ -703,18 +1199,406 @@ fn mixes(
         Ok(())
     })();
     done_spill(&spill);
-    result?;
+    if let Err(e) = result {
+        for (f, _) in &image_spill {
+            let _ = std::fs::remove_file(f);
+        }
+        return Err(e);
+    }
+    // 1.19 export: the album file, its CUE sheet, and a CD's DDP.
+    if let (Some(o), Some(irate)) = (image.as_ref(), image_rate) {
+        let made = album_image(
+            p,
+            dir,
+            spec,
+            &folder,
+            o,
+            irate,
+            lo.shaped,
+            &pieces.list,
+            &image_spill,
+            &artist,
+        );
+        for (f, _) in &image_spill {
+            let _ = std::fs::remove_file(f);
+        }
+        let (files, warn) = made?;
+        warnings.extend(warn);
+        for f in files {
+            paths.push(f.clone());
+            report.files.push(f);
+        }
+    }
+    if !listing.is_empty() && !dry {
+        let m = pieces.medium.unwrap_or_default();
+        let mut text = format!("{} on {}\n\n", crate::release::album_title(p), m.name());
+        for l in &listing {
+            text.push_str(l);
+        }
+        for w in &pieces.warnings {
+            text.push_str(&format!("! {w}\n"));
+        }
+        let f = folder.join("sides.txt");
+        std::fs::write(&f, text).map_err(|e| format!("{}: {e}", f.display()))?;
+    }
     if let Some(mut nn) = first_norm {
         nn.true_peak = peak;
         report.normalized = Some(nn);
     }
-    let warnings = group_warnings(&checks, lo.level);
+    warnings.extend(group_warnings(&checks, lo.level));
+    warnings.extend(crate::release::of(p).problems(p));
+    let (dynamics, dw) = crate::release::dynamics(&checks, lo.target.or(target));
+    warnings.extend(dw);
+    let album_l = nirumasterlab_core::deliver::album_loudness(
+        &checks
+            .iter()
+            .map(|c| (c.lufs, c.seconds))
+            .collect::<Vec<_>>(),
+    );
+    let tp = checks.iter().map(|c| c.true_peak).fold(-120.0f32, f32::max);
+    let platforms = crate::release::platform_lines(album_l, tp, checks.len() > 1);
     report.check = Some(ReleaseCheck {
         files: checks,
         warnings,
         written: !dry,
         paths,
+        platforms,
+        dynamics,
     });
+    Ok(())
+}
+
+// 1.19 export
+/// A side's lines in sides.txt: its songs with their start on the side.
+fn side_listing(p: &Project, tm: &TempoMap, pc: &Piece, seconds: f64) -> String {
+    let mut s = format!("{} ({})\n", pc.name, crate::release::mmss(seconds));
+    let a = tm.beat_to_secs(pc.a);
+    for i in &pc.songs {
+        if let Some(song) = p.songs.get(*i) {
+            s.push_str(&format!(
+                "  {}  {}\n",
+                crate::release::mmss(tm.beat_to_secs(song.start) - a),
+                crate::release::song_title(p, *i)
+            ));
+        }
+    }
+    s.push('\n');
+    s
+}
+
+/// The album as one file ("<Album>.wav" or .flac, the pieces in order with
+/// their gaps; a CD's pieces each padded to a whole sector) with a CUE
+/// sheet, and for a CD also a DDP 2.0 file set in "DDP". Returns the files
+/// and warnings (a DDP that could not be made is a warning, not an
+/// error).
+#[allow(clippy::too_many_arguments)]
+fn album_image(
+    p: &Project,
+    dir: &Path,
+    spec: &ExportSpec,
+    folder: &Path,
+    o: &OutKind,
+    rate: u32,
+    shaped: bool,
+    list: &[Piece],
+    spill: &[(PathBuf, usize)],
+    artist: &str,
+) -> Result<(Vec<PathBuf>, Vec<String>), String> {
+    use nirumasterlab_core::cd;
+    let cdda = spec.bundle == Some(Bundle::Cd);
+    let rel = crate::release::of(p);
+    let album = crate::release::album_title(p);
+    let performer = if rel.artist.trim().is_empty() {
+        artist.to_string()
+    } else {
+        rel.artist.trim().to_string()
+    };
+    let mut warn = Vec::new();
+    // The frames of each piece (with its gap) and the padding after it.
+    let mut lens = Vec::new();
+    for (f, _) in spill {
+        let b = std::fs::read(f).map_err(|e| format!("{}: {e}", f.display()))?;
+        let n = b
+            .get(..8)
+            .and_then(|x| x.try_into().ok())
+            .map(u64::from_le_bytes)
+            .unwrap_or(0) as usize;
+        lens.push(n);
+    }
+    let pad = |n: usize| {
+        if cdda {
+            cd::padding_to_sector(n as u64) as usize
+        } else {
+            0
+        }
+    };
+    let name = file_title(&album);
+    let ext = o.format.ext();
+    let path = folder.join(format!("{name}.{ext}"));
+    let pcm = cdda.then(|| std::env::temp_dir().join(format!("nirudaw-cd-{}.pcm", stamp())));
+    let mut tracks = Vec::new();
+    let mut at = 0u64;
+    for (k, pc) in list.iter().enumerate() {
+        let gap_before = if k == 0 {
+            0
+        } else {
+            spill[k - 1].1 + pad(lens[k - 1])
+        };
+        let song = pc.songs.first().copied();
+        let isrc = song
+            .and_then(|i| p.songs.get(i))
+            .map(|s| rel.song(s.id).isrc)
+            .unwrap_or_default();
+        tracks.push(crate::release::CueTrack {
+            title: pc.title.clone(),
+            performer: performer.clone(),
+            isrc,
+            pregap: at.saturating_sub(gap_before as u64),
+            start: at,
+        });
+        at += (lens[k] + pad(lens[k])) as u64;
+    }
+    let tags = crate::release::tags(p, dir, &album, artist, "", None, true);
+    write_image(
+        &path,
+        o.format,
+        rate,
+        shaped,
+        spill,
+        &lens,
+        cdda,
+        pcm.as_deref(),
+        &tags,
+    )?;
+    let mut files = vec![path.clone()];
+    let cue = crate::release::cue_sheet(
+        &format!("{name}.{ext}"),
+        rate,
+        &album,
+        &performer,
+        &rel.genre,
+        &rel.year,
+        &rel.upc,
+        &tracks,
+    );
+    let cue_path = folder.join(format!("{name}.cue"));
+    std::fs::write(&cue_path, cue).map_err(|e| format!("{}: {e}", cue_path.display()))?;
+    files.push(cue_path);
+    if let Some(pcm) = pcm {
+        // The DDP: track 1's 2 s pregap first, then the image, in sectors.
+        let sec = |f: u64| (f / cd::SAMPLES_PER_SECTOR as u64) as u32;
+        let disc = cd::Disc {
+            upc_ean: {
+                let u = cd::normalize_upc(&rel.upc);
+                if cd::valid_ean13(&u) {
+                    u
+                } else {
+                    String::new()
+                }
+            },
+            title: album.clone(),
+            performer: performer.clone(),
+            genre: rel.genre.clone(),
+            tracks: tracks
+                .iter()
+                .enumerate()
+                .map(|(i, t)| cd::CdTrack {
+                    title: t.title.clone(),
+                    performer: t.performer.clone(),
+                    isrc: {
+                        let x = cd::normalize_isrc(&t.isrc);
+                        if cd::valid_isrc(&x) {
+                            x
+                        } else {
+                            String::new()
+                        }
+                    },
+                    pregap_start: if i == 0 {
+                        0
+                    } else {
+                        cd::FIRST_PREGAP + sec(t.pregap)
+                    },
+                    start: cd::FIRST_PREGAP + sec(t.start),
+                    ..Default::default()
+                })
+                .collect(),
+            total_sectors: cd::FIRST_PREGAP + sec(at),
+            ..Default::default()
+        };
+        for c in cd::red_book_checks(&disc) {
+            if matches!(
+                c.level,
+                nirumasterlab_core::checks::Level::Fail | nirumasterlab_core::checks::Level::Warn
+            ) {
+                warn.push(format!("CD: {}", c.message));
+            }
+        }
+        match nirumasterlab_core::ddp::write(&disc, &pcm, &folder.join("DDP")) {
+            Ok(_) => files.push(folder.join("DDP")),
+            Err(e) => warn.push(format!(
+                "CD: no DDP written ({e}); the WAV and CUE are there"
+            )),
+        }
+        let _ = std::fs::remove_file(&pcm);
+    }
+    Ok((files, warn))
+}
+
+/// Write the album file from the pieces kept on disk (`spill`, raw f32
+/// as `spill_write` writes them): WAV (16 bits dithered through the
+/// whole file, 24 bits TPDF, 32-bit float) or FLAC, with the album's
+/// tags; a CD's pieces each padded with silence to a whole sector, and
+/// the 16-bit PCM also written to `pcm` after 2 s of silence (the DDP's
+/// image).
+#[allow(clippy::too_many_arguments)]
+fn write_image(
+    path: &Path,
+    format: ExportFormat,
+    rate: u32,
+    shaped: bool,
+    spill: &[(PathBuf, usize)],
+    lens: &[usize],
+    cdda: bool,
+    pcm: Option<&Path>,
+    tags: &crate::mp3::Tags,
+) -> Result<(), String> {
+    let plain = crate::mp3::Tags::default();
+    let tags = lossless_tags(format, tags, &plain);
+    use nirumasterlab_core::dither::{Dither as D16, DitherKind};
+    use std::io::Write;
+    let err = |e: String| format!("{}: {e}", path.display());
+    let pad = |n: usize| {
+        if cdda {
+            nirumasterlab_core::cd::padding_to_sector(n as u64) as usize
+        } else {
+            0
+        }
+    };
+    let total: usize = lens.iter().map(|n| n + pad(*n)).sum();
+    let format = if format.is_mp3() {
+        ExportFormat::Wav24
+    } else {
+        format
+    };
+    let bits: u16 = match format {
+        ExportFormat::Wav16 | ExportFormat::Flac16 => 16,
+        ExportFormat::Wav32f => 32,
+        _ => 24,
+    };
+    let flac = matches!(format, ExportFormat::Flac16 | ExportFormat::Flac24);
+    let mut d16 = D16::new(
+        16,
+        if shaped {
+            DitherKind::Shaped
+        } else {
+            DitherKind::Tpdf
+        },
+        DITHER16_SEED,
+    );
+    let mut d24 = Dither(0x9E37_79B9_7F4A_7C15);
+    let mut pcm_out = match pcm {
+        Some(f) => {
+            let mut w =
+                std::io::BufWriter::new(std::fs::File::create(f).map_err(|e| err(e.to_string()))?);
+            w.write_all(&vec![
+                0u8;
+                nirumasterlab_core::cd::FIRST_PREGAP as usize * 2352
+            ])
+            .map_err(|e| err(e.to_string()))?;
+            Some(w)
+        }
+        None => None,
+    };
+    let tmp = path.with_extension("part");
+    let mut wav: Option<std::io::BufWriter<std::fs::File>> = None;
+    let mut fw: Option<nirumasterlab_core::flac::FlacWriter> = None;
+    if flac {
+        let meta = flac_meta(tags);
+        fw = Some(
+            nirumasterlab_core::flac::FlacWriter::create(path, rate, bits as u32, 2, &meta, None)
+                .map_err(err)?,
+        );
+    } else {
+        let data_len = total * 2 * (bits / 8) as usize;
+        if data_len as u64 + 4096 > u32::MAX as u64 {
+            return Err(err("too long for a WAV file (4 GB); use FLAC".into()));
+        }
+        let head = wav_header_tagged(rate, bits, bits == 32, data_len, tags)?;
+        let mut w = std::io::BufWriter::with_capacity(
+            1 << 20,
+            std::fs::File::create(&tmp).map_err(|e| err(e.to_string()))?,
+        );
+        w.write_all(&head).map_err(|e| err(e.to_string()))?;
+        wav = Some(w);
+    }
+    for (k, (f, _)) in spill.iter().enumerate() {
+        let (mut l, mut r) = spill_read(f)?;
+        let pd = pad(lens[k]);
+        l.resize(l.len() + pd, 0.0);
+        r.resize(r.len() + pd, 0.0);
+        match bits {
+            16 => {
+                let mut li = Vec::with_capacity(l.len());
+                let mut ri = Vec::with_capacity(l.len());
+                for i in 0..l.len() {
+                    let (a, b) = d16.tick(l[i], r[i]);
+                    li.push(((a as f64 * 32768.0).round() as i32).clamp(-32768, 32767));
+                    ri.push(((b as f64 * 32768.0).round() as i32).clamp(-32768, 32767));
+                }
+                let mut bytes = Vec::with_capacity(li.len() * 4);
+                for i in 0..li.len() {
+                    bytes.extend_from_slice(&(li[i] as i16).to_le_bytes());
+                    bytes.extend_from_slice(&(ri[i] as i16).to_le_bytes());
+                }
+                if let Some(w) = pcm_out.as_mut() {
+                    w.write_all(&bytes).map_err(|e| err(e.to_string()))?;
+                }
+                if let Some(w) = wav.as_mut() {
+                    w.write_all(&bytes).map_err(|e| err(e.to_string()))?;
+                }
+                if let Some(w) = fw.as_mut() {
+                    w.write(&[&li, &ri]).map_err(err)?;
+                }
+            }
+            24 => {
+                let li = to_24(&l, &mut d24);
+                let ri = to_24(&r, &mut d24);
+                if let Some(w) = wav.as_mut() {
+                    let mut bytes = Vec::with_capacity(li.len() * 6);
+                    for i in 0..li.len() {
+                        bytes.extend_from_slice(&li[i].to_le_bytes()[..3]);
+                        bytes.extend_from_slice(&ri[i].to_le_bytes()[..3]);
+                    }
+                    w.write_all(&bytes).map_err(|e| err(e.to_string()))?;
+                }
+                if let Some(w) = fw.as_mut() {
+                    w.write(&[&li, &ri]).map_err(err)?;
+                }
+            }
+            _ => {
+                if let Some(w) = wav.as_mut() {
+                    let mut bytes = Vec::with_capacity(l.len() * 8);
+                    for i in 0..l.len() {
+                        bytes.extend_from_slice(&l[i].to_le_bytes());
+                        bytes.extend_from_slice(&r[i].to_le_bytes());
+                    }
+                    w.write_all(&bytes).map_err(|e| err(e.to_string()))?;
+                }
+            }
+        }
+    }
+    if let Some(mut w) = pcm_out {
+        w.flush().map_err(|e| err(e.to_string()))?;
+    }
+    if let Some(w) = fw {
+        w.finish().map_err(err)?;
+    }
+    if let Some(w) = wav {
+        let f = w.into_inner().map_err(|e| err(e.to_string()))?;
+        f.sync_all().map_err(|e| err(e.to_string()))?;
+        drop(f);
+        std::fs::rename(&tmp, path).map_err(|e| err(e.to_string()))?;
+    }
     Ok(())
 }
 
@@ -750,7 +1634,7 @@ fn stems(
     for (pi, pc) in pieces.list.iter().enumerate() {
         let (from, frames) = span(tm, pc.a, pc.b);
         let src = match pc.iso {
-            Iso::Whole => p.clone(),
+            Iso::Whole | Iso::Clip(..) => p.clone(),
             Iso::Song => crate::songs::alone(p, pc.b),
             Iso::Cut => cut_after(p, pc.b, tm),
         };
@@ -788,7 +1672,7 @@ fn stems(
         let mut rendered: Vec<(String, String, Vec<f32>, Vec<f32>)> = Vec::new();
         for (k, (id, name)) in list.iter().enumerate() {
             let done = k + usize::from(spec.normalize.is_some());
-            let (copy, only) = stem_copy(&src, *id);
+            let (copy, only) = stem_copy_with(&src, *id, spec.stems_master);
             let (l, r) = render(&copy, dir, only, from, frames, tail, &mut |f| {
                 progress(at((done as f32 + f) / total as f32))
             });
@@ -830,11 +1714,15 @@ fn stems(
         std::fs::create_dir_all(&into).map_err(|e| format!("{}: {e}", into.display()))?;
         for (name, stem, l, r) in &rendered {
             let path = into.join(name);
-            let t = crate::mp3::Tags {
-                title: format!("{}: {stem}", p.name),
-                artist: artist.clone(),
-                ..Default::default()
-            };
+            let t = crate::release::tags(
+                p,
+                dir,
+                &format!("{}: {stem}", p.name),
+                &artist,
+                "",
+                None,
+                false,
+            );
             write_as(&path, spec.format, orate, spec.shaped, l, r, &t)?;
             if report.files.is_empty() {
                 report.seconds = l.len() as f64 / orate as f64;
@@ -988,6 +1876,13 @@ pub fn track_range(p: &Project, job: &TrackJob, at: f64) -> Result<(f64, f64), S
 /// The project as track `id` sounds alone (`sound`), only `clips` of it
 /// playing when given.
 pub fn track_copy(p: &Project, id: u32, sound: TrackSound, clips: &[u32]) -> Project {
+    tracks_copy(p, &[id], sound, clips)
+}
+
+/// 1.19 export: the project as tracks `ids` sound together (PICKED
+/// TRACKS: one submix), soloed in place as `sound` says; only `clips` of
+/// them playing when given.
+pub fn tracks_copy(p: &Project, ids: &[u32], sound: TrackSound, clips: &[u32]) -> Project {
     let mut q = offline_copy(p);
     if sound != TrackSound::Master {
         q.master.fx.clear();
@@ -996,7 +1891,7 @@ pub fn track_copy(p: &Project, id: u32, sound: TrackSound, clips: &[u32]) -> Pro
         q.master.limiter = false;
     }
     for x in q.tracks.iter_mut() {
-        let me = x.id == id;
+        let me = ids.contains(&x.id);
         if !me && !x.solo {
             continue;
         }
@@ -1305,11 +2200,19 @@ fn offline_copy(p: &Project) -> Project {
 /// a track soloed in place, or a bus as the only thing reaching the
 /// master. No master effects, fader or limiter.
 fn stem_copy(p: &Project, id: u32) -> (Project, Option<u32>) {
+    stem_copy_with(p, id, false)
+}
+
+/// `stem_copy`; 1.19 export: `master`: through the master chain (its
+/// effects, fader and limiter) as the mix hears it.
+fn stem_copy_with(p: &Project, id: u32, master: bool) -> (Project, Option<u32>) {
     let mut q = offline_copy(p);
-    q.master.fx.clear();
-    q.master.volume_db = 0.0;
-    q.master.automation.clear();
-    q.master.limiter = false;
+    if !master {
+        q.master.fx.clear();
+        q.master.volume_db = 0.0;
+        q.master.automation.clear();
+        q.master.limiter = false;
+    }
     let bus = q.track(id).is_some_and(|t| t.kind == TrackKind::Bus);
     for t in q.tracks.iter_mut() {
         let solo = !bus && t.id == id;
@@ -1949,6 +2852,28 @@ pub const SONGS_APART_LU: f32 = 3.0;
 /// Write `l`/`r` as `format` at `rate`: WAV 16 and FLAC 16 dithered to
 /// 16 bits (TPDF, or noise shaped with `shaped`); the rest as
 /// `write_file` (unchanged since 1.10).
+/// 1.19 export: WAV and FLAC carry tags only when the project has release
+/// info (a year, genre, ISRC, UPC, comment or cover), so an export
+/// without it writes the same bytes as before; MP3 keeps its title,
+/// artist, album and track as always.
+fn lossless_tags<'a>(
+    format: ExportFormat,
+    tags: &'a crate::mp3::Tags,
+    plain: &'a crate::mp3::Tags,
+) -> &'a crate::mp3::Tags {
+    let release = !(tags.year.trim().is_empty()
+        && tags.genre.trim().is_empty()
+        && tags.isrc.trim().is_empty()
+        && tags.upc.trim().is_empty()
+        && tags.comment.trim().is_empty()
+        && tags.cover.is_none());
+    if format.is_mp3() || release {
+        tags
+    } else {
+        plain
+    }
+}
+
 fn write_as(
     path: &Path,
     format: ExportFormat,
@@ -1961,14 +2886,12 @@ fn write_as(
     if !format.is_16() {
         return write_file(path, format, rate, l, r, tags);
     }
+    let plain = crate::mp3::Tags::default();
+    let tags = lossless_tags(format, tags, &plain);
     let err = |e: String| format!("{}: {e}", path.display());
     let (li, ri) = to_16(l, r, shaped);
     if format == ExportFormat::Flac16 {
-        let meta = nirumasterlab_core::flac::FlacMeta {
-            vendor: "NIRUDAW".into(),
-            tags: Vec::new(),
-            picture: None,
-        };
+        let meta = flac_meta(tags);
         let mut w = nirumasterlab_core::flac::FlacWriter::create(path, rate, 16, 2, &meta, None)
             .map_err(err)?;
         for (a, b) in li.chunks(1 << 16).zip(ri.chunks(1 << 16)) {
@@ -1981,7 +2904,7 @@ fn write_as(
     if data_len as u64 + 36 > u32::MAX as u64 {
         return Err(err("too long for a WAV file (4 GB); use FLAC".into()));
     }
-    let mut out = wav_header(rate, 16, false, data_len);
+    let mut out = wav_header_tagged(rate, 16, false, data_len, tags).map_err(err)?;
     out.reserve(data_len);
     for i in 0..n {
         out.extend_from_slice(&(li[i] as i16).to_le_bytes());
@@ -2015,6 +2938,124 @@ pub fn to_16(l: &[f32], r: &[f32], shaped: bool) -> (Vec<i32>, Vec<i32>) {
         ri.push((b as f64 * 32768.0).round() as i32);
     }
     (li, ri)
+}
+
+// 1.19 export
+/// The FLAC metadata of `tags`: Vorbis comments and the cover as the
+/// front cover PICTURE.
+fn flac_meta(tags: &crate::mp3::Tags) -> nirumasterlab_core::flac::FlacMeta {
+    let mut t: Vec<(String, String)> = Vec::new();
+    let mut put = |k: &str, v: &str| {
+        if !v.trim().is_empty() {
+            t.push((k.to_string(), v.trim().to_string()));
+        }
+    };
+    put("TITLE", &tags.title);
+    put("ARTIST", &tags.artist);
+    put("ALBUM", &tags.album);
+    if !tags.album.trim().is_empty() {
+        put("ALBUMARTIST", &tags.artist);
+    }
+    match tags.track.split_once('/') {
+        Some((n, total)) => {
+            put("TRACKNUMBER", n);
+            put("TRACKTOTAL", total);
+        }
+        None => put("TRACKNUMBER", &tags.track),
+    }
+    put("DATE", &tags.year);
+    put("GENRE", &tags.genre);
+    let isrc: String = tags
+        .isrc
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect::<String>()
+        .to_ascii_uppercase();
+    put("ISRC", &isrc);
+    put("BARCODE", &tags.upc);
+    put("COMMENT", &tags.comment);
+    if !tags.is_empty() {
+        put("ENCODER", concat!("NIRUDAW ", env!("CARGO_PKG_VERSION")));
+    }
+    let picture = tags
+        .cover
+        .as_ref()
+        .and_then(|c| nirumasterlab_core::flac::Picture::from_bytes(c.to_vec()).ok());
+    nirumasterlab_core::flac::FlacMeta {
+        vendor: "NIRUDAW".into(),
+        tags: t,
+        picture,
+    }
+}
+
+/// The BWF and LIST/INFO metadata of `tags` (the loudness fields are not
+/// filled: they are in the release check).
+fn wav_meta(tags: &crate::mp3::Tags) -> nirumasterlab_core::wav::WavMeta {
+    let now = stamp();
+    let date = format!("{}-{}-{}", &now[..4], &now[4..6], &now[6..8]);
+    let time = format!("{}:{}:{}", &now[9..11], &now[11..13], &now[13..15]);
+    nirumasterlab_core::wav::WavMeta {
+        title: tags.title.trim().to_string(),
+        artist: tags.artist.trim().to_string(),
+        album: tags.album.trim().to_string(),
+        genre: tags.genre.trim().to_string(),
+        date: tags.year.trim().to_string(),
+        comment: tags.comment.trim().to_string(),
+        track: tags
+            .track
+            .split('/')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_string(),
+        isrc: tags.isrc.trim().to_string(),
+        description: tags.title.trim().to_string(),
+        originator: if tags.artist.trim().is_empty() {
+            "NIRUDAW".to_string()
+        } else {
+            tags.artist.trim().to_string()
+        },
+        originator_reference: tags.upc.trim().to_string(),
+        origination_date: date,
+        origination_time: time,
+        ..Default::default()
+    }
+}
+
+/// A WAV header with `tags` (bext, LIST/INFO, axml with an ISRC) between
+/// `fmt ` and `data`; the plain 44 bytes when there are none. `fmt ` stays
+/// at byte 12 either way.
+fn wav_header_tagged(
+    rate: u32,
+    bits: u16,
+    float: bool,
+    data_len: usize,
+    tags: &crate::mp3::Tags,
+) -> Result<Vec<u8>, String> {
+    if tags.is_empty() {
+        return Ok(wav_header(rate, bits, float, data_len));
+    }
+    use nirumasterlab_core::wav::SampleFormat as F;
+    let fmt = match (bits, float) {
+        (16, _) => F::Int16,
+        (_, true) => F::Float32,
+        _ => F::Int24,
+    };
+    let chunks = nirumasterlab_core::wav::meta_chunks(
+        &wav_meta(tags),
+        rate,
+        2,
+        fmt,
+        concat!("NIRUDAW ", env!("CARGO_PKG_VERSION")),
+    )?;
+    let mut h = wav_header(rate, bits, float, data_len);
+    // RIFF size: the chunks go in before "data".
+    let riff = (36 + chunks.len() + data_len) as u32;
+    h[4..8].copy_from_slice(&riff.to_le_bytes());
+    let data = h.split_off(36);
+    h.extend_from_slice(&chunks);
+    h.extend_from_slice(&data);
+    Ok(h)
 }
 
 /// The 44-byte header of a stereo WAV file with `data_len` bytes.
@@ -2084,6 +3125,8 @@ fn write_file(
 ) -> Result<(), String> {
     let err = |e: String| format!("{}: {e}", path.display());
     let mut d = Dither(0x9E37_79B9_7F4A_7C15);
+    let plain = crate::mp3::Tags::default();
+    let tags = lossless_tags(format, tags, &plain);
     match format {
         ExportFormat::Mp3Cbr320 => {
             crate::mp3::write(path, rate, l, r, crate::mp3::Mp3Mode::Cbr320, tags).map_err(err)
@@ -2095,16 +3138,12 @@ fn write_file(
         ExportFormat::Wav16 | ExportFormat::Flac16 => {
             write_as(path, format, rate, false, l, r, tags)
         }
-        ExportFormat::Wav32f => write_wav(path, rate, 32, true, l, r, &mut d).map_err(err),
-        ExportFormat::Wav24 => write_wav(path, rate, 24, false, l, r, &mut d).map_err(err),
+        ExportFormat::Wav32f => write_wav(path, rate, 32, true, l, r, &mut d, tags).map_err(err),
+        ExportFormat::Wav24 => write_wav(path, rate, 24, false, l, r, &mut d, tags).map_err(err),
         ExportFormat::Flac24 => {
             let li = to_24(l, &mut d);
             let ri = to_24(r, &mut d);
-            let meta = nirumasterlab_core::flac::FlacMeta {
-                vendor: "NIRUDAW".into(),
-                tags: Vec::new(),
-                picture: None,
-            };
+            let meta = flac_meta(tags);
             let mut w =
                 nirumasterlab_core::flac::FlacWriter::create(path, rate, 24, 2, &meta, None)
                     .map_err(err)?;
@@ -2118,7 +3157,8 @@ fn write_file(
 }
 
 /// A stereo WAV file (24-bit dithered PCM or 32-bit float), written to a
-/// temporary name and renamed into place.
+/// temporary name and renamed into place (1.19: with `tags`).
+#[allow(clippy::too_many_arguments)]
 fn write_wav(
     path: &Path,
     rate: u32,
@@ -2127,6 +3167,7 @@ fn write_wav(
     l: &[f32],
     r: &[f32],
     d: &mut Dither,
+    tags: &crate::mp3::Tags,
 ) -> Result<(), String> {
     let n = l.len().min(r.len());
     let bytes = (bits / 8) as usize;
@@ -2134,7 +3175,7 @@ fn write_wav(
     if data_len as u64 + 36 > u32::MAX as u64 {
         return Err("too long for a WAV file (4 GB); use FLAC".into());
     }
-    let mut out = wav_header(rate, bits, float, data_len);
+    let mut out = wav_header_tagged(rate, bits, float, data_len, tags)?;
     out.reserve(data_len);
     if float {
         for i in 0..n {
@@ -2304,9 +3345,9 @@ pub fn spec_from_args(args: &[String], p: &Project) -> Result<ExportSpec, String
         s.versions = crate::mixversions::pick(p, v)?;
     }
     if let Some(v) = opt("--bundle")? {
-        s.bundle = Some(
-            Bundle::parse(v).ok_or(format!("--bundle: {v}? (bandcamp, streaming, cd or demo)"))?,
-        );
+        s.bundle = Some(Bundle::parse(v).ok_or(format!(
+            "--bundle: {v}? (bandcamp, streaming, mp3, cd, vinyl, tape or all)"
+        ))?);
     }
     let pick = |f: &str, v: &str, n: usize| -> Result<Vec<usize>, String> {
         if v.trim().eq_ignore_ascii_case("all") {
@@ -2366,7 +3407,126 @@ pub fn spec_from_args(args: &[String], p: &Project) -> Result<ExportSpec, String
     if (s.songs.is_empty() && has("--songs")) || (s.parts.is_empty() && has("--parts")) {
         return Err("Nothing to export: no songs or parts chosen".into());
     }
+    // 1.19 export: MARKERS, SIDES, the sources, the genre level, the album
+    // file.
+    s.markers = has("--markers");
+    if let Some(v) = opt("--sides")? {
+        s.sides = Some(Medium::parse(v).ok_or(format!(
+            "--sides: {v}? (12-33, 12-45, 10-33, 7-45, c46, c60 or c90)"
+        ))?);
+        if s.songs.is_empty() {
+            s.songs = (0..p.songs.len()).collect();
+        }
+        if s.what == ExportWhat::Mix {
+            s.what = ExportWhat::Album;
+        }
+    }
+    s.album_file = has("--album-file");
+    s.bus_stems = has("--bus-stems");
+    if s.bus_stems {
+        s.what = ExportWhat::Stems;
+    }
+    s.stems_master = has("--stems-master");
+    if let Some(v) = opt("--sound")? {
+        s.sound = Some(match v.trim().to_ascii_lowercase().as_str() {
+            "fx" | "with-fx" => TrackSound::Fx,
+            "dry" => TrackSound::Dry,
+            "master" => TrackSound::Master,
+            _ => return Err(format!("--sound: {v}? (fx, dry or master)")),
+        });
+    }
+    let tracks = |f: &str, v: &str| -> Result<Vec<u32>, String> {
+        let mut out = Vec::new();
+        for x in v.split(',').map(str::trim).filter(|x| !x.is_empty()) {
+            let t = match x.parse::<usize>() {
+                Ok(k) if k >= 1 && k <= p.tracks.len() => Some(&p.tracks[k - 1]),
+                _ => p.tracks.iter().find(|t| t.name.eq_ignore_ascii_case(x)),
+            };
+            let t = t.ok_or(format!("{f}: no track {x}"))?;
+            if !out.contains(&t.id) {
+                out.push(t.id);
+            }
+        }
+        Ok(out)
+    };
+    if let Some(v) = opt("--picked")? {
+        s.picked = tracks("--picked", v)?;
+    }
+    if let Some(v) = opt("--only")? {
+        s.only = tracks("--only", v)?;
+        s.what = ExportWhat::Stems;
+    }
+    if let Some(v) = opt("--each-clip")? {
+        let ids = if v.trim().eq_ignore_ascii_case("all") {
+            p.tracks.iter().map(|t| t.id).collect()
+        } else {
+            tracks("--each-clip", v)?
+        };
+        s.each_clip = p
+            .tracks
+            .iter()
+            .filter(|t| ids.contains(&t.id))
+            .flat_map(|t| t.clips.iter().filter(|c| !c.mute).map(|c| c.id))
+            .collect();
+        if s.each_clip.is_empty() {
+            return Err("--each-clip: no clips there".into());
+        }
+    }
+    if let Some(v) = opt("--genre")? {
+        let g = crate::release::parse_genre(v).ok_or(format!(
+            "--genre: {v}? (dark-ambient, pagan, death-industrial, doom, black-metal)"
+        ))?;
+        s.normalize = Some(g.lufs);
+        s.level = true;
+    }
     Ok(s)
+}
+
+// 1.19 export
+/// The export queue (`release::Release::queue`): every recipe (or only
+/// `only`) one after the other; the reports joined.
+pub fn run_queue(
+    p: &Project,
+    dir: &Path,
+    only: Option<usize>,
+    progress: &mut dyn FnMut(f32),
+) -> Result<Report, String> {
+    let q = crate::release::of(p).queue;
+    let list: Vec<&crate::release::Recipe> = match only {
+        Some(i) => vec![q.get(i).ok_or("no such recipe in the queue")?],
+        None => q.iter().collect(),
+    };
+    if list.is_empty() {
+        return Err("The export queue is empty: ADD TO QUEUE in the Export panel".into());
+    }
+    let n = list.len();
+    let mut all = Report::default();
+    let mut check: Option<ReleaseCheck> = None;
+    for (k, r) in list.into_iter().enumerate() {
+        let base = k as f32 / n as f32;
+        let mut sub = |f: f32| progress((base + f / n as f32).min(0.999));
+        let rep =
+            export_report(p, dir, &r.spec, &mut sub).map_err(|e| format!("{}: {e}", r.name))?;
+        if k == 0 {
+            all.seconds = rep.seconds;
+            all.normalized = rep.normalized;
+            all.one_thread = rep.one_thread;
+        }
+        all.files.extend(rep.files);
+        if let Some(c) = rep.check {
+            match check.as_mut() {
+                None => check = Some(c),
+                Some(acc) => {
+                    acc.files.extend(c.files);
+                    acc.warnings.extend(c.warnings);
+                    acc.paths.extend(c.paths);
+                }
+            }
+        }
+    }
+    all.check = check;
+    progress(1.0);
+    Ok(all)
 }
 
 /// RELEASE CHECK as text (the CLI): a line per file and the warnings.
@@ -2393,6 +3553,13 @@ pub fn check_text(c: &ReleaseCheck) -> String {
     }
     for w in &c.warnings {
         out.push_str(&format!("  ! {w}\n"));
+    }
+    // 1.19 export
+    if !c.dynamics.is_empty() {
+        out.push_str(&format!("  {}\n", c.dynamics));
+    }
+    for l in &c.platforms {
+        out.push_str(&format!("  {l}\n"));
     }
     out
 }
@@ -4137,7 +5304,7 @@ pub(crate) mod tests {
             "DIR --parts 1",
             "DIR --range 8:4",
             "DIR --rate 22050",
-            "DIR --bundle tape",
+            "DIR --bundle cassette",
             "DIR --tail soon",
             "DIR --normalize",
         ] {
@@ -4189,6 +5356,479 @@ pub(crate) mod tests {
             peak(&rep.files[0]) > 4.0 * peak(&rep.files[1]),
             "version A has the tone and the synth up"
         );
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    // ------------------------------------------------ 1.19 export
+
+    /// Two songs of drums (4 s each at 120 BPM: 8 beats).
+    fn two_songs(tag: &str) -> (PathBuf, Project, u32) {
+        let d = tmp(tag);
+        let (mut p, a) = dry_project("Kallt Ljus");
+        let x = media(&d, "x.wav", 4 * 48000, |i| drums(i, 0.3));
+        add(&mut p, a, audio_clip(&x, 0.0, 4 * 48000, 480));
+        add(&mut p, a, audio_clip(&x, 16.0, 4 * 48000, 480));
+        op(
+            &mut p,
+            Op::SetSongs {
+                songs: vec![
+                    Song {
+                        name: "A".into(),
+                        start: 0.0,
+                        end: 8.0,
+                        ..Default::default()
+                    },
+                    Song {
+                        name: "B".into(),
+                        start: 16.0,
+                        end: 24.0,
+                        ..Default::default()
+                    },
+                ],
+            },
+        );
+        (d, p, a)
+    }
+
+    /// A 1x1 PNG: enough for the tags (the MIME type and the size).
+    fn png(dir: &Path) {
+        let mut b = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        b.extend_from_slice(&13u32.to_be_bytes());
+        b.extend_from_slice(b"IHDR");
+        b.extend_from_slice(&1u32.to_be_bytes());
+        b.extend_from_slice(&1u32.to_be_bytes());
+        b.extend_from_slice(&[8, 2, 0, 0, 0, 0x90, 0x77, 0x53, 0xDE]);
+        b.extend_from_slice(&0u32.to_be_bytes());
+        b.extend_from_slice(b"IEND");
+        b.extend_from_slice(&[0xAE, 0x42, 0x60, 0x82]);
+        std::fs::write(dir.join("cover.png"), b).unwrap();
+    }
+
+    fn release_of(p: &Project) -> crate::release::Release {
+        let mut r = crate::release::Release {
+            artist: "Ensamverk".into(),
+            album: "Kallt Ljus".into(),
+            year: "2027".into(),
+            genre: "Dark Ambient".into(),
+            upc: "0012345678905".into(),
+            cover: "cover.png".into(),
+            comment: "test".into(),
+            ..Default::default()
+        };
+        let ids: Vec<u32> = p.songs.iter().map(|s| s.id).collect();
+        r.song_mut(ids[0]).title = "Night Song".into();
+        r.song_mut(ids[0]).isrc = "SE-XYZ-27-00001".into();
+        r.song_mut(ids[1]).isrc = "SEXYZ2700002".into();
+        r.song_mut(ids[1]).pregap = Some(3.0);
+        r
+    }
+
+    /// The ID3v2.3 frames of an MP3 (id, body).
+    fn id3_frames(b: &[u8]) -> Vec<(String, Vec<u8>)> {
+        assert_eq!(&b[..3], b"ID3");
+        assert_eq!(b[3], 3, "ID3v2.3");
+        let size = b[6..10]
+            .iter()
+            .fold(0usize, |a, x| (a << 7) | (*x as usize & 0x7F));
+        let mut i = 10;
+        let mut out = Vec::new();
+        while i + 10 <= 10 + size && b[i] != 0 {
+            let id = String::from_utf8_lossy(&b[i..i + 4]).to_string();
+            let n = u32::from_be_bytes(b[i + 4..i + 8].try_into().unwrap()) as usize;
+            out.push((id, b[i + 10..i + 10 + n].to_vec()));
+            i += 10 + n;
+        }
+        out
+    }
+
+    /// 1.19 export: every genre level lands within 0.3 LU under -1 dBTP;
+    /// VINYL and TAPE come out quieter, a CD under -0.3 dBTP.
+    #[test]
+    fn genre_levels_land_within_a_third_of_a_lu() {
+        let (d, p, _) = two_songs("genres");
+        for g in crate::release::GENRES {
+            let s = ExportSpec {
+                what: ExportWhat::Album,
+                format: ExportFormat::Wav32f,
+                normalize: Some(g.lufs),
+                level: true,
+                ..Default::default()
+            };
+            let r = export_report(&p, &d, &s, &mut |_| {}).unwrap();
+            for f in &r.files {
+                let (l, rr, _) = read(f);
+                let lufs = loudness(&l, &rr, 48000);
+                assert!((lufs - g.lufs).abs() < 0.3, "{}: {lufs}", g.short);
+                let tp = nirumasterlab_core::truepeak::true_peak_db(&l, &rr);
+                assert!(tp <= -1.0 + 0.05, "{}: {tp}", g.short);
+            }
+        }
+        let doom = -10.5f32;
+        for (b, want, ceiling) in [
+            (Bundle::Vinyl, doom - crate::release::VINYL_UNDER_LU, -1.0),
+            (Bundle::Tape, doom - crate::release::TAPE_UNDER_LU, -1.0),
+            (Bundle::Cd, doom, -0.3),
+            (Bundle::Streaming, doom, -1.0),
+        ] {
+            let s = ExportSpec {
+                what: ExportWhat::Album,
+                bundle: Some(b),
+                normalize: Some(doom),
+                level: true,
+                ..Default::default()
+            };
+            let r = export_report(&p, &d, &s, &mut |_| {}).unwrap();
+            let songs: Vec<&PathBuf> = r
+                .files
+                .iter()
+                .filter(|f| {
+                    // The songs or sides (not CD's album image).
+                    f.extension().is_some_and(|e| e == "wav")
+                        && f.file_stem().is_some_and(|n| n != "Kallt Ljus")
+                })
+                .collect();
+            assert!(!songs.is_empty(), "{b:?}: {:?}", r.files);
+            for f in songs {
+                let (l, rr, rate) = read(f);
+                let lufs = loudness(&l, &rr, rate);
+                assert!((lufs - want).abs() < 0.3, "{b:?}: {lufs} (want {want})");
+                let tp = nirumasterlab_core::truepeak::true_peak_db(&l, &rr);
+                assert!(tp <= ceiling + 0.05, "{b:?}: {tp}");
+            }
+            let c = r.check.unwrap();
+            assert!(c.dynamics.starts_with("Dynamics left"), "{c:?}");
+            if b == Bundle::Streaming {
+                assert!(c.platforms.iter().any(|l| l.contains("Spotify")), "{c:?}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// 1.19 export: the release info goes into WAV (BWF bext, LIST/INFO,
+    /// axml ISRC), FLAC (Vorbis comments and the cover) and MP3 (ID3v2.3
+    /// with the cover); MP3 320 is 320 kbps CBR.
+    #[test]
+    fn tags_read_back_from_wav_flac_and_mp3() {
+        let (d, mut p, _) = two_songs("tags");
+        png(&d);
+        p.release = Some(Box::new(release_of(&p)));
+        let mut s = spec(ExportWhat::Album, ExportFormat::Wav24);
+        let r = export_report(&p, &d, &s, &mut |_| {}).unwrap();
+        assert!(r.files[0]
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .contains("Night Song"));
+        let w = nirumasterlab_core::wav::read_info(&r.files[0]).unwrap();
+        assert_eq!(
+            (
+                w.meta.title.as_str(),
+                w.meta.artist.as_str(),
+                w.meta.album.as_str(),
+                w.meta.genre.as_str()
+            ),
+            ("Night Song", "Ensamverk", "Kallt Ljus", "Dark Ambient")
+        );
+        assert!(w.meta.date.starts_with("2027"), "{:?}", w.meta.date);
+        assert_eq!(w.meta.isrc.replace('-', ""), "SEXYZ2700001");
+        assert!(w.has_bext);
+        assert_eq!((w.bits, w.rate), (24, 48000));
+        // The samples are where they were: it reads back the same.
+        let (l, _, _) = read(&r.files[0]);
+        assert!(l.len() >= 4 * 48000);
+        s.format = ExportFormat::Flac24;
+        let r = export_report(&p, &d, &s, &mut |_| {}).unwrap();
+        let f = nirumasterlab_core::flac::read_info(&std::fs::read(&r.files[1]).unwrap()).unwrap();
+        let tag = |k: &str| {
+            f.tags
+                .iter()
+                .find(|(n, _)| n.eq_ignore_ascii_case(k))
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default()
+        };
+        assert_eq!(tag("TITLE"), "B");
+        assert_eq!(tag("ALBUM"), "Kallt Ljus");
+        assert_eq!(tag("ARTIST"), "Ensamverk");
+        assert_eq!(tag("ISRC"), "SEXYZ2700002");
+        assert_eq!(tag("DATE"), "2027");
+        assert_eq!(tag("GENRE"), "Dark Ambient");
+        assert_eq!(tag("BARCODE"), "0012345678905");
+        assert_eq!(tag("TRACKNUMBER"), "2");
+        assert_eq!(f.picture.as_ref().map(|x| x.0.as_str()), Some("image/png"));
+        if crate::mp3::available() {
+            s.format = ExportFormat::Mp3Cbr320;
+            s.artist = Some("Ensamverk".into());
+            let r = export_report(&p, &d, &s, &mut |_| {}).unwrap();
+            let b = std::fs::read(&r.files[0]).unwrap();
+            let (_, kbps, rate) = crate::mp3::first_frame(&b).unwrap();
+            assert_eq!((kbps, rate), (320, 48000));
+            let frames = id3_frames(&b);
+            let get = |id: &str| frames.iter().find(|(n, _)| n == id).map(|(_, b)| b.clone());
+            assert_eq!(get("TIT2").unwrap(), b"\x00Night Song");
+            assert_eq!(get("TSRC").unwrap(), b"\x00SEXYZ2700001");
+            assert_eq!(get("TYER").unwrap(), b"\x002027");
+            assert_eq!(get("TCON").unwrap(), b"\x00Dark Ambient");
+            let apic = get("APIC").expect("the cover");
+            assert!(apic.windows(9).any(|w| w == b"image/png"));
+            // CBR: every frame, walked header to header, is 320 kbps.
+            let mut i = crate::mp3::first_frame(&b).unwrap().0;
+            let mut frames = 0;
+            while i + 4 <= b.len() && b[i] == 0xFF && b[i + 1] & 0xE0 == 0xE0 {
+                let (_, kbps, rate) = crate::mp3::first_frame(&b[i..i + 4]).unwrap();
+                assert_eq!(kbps, 320, "frame {frames}");
+                let pad = ((b[i + 2] >> 1) & 1) as usize;
+                i += 144 * kbps as usize * 1000 / rate as usize + pad;
+                frames += 1;
+            }
+            // About 4 s at 1152 samples a frame.
+            assert!(frames > 150, "{frames} frames");
+        }
+        // Without a COVER the project folder's cover.png is used.
+        let mut q = p.clone();
+        if let Some(r) = q.release.as_mut() {
+            r.cover.clear();
+        }
+        let t = crate::release::tags(&q, &d, "x", "", "", None, false);
+        assert!(t.cover.is_some());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// 1.19 export: the CD deliverable adds the album as one 16-bit WAV
+    /// (every track on a sector), its CUE sheet with CD-TEXT and the
+    /// ISRCs, and a DDP; SONGS with ALBUM FILE writes the file and CUE.
+    #[test]
+    fn the_cd_image_its_cue_and_the_ddp() {
+        let (d, mut p, _) = two_songs("cd-image");
+        p.release = Some(Box::new(release_of(&p)));
+        let s = ExportSpec {
+            what: ExportWhat::Album,
+            bundle: Some(Bundle::Cd),
+            ..Default::default()
+        };
+        let r = export_report(&p, &d, &s, &mut |_| {}).unwrap();
+        let name = |f: &PathBuf| f.file_name().unwrap().to_string_lossy().to_string();
+        let img = r
+            .files
+            .iter()
+            .find(|f| name(f) == "Kallt Ljus.wav")
+            .expect("the image");
+        let cue = r
+            .files
+            .iter()
+            .find(|f| name(f) == "Kallt Ljus.cue")
+            .expect("the cue");
+        let w = nirumasterlab_core::wav::read_info(img).unwrap();
+        assert_eq!((w.bits, w.rate, w.channels), (16, 44100, 2));
+        assert_eq!(w.frames % 588, 0, "whole sectors");
+        let text = std::fs::read_to_string(cue).unwrap();
+        assert!(text.contains("FILE \"Kallt Ljus.wav\" WAVE"), "{text}");
+        assert!(text.contains("CATALOG 0012345678905"), "{text}");
+        assert!(text.contains("PERFORMER \"Ensamverk\""), "{text}");
+        assert!(text.contains("TITLE \"Night Song\""), "{text}");
+        assert!(text.contains("ISRC SEXYZ2700001"), "{text}");
+        assert!(text.contains("ISRC SEXYZ2700002"), "{text}");
+        // Song B's 3 s pregap is INDEX 00 three seconds before INDEX 01.
+        let idx: Vec<u32> = text
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("INDEX 0").map(|t| t[2..].to_string()))
+            .map(|t| {
+                let v: Vec<u32> = t.split(':').map(|x| x.parse().unwrap()).collect();
+                (v[0] * 60 + v[1]) * 75 + v[2]
+            })
+            .collect();
+        assert_eq!(idx.len(), 3, "{text}");
+        assert_eq!(idx[2] - idx[1], 3 * 75, "{text}");
+        assert!(r.files.iter().any(|f| name(f) == "DDP" && f.is_dir()));
+        // The songs alone are there as before.
+        assert!(r.files.iter().any(|f| name(f) == "01 Night Song.wav"));
+        // SONGS with ALBUM FILE: the album WAV 24 with a CUE.
+        let s = ExportSpec {
+            what: ExportWhat::Album,
+            album_file: true,
+            ..Default::default()
+        };
+        let r = export_report(&p, &d, &s, &mut |_| {}).unwrap();
+        assert!(r.files.iter().any(|f| name(f) == "Kallt Ljus.cue"));
+        let img = r
+            .files
+            .iter()
+            .find(|f| name(f) == "Kallt Ljus.wav")
+            .unwrap();
+        assert_eq!(nirumasterlab_core::wav::read_info(img).unwrap().bits, 24);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// 1.19 export: ALL writes every deliverable, a folder each.
+    #[test]
+    fn all_deliverables_in_one_go() {
+        let (d, p, _) = two_songs("all");
+        let s = ExportSpec {
+            what: ExportWhat::Album,
+            bundle: Some(Bundle::All),
+            normalize: Some(-14.0),
+            level: true,
+            ..Default::default()
+        };
+        let r = export_report(&p, &d, &s, &mut |_| {}).unwrap();
+        let folders: std::collections::BTreeSet<String> = r
+            .files
+            .iter()
+            .filter_map(|f| {
+                f.ancestors()
+                    .find(|a| {
+                        a.parent()
+                            .and_then(|x| x.file_name())
+                            .is_some_and(|n| n.to_string_lossy().contains("-all-"))
+                    })
+                    .map(|a| a.file_name().unwrap().to_string_lossy().to_string())
+            })
+            .collect();
+        for want in ["STREAMING", "CD", "VINYL", "TAPE"] {
+            assert!(folders.contains(want), "{folders:?}");
+        }
+        if crate::mp3::available() {
+            assert!(
+                folders.contains("BANDCAMP") && folders.contains("MP3 320"),
+                "{folders:?}"
+            );
+        }
+        // VINYL's sides list.
+        assert!(
+            r.files.iter().any(|f| f.ends_with("sides.txt"))
+                || r.files
+                    .iter()
+                    .any(|f| f.to_string_lossy().contains("VINYL"))
+        );
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// 1.19 export: PICKED TRACKS (one submix), EACH CLIP, BUS STEMS,
+    /// STEMS through the master, MARKERS and SIDES.
+    #[test]
+    fn the_sources_and_the_ranges_of_1_19() {
+        let d = tmp("sources");
+        let mut p = small_project(&d);
+        let tone = id_of(&p, "TONE");
+        let synth = id_of(&p, "SYNTH");
+        let room = id_of(&p, "ROOM");
+        let name = |f: &PathBuf| f.file_name().unwrap().to_string_lossy().to_string();
+        let mut s = spec(ExportWhat::Mix, ExportFormat::Wav24);
+        s.picked = vec![tone, synth];
+        let r = export_report(&p, &d, &s, &mut |_| {}).unwrap();
+        assert_eq!(r.files.len(), 1);
+        assert!(name(&r.files[0]).contains("TONE + SYNTH"), "{:?}", r.files);
+        // EACH CLIP: a file per clip.
+        let clips: Vec<u32> = p
+            .tracks
+            .iter()
+            .flat_map(|t| t.clips.iter().map(|c| c.id))
+            .collect();
+        let mut s = spec(ExportWhat::Mix, ExportFormat::Wav24);
+        s.each_clip = clips.clone();
+        let r = export_report(&p, &d, &s, &mut |_| {}).unwrap();
+        assert_eq!(r.files.len(), clips.len(), "{:?}", r.files);
+        assert!(
+            r.files.iter().any(|f| name(f).contains("TONE - tone")),
+            "{:?}",
+            r.files
+        );
+        // BUS STEMS: only the bus.
+        let mut s = spec(ExportWhat::Stems, ExportFormat::Wav24);
+        s.bus_stems = true;
+        let r = export_report(&p, &d, &s, &mut |_| {}).unwrap();
+        assert_eq!(r.files.len(), 1, "{:?}", r.files);
+        assert!(name(&r.files[0]).contains("ROOM"));
+        let _ = room;
+        // STEMS of two tracks, through the master.
+        let mut s = spec(ExportWhat::Stems, ExportFormat::Wav24);
+        s.only = vec![tone, synth];
+        s.stems_master = true;
+        let r = export_report(&p, &d, &s, &mut |_| {}).unwrap();
+        assert_eq!(r.files.len(), 2, "{:?}", r.files);
+        // MARKERS: a file per span.
+        for (i, b) in [0.0, 1.0].iter().enumerate() {
+            p.markers.push(crate::model::Marker {
+                id: 900 + i as u32,
+                name: format!("M{i}"),
+                beat: *b,
+                color: None,
+            });
+        }
+        let mut s = spec(ExportWhat::Mix, ExportFormat::Wav24);
+        s.markers = true;
+        let r = export_report(&p, &d, &s, &mut |_| {}).unwrap();
+        assert_eq!(r.files.len(), 2, "{:?}", r.files);
+        assert!(r
+            .files
+            .iter()
+            .all(|f| f.parent().unwrap().to_string_lossy().contains("markers")));
+        // SIDES of a 7": two songs, a file per side and the listing.
+        op(
+            &mut p,
+            Op::SetSongs {
+                songs: vec![
+                    Song {
+                        name: "A".into(),
+                        start: 0.0,
+                        end: 1.0,
+                        ..Default::default()
+                    },
+                    Song {
+                        name: "B".into(),
+                        start: 1.0,
+                        end: 2.0,
+                        ..Default::default()
+                    },
+                ],
+            },
+        );
+        let mut s = spec(ExportWhat::Album, ExportFormat::Wav24);
+        s.sides = Some(Medium::Single7);
+        let r = export_report(&p, &d, &s, &mut |_| {}).unwrap();
+        let names: Vec<String> = r.files.iter().map(name).collect();
+        assert!(names.iter().any(|n| n.contains("Side A")), "{names:?}");
+        assert!(names.iter().any(|n| n.contains("Side B")), "{names:?}");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// 1.19 export: the queue runs its recipes in order; the CLI flags.
+    #[test]
+    fn the_queue_and_the_new_flags() {
+        let (d, mut p, a) = two_songs("queue");
+        let r = crate::release::Release {
+            queue: vec![
+                crate::release::Recipe {
+                    name: "SONGS".into(),
+                    spec: spec(ExportWhat::Album, ExportFormat::Wav16),
+                },
+                crate::release::Recipe {
+                    name: "MIX".into(),
+                    spec: spec(ExportWhat::Mix, ExportFormat::Flac24),
+                },
+            ],
+            ..Default::default()
+        };
+        p.release = Some(Box::new(r));
+        let rep = run_queue(&p, &d, None, &mut |_| {}).unwrap();
+        assert_eq!(rep.files.len(), 3, "{:?}", rep.files);
+        assert!(rep.files[2].extension().unwrap() == "flac");
+        let one = run_queue(&p, &d, Some(1), &mut |_| {}).unwrap();
+        assert_eq!(one.files.len(), 1);
+        assert!(run_queue(&p, &d, Some(5), &mut |_| {}).is_err());
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let s = spec_from_args(&args(&["--genre", "death-doom", "--sides", "c60"]), &p).unwrap();
+        assert_eq!((s.normalize, s.level), (Some(-10.5), true));
+        assert_eq!((s.sides, s.what), (Some(Medium::C60), ExportWhat::Album));
+        let s = spec_from_args(&args(&["--picked", "A", "--sound", "dry"]), &p).unwrap();
+        assert_eq!((s.picked, s.sound), (vec![a], Some(TrackSound::Dry)));
+        let s = spec_from_args(&args(&["--each-clip", "all"]), &p).unwrap();
+        assert_eq!(s.each_clip.len(), 2);
+        let s = spec_from_args(&args(&["--bus-stems", "--stems-master"]), &p).unwrap();
+        assert!(s.bus_stems && s.stems_master && s.what == ExportWhat::Stems);
+        let s = spec_from_args(&args(&["--markers", "--album-file"]), &p).unwrap();
+        assert!(s.markers && s.album_file);
+        assert!(spec_from_args(&args(&["--genre", "polka"]), &p).is_err());
+        assert!(spec_from_args(&args(&["--sides", "c120"]), &p).is_err());
         let _ = std::fs::remove_dir_all(d);
     }
 }

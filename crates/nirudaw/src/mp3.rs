@@ -35,6 +35,37 @@ pub struct Tags {
     pub album: String,
     /// The track number as ID3 writes it ("3/9"; empty: none).
     pub track: String,
+    // 1.19 export: release metadata (`release::Release`), written as ID3
+    // (MP3), Vorbis comments and a PICTURE (FLAC) and BWF bext + LIST/INFO
+    // (WAV).
+    /// The year or date ("2027" or "2027-01-02").
+    pub year: String,
+    pub genre: String,
+    /// CC-XXX-YY-NNNNN (with or without the hyphens).
+    pub isrc: String,
+    /// The album's UPC/EAN (ID3 TXXX BARCODE, Vorbis BARCODE).
+    pub upc: String,
+    pub comment: String,
+    /// The cover (JPEG or PNG bytes).
+    pub cover: Option<std::sync::Arc<Vec<u8>>>,
+}
+
+impl Tags {
+    /// Nothing to tag (renders and freezes write plain files).
+    pub fn is_empty(&self) -> bool {
+        *self == Tags::default()
+    }
+}
+
+/// The MIME type of cover bytes (JPEG or PNG; None: neither).
+pub fn image_mime(b: &[u8]) -> Option<&'static str> {
+    if b.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if b.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else {
+        None
+    }
 }
 
 type Gfp = *mut c_void;
@@ -154,8 +185,31 @@ fn text_frame(id: &[u8; 4], text: &str) -> Vec<u8> {
     f
 }
 
+/// An ID3v2.3 COMM frame (language "eng", no short description).
+fn comment_frame(text: &str) -> Vec<u8> {
+    let latin = text.chars().all(|c| (c as u32) < 256);
+    let mut body = vec![if latin { 0u8 } else { 1 }];
+    body.extend_from_slice(b"eng");
+    if latin {
+        body.push(0);
+        body.extend(text.chars().map(|c| c as u8));
+    } else {
+        body.extend_from_slice(&[0xFF, 0xFE, 0, 0, 0xFF, 0xFE]);
+        for u in text.encode_utf16() {
+            body.extend_from_slice(&u.to_le_bytes());
+        }
+    }
+    let mut f = Vec::with_capacity(10 + body.len());
+    f.extend_from_slice(b"COMM");
+    f.extend_from_slice(&(body.len() as u32).to_be_bytes());
+    f.extend_from_slice(&[0, 0]);
+    f.extend_from_slice(&body);
+    f
+}
+
 /// An ID3v2.3 tag with the title, the artist and the encoder (empty
-/// texts are left out).
+/// texts are left out; 1.19: year, genre, ISRC, barcode, comment and the
+/// cover too).
 pub fn id3_tag(tags: &Tags) -> Vec<u8> {
     let mut frames = Vec::new();
     if !tags.title.trim().is_empty() {
@@ -169,6 +223,45 @@ pub fn id3_tag(tags: &Tags) -> Vec<u8> {
     }
     if !tags.track.trim().is_empty() {
         frames.extend(text_frame(b"TRCK", tags.track.trim()));
+    }
+    // 1.19 export
+    if !tags.year.trim().is_empty() {
+        let y: String = tags.year.trim().chars().take(4).collect();
+        frames.extend(text_frame(b"TYER", &y));
+    }
+    if !tags.genre.trim().is_empty() {
+        frames.extend(text_frame(b"TCON", tags.genre.trim()));
+    }
+    if !tags.isrc.trim().is_empty() {
+        let i: String = tags
+            .isrc
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .collect();
+        frames.extend(text_frame(b"TSRC", &i.to_ascii_uppercase()));
+    }
+    if !tags.upc.trim().is_empty() {
+        // TXXX: encoding, description, NUL, value.
+        let mut f = text_frame(b"TXXX", &format!("BARCODE\0{}", tags.upc.trim()));
+        // text_frame wrote "BARCODE<NUL>value" in one encoding: fine.
+        frames.append(&mut f);
+    }
+    if !tags.comment.trim().is_empty() {
+        frames.extend(comment_frame(tags.comment.trim()));
+    }
+    if let Some(art) = tags.cover.as_ref() {
+        if let Some(mime) = image_mime(art) {
+            let mut body = vec![0u8];
+            body.extend_from_slice(mime.as_bytes());
+            body.push(0);
+            body.push(3); // front cover
+            body.push(0); // empty description
+            body.extend_from_slice(art);
+            frames.extend_from_slice(b"APIC");
+            frames.extend_from_slice(&(body.len() as u32).to_be_bytes());
+            frames.extend_from_slice(&[0, 0]);
+            frames.extend_from_slice(&body);
+        }
     }
     frames.extend(text_frame(
         b"TSSE",

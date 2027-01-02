@@ -22,10 +22,16 @@ const HELP: &str = "nirudaw: the lean DAW of the NIRUX audio suite
   nirudaw export DIR [--midi|--stems|--album [--gap SECS]] [--flac|--wav32|--mp3|--mp3-v0] [--artist NAME] [--normalize LUFS]
                  [--range project|loop|BEAT:BEAT] [--songs all|1,3] [--parts all|1,2] [--tail auto|off|SECS]
                  [--wav16|--flac16 [--shaped]] [--rate 44100|48000] [--level-songs] [--ceiling DBTP]
-                 [--bundle bandcamp|streaming|cd|demo] [--versions all|A,C] [--check]
-                             the mix, a range, songs or parts one file each, stems,
-                             QUICK MASTER bundles; --versions: one file per stored
-                             mix version, named after it; --check: RELEASE CHECK only
+                 [--bundle bandcamp|streaming|mp3|cd|vinyl|tape|all] [--versions all|A,C] [--check]
+                 [--markers] [--sides 12-33|12-45|10-33|7-45|c46|c60|c90] [--album-file]
+                 [--picked 'A,B' [--sound fx|dry|master]] [--each-clip TRACK|all]
+                 [--bus-stems] [--only 'A,B'] [--stems-master]
+                 [--genre dark-ambient|pagan|death-industrial|doom|black-metal]
+                 [--queue] [--recipe NAME]
+                             the mix, a range, songs, parts, markers or sides one file
+                             each, stems, picked tracks, each clip, the deliverables;
+                             --versions: one file per stored mix version; --check:
+                             RELEASE CHECK only; --queue: the project's export queue
   nirudaw rpp DIR            REAPER project (DIR/NAME.RPP)
   nirudaw info DIR
   nirudaw disk DIR           what takes the project folder's space
@@ -456,6 +462,45 @@ fn cmd_export(args: &[String]) -> i32 {
     if spec.artist.is_none() {
         spec.artist = Some(nirudaw::devices::Settings::load().artist);
     }
+    // 1.19 export: the queue of the project (every recipe, or one).
+    let recipe = args
+        .iter()
+        .position(|a| a == "--recipe")
+        .and_then(|i| args.get(i + 1))
+        .cloned();
+    if has("--queue") || recipe.is_some() {
+        let q = nirudaw::release::of(&p).queue;
+        let only = match &recipe {
+            Some(n) => match q.iter().position(|r| r.name.eq_ignore_ascii_case(n.trim())) {
+                Some(i) => Some(i),
+                None => return fail(format!("no recipe {n} in the queue")),
+            },
+            None => None,
+        };
+        let mut last = -1i32;
+        let mut progress = |f: f32| {
+            let pc = (f * 100.0) as i32;
+            if pc / 10 != last / 10 {
+                last = pc;
+                eprint!("\rexport {pc:3}%");
+            }
+        };
+        return match nirudaw::export::run_queue(&p, &dir, only, &mut progress) {
+            Ok(r) => {
+                eprintln!();
+                println!("{}", r.message());
+                for f in &r.files {
+                    println!("{}", f.display());
+                }
+                if let Some(c) = &r.check {
+                    print!("{}", nirudaw::export::check_text(c));
+                }
+                0
+            }
+            Err(e) => fail(e),
+        };
+    }
+    eprintln!("{}", nirudaw::release::summary(&p, &spec));
     let mut last = -1i32;
     let mut progress = |f: f32| {
         let pc = (f * 100.0) as i32;

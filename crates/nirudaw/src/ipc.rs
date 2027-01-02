@@ -250,16 +250,40 @@ pub enum Bundle {
     Streaming,
     /// WAV 16-bit 44.1 kHz with the album's gaps (2 s when none is set).
     Cd,
-    /// MP3 320.
+    /// MP3 320 (1.19: shown as MP3 320, at the genre level when one is
+    /// chosen; "demo" still parses).
     Demo,
+    // 1.19 export
+    /// VINYL pre-master: WAV 24, about 1.75 LU under the digital level,
+    /// the bass in mono below about 150 Hz, the highs and sibilance
+    /// tamed; songs on sides (one file per side) with length warnings.
+    Vinyl,
+    /// TAPE master: WAV 24, about 2.5 LU under the digital level, a
+    /// gentle top, songs on sides A and B, a mono check.
+    Tape,
+    /// ALL: every deliverable above in one folder (`Bundle::EVERY`).
+    All,
 }
 
 impl Bundle {
-    pub const ALL: [Bundle; 4] = [
+    pub const ALL: [Bundle; 7] = [
         Bundle::Bandcamp,
         Bundle::Streaming,
-        Bundle::Cd,
         Bundle::Demo,
+        Bundle::Cd,
+        Bundle::Vinyl,
+        Bundle::Tape,
+        Bundle::All,
+    ];
+
+    /// 1.19 export: what ALL writes, in order.
+    pub const EVERY: [Bundle; 6] = [
+        Bundle::Bandcamp,
+        Bundle::Streaming,
+        Bundle::Demo,
+        Bundle::Cd,
+        Bundle::Vinyl,
+        Bundle::Tape,
     ];
 
     /// The button and folder name.
@@ -268,14 +292,112 @@ impl Bundle {
             Bundle::Bandcamp => "BANDCAMP",
             Bundle::Streaming => "STREAMING",
             Bundle::Cd => "CD",
-            Bundle::Demo => "DEMO",
+            Bundle::Demo => "MP3 320",
+            Bundle::Vinyl => "VINYL",
+            Bundle::Tape => "TAPE",
+            Bundle::All => "ALL",
         }
     }
 
+    /// The folder name (no spaces).
+    pub fn folder(self) -> &'static str {
+        match self {
+            Bundle::Demo => "mp3-320",
+            b => match b.name() {
+                "BANDCAMP" => "bandcamp",
+                "STREAMING" => "streaming",
+                "CD" => "cd",
+                "VINYL" => "vinyl",
+                "TAPE" => "tape",
+                _ => "all",
+            },
+        }
+    }
+
+    /// Whether it writes an MP3 (needs libmp3lame).
+    pub fn needs_mp3(self) -> bool {
+        matches!(self, Bundle::Bandcamp | Bundle::Demo | Bundle::All)
+    }
+
     pub fn parse(s: &str) -> Option<Bundle> {
+        let t = s.trim().to_ascii_lowercase().replace(['-', '_'], " ");
+        match t.as_str() {
+            "demo" | "mp3" | "mp3 320" | "mp3320" => return Some(Bundle::Demo),
+            "all" | "everything" => return Some(Bundle::All),
+            _ => {}
+        }
         Bundle::ALL
             .into_iter()
-            .find(|b| b.name().eq_ignore_ascii_case(s.trim()))
+            .find(|b| b.name().eq_ignore_ascii_case(&t))
+    }
+}
+
+// 1.19 export
+/// SIDES: the record or tape the songs are put on (`release::side_limits`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Medium {
+    /// 12 inch at 33 1/3 rpm (about 18 to 22 minutes a side).
+    #[default]
+    Lp12,
+    /// 12 inch at 45 rpm (about 12 to 15 minutes).
+    Lp12At45,
+    /// 10 inch at 33 1/3 rpm (about 12 to 15 minutes).
+    Lp10,
+    /// 7 inch at 45 rpm (about 5 to 6 minutes).
+    Single7,
+    /// Cassette C46 (23 minutes a side).
+    C46,
+    /// Cassette C60 (30 minutes a side).
+    C60,
+    /// Cassette C90 (45 minutes a side).
+    C90,
+}
+
+impl Medium {
+    pub const ALL: [Medium; 7] = [
+        Medium::Lp12,
+        Medium::Lp12At45,
+        Medium::Lp10,
+        Medium::Single7,
+        Medium::C46,
+        Medium::C60,
+        Medium::C90,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Medium::Lp12 => "12\" 33",
+            Medium::Lp12At45 => "12\" 45",
+            Medium::Lp10 => "10\" 33",
+            Medium::Single7 => "7\" 45",
+            Medium::C46 => "C46",
+            Medium::C60 => "C60",
+            Medium::C90 => "C90",
+        }
+    }
+
+    pub fn is_tape(self) -> bool {
+        matches!(self, Medium::C46 | Medium::C60 | Medium::C90)
+    }
+
+    /// `12-33`, `12-45`, `10-33`, `7-45`, `c46`, `c60`, `c90`.
+    pub fn parse(s: &str) -> Option<Medium> {
+        match s
+            .trim()
+            .to_ascii_lowercase()
+            .replace(['"', ' ', '_', '/'], "-")
+            .as_str()
+        {
+            "12-33" | "12" | "lp" | "12in" => Some(Medium::Lp12),
+            "12-45" => Some(Medium::Lp12At45),
+            "10-33" | "10" => Some(Medium::Lp10),
+            "7-45" | "7" | "single" => Some(Medium::Single7),
+            "c46" => Some(Medium::C46),
+            "c60" | "tape" => Some(Medium::C60),
+            "c90" => Some(Medium::C90),
+            _ => None,
+        }
     }
 }
 
@@ -317,6 +439,15 @@ pub struct ReleaseCheck {
     /// Every file written (all formats of a bundle), for NIRUMASTERLAB.
     #[serde(default)]
     pub paths: Vec<PathBuf>,
+    // 1.19 export
+    /// How the streaming services play it ("Spotify turns this down by
+    /// 4.2 dB."), for the album (or the one file).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub platforms: Vec<String>,
+    /// The dynamics left, in a line ("Dynamics left: PLR 9.1 dB, LRA 6.2
+    /// LU"); empty: nothing measured.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub dynamics: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -377,6 +508,39 @@ pub struct ExportSpec {
     /// as its own file named after it; empty: the mix as it is.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub versions: Vec<u8>,
+    // 1.19 export
+    /// PICKED TRACKS: one submix of these tracks (soloed in place, as
+    /// `sound` says: through the master unless told otherwise).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub picked: Vec<u32>,
+    /// EACH CLIP: each of these clips as its own file (through its track
+    /// as `sound` says: with its effects unless told otherwise).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub each_clip: Vec<u32>,
+    /// How PICKED TRACKS and EACH CLIP sound (None: MASTER for picked
+    /// tracks, WITH FX for clips).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sound: Option<TrackSound>,
+    /// STEMS: only these tracks (empty: every one).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub only: Vec<u32>,
+    /// BUS STEMS: the stems of the busses and returns only.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub bus_stems: bool,
+    /// STEMS through the master chain (its effects and fader) instead of
+    /// before it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub stems_master: bool,
+    /// MARKERS: one file per span between markers (`release::marker_spans`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub markers: bool,
+    /// SIDES: the songs on the sides of this record or tape, one file per
+    /// side (and the VINYL and TAPE bundles' sides).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sides: Option<Medium>,
+    /// SONGS: also the album as one continuous file with a CUE sheet.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub album_file: bool,
 }
 
 impl Default for ExportSpec {
@@ -400,6 +564,15 @@ impl Default for ExportSpec {
             ceiling: None,
             bundle: None,
             versions: Vec::new(),
+            picked: Vec::new(),
+            each_clip: Vec::new(),
+            sound: None,
+            only: Vec::new(),
+            bus_stems: false,
+            stems_master: false,
+            markers: false,
+            sides: None,
+            album_file: false,
         }
     }
 }
@@ -1118,6 +1291,26 @@ pub enum ToEngine {
     /// step).
     Normalize {
         clips: Vec<u32>,
+    },
+    // 1.19 export
+    /// NORMALIZE to a loudness: each audio clip to `lufs` (integrated),
+    /// or (`lufs` None) every clip to the loudness of the first one
+    /// (MATCH SELECTED). One undo step.
+    NormalizeLoud {
+        clips: Vec<u32>,
+        #[serde(default)]
+        lufs: Option<f32>,
+    },
+    /// ANALYSE LOUDNESS of clips, a track or a range (beats): the answer
+    /// is a status line (LUFS-I, S-max, M-max, LRA, true peak).
+    AnalyseLoudness {
+        what: crate::release::LoudWhat,
+    },
+    /// RUN ALL of the export queue (`release::Release::queue`), or only
+    /// item `only`.
+    ExportQueue {
+        #[serde(default)]
+        only: Option<usize>,
     },
     /// May these media files (of takes just deleted) go? The engine
     /// answers `FromEngine::MediaUnused` with what still keeps each.

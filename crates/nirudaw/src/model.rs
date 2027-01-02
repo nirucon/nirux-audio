@@ -2028,6 +2028,11 @@ pub struct Project {
     /// (`mixversions`; None: never used).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mixing: Option<Box<crate::mixversions::Mixing>>,
+    // 1.19 export
+    /// The release info (album, songs' titles, ISRCs, cover) and the
+    /// export queue (`release`; None: never used).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<Box<crate::release::Release>>,
 }
 
 impl Project {
@@ -2067,6 +2072,7 @@ impl Project {
             noise: None,
             feel: None,
             mixing: None,
+            release: None,
         }
     }
 

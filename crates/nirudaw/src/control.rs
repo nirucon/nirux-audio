@@ -6029,6 +6029,10 @@ impl Engine {
             ToEngine::Render { track, freeze } => self.render_track(track, freeze),
             ToEngine::RenderInPlace { track, fx, clips } => self.render_in_place(track, fx, clips),
             ToEngine::Normalize { clips } => self.normalize_clips(&clips),
+            // 1.19 export
+            ToEngine::NormalizeLoud { clips, lufs } => self.normalize_loud(&clips, lufs),
+            ToEngine::AnalyseLoudness { what } => self.analyse_loudness(what),
+            ToEngine::ExportQueue { only } => self.export_queue(only),
             ToEngine::MediaUnused { files } => {
                 let report = self.media_report(&files);
                 if report.is_empty() && !report.saved.is_empty() {
@@ -7835,6 +7839,207 @@ impl Engine {
                 self.apply(Op::Batch { ops }, None);
             }
         }
+    }
+
+    // 1.19 export
+    /// NORMALIZE to a loudness: each audio clip's gain so it plays at
+    /// `lufs` (integrated, BS.1770), or (None) so every clip plays as loud
+    /// as the first one does now (MATCH SELECTED). One undo step.
+    fn normalize_loud(&mut self, ids: &[u32], lufs: Option<f32>) {
+        // (clip, loudness and true peak before its gain).
+        let mut measured: Vec<(std::sync::Arc<Clip>, f32, f32)> = Vec::new();
+        for id in ids {
+            let Some((_, c)) = self.project.find_clip(*id) else {
+                continue;
+            };
+            let ClipData::Audio { frames, .. } = &c.data else {
+                continue;
+            };
+            let Some(take) = c.audio() else { continue };
+            let Ok(m) = crate::engine::media::Media::open(&self.dir.join(&take.file)) else {
+                continue;
+            };
+            let (l, r) = crate::audioedit::samples(&m, c, 0, *frames);
+            let raw = crate::export::loudness(&l, &r, m.rate.max(1));
+            if raw > -70.0 {
+                measured.push((c.clone(), raw, crate::export::true_peak_db(&l, &r)));
+            }
+        }
+        if measured.is_empty() {
+            return self.message("Nothing to normalize (silent or no audio)", true);
+        }
+        let gain_of = |c: &Clip| match &c.data {
+            ClipData::Audio { gain_db, .. } => *gain_db,
+            _ => 0.0,
+        };
+        let (target, what) = match lufs {
+            Some(t) => (t, format!("{t:.0} LUFS")),
+            None => {
+                let (c, raw, _) = &measured[0];
+                let t = raw + gain_of(c);
+                (t, format!("{t:.1} LUFS (the first clip)"))
+            }
+        };
+        let mut over = 0;
+        let ops: Vec<Op> = measured
+            .iter()
+            .map(|(c, raw, tp)| {
+                let g = (target - raw).clamp(-60.0, 40.0);
+                if tp + g > 0.0 {
+                    over += 1;
+                }
+                let mut n = (**c).clone();
+                if let ClipData::Audio { gain_db, .. } = &mut n.data {
+                    *gain_db = (g * 10.0).round() / 10.0;
+                }
+                Op::SetClip { clip: n }
+            })
+            .collect();
+        let n = ops.len();
+        if self.apply(Op::Batch { ops }, None) {
+            self.message(
+                &format!(
+                    "{n} clip{} to {what} (Ctrl+Z undoes it){}",
+                    if n == 1 { "" } else { "s" },
+                    if over > 0 {
+                        format!(
+                            "; {over} now peak over 0 dBFS: a lower target, or the master limiter"
+                        )
+                    } else {
+                        String::new()
+                    }
+                ),
+                false,
+            );
+        }
+    }
+
+    /// ANALYSE LOUDNESS on a worker thread: the answer is a status line.
+    fn analyse_loudness(&mut self, what: crate::release::LoudWhat) {
+        use crate::release::LoudWhat;
+        self.flush_states();
+        let (p, dir) = (self.project.clone(), self.dir.clone());
+        let (tx, rx) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("nirudaw-loudness".into())
+            .spawn(move || {
+                let tm = crate::tempo::TempoMap::new(&p.time, p.sample_rate);
+                let line = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match what {
+                    LoudWhat::Clips(ids) => {
+                        let mut lines = Vec::new();
+                        for id in ids {
+                            let Some((_, c)) = p.find_clip(id) else {
+                                continue;
+                            };
+                            let (
+                                ClipData::Audio {
+                                    frames, gain_db, ..
+                                },
+                                Some(take),
+                            ) = (&c.data, c.audio())
+                            else {
+                                continue;
+                            };
+                            let Ok(m) = crate::engine::media::Media::open(&dir.join(&take.file))
+                            else {
+                                continue;
+                            };
+                            let (mut l, mut r) = crate::audioedit::samples(&m, c, 0, *frames);
+                            let g = 10f32.powf(*gain_db / 20.0);
+                            for x in l.iter_mut().chain(r.iter_mut()) {
+                                *x *= g;
+                            }
+                            let name = if c.name.trim().is_empty() {
+                                "CLIP".to_string()
+                            } else {
+                                c.name.clone()
+                            };
+                            lines.push(crate::release::measure(&l, &r, m.rate).line(&name));
+                        }
+                        if lines.is_empty() {
+                            "LOUDNESS: no audio clip".to_string()
+                        } else {
+                            format!("LOUDNESS {}", lines.join(" | "))
+                        }
+                    }
+                    LoudWhat::Track(id) => {
+                        let name = p.track(id).map(|t| t.name.clone()).unwrap_or_default();
+                        let end = p.end_beat(&tm);
+                        let (l, r) = crate::export::render_range(&p, &dir, Some(id), 0.0, end);
+                        format!(
+                            "LOUDNESS {}",
+                            crate::release::measure(&l, &r, p.sample_rate).line(&name)
+                        )
+                    }
+                    LoudWhat::Range(a, b) => {
+                        let (l, r) = crate::export::render_range(&p, &dir, None, a, b);
+                        format!(
+                            "LOUDNESS {}",
+                            crate::release::measure(&l, &r, p.sample_rate).line("the range")
+                        )
+                    }
+                }));
+                let (text, error) = match line {
+                    Ok(t) => (t, false),
+                    Err(_) => ("ANALYSE LOUDNESS failed".to_string(), true),
+                };
+                let _ = tx.send(FromEngine::Message { text, error });
+            })
+            .ok();
+        self.workers.push(rx);
+    }
+
+    /// RUN ALL of the export queue (or one recipe) on a worker thread.
+    fn export_queue(&mut self, only: Option<usize>) {
+        self.flush_states();
+        let (p, dir) = (self.project.clone(), self.dir.clone());
+        let (tx, rx) = mpsc::channel();
+        let what = "Export queue";
+        let live = self.live_renderer("Export queue");
+        std::thread::Builder::new()
+            .name("nirudaw-queue".into())
+            .spawn(move || {
+                if let Some(l) = live {
+                    crate::export::set_live(Some(Box::new(l)));
+                }
+                let tx2 = tx.clone();
+                let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let mut last = Instant::now();
+                    let mut progress = |f: f32| {
+                        if last.elapsed() > Duration::from_millis(100) {
+                            last = Instant::now();
+                            let _ = tx2.send(FromEngine::Progress {
+                                what: what.into(),
+                                done: f.min(0.999),
+                            });
+                        }
+                    };
+                    crate::export::run_queue(&p, &dir, only, &mut progress).map(|r| {
+                        if let Some(check) = r.check.clone() {
+                            let _ = tx2.send(FromEngine::ExportCheck { check });
+                        }
+                        r.message()
+                    })
+                }));
+                let text = match run {
+                    Ok(Ok(line)) => (line, false),
+                    Ok(Err(e)) => (format!("{what}: {e}"), true),
+                    Err(e) if crate::export::was_cancelled(&*e) => {
+                        (format!("{what} cancelled"), false)
+                    }
+                    Err(_) => (format!("{what} failed"), true),
+                };
+                let _ = tx.send(FromEngine::Progress {
+                    what: what.into(),
+                    done: 1.0,
+                });
+                let _ = tx.send(FromEngine::Message {
+                    text: text.0,
+                    error: text.1,
+                });
+            })
+            .ok();
+        self.workers.push(rx);
     }
 
     /// A selection inside an audio clip normalized (now) or reversed (on
