@@ -54,6 +54,7 @@ mod import_engine; // 1.11.0 proj
 mod outs_engine; // 1.6.1 outs // 1.9.0 hw
 mod proj_engine; // 1.11.0 proj
 mod rate_engine; // 1.17 rate
+mod refs_engine; // 1.20 refs
 mod trigger_engine; // 1.13.0 trigger
 mod warp_engine; // 1.10.0 quant
 pub use warp_engine::{render_offline, WarpJob}; // 1.11.0 quant2
@@ -718,9 +719,8 @@ pub struct Engine {
     fx_group: u32,
     /// MAKE AN INSTRUMENT renders on worker threads.
     inst_rx: Vec<mpsc::Receiver<Result<InstDone, String>>>,
-    /// The reference song for Mix A/B: being decoded, and loaded.
-    ref_rx: Option<mpsc::Receiver<Result<RefLoaded, String>>>,
-    reference: Option<RefState>,
+    /// The reference songs for Mix A/B (1.20 refs: four slots).
+    refs: refs_engine::Refs,
     /// Files decoded for hearing (the sample panel).
     audition_rx: Option<std::sync::mpsc::Receiver<Option<niruaudio::preview::Clip>>>,
     // 1.19 browse
@@ -865,30 +865,6 @@ struct AlignDone {
     results: Vec<(u32, Result<crate::model::AudioTake, String>)>,
 }
 
-/// A reference song decoded at the engine's rate, with its loudness.
-struct RefLoaded {
-    clip: Box<crate::engine::rt::RefClip>,
-    lufs: f32,
-    name: String,
-}
-
-/// The reference song for Mix A/B.
-struct RefState {
-    name: String,
-    lufs: f32,
-    on: bool,
-    /// The gain sent to the audio thread (dB), and the mix's integrated
-    /// loudness it matches (the last measured while playing).
-    gain_db: f32,
-    mix: Option<f32>,
-    sent: bool,
-}
-
-/// The loudness a reference is matched to before the mix was measured.
-const REF_DEFAULT_LUFS: f32 = -14.0;
-/// The longest reference kept (minutes).
-const REF_MAX_MIN: f64 = 20.0;
-
 struct Rendered {
     track: u32,
     freeze: bool,
@@ -984,8 +960,7 @@ impl Engine {
             fx_groups: HashMap::new(),
             fx_group: 0,
             inst_rx: Vec::new(),
-            ref_rx: None,
-            reference: None,
+            refs: Default::default(),
             workers: Vec::new(),
             dsp_workers: 0,
             observers: observers(),
@@ -1796,6 +1771,7 @@ impl Engine {
                     Op::SetSlotState { .. }
                         | Op::SetHeights { .. }
                         | Op::SetViews { .. }
+                        | Op::SetRefs { .. }
                         | Op::SetTrack {
                             field: TrackField::Height(_)
                                 | TrackField::AutoOpen(_)
@@ -2702,6 +2678,7 @@ impl Engine {
             self.hops.clear();
             self.hops_seen = 0;
             self.lufs_i = -144.0;
+            self.refs_played(); // 1.20 refs
         }
         self.host.send(Cmd::Play);
         self.host.status.playing.store(true, Ordering::Relaxed);
@@ -5104,13 +5081,7 @@ impl Engine {
         }
         let xruns = raw_xruns.saturating_sub(self.perf.base);
         Status {
-            reference: self.reference.as_ref().map(|r| crate::ipc::RefStatus {
-                name: r.name.clone(),
-                on: r.on,
-                lufs: (r.lufs * 10.0).round() / 10.0,
-                gain_db: (r.gain_db * 10.0).round() / 10.0,
-                matched: r.mix.is_some(),
-            }),
+            reference: self.ref_status(),
             beat: tm.sample_to_beat(pos as f64),
             sample: pos,
             playing: s.playing.load(Ordering::Relaxed),
@@ -6196,6 +6167,7 @@ impl Engine {
             ToEngine::VaryPreset { slot, amount, seed } => self.vary_preset(slot, amount, seed),
             ToEngine::Reference { path } => self.load_reference(path),
             ToEngine::RefListen { on } => self.ref_listen(on),
+            ToEngine::RefCmd { cmd } => self.ref_cmd(cmd),
             ToEngine::Unfreeze { track } => self.unfreeze(track),
             ToEngine::Test { on } => {
                 self.tester.on.store(on, Ordering::Relaxed);
@@ -6823,7 +6795,9 @@ impl Engine {
         self.editors.clear();
         self.project = p;
         self.dir = dir;
+        self.refs_project_changed(); // 1.20 refs
         self.history.clear();
+
         self.dirty = false;
         self.changed_at = None;
         self.version += 1;
@@ -9266,102 +9240,6 @@ impl Engine {
                 &format!("{}: {name} varied {:.0}%", e.name, amount * 100.0),
                 false,
             );
-        }
-    }
-
-    // ------------------------------------------------------------ reference (Mix A/B)
-
-    /// Load (decode on a thread of its own) or unload the reference.
-    fn load_reference(&mut self, path: Option<PathBuf>) {
-        self.ref_rx = None;
-        let Some(path) = path else {
-            self.host.send(Cmd::RefListen(false));
-            self.host.send(Cmd::Reference(None));
-            if self.reference.take().is_some() {
-                self.message("Reference unloaded", false);
-            }
-            return;
-        };
-        let rate = self.audio.rate().max(8000);
-        let (tx, rx) = mpsc::channel();
-        self.ref_rx = Some(rx);
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_default();
-        self.message(&format!("Reference: reading {name} ..."), false);
-        let _ = std::thread::Builder::new()
-            .name("nirudaw-reference".into())
-            .spawn(move || {
-                let _ = tx.send(decode_reference(&path, rate, name));
-            });
-    }
-
-    fn ref_listen(&mut self, on: bool) {
-        let Some(r) = self.reference.as_mut() else {
-            if on {
-                self.message("No reference: drop a song file on Mix first", true);
-            }
-            return;
-        };
-        r.on = on;
-        let m = if on {
-            format!("REF: {} (loudness-matched)", r.name)
-        } else {
-            "MIX".to_string()
-        };
-        self.host.send(Cmd::RefListen(on));
-        self.message(&m, false);
-    }
-
-    fn ref_tick(&mut self) {
-        let got = match self.ref_rx.as_ref().map(|rx| rx.try_recv()) {
-            Some(Ok(r)) => Some(r),
-            Some(Err(mpsc::TryRecvError::Disconnected)) => {
-                self.ref_rx = None;
-                None
-            }
-            _ => None,
-        };
-        if let Some(r) = got {
-            self.ref_rx = None;
-            match r {
-                Ok(l) => {
-                    let on = self.reference.as_ref().is_some_and(|r| r.on);
-                    let mix = self.reference.as_ref().and_then(|r| r.mix);
-                    self.host.send(Cmd::Reference(Some(l.clip)));
-                    self.message(
-                        &format!(
-                            "Reference {} ({:.1} LUFS): REF in Mix or Ctrl+Alt+R for A/B",
-                            l.name, l.lufs
-                        ),
-                        false,
-                    );
-                    self.reference = Some(RefState {
-                        name: l.name,
-                        lufs: l.lufs,
-                        on,
-                        gain_db: 0.0,
-                        mix,
-                        sent: false,
-                    });
-                }
-                Err(e) => self.message(&format!("Reference: {e}"), true),
-            }
-        }
-        let lufs_i = self.lufs_i;
-        let Some(r) = self.reference.as_mut() else {
-            return;
-        };
-        if lufs_i > -70.0 && lufs_i.is_finite() {
-            r.mix = Some(lufs_i);
-        }
-        let target = r.mix.unwrap_or(REF_DEFAULT_LUFS);
-        let g = (target - r.lufs).clamp(-40.0, 24.0);
-        if !r.sent || (g - r.gain_db).abs() > 0.1 {
-            r.gain_db = g;
-            r.sent = true;
-            self.host.send(Cmd::RefGain(10f32.powf(g / 20.0)));
         }
     }
 
@@ -11904,8 +11782,6 @@ fn render_vocal(
     write_take(dir, &take.file, fx.tag(), m.rate, &done.chans)
 }
 
-/// Decode a reference song at `rate` (the first 20 minutes) and measure
-/// its integrated loudness.
 // 1.9.0 hw
 /// Why a render thread's render did not finish (a real-time render
 /// cancelled, or a panic).
@@ -11915,39 +11791,6 @@ fn render_failed(e: &(dyn std::any::Any + std::marker::Send)) -> String {
     } else {
         "the render failed".into()
     }
-}
-
-fn decode_reference(path: &Path, rate: u32, name: String) -> Result<RefLoaded, String> {
-    let (ch, src) = niruaudio::audiofile::decode(path)?;
-    let first = ch.first().ok_or("no audio")?;
-    if first.is_empty() || src == 0 {
-        return Err("no audio".into());
-    }
-    let max = (REF_MAX_MIN * 60.0 * src as f64) as usize;
-    let l: Vec<f32> = first[..first.len().min(max)].to_vec();
-    let r: Vec<f32> = ch
-        .get(1)
-        .map(|c| c[..c.len().min(max)].to_vec())
-        .unwrap_or_else(|| l.clone());
-    let (l, r) = if src != rate {
-        (
-            crate::engine::media::resample(&l, src, rate),
-            crate::engine::media::resample(&r, src, rate),
-        )
-    } else {
-        (l, r)
-    };
-    let mut meter = nirumasterlab_core::loudness::Meter::new(rate as f32, 2);
-    meter.process(&l, &r);
-    let lufs = meter.integrated();
-    if !lufs.is_finite() || lufs < -70.0 {
-        return Err(format!("{name} is silent"));
-    }
-    Ok(RefLoaded {
-        clip: Box::new(crate::engine::rt::RefClip { l, r }),
-        lufs,
-        name,
-    })
 }
 
 // 1.12.0 auto

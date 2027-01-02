@@ -774,7 +774,8 @@ impl MixView {
         // header (a laptop), so GAIN STAGE and the cross fit.
         if self.hot.get() {
             let want = 300.0 - (g.info.1 - g.info.0);
-            let give = want.min(g.ref_r.w - 110.0).max(0.0);
+            // (1.20 listen: REF may go down to 90 px for it.)
+            let give = want.min(g.ref_r.w - 90.0).max(0.0);
             if give > 0.0 {
                 g.ref_r.w -= give;
                 for c in g.cues.iter_mut() {
@@ -855,6 +856,44 @@ impl MixView {
         ]
     }
 
+    /// A pick in a Mix menu: 1.20 LISTEN and REF here (they need the
+    /// monitor and reference state), the rest by `inserts::act`.
+    fn pick(&mut self, a: &super::inserts::MixAct, ctx: &Ctx, out: &mut Vec<Action>) {
+        use super::inserts::MixAct;
+        match a {
+            MixAct::Listen(l) => {
+                let st = super::outs_ui::toggled(
+                    ctx.status.monitor,
+                    super::outs_ui::HdrHit::ListenSet(*l),
+                );
+                out.push(Action::Send(ToEngine::SetMonitor { state: st }));
+                let names = ["A", "B", "C"].map(String::from);
+                out.push(Action::Say(super::outs_ui::say(&st, &names)));
+            }
+            MixAct::Xover { lo, hi } => {
+                let x = crate::outs::crossover(*lo, *hi);
+                super::outs_ui::set_xover(x);
+                out.push(Action::Send(ToEngine::SetOutputs {
+                    change: crate::outs::OutputsChange::Crossover { lo: x[0], hi: x[1] },
+                }));
+                out.push(Action::Say(format!(
+                    "LISTEN band solo: LOW under {} Hz, MID to {} Hz, HIGH above",
+                    x[0], x[1]
+                )));
+            }
+            MixAct::Ref(super::refs_ui::RefAct::Compare) => {
+                use super::app::{PanelKind, Req};
+                self.reqs.borrow_mut().push(Req::Open(PanelKind::Compare));
+            }
+            MixAct::Ref(r) => {
+                if let Some(m) = super::refs_ui::send(r) {
+                    out.push(Action::Send(m));
+                }
+            }
+            _ => super::inserts::act(a, ctx.project, &self.reqs, out),
+        }
+    }
+
     /// The REF button (Mix A/B with a reference song).
     fn ref_rect(&self, hdr: R) -> R {
         self.outs_geo(hdr).ref_r
@@ -863,18 +902,8 @@ impl MixView {
     fn draw_ref(c: &mut Canvas, rr: R, ctx: &Ctx) {
         let pal = ctx.pal;
         c.gradient(rr.grow(2.0), 0.0, pal.chassis_hi, pal.chassis_lo);
-        let (label, lit) = match &ctx.status.reference {
-            None => ("REF: DROP A SONG HERE".to_string(), false),
-            Some(r) => (
-                format!(
-                    "{}  {}  {:+.1} dB",
-                    if r.on { "HEARING REF" } else { "REF" },
-                    r.name.to_uppercase(),
-                    r.gain_db
-                ),
-                r.on,
-            ),
-        };
+        // 1.20 refs: which of the slots, and whether it loops.
+        let (label, lit) = super::refs_ui::label(&ctx.status.reference);
         w::button(c, rr, pal, &label, false, lit);
     }
 
@@ -882,9 +911,11 @@ impl MixView {
         match &ctx.status.reference {
             None => 1,
             Some(r) => {
+                let (label, _) = super::refs_ui::label(&ctx.status.reference);
                 2 + r.on as u64 * 3
-                    + r.name.len() as u64 * 7
-                    + ((r.gain_db * 10.0).round() as i64 as u64).wrapping_mul(131)
+                    + label
+                        .bytes()
+                        .fold(0u64, |h, b| h.wrapping_mul(31).wrapping_add(b as u64))
             }
         }
     }
@@ -1066,9 +1097,7 @@ impl MixView {
                     match mm.click(m.x, m.y) {
                         super::menu::Out::Keep => self.menu = Some(mm),
                         super::menu::Out::Close => {}
-                        super::menu::Out::Pick(a) => {
-                            super::inserts::act(&a, ctx.project, &self.reqs, out)
-                        }
+                        super::menu::Out::Pick(a) => self.pick(&a, ctx, out),
                     }
                     out.push(Action::Redraw);
                     // A right click elsewhere opens what is under it.
@@ -1173,13 +1202,34 @@ impl MixView {
         }
         if let MouseEv::Down { .. } = m.ev {
             if hdr.contains(m.x, m.y) {
+                // 1.20 listen: a right click on LISTEN turns it off.
+                if matches!(m.ev, MouseEv::Down { button: 3, .. })
+                    && self.outs_geo(hdr).listen.contains(m.x, m.y)
+                {
+                    let st = super::outs_ui::toggled(
+                        ctx.status.monitor,
+                        super::outs_ui::HdrHit::ListenSet(crate::outs::Listen::Off),
+                    );
+                    out.push(Action::Send(ToEngine::SetMonitor { state: st }));
+                    return true;
+                }
                 if self.ref_rect(hdr).contains(m.x, m.y) {
                     let button = match m.ev {
                         MouseEv::Down { button, .. } => button,
                         _ => 1,
                     };
                     match (&ctx.status.reference, button) {
-                        (Some(_), 3) => out.push(Action::Send(ToEngine::Reference { path: None })),
+                        // 1.20 refs: a right click opens the REF menu.
+                        (_, 3) => {
+                            let hl = Self::hdr_line(hdr);
+                            self.menu = Some(super::refs_ui::menu(
+                                &ctx.status.reference,
+                                &crate::refs::library_songs(),
+                                self.ref_rect(hdr),
+                                R::new(hl.x, hl.y, hl.w, self.body_r.get().bottom() - hl.y),
+                            ));
+                            out.push(Action::Redraw);
+                        }
                         (Some(r), _) => out.push(Action::Send(ToEngine::RefListen { on: !r.on })),
                         (None, _) => out.push(Action::Say(
                             "Drop a song file (WAV, FLAC, MP3, Ogg) on Mix to compare with it"
@@ -1250,7 +1300,7 @@ impl MixView {
             match mm.key(k) {
                 super::menu::Out::Keep => self.menu = Some(mm),
                 super::menu::Out::Close => {}
-                super::menu::Out::Pick(a) => super::inserts::act(&a, ctx.project, &self.reqs, out),
+                super::menu::Out::Pick(a) => self.pick(&a, ctx, out),
             }
             out.push(Action::Redraw);
             return true;
@@ -3132,6 +3182,18 @@ impl View for MixView {
                     match h {
                         super::outs_ui::HdrHit::Cue(k) => {
                             out.push(Action::Ui(UiChange::CueView(k)));
+                        }
+                        // 1.20 listen: LISTEN opens its menu.
+                        super::outs_ui::HdrHit::Listen => {
+                            let g = self.outs_geo(hdr);
+                            let hl = Self::hdr_line(hdr);
+                            self.menu = Some(super::outs_ui::listen_menu(
+                                &ctx.status.monitor,
+                                super::outs_ui::xover(),
+                                g.listen,
+                                R::new(hl.x, hl.y, hl.w, self.body_r.get().bottom() - hl.y),
+                            ));
+                            out.push(Action::Redraw);
                         }
                         _ => {
                             let st = super::outs_ui::toggled(ctx.status.monitor, h);

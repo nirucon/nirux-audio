@@ -462,6 +462,12 @@ pub enum Op {
     SetViews {
         views: Vec<crate::views::SavedView>,
     },
+    // 1.20 refs
+    /// The reference songs (`refs::RefSlot`). Not an undo step: they
+    /// are only heard.
+    SetRefs {
+        refs: Vec<crate::refs::RefSlot>,
+    },
     // 1.8.0 master
     /// AMOUNT of master character `index` (0..1) with the states of the
     /// plugins it moves (`macros::states`); a drag merges into one step.
@@ -570,6 +576,7 @@ impl Op {
             } | Op::FollowTempo { .. }
                 | Op::SetHeights { .. }
                 | Op::SetViews { .. }
+                | Op::SetRefs { .. }
         )
     }
 
@@ -766,6 +773,7 @@ impl Op {
             Op::RemoveMod { .. } => "Delete modulator".into(),
             Op::SetHeights { .. } => "Track sizes".into(),
             Op::SetViews { .. } => "Views".into(),
+            Op::SetRefs { .. } => "References".into(),
             // 1.19 editx
             Op::Ripple { .. } => "Ripple".into(),
             Op::SetClipNotes { .. } => "Clip notes".into(),
@@ -2087,6 +2095,7 @@ fn apply_op(p: &mut Project, op: &Op) -> Result<(), String> {
                 }
             }
         }
+        Op::SetRefs { refs } => p.references = crate::refs::clean(refs),
         Op::SetViews { views } => {
             let mut v = views.clone();
             v.retain(|x| (1..=crate::views::SLOTS).contains(&x.slot));
@@ -2280,6 +2289,11 @@ pub fn has_cycle(p: &Project) -> bool {
 /// A track that gets a lane back (a removed lane undone) shows its lanes,
 /// so what came back is in sight.
 fn keep_auto_view(now: &Project, to: &mut Project) {
+    // 1.20 refs: the references are only heard, no undo step: an undo
+    // or redo keeps them as they are.
+    if to.references != now.references {
+        to.references = now.references.clone();
+    }
     for t in to.tracks.iter_mut() {
         let Some(n) = now.track(t.id) else {
             continue;
@@ -2445,6 +2459,33 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 1.20 refs: references are no undo step, and an undo of something
+    /// else never takes them away.
+    #[test]
+    fn undo_keeps_the_references() {
+        let mut p = Project::new("t");
+        let mut h = History::default();
+        h.apply(
+            &mut p,
+            &Op::SetMaster {
+                field: MasterField::Volume(-3.0),
+            },
+        )
+        .unwrap();
+        let refs = vec![crate::refs::RefSlot {
+            path: "/songs/a.flac".into(),
+            region: Some([10.0, 40.0]),
+        }];
+        h.apply(&mut p, &Op::SetRefs { refs: refs.clone() })
+            .unwrap();
+        assert_eq!(p.references, refs);
+        assert!(h.undo(&mut p).is_some());
+        assert_eq!(p.master.volume_db, 0.0);
+        assert_eq!(p.references, refs);
+        assert!(h.redo(&mut p).is_some());
+        assert_eq!(p.references, refs);
+    }
 
     #[test]
     fn a_duplicated_track_has_the_same_sound_and_its_own_ids_in_one_undo_step() {

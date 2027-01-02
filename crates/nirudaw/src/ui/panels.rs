@@ -22,9 +22,10 @@ mod loopback_page;
 // 1.9.0 hw
 mod hw_page;
 // 1.6.1 outs
+mod compare_page;
 mod outs_page;
-mod soundcheck_page;
-// 1.6.1 mod
+mod soundcheck_page; // 1.20 refs
+                     // 1.6.1 mod
 mod mod_page;
 // 1.6.2 folders
 mod tracks_page;
@@ -145,6 +146,8 @@ enum Hit {
     // 1.19 own instrument
     /// SAMPLE MY INSTRUMENT's buttons.
     Own(ownsample_page::OHit),
+    // 1.20 refs
+    Cmp(compare_page::CHit),
     // 1.9.0 hw
     HwI(hw_page::HHit),
     // 1.11.0 proj
@@ -440,6 +443,9 @@ pub struct Panels {
     first_step: u8,
     /// The FX panel: a slot row dragged (from, to).
     chain_drag: Option<(usize, usize)>,
+    /// 1.20 refs: COMPARE's loop region being dragged (the overview,
+    /// where it began, where it is).
+    cmp_drag: Option<(R, f32, f32)>,
     /// 1.11.0 nav: a list's scroll bar thumb held: the bar's trough, the
     /// rows in the list and in view, and the grab point.
     list_drag: Option<(R, usize, usize, f32)>,
@@ -762,6 +768,7 @@ impl Panels {
             midi_seen: Vec::new(),
             first_step: 0,
             chain_drag: None,
+            cmp_drag: None,
             list_drag: None,
             click_drag: Default::default(),
             key_pick: None,
@@ -836,6 +843,11 @@ impl Panels {
             // 1.5.1 di: a SOUNDCHECK stops with its panel.
             if matches!(self.open, Some(PanelKind::Soundcheck { .. })) {
                 self.sends.push(ToEngine::Soundcheck { tracks: None });
+            }
+            // 1.20 refs: and COMPARE's tap of the mix.
+            if matches!(self.open, Some(PanelKind::Compare)) {
+                self.sends.push(compare_page::compare_close());
+                self.cmp_drag = None;
             }
             // 1.6.1 mod: and a modulator's LEARN.
             if matches!(self.open, Some(PanelKind::Mods { .. })) {
@@ -914,6 +926,11 @@ impl Panels {
         {
             self.sends.push(ToEngine::Soundcheck { tracks: None });
         }
+        // 1.20 refs: and COMPARE's tap.
+        if matches!(self.open, Some(PanelKind::Compare)) && kind != PanelKind::Compare {
+            self.sends.push(compare_page::compare_close());
+            self.cmp_drag = None;
+        }
         self.focus = match kind {
             PanelKind::Picker { .. } | PanelKind::Presets { .. } | PanelKind::Tracks => {
                 self.filter.set_text("");
@@ -967,6 +984,7 @@ impl Panels {
             PanelKind::Settings => vec![ToEngine::Devices, ToEngine::ClockPorts, ToEngine::Outputs],
             PanelKind::Reamp { .. } => Self::reamp_asks(),
             PanelKind::Soundcheck { track } => soundcheck_page::soundcheck_asks(track),
+            PanelKind::Compare => compare_page::compare_asks(),
             _ => Vec::new(),
         };
         self.open = Some(kind);
@@ -1147,6 +1165,7 @@ impl Panels {
             PanelKind::Disk => "DISK AND MEDIA",
             PanelKind::Reamp { .. } => "REAMP",
             PanelKind::Soundcheck { .. } => "SOUNDCHECK",
+            PanelKind::Compare => "COMPARE",
             PanelKind::Assist => "ASSIST",
             PanelKind::Mods { .. } => "MODULATORS",
             PanelKind::Tracks => "TRACKS",
@@ -1201,6 +1220,7 @@ impl Panels {
             PanelKind::Disk => self.draw_disk(c, body, st, ctx),
             PanelKind::Reamp { track } => self.draw_reamp(c, body, track, st, ctx),
             PanelKind::Soundcheck { track } => self.draw_soundcheck(c, body, track, st, ctx),
+            PanelKind::Compare => self.draw_compare(c, body, st, ctx),
             PanelKind::Assist => self.draw_assist(c, body, st, ctx),
             PanelKind::Mods { track } => self.draw_mods(c, body, track, st, ctx),
             PanelKind::Tracks => self.draw_tracks(c, body, ctx),
@@ -4622,6 +4642,11 @@ impl Panels {
                     }
                     return true;
                 }
+                // 1.20 refs: a drag on COMPARE's overview loops a part.
+                if let Some((hr, Hit::Cmp(compare_page::CHit::Song))) = &found {
+                    self.compare_press(*hr, m.x);
+                    return true;
+                }
                 if let Some((hr, Hit::Click(h))) = found {
                     let outs = self
                         .click_drag
@@ -4671,6 +4696,8 @@ impl Panels {
                 }
                 true
             }
+            MouseEv::Drag if self.cmp_drag.is_some() => self.compare_drag(m.x),
+            MouseEv::Up { .. } if self.cmp_drag.is_some() => self.compare_release(st, ctx, out),
             MouseEv::Drag if self.click_drag.held.is_some() => {
                 let o = self.click_drag.drag(m.x, &ctx.project.click);
                 click_outs(o.into_iter().collect(), out);
@@ -5158,6 +5185,9 @@ impl Panels {
         if self.soundcheck_hit(&h, out) {
             return;
         }
+        if self.compare_hit(&h, st, ctx, out) {
+            return;
+        }
         if self.tracks_hit(&h, ctx, out) {
             return;
         }
@@ -5405,6 +5435,8 @@ impl Panels {
             | Hit::ReampTest => {}
             // 1.5.1 di: taken by soundcheck_hit first.
             Hit::ScAgain(_) | Hit::ScStop => {}
+            // 1.20 refs: taken by compare_hit first.
+            Hit::Cmp(_) => {}
             // 1.19 own instrument: taken by own_hit first.
             Hit::Own(_) => {}
             Hit::Measure => send(

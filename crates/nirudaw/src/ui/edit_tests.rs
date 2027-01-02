@@ -2409,6 +2409,7 @@ fn creative_pictures() {
             lufs: -11.2,
             gain_db: -4.3,
             matched: true,
+            ..Default::default()
         });
         let mut mv = MixView::new(Default::default());
         shot(

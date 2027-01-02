@@ -249,6 +249,8 @@ fn layout() -> Vec<(&'static str, Vec<T>)> {
                 Sep,
                 K("samples", "SAMPLES..."),
                 K("ref_ab", "REFERENCE A/B"),
+                K("ref_next", "NEXT REFERENCE"),
+                K("ref_compare", "COMPARE WITH THE REFERENCE..."),
                 Sep,
                 P("DISK AND MEDIA...", PanelKind::Disk),
             ],
@@ -353,6 +355,8 @@ fn layout() -> Vec<(&'static str, Vec<T>)> {
                         K("monitor_dim", "DIM"),
                         K("monitor_mute", "SPEAKERS OFF"),
                         K("monitor_phone", "PHONE CHECK"),
+                        K("listen_next", "LISTEN: NEXT MODE"),
+                        K("listen_off", "LISTEN OFF"),
                         K("speakers_a", "SPEAKERS A"),
                         K("speakers_b", "SPEAKERS B"),
                         K("speakers_c", "SPEAKERS C"),
@@ -711,7 +715,7 @@ fn key_why_not(id: &str, h: &Here) -> Option<String> {
         "context_menu" if clips == 0 && track.is_none() => {
             return say("Select a clip or a track first")
         }
-        "ref_ab" if ctx.status.reference.is_none() => {
+        "ref_ab" | "ref_next" | "ref_compare" if ctx.status.reference.is_none() => {
             return say("No reference: drop a song file on Mix first")
         }
         "show_all" if ctx.project.hidden_count() == 0 => return say("No track is hidden"),

@@ -84,6 +84,10 @@ pub enum PanelKind {
     Soundcheck {
         track: Option<u32>,
     },
+    // 1.20 refs
+    /// COMPARE: the mix against the reference heard (spectrum, width,
+    /// dynamics) and the reference's loop region.
+    Compare,
     // 1.6.0 ui
     /// The ASSIST panel (help chat, recipes, action cards).
     Assist,
@@ -2449,6 +2453,17 @@ impl App {
                 Some(r) => self.conn.send(&ToEngine::RefListen { on: !r.on }),
                 None => self.say("no reference: drop a song file on Mix first", true),
             },
+            // 1.20 refs: the next reference slot, and COMPARE.
+            (_, Some('r')) if k.ctrl && k.alt && k.shift => self.conn.send(&ToEngine::RefCmd {
+                cmd: crate::ipc::RefCmd::Next,
+            }),
+            (_, Some('c')) if k.ctrl && k.alt && k.shift => {
+                if st.reference.is_some() {
+                    self.open_panel(PanelKind::Compare);
+                } else {
+                    self.say("no reference: drop a song file on Mix first", true);
+                }
+            }
             (_, Some('v')) if k.alt && !k.ctrl && !k.shift => {
                 let slot = self
                     .selected_track()
@@ -2543,6 +2558,13 @@ impl App {
             }
             (_, Some('0')) if k.ctrl && k.alt && !k.shift => {
                 self.monitor_key(super::outs_ui::HdrHit::Mute)
+            }
+            // 1.20 listen: the next LISTEN mode, and LISTEN off.
+            (_, Some('l')) if k.alt && !k.ctrl && !k.shift => {
+                self.monitor_key(super::outs_ui::HdrHit::Listen)
+            }
+            (_, Some('l')) if k.alt && !k.ctrl && k.shift => {
+                self.monitor_key(super::outs_ui::HdrHit::ListenSet(crate::outs::Listen::Off))
             }
             (_, Some(d @ '1'..='3')) if k.ctrl && k.alt && !k.shift => {
                 self.monitor_key(super::outs_ui::HdrHit::Speaker(d as u8 - b'1'))

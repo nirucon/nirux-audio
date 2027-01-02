@@ -2057,6 +2057,11 @@ pub struct Project {
     /// export queue (`release`; None: never used).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release: Option<Box<crate::release::Release>>,
+    // 1.20 refs
+    /// The reference songs of Mix A/B (at most `refs::SLOTS`), each
+    /// with its own loop region. Only heard, never exported.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub references: Vec<crate::refs::RefSlot>,
 }
 
 impl Project {
@@ -2109,6 +2114,7 @@ impl Project {
             mixing: None,
             fx_mix: std::collections::BTreeMap::new(),
             release: None,
+            references: Vec::new(),
         }
     }
 

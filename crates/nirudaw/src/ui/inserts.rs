@@ -242,6 +242,17 @@ pub enum MixAct {
         slot: u32,
         mix: f32,
     },
+    // 1.20 listen
+    /// The LISTEN chip's menu: a mode, the band solo's crossovers (Hz).
+    /// (The Mix view does these itself: they need the monitor state.)
+    Listen(crate::outs::Listen),
+    Xover {
+        lo: f32,
+        hi: f32,
+    },
+    // 1.20 refs
+    /// The REF chip's menu (`refs_ui`).
+    Ref(super::refs_ui::RefAct),
 }
 
 /// The tracks COPY TO SELECTED CHANNELS copies an insert of `from` to:
@@ -650,6 +661,8 @@ pub fn act(a: &MixAct, p: &Project, reqs: &super::app::Reqs, out: &mut Vec<Actio
             save: false,
         })),
         MixAct::MasterPresets => reqs.borrow_mut().push(Req::Open(PanelKind::MasterPresets)),
+        // 1.20 listen, refs: done by the Mix view (`MixView::pick`).
+        MixAct::Listen(_) | MixAct::Xover { .. } | MixAct::Ref(_) => {}
         MixAct::Hw(cmd) => out.push(Action::Send(ToEngine::Hw { cmd: cmd.clone() })),
         MixAct::SendPre { track, index, pre } => {
             if let Some(s) = p.track(*track).and_then(|t| t.sends.get(*index)) {

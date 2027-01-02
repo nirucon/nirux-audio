@@ -86,6 +86,9 @@ pub struct EngineState {
     // 1.5.1 di
     /// SOUNDCHECK's last state (None: none asked).
     pub soundcheck: Option<crate::soundcheck::State>,
+    // 1.20 refs
+    /// COMPARE's last measurements (None: not open since the start).
+    pub compare: Option<crate::ipc::CompareData>,
     // 1.6.1 outs
     /// The device's places for the cue mixes and speakers.
     pub outputs: Option<crate::outs::OutputsInfo>,
@@ -142,6 +145,7 @@ impl Default for EngineState {
             loopback: None,
             hw: Default::default(),
             soundcheck: None,
+            compare: None,
             outputs: None,
             kit_notice: None,
             loading: None,
@@ -252,6 +256,7 @@ impl EngineState {
                 ch.other = true;
             }
             FromEngine::Outputs { info } => {
+                super::outs_ui::set_xover(info.outs.xover); // 1.20 listen
                 self.outputs = Some(info);
                 ch.other = true;
             }
@@ -341,6 +346,11 @@ impl EngineState {
             }
             FromEngine::Soundcheck { state } => {
                 self.soundcheck = Some(state);
+                ch.other = true;
+            }
+            // 1.20 refs
+            FromEngine::Compare { data } => {
+                self.compare = Some(data);
                 ch.other = true;
             }
             FromEngine::RecLive { live } => {

@@ -27,6 +27,8 @@ impl Engine {
             speaker: m.speaker.min(2),
             dim_gain: crate::model::db_to_gain(outs.dim_db),
             trims: outs.trims(),
+            listen: m.listen,
+            xover: outs.xover,
         }));
     }
 

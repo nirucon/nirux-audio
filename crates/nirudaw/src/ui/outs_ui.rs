@@ -8,7 +8,7 @@ use crate::cues::{CueField, CUE_OFF_DB, MAX_CUES};
 use crate::ipc::ToEngine;
 use crate::model::{Project, Target};
 use crate::ops::{MasterField, Op, TrackField};
-use crate::outs::MonitorState;
+use crate::outs::{Listen, MonitorState};
 use niruaudio::gui::canvas::{Align, Canvas, Face, R};
 use niruaudio::gui::theme::{Palette, Rgb};
 use std::sync::Arc;
@@ -26,6 +26,10 @@ pub enum HdrHit {
     Mute,
     Phone,
     Speaker(u8),
+    /// 1.20 listen: the LISTEN chip (a click opens its menu, the key
+    /// goes to the next mode), and a mode picked.
+    Listen,
+    ListenSet(Listen),
 }
 
 /// The header's places right of the look buttons.
@@ -37,6 +41,8 @@ pub struct HdrG {
     pub dim: R,
     pub mute: R,
     pub phone: R,
+    /// 1.20 listen: the LISTEN chip.
+    pub listen: R,
     pub spk: [R; 3],
     /// The correlation meter (None when the header is too narrow).
     pub corr: Option<R>,
@@ -61,6 +67,7 @@ pub fn layout(hdr: R, x0: f32) -> HdrG {
     }
     x -= 7.0;
     for (r, wd) in [
+        (&mut g.listen, 58.0),
         (&mut g.phone, 52.0),
         (&mut g.mute, 44.0),
         (&mut g.dim, 38.0),
@@ -115,6 +122,14 @@ pub fn draw(c: &mut Canvas, g: &HdrG, ctx: &Ctx, cue: Option<u8>) {
     w::button(c, g.dim, pal, "DIM", false, m.dim);
     w::button(c, g.mute, pal, "MUTE", false, m.mute);
     w::button(c, g.phone, pal, "PHONE", false, m.phone);
+    w::button(
+        c,
+        g.listen,
+        pal,
+        m.listen.label(),
+        false,
+        m.listen != Listen::Off,
+    );
     for (i, r) in g.spk.iter().enumerate() {
         w::button(
             c,
@@ -199,6 +214,8 @@ pub fn look(ctx: &Ctx, cue: Option<u8>) -> u64 {
         | (m.mute as u64) << 2
         | (m.phone as u64) << 3
         | (m.speaker as u64) << 4;
+    // 1.20 listen
+    h |= (Listen::ALL.iter().position(|l| *l == m.listen).unwrap_or(0) as u64) << 40;
     h |= (cue.map(|c| c as u64 + 1).unwrap_or(0)) << 8;
     for (k, q) in ctx.project.cues.iter().enumerate() {
         h ^= ((q.on as u64) << (12 + k)) ^ (q.click as u64) << (20 + k);
@@ -220,6 +237,7 @@ pub fn hit(g: &HdrG, x: f32, y: f32) -> Option<HdrHit> {
         (g.dim, HdrHit::Dim),
         (g.mute, HdrHit::Mute),
         (g.phone, HdrHit::Phone),
+        (g.listen, HdrHit::Listen),
     ] {
         if r.contains(x, y) {
             return Some(h);
@@ -239,6 +257,8 @@ pub fn toggled(m: MonitorState, h: HdrHit) -> MonitorState {
         HdrHit::Mute => m.mute = !m.mute,
         HdrHit::Phone => m.phone = !m.phone,
         HdrHit::Speaker(i) => m.speaker = i.min(2),
+        HdrHit::Listen => m.listen = m.listen.next(),
+        HdrHit::ListenSet(l) => m.listen = l,
         HdrHit::Cue(_) => {}
     }
     m
@@ -262,10 +282,97 @@ pub fn say(m: &MonitorState, names: &[String; 3]) -> String {
     } else if m.mono {
         v.push("MONO".into());
     }
+    if m.listen != Listen::Off {
+        v.push(format!("LISTEN {}", m.listen.describe()));
+    }
     format!(
         "Monitor: {} (what you hear only, never the export)",
         v.join(", ")
     )
+}
+
+/// 1.20 listen: the LISTEN chip's menu (every mode, ticked when on, and
+/// the band solo's crossovers as chips).
+pub fn listen_menu(
+    m: &MonitorState,
+    xover: [f32; 2],
+    at: R,
+    bounds: R,
+) -> super::menu::Menu<super::inserts::MixAct> {
+    use super::inserts::MixAct;
+    use super::menu::Row;
+    let mut rows = Vec::new();
+    for (k, l) in Listen::ALL.iter().enumerate() {
+        if matches!(k, 1 | 5 | 8 | 11) {
+            rows.push(Row::Sep);
+        }
+        let mut r = Row::item(l.describe(), MixAct::Listen(*l)).ticked(m.listen == *l);
+        if *l == Listen::Off {
+            r = r.key("Alt+Shift+L");
+        }
+        rows.push(r);
+    }
+    rows.push(Row::Sep);
+    let hz = |f: f32| {
+        if f >= 1000.0 {
+            format!("{}K", f / 1000.0)
+        } else {
+            format!("{f}")
+        }
+    };
+    rows.push(Row::Chips {
+        label: "LOW / MID AT (HZ)".into(),
+        chips: crate::outs::XOVER_LO
+            .iter()
+            .map(|&f| {
+                (
+                    hz(f),
+                    MixAct::Xover {
+                        lo: f,
+                        hi: xover[1],
+                    },
+                )
+            })
+            .collect(),
+        on: crate::outs::XOVER_LO.iter().position(|&f| f == xover[0]),
+    });
+    rows.push(Row::Chips {
+        label: "MID / HIGH AT (HZ)".into(),
+        chips: crate::outs::XOVER_HI
+            .iter()
+            .map(|&f| {
+                (
+                    hz(f),
+                    MixAct::Xover {
+                        lo: xover[0],
+                        hi: f,
+                    },
+                )
+            })
+            .collect(),
+        on: crate::outs::XOVER_HI.iter().position(|&f| f == xover[1]),
+    });
+    super::menu::Menu::titled(
+        "LISTEN (SPEAKERS ONLY, NEVER THE EXPORT) · ALT+L NEXT",
+        rows,
+        at.x,
+        at.bottom() + 2.0,
+        bounds,
+    )
+}
+
+thread_local! {
+    static XOVER: std::cell::Cell<[f32; 2]> = const { std::cell::Cell::new(crate::outs::XOVER) };
+}
+
+/// 1.20 listen: the device's crossover points, kept from the last
+/// `FromEngine::Outputs` for the LISTEN menu.
+pub fn set_xover(x: [f32; 2]) {
+    XOVER.with(|c| c.set(x));
+}
+
+pub fn xover() -> [f32; 2] {
+    XOVER.with(|c| c.get())
 }
 
 // ------------------------------------------------------------ cue toolbar
@@ -556,5 +663,41 @@ mod tests {
         let m = toggled(m, HdrHit::Speaker(7));
         assert_eq!(m.speaker, 2);
         assert!(!toggled(m, HdrHit::Mono).mono);
+        // 1.20 listen: the key goes to the next mode, a pick sets it.
+        let m = toggled(m, HdrHit::Listen);
+        assert_eq!(m.listen, Listen::Side);
+        let m = toggled(m, HdrHit::ListenSet(Listen::Crossfeed));
+        assert_eq!(m.listen, Listen::Crossfeed);
+        assert_eq!(toggled(m, HdrHit::Listen).listen, Listen::Off);
+        assert!(say(&m, &["A".into(), "B".into(), "C".into()]).contains("CROSSFEED"));
+    }
+
+    #[test]
+    fn the_listen_menu_has_every_mode_and_the_crossovers() {
+        let m = MonitorState {
+            listen: Listen::Mid,
+            ..MonitorState::default()
+        };
+        let b = R::new(0.0, 0.0, 1366.0, 768.0);
+        let menu = listen_menu(&m, [150.0, 2500.0], R::new(900.0, 4.0, 66.0, 18.0), b);
+        use super::super::menu::Row;
+        let mut acts = Vec::new();
+        for r in &menu.rows {
+            match r {
+                Row::Item { act: Some(a), .. } => acts.push(a.clone()),
+                Row::Chips { chips, .. } => acts.extend(chips.iter().map(|c| c.1.clone())),
+                _ => {}
+            }
+        }
+        for l in Listen::ALL {
+            assert!(
+                acts.contains(&super::super::inserts::MixAct::Listen(l)),
+                "{l:?}"
+            );
+        }
+        assert!(acts.contains(&super::super::inserts::MixAct::Xover {
+            lo: 80.0,
+            hi: 2500.0
+        }));
     }
 }

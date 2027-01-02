@@ -50,10 +50,28 @@ pub struct DeviceOuts {
     pub speaker: u8,
     #[serde(default = "dim_db")]
     pub dim_db: f32,
+    /// 1.20 listen: the LOW / MID / HIGH band solo's crossover points (Hz).
+    #[serde(default = "xover", skip_serializing_if = "is_xover")]
+    pub xover: [f32; 2],
 }
 
 fn dim_db() -> f32 {
     DIM_DB
+}
+
+/// 1.20 listen: the band solo's crossover points unless chosen (Hz):
+/// under the low one the kick and the bass, over the high one the bite.
+pub const XOVER: [f32; 2] = [150.0, 2500.0];
+/// The points the LISTEN menu offers.
+pub const XOVER_LO: [f32; 6] = [80.0, 100.0, 120.0, 150.0, 200.0, 250.0];
+pub const XOVER_HI: [f32; 6] = [1500.0, 2000.0, 2500.0, 3000.0, 4000.0, 5000.0];
+
+fn xover() -> [f32; 2] {
+    XOVER
+}
+
+fn is_xover(x: &[f32; 2]) -> bool {
+    *x == XOVER
 }
 
 fn speakers() -> Vec<Speaker> {
@@ -74,6 +92,7 @@ impl Default for DeviceOuts {
             speakers: speakers(),
             speaker: 0,
             dim_db: DIM_DB,
+            xover: XOVER,
         }
     }
 }
@@ -104,6 +123,97 @@ impl DeviceOuts {
     }
 }
 
+/// 1.20 listen: one way of hearing the mix on the speakers only (the
+/// LISTEN chip in the Mix header). OFF is the mix as it is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Listen {
+    #[default]
+    Off,
+    /// L minus R: what MONO takes away.
+    Side,
+    Left,
+    Right,
+    /// The two sides swapped.
+    Swap,
+    /// The band solo: below the low crossover, between, above the high.
+    Low,
+    Mid,
+    High,
+    /// Approximations of other places a mix is heard (like PHONE).
+    Earbuds,
+    Laptop,
+    Car,
+    /// Headphone crossfeed (Bauer style): a little of each side, low
+    /// passed, in the other ear.
+    Crossfeed,
+}
+
+impl Listen {
+    /// Every mode in the order of the menu and of the cycle key.
+    pub const ALL: [Listen; 12] = [
+        Listen::Off,
+        Listen::Side,
+        Listen::Left,
+        Listen::Right,
+        Listen::Swap,
+        Listen::Low,
+        Listen::Mid,
+        Listen::High,
+        Listen::Earbuds,
+        Listen::Laptop,
+        Listen::Car,
+        Listen::Crossfeed,
+    ];
+
+    /// The chip's text.
+    pub fn label(self) -> &'static str {
+        match self {
+            Listen::Off => "LISTEN",
+            Listen::Side => "SIDE",
+            Listen::Left => "LEFT",
+            Listen::Right => "RIGHT",
+            Listen::Swap => "SWAP",
+            Listen::Low => "LOW",
+            Listen::Mid => "MID",
+            Listen::High => "HIGH",
+            Listen::Earbuds => "EARBUD",
+            Listen::Laptop => "LAPTOP",
+            Listen::Car => "CAR",
+            Listen::Crossfeed => "X-FEED",
+        }
+    }
+
+    /// The menu row's words.
+    pub fn describe(self) -> &'static str {
+        match self {
+            Listen::Off => "OFF: THE MIX AS IT IS",
+            Listen::Side => "SIDE (L MINUS R)",
+            Listen::Left => "LEFT ONLY",
+            Listen::Right => "RIGHT ONLY",
+            Listen::Swap => "L-R SWAP",
+            Listen::Low => "BAND SOLO: LOW",
+            Listen::Mid => "BAND SOLO: MID",
+            Listen::High => "BAND SOLO: HIGH",
+            Listen::Earbuds => "EARBUDS (APPROXIMATION)",
+            Listen::Laptop => "LAPTOP (APPROXIMATION)",
+            Listen::Car => "CAR (APPROXIMATION)",
+            Listen::Crossfeed => "HEADPHONE CROSSFEED",
+        }
+    }
+
+    /// The next mode (the cycle key), OFF after the last.
+    pub fn next(self) -> Listen {
+        let i = Listen::ALL.iter().position(|l| *l == self).unwrap_or(0);
+        Listen::ALL[(i + 1) % Listen::ALL.len()]
+    }
+
+    /// A band solo (it uses the crossover points).
+    pub fn band(self) -> bool {
+        matches!(self, Listen::Low | Listen::Mid | Listen::High)
+    }
+}
+
 /// The monitor controls (the UI sends the whole state).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct MonitorState {
@@ -118,6 +228,9 @@ pub struct MonitorState {
     /// 0 A, 1 B, 2 C.
     #[serde(default)]
     pub speaker: u8,
+    /// 1.20 listen: the LISTEN mode.
+    #[serde(default)]
+    pub listen: Listen,
 }
 
 impl MonitorState {
@@ -162,6 +275,11 @@ pub enum OutputsChange {
         db: f32,
     },
     DimLevel(f32),
+    /// 1.20 listen: the band solo's crossover points (Hz).
+    Crossover {
+        lo: f32,
+        hi: f32,
+    },
 }
 
 impl DeviceOuts {
@@ -207,8 +325,28 @@ impl DeviceOuts {
                 self.dim_db = db.clamp(-60.0, -3.0);
                 None
             }
+            OutputsChange::Crossover { lo, hi } => {
+                self.xover = crossover(*lo, *hi);
+                None
+            }
         }
     }
+}
+
+/// 1.20 listen: crossover points in range and at least an octave apart
+/// (Hz).
+pub fn crossover(lo: f32, hi: f32) -> [f32; 2] {
+    let lo = if lo.is_finite() {
+        lo.clamp(40.0, 1000.0)
+    } else {
+        XOVER[0]
+    };
+    let hi = if hi.is_finite() {
+        hi.clamp(500.0, 12_000.0)
+    } else {
+        XOVER[1]
+    };
+    [lo, hi.max(lo * 2.0)]
 }
 
 /// The next name after `name` in `SPEAKER_NAMES`.
@@ -270,5 +408,38 @@ mod tests {
         assert_eq!(next_name("MONITORS"), "SMALL");
         assert_eq!(next_name("OTHER"), "MONITORS");
         assert_eq!(next_name("x"), "MONITORS");
+        d.change(&OutputsChange::Crossover {
+            lo: 900.0,
+            hi: 600.0,
+        });
+        assert_eq!(d.xover, [900.0, 1800.0]);
+        d.change(&OutputsChange::Crossover {
+            lo: f32::NAN,
+            hi: 1e9,
+        });
+        assert_eq!(d.xover, [150.0, 12_000.0]);
+    }
+
+    #[test]
+    fn listen_cycles_through_every_mode_and_old_states_load() {
+        let mut l = Listen::Off;
+        let mut seen = vec![];
+        for _ in 0..Listen::ALL.len() {
+            l = l.next();
+            seen.push(l);
+        }
+        assert_eq!(l, Listen::Off);
+        assert_eq!(seen.len(), 12);
+        let m: MonitorState = serde_json::from_str(r#"{"mono":true}"#).unwrap();
+        assert_eq!(m.listen, Listen::Off);
+        let side = MonitorState {
+            listen: Listen::Side,
+            ..MonitorState::default()
+        };
+        assert!(!side.neutral());
+        let j = serde_json::to_string(&DeviceOuts::default()).unwrap();
+        assert!(!j.contains("xover"), "{j}");
+        let d: DeviceOuts = serde_json::from_str("{}").unwrap();
+        assert_eq!(d.xover, XOVER);
     }
 }
