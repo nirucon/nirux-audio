@@ -290,7 +290,12 @@ and the export artist and retro capture length. From NIRUDAW 1.19 with
 NIRUVAULT 0.3.1 also the ACTION CHAINS (`action-chains.json`, one item
 per chain), the media explorer's STARS (`media-stars.txt`, one item per
 sound) and three more desk settings: where CONSOLE shows the returns,
-RIPPLE and the COLOUR RULES. The audio device, rate,
+RIPPLE and the COLOUR RULES. From NIRUDAW 1.20 with NIRUVAULT 0.3.2 also
+the STRIP KITS (`kits/*.json`, one item per kit), NIRUSMARTEQ's own
+styles and, as a library of their own synced as a folder (songs of any
+size), the reference songs with `library.json`
+(`<config>/references/`). A project's record journal (`recjournal.json`)
+and the second copy folder (`second_copy`) stay on each computer. The audio device, rate,
 buffer, channel names and I/O (`devices.json`), MIDI controllers, clock
 and ports, window places, the setlist, ASSIST models and keys and recent
 lists never move. `nirudaw library` shows where each part is here
@@ -4668,13 +4673,19 @@ VOCAL DOUBLE, VOCAL SCREAM, VOCAL BUS, PAD, DRONE and KEYS. A part may
 take other roles too (in PAGAN/RITUAL the FRAME DRUM takes the toms and a
 kick, NATURAL takes guitars and keys).
 
-**NIRUSMARTEQ** (1.20): each part names the role and style a smart EQ
-starts from (`smarteq` in the kit file: the role such as `kick`,
-`vocal`, `guitar`, and for genre kits the genre's style). Where
-NIRUSMARTEQ is in the build, APPLY puts it first in each chain (after an
-amp, before the KIT EQ) with that ROLE and STYLE, ready to LEARN;
-**SMART EQ** in the panel's head turns that off. Without it the kit plays
-as described.
+**NIRUSMARTEQ** (1.20, see [NIRUSMARTEQ](#nirusmarteq-an-eq-that-listens-120)):
+each part names the role and style a smart EQ starts from (`smarteq` in
+the kit file: the role such as `kick`, `vocal`, `toms`, `perc`,
+`narration`, `bass_bus`, and for genre kits the genre's style). APPLY
+puts NIRUSMARTEQ first in each chain (after an amp, before the KIT EQ)
+with that ROLE and STYLE. It stays NEUTRAL (every band off, it sounds
+like nothing) until you press LEARN in it while the song plays; then it
+proposes against that role and genre. DEATH/DOOM uses the DOOM /
+DEATH-DOOM style (one curve for both). A saved kit whose strip already
+has a NIRUSMARTEQ (what you learned on it included) keeps that one and
+gets no second. **SMART EQ** in the panel's head
+turns the slot off. A build without NIRUSMARTEQ plays the kit as
+described.
 
 Every factory kit is checked by a test that renders each part (its KIT
 EQ and strip) on a test signal for its job and each bus on its parts
@@ -4691,6 +4702,7 @@ whole strip preset), `bus` (the role of the bus it plays into),
 `smarteq` (`{"role": "kick", "style": "doom"}`, optional) and
 `balance_db` (optional). Every field but the name, the parts and a part's
 role and strip may be left out.
+
 ### NIRUSMARTEQ: an EQ that listens (1.20)
 
 NIRUSMARTEQ is a NIRU effect like the others (FX panel, insert chips; it
@@ -4722,10 +4734,16 @@ Role and style ids for other code (STRIP KITS picks them per track):
 roles `vocal`, `scream`, `chant`, `vocal_bus`, `guitar`, `guitar_lead`,
 `guitar_bus`, `acoustic`, `bass`, `kick`, `snare`, `toms`, `overheads`,
 `room`, `drum_bus`, `frame_drum`, `keys`, `synth`, `pad`, `drone`,
-`texture`, `mix_bus`; styles `neutral`, `black_metal`, `doom`,
-`post_black`, `dark_ambient`, `ambient`, `pagan`, `own`. The parameters
-`role` and `style` take their index in these lists;
-`nirusmarteq::api::role_style_params` gives the pair.
+`texture`, `mix_bus`, `perc`, `narration`, `bass_bus` (the last three
+from STRIP KITS, appended); styles `neutral`, `black_metal`, `doom`
+(also `death_doom`), `post_black`, `dark_ambient`, `ambient`, `pagan`,
+`own`. The parameters `role` and `style` take their index in these
+lists; `nirusmarteq::api::role_style_params` gives the pair, and STRIP
+KITS sets them with `nirusmarteq::api::role_index` and `style_index`.
+
+Own styles live in `~/.config/nirux-audio/nirusmarteq/styles/`, and
+NIRUVAULT 0.3.2 keeps them (and the strip kits and the reference songs)
+the same on every computer.
 
 ### Master presets
 

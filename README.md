@@ -6,7 +6,7 @@ your desktop theme. Made for dark, heavy music (doom, death, dark ambient,
 death industrial, ritual percussion) and just as much at home on ordinary
 tracks and mixes.
 
-**Status: 0.69.0 (NIRUDAW 1.19.0: per-plugin CPU, console returns and ROUTING, markers, ripple, razor, lock, action chains, one Export panel with genre masters and deliverables (Bandcamp, streaming, MP3 320, CD, vinyl, tape), SAMPLE MY INSTRUMENT, the media explorer; 1.18.0: anticipative rendering, off by default; 1.17.0: the real-time shield, the project rate, CPU at full speed, the NIRUDAW library in NIRUVAULT, LIMB CHECK, FIT TO KIT, perf runs that leave PipeWire running; 1.16.2: quitting always ends the engine; 1.16.1: PLAY and RECORD buffer that really run, worker threads early at 128 frames, drum rows that scroll; 1.16.0 and NIRUDRUMS 2.0: every NIRU drum pack, KIT OUTPUTS, BAKE TO AUDIO, DRUMMER; 1.15.1: the audio thread seen as real time, sleeping plugins checked apart; 1.15.0: recording at 128 frames through plugins, real-time worker threads, CPUs kept awake while sound runs, nirudaw rtbench), forty-one plugins, the NIRUDAW app and the NIRUMASTERLAB, NIRURACK, NIRUDAMB, NIRU 4T DARKNESS, NIRUPULSE, NIRUDRONE and NIRUSVARTSYNTH apps** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
+**Status: 0.70.0 (NIRUDAW 1.20.0: take recovery and a second copy while recording, FREE TIME recording, four references with COMPARE and a reference library, LISTEN monitor modes, STRIP KITS, NIRUSMARTEQ; 1.19.0: per-plugin CPU, console returns and ROUTING, markers, ripple, razor, lock, action chains, one Export panel with genre masters and deliverables (Bandcamp, streaming, MP3 320, CD, vinyl, tape), SAMPLE MY INSTRUMENT, the media explorer; 1.18.0: anticipative rendering, off by default; 1.17.0: the real-time shield, the project rate, CPU at full speed, the NIRUDAW library in NIRUVAULT, LIMB CHECK, FIT TO KIT, perf runs that leave PipeWire running; 1.16.2: quitting always ends the engine; 1.16.1: PLAY and RECORD buffer that really run, worker threads early at 128 frames, drum rows that scroll; 1.16.0 and NIRUDRUMS 2.0: every NIRU drum pack, KIT OUTPUTS, BAKE TO AUDIO, DRUMMER; 1.15.1: the audio thread seen as real time, sleeping plugins checked apart; 1.15.0: recording at 128 frames through plugins, real-time worker threads, CPUs kept awake while sound runs, nirudaw rtbench), forty-two plugins, the NIRUDAW app and the NIRUMASTERLAB, NIRURACK, NIRUDAMB, NIRU 4T DARKNESS, NIRUPULSE, NIRUDRONE and NIRUSVARTSYNTH apps** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
 
 ![NIRUVERB in Niru Noir](docs/screenshots/niruverb.png)
 
@@ -1348,7 +1348,7 @@ SPLIT 3. Samples are your own: BROWSE starts in `~/Music/Drum-machines`,
 An EQ that listens. Pick what the channel is (**ROLE**: VOCAL, SCREAM,
 CHANT, VOCAL BUS, GUITAR, GUITAR LEAD, GUITAR BUS, ACOUSTIC, BASS, KICK,
 SNARE, TOMS, OVERHEADS, ROOM, DRUM BUS, FRAME DRUM, KEYS, SYNTH, PAD,
-DRONE, TEXTURE, MIX BUS) and what it is for (**STYLE**: NEUTRAL, BLACK
+DRONE, TEXTURE, MIX BUS, PERC, NARRATION, BASS BUS) and what it is for (**STYLE**: NEUTRAL, BLACK
 METAL, DOOM / DEATH-DOOM, POST-BLACK, DARK AMBIENT / DEATH INDUSTRIAL,
 AMBIENT, PAGAN / RITUAL, or an OWN style), play the track and press
 **LEARN**. After 15 seconds of signal (STOP proposes earlier) it compares
@@ -1372,7 +1372,9 @@ The analysis runs on its own thread, never on the audio thread; nothing
 is sent anywhere. Fifteen presets are starting points per role and genre
 with their reasons (BLACK METAL GUITAR, DOOM GUITAR WALL, GROWL VOCAL,
 BLACK METAL SHRIEK, RITUAL CHANT, SHAMAN DRUM, DOOM BASS, DARK AMBIENT
-DRONE, DEATH INDUSTRIAL TEXTURE and more). CLAP and VST3.
+DRONE, DEATH INDUSTRIAL TEXTURE and more). CLAP and VST3. In NIRUDAW,
+STRIP KITS put it first on every part of a kit with the part's role and
+the kit's genre, ready to LEARN.
 
 [Notes](plugins/nirusmarteq/NOTES.md)
 

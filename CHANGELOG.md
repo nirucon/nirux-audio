@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased (NIRUDAW 1.20, track A)
+## 0.70.0 (2027-01-02, NIRUDAW 1.20.0)
+
+NIRUDAW 1.20: takes that survive a crash, recording without a click,
+four references with COMPARE, LISTEN modes in the monitor section,
+STRIP KITS and the new NIRUSMARTEQ (42 plugins). Projects saved by 1.20
+open in 1.19; what 1.19 does not know it ignores.
 
 ### Recording
 
@@ -21,15 +26,6 @@
   TEMPO FROM PLAYING opens with PREVIEW (a click on the map found), KEEP
   (the map, and FREE TIME off in the same undo step) and DISCARD.
   TEMPO FROM PLAYING has PREVIEW and A/B (`Space`, `A`) in general now.
-### Monitor
-
-- **LISTEN** chip in the Mix header (menu; `Alt+L` next mode,
-  `Alt+Shift+L` or a right click off): SIDE (L minus R), LEFT, RIGHT,
-  L-R SWAP, band solo LOW / MID / HIGH (Linkwitz-Riley at 150 Hz and
-  2.5 kHz, settable in the menu, kept per device as `xover` in
-  devices.json), EARBUDS, LAPTOP and CAR approximations, headphone
-  CROSSFEED (Bauer, bs2b 700 Hz / 4.5 dB). Speakers only, never an
-  export; fades on change; nothing runs while it is off.
 
 ### References
 
@@ -49,6 +45,17 @@
 - **Personal reference library** in `<config>/references/` (songs plus
   `library.json` with their loop regions); projects name its songs
   `library:<file>`, so they resolve on every computer NIRUVAULT syncs.
+
+### Monitor
+
+- **LISTEN** chip in the Mix header (menu; `Alt+L` next mode,
+  `Alt+Shift+L` or a right click off): SIDE (L minus R), LEFT, RIGHT,
+  L-R SWAP, band solo LOW / MID / HIGH (Linkwitz-Riley at 150 Hz and
+  2.5 kHz, settable in the menu, kept per device as `xover` in
+  devices.json), EARBUDS, LAPTOP and CAR approximations, headphone
+  CROSSFEED (Bauer, bs2b 700 Hz / 4.5 dB). Speakers only, never an
+  export; fades on change; nothing runs while it is off.
+
 ### Strip kits
 
 - **STRIP KIT...** in the track menu opens STRIP KITS: matched strips
@@ -69,16 +76,20 @@
   step), SAVE KIT to `~/.config/nirudaw/kits/NAME.json` (self
   contained; listed by `nirudaw library` for NIRUVAULT).
 - Each kit part names a NIRUSMARTEQ role and style (`smarteq` in the
-  kit file); where NIRUSMARTEQ is in the build APPLY puts it first in
-  the chain (SMART EQ in the panel turns that off).
+  kit file), and APPLY puts NIRUSMARTEQ first in each part's chain
+  (after an amp, before the KIT EQ) with that role and the kit's genre as
+  its style (DEATH/DOOM uses DOOM / DEATH-DOOM), NEUTRAL with every band
+  off until you press LEARN (SMART EQ in the panel turns it off).
 - A render test checks every factory kit part and bus: no clipping,
   never silent, a sane level, the same bits every time.
+
 ### NIRUSMARTEQ (new plugin)
 
 - **NIRUSMARTEQ 0.70** (CLAP, VST3, and in NIRUDAW): an EQ that listens.
-  ROLE (22: vocal, scream, chant, vocal bus, guitar, guitar lead, guitar
+  ROLE (25: vocal, scream, chant, vocal bus, guitar, guitar lead, guitar
   bus, acoustic, bass, kick, snare, toms, overheads, room, drum bus,
-  frame drum, keys, synth, pad, drone, texture, mix bus) and STYLE
+  frame drum, keys, synth, pad, drone, texture, mix bus, perc, narration,
+  bass bus) and STYLE
   (neutral, black metal, doom / death-doom, post-black, dark ambient /
   death industrial, ambient, pagan / ritual, own) choose a target curve;
   LEARN listens 15 s off the audio thread (the audio thread only copies
@@ -90,6 +101,17 @@
   are stable for STRIP KITS and other code (`nirusmarteq::api`).
 - NIRUEQ's filter sections moved to `niruaudio::dsp::sos` (shared with
   NIRUSMARTEQ); NIRUEQ sounds the same.
+- Three more roles for STRIP KITS, appended (the ids stay stable):
+  PERC (shakers, rattles, jingles and bells, no ringing cuts), NARRATION
+  (spoken word) and BASS BUS. DEATH/DOOM is the DOOM / DEATH-DOOM style
+  (`death_doom` is its alias; the two are mixed alike, see NOTES.md).
+
+### Library
+
+- `nirudaw library` also lists the strip kits, NIRUSMARTEQ's own styles
+  and the reference songs. NIRUVAULT 0.3.2 keeps them the same on every
+  computer (the reference songs as a library of their own, any size); a
+  project's `recjournal.json` and `second_copy` stay on each computer.
 
 ## 0.69.0 (2027-01-02, NIRUDAW 1.19.0)
 
