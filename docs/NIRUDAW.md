@@ -116,6 +116,7 @@ A project is a folder in `~/Music/NIRUDAW/<name>/`:
 | --- | --- |
 | `project.json` | the project (plain JSON) |
 | `autosave.json` | written a minute after a change; offered when it is newer than the project |
+| `recjournal.json` | while takes are not saved yet: what records where, so a take survives a crash (see [Take recovery](#take-recovery-and-a-second-copy)) |
 | `versions/` | a copy at every save (`project-*`) and, while you work, at most one autosave copy every two minutes (`auto-*`) |
 | `media/` | recordings (32-bit float WAV) and imported audio |
 | `live/` | Live recordings, one folder per take |
@@ -1332,6 +1333,34 @@ count-in plays the song as well, so you hear where you come in. With the loop on
 pass becomes a take; a clip with more than one take shows `T2/3`, and you
 pick the take you want.
 
+### FREE TIME recording: play freely, then let the take set the tempo
+
+For music that breathes (a shaman drum, a ritual piece, a doom riff that
+slows down), FREE TIME records without any click and makes the tempo map
+from what you played afterwards. It is off until you turn it on:
+RECORD > FREE TIME RECORDING in TOOLS (or COMMANDS), or FREE TIME in
+Settings, TIME, Record mode. It is saved with the project.
+
+- Turned on, the selected audio track is the **guide** (the track whose
+  playing sets the tempo; else the first armed audio track, else the
+  first audio track that records). Select another track and turn it on
+  again to change it. The status line shows `FREE TIME REC · GUIDE DRUM`;
+  a click on the chip turns it off.
+- While it is on, the click and the count-in are silent (the click
+  button keeps its setting for later). Record as usual: `E`, `Alt+E`,
+  punch and loop work as always.
+- When a take on the guide is kept, **TEMPO FROM PLAYING** opens on it
+  (see Audio tools), titled FREE TIME. Correct the beats as usual;
+  **PREVIEW** (`Space`) plays the take (up to two minutes) with a click
+  on the map found, A/B (`A`) with a click on the map as it is.
+  **KEEP** (`Enter`) sets the map over the take and turns FREE TIME off
+  in the same undo step: the click comes back on the new map and what
+  you record from then on follows it. **DISCARD** (`Esc`) leaves the map
+  as it was and FREE TIME on, so you can record the guide again.
+- The tempo is never followed while you play: the map is made after the
+  take. For a take played close to the project's tempo, TEMPO MAP FROM
+  TRACK (PROCESS > TIME AND PITCH) can follow it too.
+
 ### The click: level, sound and subdivision
 
 Right click the click button in the top bar for the **CLICK** menu
@@ -1791,12 +1820,66 @@ CLIP MARKS (n): NEXT and PREVIOUS CLIP MARK (in that clip), each mark by
 its bar and beat, and CLEAR THE CLIP MARKS (one undo step). The marks
 TUNING CHECK leaves are in the same row (see Audio tools).
 
+**Take recovery** (1.20): see [Take recovery and a second
+copy](#take-recovery-and-a-second-copy) below.
+
 **Tuner**: while the transport stands still, an armed audio track shows a
 tuner in its header (the left of the plugin line, or next to the name in
 a low track): the note, a needle and the cents, green within 3 cents. It
 is NIRUTUNER's detector reading the track's input (A4 = 440 Hz); it goes
 away while the song plays or records, and nothing runs when no audio
 track is armed.
+
+### Take recovery and a second copy
+
+The audio of a take is on the disk while it records (its header is made
+right every few seconds), but the clip is made when the recording stops
+and reaches the project file at the next save or autosave. From 1.20 a
+take is not lost when NIRUDAW stops in it or just after it (a crash, a
+power cut, a killed engine):
+
+- **The record journal.** When a recording starts, NIRUDAW writes
+  `recjournal.json` in the project folder: per armed audio track the
+  file, its channels and where it plays, and the count-in, punch and
+  loop that shape its clip. It is updated when the audio really starts
+  (the exact sample), at every loop pass and when the recording stops.
+  It is written on a thread of its own (never the audio thread), so a
+  recording starts at once whatever the disk is doing, and it costs
+  nothing while nothing records. A save of the project
+  (`Ctrl+S`) takes this session's finished takes out of it again; an
+  autosave does not (you might open the older project file instead).
+- **RECOVER n TAKES.** When a project opens and the journal names takes
+  that a NIRUDAW which stopped recorded and the project does not have, a
+  dialog lists them: the track, how long
+  the take is, where it plays, when it was recorded, and CUT SHORT for a
+  take NIRUDAW stopped in. **RECOVER ALL** (`Enter`) puts every take
+  where it was recorded, as one undo step; tick takes (a click or
+  `Space`, `Up`/`Down` to move) for **RECOVER CHOSEN**; **DISCARD**
+  recovers none (their files stay until CLEAN UP UNUSED AUDIO removes
+  them); **LATER** (`Esc`) asks again at the next open.
+- **Where a recovered take goes.** The clip is the one the stop would
+  have made: from the cursor (the count-in and the round trip before it
+  hidden as handles), trimmed to a punch range, loop passes as takes.
+  A take recorded where a clip starts becomes a take of that clip (like
+  `Shift+E`); a tape-style punch comes back as a clip of the punch range
+  on top, not as a take inside the old clip. A track deleted since comes
+  back as a new audio track with its old name. A file whose header the
+  crash left short is repaired first, so every written sample is kept.
+- MIDI takes are not in the journal: recorded MIDI is held in memory
+  until the recording stops, so a crash in a MIDI take still loses it.
+
+**Second copy** (Settings, the device, SECOND COPY WHILE RECORDING): type
+a folder on another disk (a USB disk, say `/media/usbdata/rec-copy`) and
+press USE (or `Enter`); OFF turns it off (the default). Every take is
+then also written to `FOLDER/PROJECT/media/...` as it records, like
+REAPER's secondary recording path: the disk thread hands the very bytes
+it writes to a thread of the copy's own (never the audio thread), so the
+copy is identical to the take and a slow or sleeping disk never holds the
+take up. A second copy that cannot be made or stops (the disk is gone or
+full, or more than about 20 minutes behind) is said in red once, and the
+take itself records on as always. The folder
+is a setting of this computer (settings.json `second_copy`), not of the
+project. Live recordings are not copied.
 
 ### Comping: the best of every take
 
@@ -3061,7 +3144,9 @@ step.
   near another tempo (set it twice as high for double time), BAR LINE AT
   says which of the first beats is the bar's first (a pickup), SMOOTHING
   evens out a tempo that wobbles (0 %: every beat exactly where it was
-  played). APPLY changes the tempo map over the take only (from 1.5.1):
+  played). PREVIEW (`Space`, 1.20) plays the take with a click on the
+  map APPLY would set, A/B (`A`) with the click on the map as it is.
+  APPLY changes the tempo map over the take only (from 1.5.1):
   a change only where the tempo drifts more than 2 ms from a beat, so a
   steady part is one tempo, in the meter at the clip. Before the take
   every tempo and signature change stays; the take's first beat is

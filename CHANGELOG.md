@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased (NIRUDAW 1.20, track A)
+
+### Recording
+
+- **Take recovery**: a record journal (`recjournal.json` in the project
+  folder, written on a thread of its own when a recording starts,
+  begins, loops and stops) lets a take survive an engine that stops in it or
+  before the next save. The next open offers RECOVER n TAKES (RECOVER
+  ALL, RECOVER CHOSEN, DISCARD, LATER): the takes go where they were
+  recorded, one undo step, headers a crash left short repaired.
+- **Second copy while recording** (Settings, the device; settings.json
+  `second_copy`, off by default): every take is also written to a folder
+  on another disk, byte for byte, by a thread of its own (a slow disk
+  never holds the take up); a failing copy is said once and never stops
+  the take.
+- **FREE TIME recording** (RECORD > FREE TIME RECORDING, Settings, TIME,
+  Record mode; project field `click.free_time`, `click.free_guide`; off
+  by default): no click and no count-in; after a take on the guide track
+  TEMPO FROM PLAYING opens with PREVIEW (a click on the map found), KEEP
+  (the map, and FREE TIME off in the same undo step) and DISCARD.
+  TEMPO FROM PLAYING has PREVIEW and A/B (`Space`, `A`) in general now.
+
 ## 0.69.0 (2027-01-02, NIRUDAW 1.19.0)
 
 NIRUDAW 1.19: the load of every plugin, a console with its returns at
