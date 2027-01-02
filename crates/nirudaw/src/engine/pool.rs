@@ -147,6 +147,21 @@ pub fn worker_priority(audio: i32, limit: Option<i32>) -> i32 {
     }
 }
 
+/// 1.21 perf: `RLIMIT_RTPRIO` of this process, (soft, hard); None when
+/// unlimited. A failed call reads as (0, 0).
+pub fn rtprio_limits() -> (Option<i32>, Option<i32>) {
+    let mut r = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit writes the local struct.
+    if unsafe { libc::getrlimit(libc::RLIMIT_RTPRIO, &mut r) } != 0 {
+        return (Some(0), Some(0));
+    }
+    let v = |x: libc::rlim_t| (x != libc::RLIM_INFINITY).then(|| x.min(99) as i32);
+    (v(r.rlim_cur), v(r.rlim_max))
+}
+
 /// `RLIMIT_RTPRIO` (soft) of this process; None when unlimited.
 pub fn rtprio_limit() -> Option<i32> {
     let mut r = libc::rlimit {

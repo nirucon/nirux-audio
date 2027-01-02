@@ -132,6 +132,7 @@ jobs:
         run: |
           bash -n install.sh && bash -n uninstall.sh && bash -n tools/bundle.sh && bash -n bin/nirux-audio
           bash tests/external.sh
+          bash -n tools/reaper-compare.sh && bash tests/reaper-compare.sh
 
   msrv:
     # Cargo.toml declares rust-version 1.85, which is also Debian 13's rustc.

@@ -90,6 +90,7 @@ const HELP: &str = "nirudaw: the lean DAW of the NIRUX audio suite
                              the release gate: rtbench and a plain one-thread
                              client at each buffer with a synthetic desktop
                              load beside them, against gate/perf-gate.txt
+                             (exit 0 PASS, 1 FAIL, 3 INVALID: real-time limit 0)
   nirudaw pack-check DIR     a layered drum pack (NIRU-DS layered drum pack v1): its
                              pieces, layers and round robins, articulations, kit
                              maps, gaps, rates and channels, names it cannot read

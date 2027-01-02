@@ -226,6 +226,12 @@ pub struct Report {
     /// Frames the recorders dropped (the disk was late).
     pub rec_dropped: u64,
     pub recorded_secs: f64,
+    /// 1.21 perf: `RLIMIT_RTPRIO` (soft) of the run, None unlimited. 0
+    /// means no thread may run real time: the numbers are not comparable
+    /// (see [`rtprio_warning`]).
+    pub rtprio_limit: Option<i32>,
+    /// 1.21 perf: the hard limit (whether the fix needs sudo).
+    pub rtprio_hard_limit: Option<i32>,
 }
 
 fn op(p: &mut Project, o: Op) -> Result<(), String> {
@@ -1606,6 +1612,8 @@ fn run_in(o: &Opts, dir: &Path) -> Result<Report, String> {
         peak_mb: peak,
         rec_dropped: st.rec_dropped.load(Ordering::Relaxed),
         recorded_secs: (recorded as f64 / o.rate as f64 * 10.0).round() / 10.0,
+        rtprio_limit: crate::engine::pool::rtprio_limits().0,
+        rtprio_hard_limit: crate::engine::pool::rtprio_limits().1,
     })
 }
 
@@ -1626,9 +1634,57 @@ fn bins(v: &[(i64, usize)]) -> String {
     s
 }
 
+/// 1.21 perf: the loud warning for a process whose real-time priority
+/// limit (`RLIMIT_RTPRIO`, `ulimit -r`) is 0 (`soft`; `hard` for the fix),
+/// None when real time is allowed. Such a run measures a machine that
+/// cannot give the audio threads SCHED_FIFO (the workers never, the audio
+/// thread only through rtkit): othala's Tailscale SSH logins have it, and
+/// their numbers were far worse than the desktop's.
+pub fn rtprio_warning(soft: Option<i32>, hard: Option<i32>) -> Option<String> {
+    if soft != Some(0) {
+        return None;
+    }
+    let fix = if hard == Some(0) {
+        "sudo prlimit --pid $$ --rtprio=95 (the hard limit is 0 too)"
+    } else {
+        "prlimit --pid $$ --rtprio=95"
+    };
+    Some(format!(
+        "WARNING: the real-time priority limit of this process is 0 (ulimit -r).\n\
+         WARNING: the audio thread and the workers cannot run SCHED_FIFO (the audio thread only through rtkit),\n\
+         WARNING: so these numbers are worse than the machine's and not comparable. A Tailscale SSH login has this limit.\n\
+         WARNING: fix it in the shell that starts nirudaw: {fix}\n\
+         WARNING: or run from a desktop login (PAM limits for the audio group, rtkit).\n"
+    ))
+}
+
+/// 1.21 perf: whether a process named `comm` runs (a look through
+/// `/proc`; `niruscreensaver` raised the worst blocks on studio).
+pub fn process_running(comm: &str) -> bool {
+    let Ok(dir) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    dir.flatten().any(|e| {
+        e.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit())
+            && std::fs::read_to_string(e.path().join("comm")).is_ok_and(|c| c.trim() == comm)
+    })
+}
+
+/// 1.21 perf: the note when an animated screensaver runs beside a
+/// measurement (studio mode keeps it off from NIRUWM 0.61).
+pub fn screensaver_note() -> Option<String> {
+    process_running("niruscreensaver").then(|| {
+        "WARNING: NIRUSCREENSAVER is running: an animated screensaver raises the worst blocks (`niructl studio on` keeps it off from NIRUWM 0.61)\n".to_string()
+    })
+}
+
 pub fn text(r: &Report) -> String {
     let mut s = String::new();
     let pc = |x: f64| format!("{:.1}%", x * 100.0);
+    let warn = rtprio_warning(r.rtprio_limit, r.rtprio_hard_limit);
+    if let Some(w) = &warn {
+        s += w;
+    }
     s += &format!(
         "NIRUDAW {} rtbench: {} frames at {} Hz ({:.0} us a block), {}\n",
         r.version, r.frames, r.rate, r.budget_us, r.driver
@@ -1739,6 +1795,10 @@ pub fn text(r: &Report) -> String {
         "recorded {:.1} s per armed track, {} frames dropped\n",
         r.recorded_secs, r.rec_dropped
     );
+    if let Some(w) = &warn {
+        s += w;
+        s += "results: INVALID (the real-time priority limit is 0)\n";
+    }
     s
 }
 
@@ -1810,6 +1870,14 @@ pub fn cli(args: &[String]) -> i32 {
             eprintln!("usage: nirudaw {USAGE}");
             return 2;
         }
+    }
+    // 1.21 perf: say it before the run, so it can be stopped at once.
+    let (soft, hard) = crate::engine::pool::rtprio_limits();
+    if let Some(w) = rtprio_warning(soft, hard) {
+        eprint!("{w}");
+    }
+    if let Some(w) = screensaver_note() {
+        eprint!("{w}");
     }
     match run(&o) {
         Ok(r) => {
@@ -1894,6 +1962,33 @@ mod tests {
         assert!(r.plugins_cpu.iter().any(|x| x.0 == "NIRUSTRIP"), "{r:?}");
         assert!(text(&r).contains("PLAYING"));
         let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_zero_rtprio_limit_is_warned_about_loudly() {
+        assert!(rtprio_warning(None, None).is_none());
+        assert!(rtprio_warning(Some(95), Some(95)).is_none());
+        let w = rtprio_warning(Some(0), Some(95)).unwrap();
+        assert!(w.contains("prlimit --pid $$ --rtprio=95") && !w.contains("sudo"), "{w}");
+        let w = rtprio_warning(Some(0), Some(0)).unwrap();
+        assert!(w.contains("sudo prlimit"), "{w}");
+        assert!(w.lines().all(|l| l.starts_with("WARNING: ")), "{w}");
+        let r = Report {
+            rtprio_limit: Some(0),
+            ..Report::default()
+        };
+        let t = text(&r);
+        assert!(t.starts_with("WARNING: the real-time priority limit"), "{t}");
+        assert!(t.contains("results: INVALID"), "{t}");
+        let ok = Report {
+            rtprio_limit: Some(95),
+            ..Report::default()
+        };
+        assert!(!text(&ok).contains("WARNING"));
+        // This test's own process is found; a made-up name is not.
+        let me = std::fs::read_to_string("/proc/self/comm").unwrap();
+        assert!(process_running(me.trim()));
+        assert!(!process_running("no-such-prog-x"));
     }
 
     // 1.18 antic
