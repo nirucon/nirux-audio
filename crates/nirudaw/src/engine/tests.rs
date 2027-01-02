@@ -476,7 +476,13 @@ fn nirusvartsynth_does_not_care_about_the_block_size() {
     let _ = std::fs::remove_dir_all(d);
 }
 
-pub(super) fn run(rt: &mut Rt, host: &mut Host, blocks: usize, n: usize, input: Option<&[f32]>) -> Vec<f32> {
+pub(super) fn run(
+    rt: &mut Rt,
+    host: &mut Host,
+    blocks: usize,
+    n: usize,
+    input: Option<&[f32]>,
+) -> Vec<f32> {
     let mut out = Vec::new();
     let mut l = vec![0.0; n];
     let mut r = vec![0.0; n];

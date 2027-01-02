@@ -56,6 +56,10 @@ pub struct UiConfig {
     /// line (Settings > TIME: SESSION LINE).
     #[serde(default)]
     pub no_session_line: bool,
+    /// 1.19 mix: the CONSOLE shows returns only by their plate, in track
+    /// order (Settings > TIME: RETURNS), not right of the master.
+    #[serde(default)]
+    pub returns_plate: bool,
 }
 
 pub fn dir() -> PathBuf {

@@ -85,6 +85,38 @@ pub fn draw_mix_tag(c: &mut Canvas, r: R, p: &Project, id: u32, ink: Rgb) -> boo
     true
 }
 
+/// 1.19 mix: the MIX steps the chip menu offers.
+pub const MIX_STEPS: [f32; 6] = [1.0, 0.75, 0.5, 0.35, 0.2, 0.1];
+
+/// 1.19 mix: Alt+wheel on insert `slot`: its MIX 5 % a step (1 % with
+/// Ctrl); None for an instrument or a slot not there.
+pub fn wheel_mix(p: &Project, slot: u32, dy: f32, fine: bool) -> Vec<super::view::Action> {
+    use super::view::Action;
+    let Some(s) = p.slot(slot) else {
+        return Vec::new();
+    };
+    let instrument = p
+        .slot_track(slot)
+        .and_then(|t| t.instrument.as_ref())
+        .is_some_and(|i| i.id == slot);
+    if instrument || s.plugin == crate::hwinsert::SLUG || dy == 0.0 {
+        return Vec::new();
+    }
+    let step = if fine { 0.01 } else { 0.05 };
+    let now = p.fx_mix_of(slot);
+    let m = ((now + dy.signum() * step) / step).round() * step;
+    let m = m.clamp(0.0, 1.0);
+    vec![
+        Action::Op(crate::ops::Op::SetFxMix { id: slot, mix: m }),
+        Action::Say(format!(
+            "{} MIX {:.0}% (Alt+wheel; 100% is the plugin alone)",
+            crate::plugins::slot_name(s),
+            m * 100.0
+        )),
+        Action::Redraw,
+    ]
+}
+
 /// The hover text: share, latency, ahead or live, MIX (None: nothing to
 /// say, the plugins are not timed and the MIX is at 100 %).
 pub fn tip(st: &Status, p: &Project, id: u32) -> Option<String> {
@@ -160,7 +192,10 @@ mod tests {
         assert_eq!(load_of(&st, 9), Some((7.25, 480)));
         assert_eq!(load_of(&st, 8), None);
         let tip = tip(&st, &p, 9).unwrap();
-        assert!(tip.contains("7.2% of the block") || tip.contains("7.3% of the block"), "{tip}");
+        assert!(
+            tip.contains("7.2% of the block") || tip.contains("7.3% of the block"),
+            "{tip}"
+        );
         assert!(tip.contains("PDC 480 frames (10.0 ms)"), "{tip}");
         assert!(tip.contains("runs LIVE"), "{tip}");
         st.ahead_ids = vec![3];

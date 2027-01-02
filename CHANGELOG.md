@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased (NIRUDAW 1.19, Track A: mixer)
+
+- **Per-plugin CPU**, timed only while Mix or the CPU popover is shown
+  (no clock reads otherwise): a load bar on every insert chip in every
+  look, a tip with the share of the block, PDC and AHEAD or LIVE, and the
+  popover lists the five heaviest plugins with a FREEZE hint for a heavy
+  live one. `rtbench --no-plugin-times` measures the timing's cost.
+- **MIX per insert** (0 to 100 %, chip menu or `Alt` + wheel): the dry
+  path is delayed by the slot's latency and the blend glides; nothing
+  extra runs at 100 %. Saved as the optional project field `fx_mix`.
+- **Role plates** FOLDER, RETURN, GROUP and VCA in DEFAULT, COMPACT and
+  CONSOLE, a send count on returns, senders and targets lit on hover; a
+  **RETURNS** section right of the master in CONSOLE, or plate only
+  (Settings > TIME, `returns_plate`, synced with the library).
+- **ROUTING** page in Mix (`Ctrl+Alt+X`): tracks against returns, busses
+  and cue mixes; click, drag, right click PRE/POST, double-click removes,
+  `Alt` + click sets the output.
+- **Picked tracks act together**: fader (relative dB), pan, mute, solo
+  and arm, `Alt` for one; SEND n TRACKS TO > NEW RETURN (NIRUVERB) or a
+  return there is.
+
 ## 0.68.0 (2027-01-01, NIRUDAW 1.18.0)
 
 ### Anticipative rendering

@@ -42,6 +42,7 @@ pub mod fake;
 pub mod feelui; // 1.16 feel
 pub mod folders_ui; // 1.6.2 folders
 pub mod fxcpu; // 1.19 cpu + mix
+pub mod gang; // 1.19 mix
 pub mod glide;
 pub mod handles;
 pub mod inserts; // 1.6.6 mix
@@ -67,6 +68,7 @@ pub mod presets;
 pub mod quitask; // 1.12.1 quit
 pub mod reclive;
 pub mod record;
+pub mod routing; // 1.19 mix
 pub mod samples;
 pub mod scrollbar; // 1.11.0 nav
 pub mod seg;

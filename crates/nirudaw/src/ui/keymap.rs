@@ -1064,6 +1064,14 @@ pub const ACTIONS: &[ActionDef] = &[
         &["Ctrl+Shift+L"],
         None,
     ),
+    // 1.19 mix
+    a(
+        "routing",
+        Scope::View(ViewId::Mix),
+        "ROUTING: every track's sends on one page",
+        &["Ctrl+Alt+X"],
+        None,
+    ),
     // 1.11.0 tools
     a(
         "palette",

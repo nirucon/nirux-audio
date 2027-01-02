@@ -502,6 +502,12 @@ impl Op {
     /// Whether the Op goes on the undo stack (arming, monitoring and
     /// track heights do not).
     pub fn undoable(&self) -> bool {
+        // 1.19 mix: picked tracks armed together are no undo step either.
+        if let Op::Batch { ops } = self {
+            if !ops.is_empty() && ops.iter().all(|o| !o.undoable()) {
+                return false;
+            }
+        }
         !matches!(
             self,
             Op::SetTrack {
@@ -562,6 +568,14 @@ impl Op {
                         .all(|o| matches!(o, Op::FillPart { .. } | Op::LinkParts { .. })) =>
             {
                 ops[0].merge_key()
+            }
+            // 1.19 mix: picked tracks moved together (a fader, a pan)
+            // merge like one track's move.
+            Op::Batch { ops }
+                if ops.len() > 1 && ops.iter().all(|o| matches!(o, Op::SetTrack { .. })) =>
+            {
+                let k: Option<Vec<String>> = ops.iter().map(|o| o.merge_key()).collect();
+                k.map(|k| format!("gang:{}", k.join("+")))
             }
             _ => None,
         }

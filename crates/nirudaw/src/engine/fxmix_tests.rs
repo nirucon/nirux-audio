@@ -90,7 +90,11 @@ fn an_insert_at_mix_zero_nulls_against_the_same_plain_track() {
     assert_eq!(p.fx_mix_of(slot), 0.0);
     let (dry, _) = render(&p, &d, 48000.0, 0, 20000, 512);
     // (The first block glides from 100 % to the knob.)
-    assert!(peak(&dry[1024..]) < 1e-6, "not aligned: {}", peak(&dry[1024..]));
+    assert!(
+        peak(&dry[1024..]) < 1e-6,
+        "not aligned: {}",
+        peak(&dry[1024..])
+    );
     // 50 %: half of each, linearly (B cancels the dry half).
     op(&mut p, Op::SetFxMix { id: slot, mix: 0.5 });
     let (half, _) = render(&p, &d, 48000.0, 0, 20000, 512);
@@ -108,7 +112,13 @@ fn an_insert_at_mix_zero_nulls_against_the_same_plain_track() {
     // Saved only when used: a project without it reads as before.
     let text = serde_json::to_string(&p).unwrap();
     assert!(!text.contains("fx_mix"));
-    op(&mut p, Op::SetFxMix { id: slot, mix: 0.25 });
+    op(
+        &mut p,
+        Op::SetFxMix {
+            id: slot,
+            mix: 0.25,
+        },
+    );
     let text = serde_json::to_string(&p).unwrap();
     let back: Project = serde_json::from_str(&text).unwrap();
     assert_eq!(back.fx_mix_of(slot), 0.25);
@@ -129,8 +139,12 @@ fn the_dry_path_is_made_on_the_control_side_and_follows_the_knob() {
     host.sync(&p, &d);
     assert!(host.slots[&slot].dry);
     let prog = |rt: &super::rt::Rt| {
-        rt.program()
-            .map(|pr| pr.tracks.iter().map(|t| t.fx_mix.clone()).collect::<Vec<_>>())
+        rt.program().map(|pr| {
+            pr.tracks
+                .iter()
+                .map(|t| t.fx_mix.clone())
+                .collect::<Vec<_>>()
+        })
     };
     super::tests::run(&mut rt, &mut host, 1, 256, None);
     assert_eq!(prog(&rt), Some(vec![vec![0.3], vec![]]));

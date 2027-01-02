@@ -5494,7 +5494,9 @@ impl Engine {
             self.perf.fx.insert(*id, v);
             load.push((*id, (v * 10.0).round() / 10.0, info.latency));
         }
-        self.perf.fx.retain(|id, _| self.host.slots.contains_key(id));
+        self.perf
+            .fx
+            .retain(|id, _| self.host.slots.contains_key(id));
         load.sort_by_key(|x| x.0);
         let mut f: Vec<(u32, f32)> = load
             .iter()

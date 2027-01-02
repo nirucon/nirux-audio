@@ -42,6 +42,8 @@ pub const DESK_KEYS: &[&str] = &[
     "hints_seen",
     "snap",
     "no_zero",
+    // 1.19 mix
+    "returns_plate",
 ];
 /// Objects of `ui.json` synced entry by entry (per screen setup).
 pub const DESK_MAPS: &[&str] = &["mix_modes"];

@@ -137,6 +137,9 @@ pub struct UiState {
     pub goto: (u64, f64),
     /// 1.17 session: the SESSION line in the status line.
     pub session_line: bool,
+    /// 1.19 mix: the CONSOLE shows the returns only by their plate, in
+    /// track order (false: in a RETURNS section right of the master).
+    pub returns_plate: bool,
 }
 
 impl UiState {
@@ -243,6 +246,7 @@ impl Default for UiState {
             edit_clip: None,
             snap: true,
             session_line: true,
+            returns_plate: false,
             zero: true,
             grid: 0.25,
             bar: false,

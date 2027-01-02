@@ -56,7 +56,8 @@ fn the_user_library_resolves_where_niruvault_looks() {
             "no_follow",
             "hints_seen",
             "snap",
-            "no_zero"
+            "no_zero",
+            "returns_plate"
         ])
     );
     assert_eq!(

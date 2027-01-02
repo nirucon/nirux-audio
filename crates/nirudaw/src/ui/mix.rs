@@ -509,6 +509,8 @@ pub struct MixView {
     /// The slot clicked last (Delete removes it).
     slot_sel: Option<u32>,
     hover_slot: Option<u32>,
+    /// 1.19 mix: the ROUTING page (Ctrl+Alt+X) over the channels.
+    pub routing: Option<super::routing::Routing>,
     /// 1.19 cpu: the insert chips as drawn last (slot, rectangle), for
     /// the hover's load tooltip.
     chip_rects: RefCell<Vec<(u32, R)>>,
@@ -712,6 +714,7 @@ impl MixView {
             track_menu: None,
             slot_sel: None,
             hover_slot: None,
+            routing: None,
             chip_rects: RefCell::new(Vec::new()),
             meters: RefCell::new(HashMap::new()),
             last_r: std::cell::Cell::new(R::default()),
@@ -1252,6 +1255,26 @@ impl MixView {
             out.push(Action::Redraw);
             return true;
         }
+        // 1.19 mix: Ctrl+Alt+X: the ROUTING page (Escape: back).
+        if k.ctrl && k.alt && !k.shift && k.ch().map(|c| c.to_ascii_lowercase()) == Some('x') {
+            self.routing = match self.routing.take() {
+                Some(_) => None,
+                None => {
+                    out.push(Action::Say(
+                        "ROUTING: every send on one page (Esc or Ctrl+Alt+X: back to the channels)"
+                            .into(),
+                    ));
+                    Some(super::routing::Routing::default())
+                }
+            };
+            out.push(Action::Redraw);
+            return true;
+        }
+        if self.routing.is_some() && k.key == Some(Key::Escape) {
+            self.routing = None;
+            out.push(Action::Redraw);
+            return true;
+        }
         // Ctrl+Alt+D: a copy of the selected track (as in Record).
         if k.ctrl && k.alt && !k.shift && k.ch().map(|c| c.to_ascii_lowercase()) == Some('d') {
             match ctx.ui.track.filter(|id| ctx.project.track(*id).is_some()) {
@@ -1421,14 +1444,7 @@ impl MixView {
             .find(|(_, r)| r.contains(x, y))
     }
 
-    fn draw_slot(
-        &self,
-        c: &mut Canvas,
-        r: R,
-        s: Option<&Slot>,
-        instrument: bool,
-        ctx: &Ctx,
-    ) {
+    fn draw_slot(&self, c: &mut Canvas, r: R, s: Option<&Slot>, instrument: bool, ctx: &Ctx) {
         let pal = ctx.pal;
         match s {
             Some(s) => {
@@ -1658,6 +1674,11 @@ impl MixView {
         if folder {
             super::mixlook::folder_tint(c, a, 3.0, col);
         }
+        // 1.19 mix: a return's or a group's plate and tint.
+        let role = super::mixlook::role(ctx.project, t).filter(|_| bus && !folder);
+        if let Some(rl) = role {
+            super::mixlook::role_tint(c, a, 3.0, rl, col);
+        }
         let name_r = if folder {
             R::new(a.x + 3.0, a.y + 7.0, (a.w - 24.0).max(8.0), 13.0)
         } else {
@@ -1677,6 +1698,8 @@ impl MixView {
         let mut tx = a.x + 4.0;
         if folder {
             tx += super::mixlook::folder_tag(c, tx, a.y + COMPACT_TAG_Y, col, false) + 3.0;
+        } else if let Some(rl) = role {
+            tx += super::mixlook::role_tag(c, tx, a.y + COMPACT_TAG_Y, rl, col, false) + 3.0;
         } else if bus {
             tx += w::bus_tag(c, tx, a.y + COMPACT_TAG_Y, pal, false) + 3.0;
         }
@@ -1787,6 +1810,11 @@ impl MixView {
         if folder {
             super::mixlook::folder_tint(c, a, 4.0, w::track_color(t.color, pal));
         }
+        // 1.19 mix: a return's or a group's plate and tint.
+        let role = super::mixlook::role(ctx.project, t).filter(|_| bus && !folder);
+        if let Some(rl) = role {
+            super::mixlook::role_tint(c, a, 4.0, rl, w::track_color(t.color, pal));
+        }
         if bus && !folder {
             c.rect(
                 R::new(a.x + 1.0, a.y + 24.0, a.w - 2.0, 1.0),
@@ -1815,7 +1843,13 @@ impl MixView {
                 14.0,
             )
         } else {
-            let inset = if bus { 34.0 } else { 6.0 };
+            let inset = if role.is_some() {
+                46.0
+            } else if bus {
+                34.0
+            } else {
+                6.0
+            };
             R::new(
                 g.name.x + inset,
                 g.name.y + 8.0,
@@ -1834,7 +1868,9 @@ impl MixView {
             1.0,
         );
         self.name_cut.borrow_mut().insert(t.id, cut);
-        if bus && !folder {
+        if let Some(rl) = role {
+            super::mixlook::role_tag(c, g.name.x + 6.0, g.name.y + 15.0, rl, col, false);
+        } else if bus && !folder {
             w::bus_tag(c, g.name.x + 6.0, g.name.y + 15.0, pal, false);
         }
         if let Some(gid) = t.x.group {
@@ -2574,6 +2610,16 @@ impl MixView {
                 true
             }
             MouseEv::Wheel { dx, dy } => {
+                // 1.19 mix: Alt+wheel on an insert: its MIX.
+                if m.mods.alt && dy != 0.0 {
+                    if let Some(id) = self.hover_slot {
+                        let a = super::fxcpu::wheel_mix(ctx.project, id, dy, m.mods.ctrl);
+                        if !a.is_empty() {
+                            out.extend(a);
+                            return true;
+                        }
+                    }
+                }
                 // Over a fader or knob: change it; elsewhere scroll.
                 if dy != 0.0 && !m.mods.shift {
                     if let Some(a) = self.wheel_control(m, dy, r, ctx) {
@@ -2820,7 +2866,11 @@ impl View for MixView {
             self.reveal(id, ctx);
         }
         self.chip_rects.borrow_mut().clear();
-        if self.mode == MixMode::Console {
+        if let Some(rt) = &self.routing {
+            // 1.19 mix: the ROUTING page instead of the channels.
+            self.last_r.set(body);
+            rt.draw(c, body, ctx);
+        } else if self.mode == MixMode::Console {
             self.last_r.set(body);
             self.console.draw(c, body, ctx);
         } else {
@@ -2992,7 +3042,13 @@ impl View for MixView {
     }
 
     fn mouse(&mut self, m: &Mouse, r: R, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
-        let (hdr, _) = self.split(r);
+        let (hdr, body) = self.split(r);
+        // 1.19 mix: the ROUTING page takes the channels' place.
+        if let Some(rt) = self.routing.as_mut() {
+            if !hdr.contains(m.x, m.y) || !matches!(m.ev, MouseEv::Down { .. } | MouseEv::Move) {
+                return rt.mouse(m, body, ctx, out);
+            }
+        }
         // 1.17 mix: the header's places as drawn (MIX LEVEL's room).
         self.hot.set(Self::hot_by(ctx).is_some());
         // 1.17 mix: a press elsewhere keeps what was typed.
@@ -3143,6 +3199,9 @@ impl View for MixView {
     fn keys(&self, ctx: &Ctx) -> Vec<(&'static str, &'static str)> {
         let mut k = self.body_keys(ctx);
         k.push(("V / Shift+V", "Next look: DEFAULT, COMPACT, CONSOLE"));
+        // 1.19 mix
+        k.push(("Ctrl+Alt+X", "ROUTING: every track's sends on one page"));
+        k.push(("Alt+wheel on an insert", "Its MIX (Ctrl: 1 % steps)"));
         k.push(("Click a scribble strip", "CONSOLE: that channel wider"));
         k
     }

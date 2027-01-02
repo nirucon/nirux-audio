@@ -356,7 +356,9 @@ fn plugin_lines(st: &Status, p: &Project) -> Vec<(String, Line)> {
             .unwrap_or_else(|| "?".into());
         let short = super::record::short_plugin_name(&plugin).to_string();
         let track = p.slot_track(id);
-        let tname = track.map(|t| w::track_name(t)).unwrap_or_else(|| "MASTER".into());
+        let tname = track
+            .map(|t| w::track_name(t))
+            .unwrap_or_else(|| "MASTER".into());
         let lat = st
             .fx_load
             .iter()
@@ -675,7 +677,8 @@ mod tests {
         let mut p = Project::new("T");
         let mut ids = Vec::new();
         for (k, name) in ["GTR", "PAD", "DRUMS"].iter().enumerate() {
-            let mut t = crate::model::Track::new(10 + k as u32, name, crate::model::TrackKind::Audio);
+            let mut t =
+                crate::model::Track::new(10 + k as u32, name, crate::model::TrackKind::Audio);
             for j in 0..2 {
                 let id = 100 + (k * 2 + j) as u32;
                 t.fx.push(crate::model::Slot {
@@ -689,17 +692,37 @@ mod tests {
             p.tracks.push(std::sync::Arc::new(t));
         }
         let st = Status {
-            heavy_fx: vec![(100, 31.0), (102, 12.5), (104, 4.0), (101, 2.0), (103, 1.0), (105, 0.5)],
-            fx_load: ids.iter().map(|&i| (i, 1.0, if i == 102 { 512 } else { 0 })).collect(),
+            heavy_fx: vec![
+                (100, 31.0),
+                (102, 12.5),
+                (104, 4.0),
+                (101, 2.0),
+                (103, 1.0),
+                (105, 0.5),
+            ],
+            fx_load: ids
+                .iter()
+                .map(|&i| (i, 1.0, if i == 102 { 512 } else { 0 }))
+                .collect(),
             ahead_on: true,
             ahead_ids: vec![11],
             ..Status::default()
         };
         let l = plugin_lines(&st, &p);
         let all: Vec<&str> = l.iter().map(|x| x.0.as_str()).collect();
-        assert_eq!(l.iter().filter(|x| x.1 != Line::Small).count(), 5, "{all:?}");
-        assert!(all[0].contains("(GTR)") && all[0].contains("31.0%") && all[0].ends_with("LIVE"), "{all:?}");
-        assert!(all[1].contains("PDC 512") && all[1].ends_with("AHEAD"), "{all:?}");
+        assert_eq!(
+            l.iter().filter(|x| x.1 != Line::Small).count(),
+            5,
+            "{all:?}"
+        );
+        assert!(
+            all[0].contains("(GTR)") && all[0].contains("31.0%") && all[0].ends_with("LIVE"),
+            "{all:?}"
+        );
+        assert!(
+            all[1].contains("PDC 512") && all[1].ends_with("AHEAD"),
+            "{all:?}"
+        );
         let hint = all[5..].join(" ");
         assert!(hint.contains("FREEZE GTR"), "{all:?}");
         assert!(l.iter().all(|x| x.0.chars().count() <= 64), "{all:?}");
@@ -709,7 +732,9 @@ mod tests {
             ahead_ids: vec![10],
             ..st
         };
-        assert!(!plugin_lines(&st2, &p).iter().any(|x| x.0.contains("FREEZE")));
+        assert!(!plugin_lines(&st2, &p)
+            .iter()
+            .any(|x| x.0.contains("FREEZE")));
     }
 
     #[test]

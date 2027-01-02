@@ -73,6 +73,10 @@ pub struct Opts {
     /// 1.18 antic: anticipative rendering (the tracks nothing live
     /// reaches are rendered this many ms ahead; None: off).
     pub ahead_ms: Option<u32>,
+    /// 1.19 cpu: time every plugin (as while the Mix view or the CPU
+    /// popover shows; the heaviest plugins need it). `--no-plugin-times`
+    /// measures without, as NIRUDAW runs when neither shows.
+    pub plugin_times: bool,
 }
 
 impl Default for Opts {
@@ -93,6 +97,7 @@ impl Default for Opts {
             cpu_wake: crate::cpuwake::DEFAULT_US,
             rig: false,
             ahead_ms: None,
+            plugin_times: true,
         }
     }
 }
@@ -1283,6 +1288,7 @@ fn run_in(o: &Opts, dir: &Path) -> Result<Report, String> {
     let stop_load = Arc::new(AtomicBool::new(false));
     let loaders = load_threads(o.load, &stop_load);
     let st = host.status.clone();
+    st.fx_time.store(o.plugin_times, Ordering::Relaxed);
     let budget = o.frames as f64 * 1e9 / o.rate as f64;
     let d = Arc::new(Drive {
         blocks: AtomicU64::new(0),
@@ -1746,7 +1752,7 @@ fn prio(p: i32) -> String {
 
 /// `nirudaw rtbench ...`.
 pub fn cli(args: &[String]) -> i32 {
-    const USAGE: &str = "rtbench [--frames N] [--rate HZ] [--secs S] [--warm S] [--idle S] [--tracks N] [--armed N] [--workers N|auto] [--prio N] [--load N] [--cpu-wake US] [--rig] [--no-record] [--jack] [--anticipative] [--ahead-ms MS] [--json]";
+    const USAGE: &str = "rtbench [--frames N] [--rate HZ] [--secs S] [--warm S] [--idle S] [--tracks N] [--armed N] [--workers N|auto] [--prio N] [--load N] [--cpu-wake US] [--rig] [--no-record] [--jack] [--anticipative] [--ahead-ms MS] [--no-plugin-times] [--json]";
     let mut o = Opts::default();
     let mut json = false;
     let mut it = args.iter();
@@ -1783,6 +1789,11 @@ pub fn cli(args: &[String]) -> i32 {
             "--ahead-ms" => num().map(|v| o.ahead_ms = Some(v as u32)),
             "--no-record" => {
                 o.record = false;
+                Some(())
+            }
+            // 1.19 cpu
+            "--no-plugin-times" => {
+                o.plugin_times = false;
                 Some(())
             }
             "--jack" => {

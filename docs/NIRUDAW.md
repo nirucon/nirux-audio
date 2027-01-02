@@ -4021,6 +4021,60 @@ HEAT at 0 is off and costs nothing. **A/B** plays the mix without HEAT at
 the same loudness, to judge it fairly; Export always includes HEAT. HEAT
 is saved with the project and its changes are undo steps.
 
+### Plugin CPU, insert MIX, role plates, ROUTING (1.19)
+
+**Every insert's CPU.** While Mix is shown (or the CPU popover is open)
+the engine times each plugin; every insert chip in every look gets a
+thin bar along its bottom, green while light, through amber to red when
+the plugin takes a quarter of the audio block. Point at a chip: the tip
+says its exact share of the block, its latency (PDC, frames and ms),
+whether its track renders AHEAD (anticipative rendering, 1.18) or runs
+LIVE, and its MIX. With Mix hidden and the popover closed nothing is
+timed, so it costs nothing.
+
+**MIX on every insert.** An insert can be blended with the dry sound,
+0 to 100 %: the right click menu's **MIX** row (100, 75, 50, 35, 20,
+10 %), or `Alt` + the wheel on the chip (5 % steps, `Ctrl` for 1 %).
+Below 100 % the chip shows its mix (`57%`). The dry sound is delayed by
+the plugin's latency, so a blend never smears or combs, and the change
+glides over one block without a click. At 100 % (the default) nothing
+extra runs. Instruments and hardware inserts have no MIX. It is saved
+with the project and each change is an undo step (a wheel run is one).
+NIRUDAW 1.18 and older ignore it and play such an insert at 100 %.
+
+**Role plates.** A bus shows what it is on its scribble strip, tinted
+and with a small plate: FOLDER (as before), **RETURN** (a bus other
+tracks send to, or named like one: VERB, DLY, FX, HALL ...), **GROUP** (a
+bus tracks play through) and **VCA**. It is the same in DEFAULT, COMPACT
+and CONSOLE. A return has a badge with how many tracks send to it.
+Point at a return's strip in CONSOLE and the strips that send to it
+light up; point at a send and the return it goes to lights up.
+
+**RETURNS beside the master (CONSOLE).** The returns stand in their own
+**RETURNS** section right of the master, so the reverbs and delays are
+always at hand. Settings > TIME has **RETURNS: RIGHT** / **RETURNS: PLATE
+ONLY**: plate only leaves them in track order with their plate. The
+choice is kept with your NIRUDAW settings and synced with the library.
+
+**ROUTING (`Ctrl+Alt+X` in Mix).** Every track's sends on one page: a
+row per track, a column per return and bus (returns first) and per cue
+mix (CUE 1 to 4). A click on an empty cell makes a send at -12 dB (a cue
+at 0 dB); drag a cell up or down for its level (the wheel scrolls the page, `Shift` sideways); a
+right click switches a send PRE or POST fader; a double-click removes it
+(a cue: the track leaves the cue mix). `Alt` + click sends the track's
+output to that bus (again: back to the master). A cell that would make a
+loop cannot be used. Escape or `Ctrl+Alt+X` goes back to the channels.
+Each change is one undo step.
+
+**Picked tracks act together.** With several tracks picked (`Ctrl` +
+click, `Shift` + click on their names), moving one's fader moves all of
+them by as many dB (their balance stays), the pan moves them by as much,
+and mute, solo and arm set them all; in every view, as one undo step.
+Hold `Alt` on the control to move only that track. The track menu of a
+picked track has **SEND n TRACKS TO >**: **NEW RETURN (NIRUVERB)** (a
+new reverb return and a send at -12 dB from each, one undo step) or a
+return there is (only the tracks not sending to it yet).
+
 ### Strip presets
 
 A strip preset (1.8.0) is a ready channel for one job: an ordered chain
@@ -4492,8 +4546,12 @@ the stage (and CPU in the status line in every view), from 85 % red
 **CPU and xruns.** Hover the CPU lamp at the top right: a popover shows
 the DSP load and the heaviest block, whether the tracks run on one
 core or on worker threads (and what one thread would need), the
-engine's and the UI's own CPU (% of one core), the three heaviest tracks
-and the three heaviest plugins (with their tracks), and the xruns with the time
+engine's and the UI's own CPU (% of one core), the three heaviest tracks,
+the **five heaviest plugins** (1.19: each with its track, its share of the
+audio block, its latency as PDC in frames and whether its track renders
+AHEAD or runs LIVE; a plugin over 25 % is amber, and when one live plugin
+alone is that heavy the popover suggests FREEZE on its track) and the
+xruns with the time
 of the last one and its likely cause (DSP overload with the heaviest
 track, blocks too short, Bluetooth, or the system or device being late
 while the DSP had room). A click pins it with RESET XRUNS (count from
