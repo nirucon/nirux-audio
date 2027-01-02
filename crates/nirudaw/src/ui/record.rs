@@ -4537,6 +4537,12 @@ impl RecordView {
         // 1.19 editx: the note and the padlock.
         if !ghost {
             self.ex_clip_marks(c, vr, clip, t, fg);
+            // 1.21 import: a clip from an MP3 or an Ogg file says so.
+            if let ClipData::Audio { ext, .. } = &clip.data {
+                if let Some(f) = &ext.lossy {
+                    self.lossy_badge(c, vr, f);
+                }
+            }
         }
     }
 

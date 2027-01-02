@@ -4,7 +4,8 @@
 //! The engine offers the takes of the record journal that the open
 //! project does not have (`FromEngine::Recover`). The dialog lists them
 //! (track, length, where it plays, when it was recorded, CUT SHORT for a
-//! take the engine stopped in), every one ticked:
+//! take the engine stopped in; 1.21: MIDI takes with their notes), every
+//! one ticked:
 //!
 //! - RECOVER ALL (`Enter`, the default): every take goes where it was
 //!   recorded, one undo step;
@@ -114,9 +115,16 @@ impl RecoverAsk {
 
     /// A row's words.
     pub fn row_text(o: &Offer) -> String {
+        // 1.21: MIDI takes say so, with their notes.
+        let midi = match (o.midi, o.notes) {
+            (false, _) => String::new(),
+            (true, 1) => " MIDI, 1 NOTE".into(),
+            (true, n) => format!(" MIDI, {n} NOTES"),
+        };
         let mut t = format!(
-            "{}{}  ·  {} long, at {}  ·  recorded {}",
+            "{}{}{}  ·  {} long, at {}  ·  recorded {}",
             o.track_name.to_uppercase(),
+            midi,
             if o.new_track { " (NEW TRACK)" } else { "" },
             clock(o.secs),
             clock(o.at_secs),
@@ -353,6 +361,7 @@ mod tests {
             at_secs: 62.25,
             when: 0,
             cut: true,
+            ..Default::default()
         }
     }
 
@@ -376,6 +385,13 @@ mod tests {
             "{t}"
         );
         assert!(t.contains("CUT SHORT"), "{t}");
+        assert!(!t.contains("MIDI"), "{t}");
+        // 1.21: a MIDI take says so, with its notes.
+        let mut m = offer("recjournal/x.midi#2", "e2");
+        m.midi = true;
+        m.notes = 12;
+        let mt = RecoverAsk::row_text(&m);
+        assert!(mt.starts_with("VOCALS MIDI, 12 NOTES  ·"), "{mt}");
         // Enter: RECOVER ALL.
         let Out::Done(m) = a.clone().key(&KeyEvent::key(Key::Enter)) else {
             panic!()
@@ -410,6 +426,8 @@ mod tests {
         offers[1].new_track = true;
         offers[1].track_name = "Shaman drum".into();
         offers[2].cut = false;
+        offers[3].midi = true;
+        offers[3].notes = 48;
         let mut a = RecoverAsk::new(offers);
         a.on[3] = false;
         a.row = 3;

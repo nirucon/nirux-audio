@@ -1,7 +1,9 @@
 //! 1.11.0 proj in the engine: several audio files dropped at once are
 //! decoded on a worker thread (whole files, up to `LONG_FRAMES`), with
 //! progress, so neither the engine nor the UI waits; then they go in as
-//! one undo step (`dropimport::plan`).
+//! one undo step (`dropimport::plan`). 1.21: one file dropped on a track
+//! too (`ToEngine::Import`), and MP3 and Ogg Vorbis come in gapless,
+//! named from their title tag, with the LOSSY badge.
 use super::*;
 use crate::dropimport::{ImportMode, Imported};
 
@@ -26,16 +28,19 @@ pub(super) fn decode_all(
     let mut out = Vec::with_capacity(n);
     for (k, path) in paths.iter().enumerate() {
         progress(k, n);
-        let one = crate::engine::media::import(dir, path, rate).and_then(|rel| {
-            let m = Media::open(&dir.join(&rel))?;
+        let one = crate::engine::media::import_file(dir, path, rate).and_then(|f| {
+            let m = Media::open(&dir.join(&f.file))?;
             Ok(Imported {
-                stem: path
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
-                file: rel,
+                // 1.21: a compressed file's title tag names it.
+                stem: f.title.unwrap_or_else(|| {
+                    path.file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                }),
+                file: f.file,
                 frames: m.frames,
                 channels: m.channels,
+                lossy: f.lossy,
             })
         });
         out.push(one.map_err(|e| format!("{}: {e}", path.display())));
@@ -162,6 +167,88 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // 1.21 import
+    fn fixture(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../niruaudio/tests/fixtures/gapless")
+            .join(name)
+    }
+
+    /// Where the fixtures' 2 kHz burst (encoded at 0.2 s, 20 ms long) is
+    /// in `x` at `rate` against 0.2 s (samples).
+    fn burst_lag(x: &[f32], rate: u32) -> i64 {
+        let (b, l) = (rate as usize / 5, rate as usize / 50);
+        let t: Vec<f64> = (0..l)
+            .map(|k| {
+                let w = 0.5 - 0.5 * (2.0 * std::f64::consts::PI * k as f64 / l as f64).cos();
+                (2.0 * std::f64::consts::PI * 2000.0 * k as f64 / rate as f64).sin() * w
+            })
+            .collect();
+        (-2500i64..=2500)
+            .filter(|lag| b as i64 + lag >= 0 && (b as i64 + lag) as usize + l <= x.len())
+            .map(|lag| {
+                let at = (b as i64 + lag) as usize;
+                let s: f64 = t.iter().zip(&x[at..]).map(|(a, v)| a * *v as f64).sum();
+                (s, lag)
+            })
+            .fold((f64::MIN, 0), |a, b| if b.0 > a.0 { b } else { a })
+            .1
+    }
+
+    #[test]
+    fn mp3_and_ogg_drops_come_in_gapless_named_from_their_tags_and_lossy() {
+        let d = std::env::temp_dir().join(format!("nirudaw-imp-lossy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let files = [
+            "cbr44s.mp3",
+            "vbr48m.mp3",
+            "mpeg2-22m.mp3",
+            "vorb44s.ogg",
+            "vorb48m.ogg",
+            "opus48m.opus",
+        ];
+        let paths: Vec<PathBuf> = files.iter().map(|f| fixture(f)).collect();
+        let originals: Vec<Vec<u8>> = paths.iter().map(|p| std::fs::read(p).unwrap()).collect();
+        let r = decode_all(&d, &paths, 48_000, &mut |_, _| {});
+        // (name, channels): half a second each, at the project's rate.
+        let want = [
+            ("Night Hymn", 2, "MP3"),
+            ("vbr48m", 1, "MP3"),
+            ("mpeg2-22m", 1, "MP3"),
+            ("Frost Over the Barrow", 2, "OGG VORBIS"),
+            ("vorb48m", 1, "OGG VORBIS"),
+        ];
+        for (k, (stem, chans, lossy)) in want.iter().enumerate() {
+            let f = r[k].as_ref().unwrap();
+            assert_eq!(f.stem, *stem, "{}", files[k]);
+            assert_eq!(f.channels, *chans, "{}", files[k]);
+            assert_eq!(f.lossy.as_deref(), Some(*lossy), "{}", files[k]);
+            assert_eq!(
+                f.frames, 24_000,
+                "{}: the encoded length at 48 kHz",
+                files[k]
+            );
+            let m = Media::open(&d.join(&f.file)).unwrap();
+            let x: Vec<f32> = (0..m.frames).map(|i| m.sample(i, 0)).collect();
+            assert_eq!(burst_lag(&x, 48_000), 0, "{}: on the same sample", files[k]);
+        }
+        // Opus: said, the others still come in.
+        assert!(r[5].as_ref().unwrap_err().contains("Opus"), "{:?}", r[5]);
+        // The originals are untouched.
+        for (p, b) in paths.iter().zip(originals) {
+            assert_eq!(std::fs::read(p).unwrap(), b);
+        }
+        // A WAV is no lossy source and keeps its file name.
+        let mono: Vec<f32> = (0..4800).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
+        let w = d.join("Plain.wav");
+        crate::engine::media::write_wav_f32(&w, 48_000, &[&mono]).unwrap();
+        let r = decode_all(&d, &[w], 48_000, &mut |_, _| {});
+        let f = r[0].as_ref().unwrap();
+        assert_eq!((f.stem.as_str(), f.lossy.as_deref()), ("Plain", None));
+        let _ = std::fs::remove_dir_all(d);
+    }
 
     #[test]
     fn files_decode_in_order_with_progress_and_errors_say_which() {

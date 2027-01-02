@@ -402,6 +402,10 @@ struct Recording {
     journal: Option<String>,
     /// A failing second copy was said.
     second_warned: bool,
+    // 1.21 recover
+    /// The MIDI events and punches already in the journal.
+    journal_events: usize,
+    journal_punches: usize,
 }
 
 struct LiveRec {
@@ -2943,6 +2947,8 @@ impl Engine {
             rehearse,
             journal: None,
             second_warned: false,
+            journal_events: 0,
+            journal_punches: 0,
         });
         // 1.20 recover: the journal knows where this records, before a
         // sample is written.
@@ -3347,48 +3353,29 @@ impl Engine {
         }
         // MIDI on the fly: the span punched in.
         if r.fly && r.punch.is_none() {
-            let ins: Vec<i64> = r.punches.iter().filter(|p| p.1).map(|p| p.0).collect();
-            let outs: Vec<i64> = r.punches.iter().filter(|p| !p.1).map(|p| p.0).collect();
-            if let Some(a) = ins.first() {
-                let b = outs.last().copied().filter(|b| b > a);
-                if let Some(b) = b {
-                    r.punch = Some((tm.sample_to_beat(*a as f64), tm.sample_to_beat(b as f64)));
-                }
+            if let Some(p) = crate::recjournal::fly_punch(&tm, &r.punches) {
+                r.punch = Some(p);
             }
         }
+        // 1.21 recover: the rest of the MIDI into the journal first.
+        journal_midi(&self.dir, &mut r);
         if !r.retake && r.started {
-            let rq = self.project.click.rec_quantize;
-            let over = self.project.click.midi_over;
-            // MERGE records loop passes into one take (a loop builds up).
-            let take_each = take_each && over != crate::overdub::MERGE;
-            let range = midi_range(&tm, &r, md);
-            for track in &r.midi_tracks {
-                if let Some(mut c) = midi_clip(&tm, &r, md, take_each) {
-                    if rq > 0.0 {
-                        crate::notetools::record_quantize(&mut c, rq);
-                    }
-                    let merged = self
-                        .project
-                        .track(*track)
-                        .and_then(|t| crate::overdub::over(t, &c, over, range, &tm));
-                    // A punch inside a MIDI clip: a new take on it, comped in.
-                    let take = (merged.is_none() && r.punch.is_some() && over == 0)
-                        .then(|| {
-                            self.project
-                                .track(*track)
-                                .and_then(|t| midi_punch_take(t, &c))
-                        })
-                        .flatten();
-                    match (merged, take) {
-                        (Some(set), _) => ops.extend(set),
-                        (None, Some(n)) => punched.push(Op::SetClip { clip: n }),
-                        (None, None) => ops.push(Op::AddClip {
-                            track: *track,
-                            clip: c,
-                        }),
-                    }
-                }
-            }
+            let (o, p) = crate::recjournal::midi_ops(
+                &self.project,
+                &tm,
+                &r.events,
+                &journal_geom(&r),
+                &r.midi_tracks,
+                &crate::recjournal::MidiHow {
+                    md,
+                    rq: self.project.click.rec_quantize,
+                    over: self.project.click.midi_over,
+                    take_each,
+                },
+            );
+            kept_any |= !(o.is_empty() && p.is_empty());
+            ops.extend(o);
+            punched.extend(p);
         }
         for f in files {
             let _ = crate::engine::media::Peaks::for_file(&self.dir.join(&f));
@@ -3522,7 +3509,7 @@ impl Engine {
     /// The record journal's entry for the recording that starts now.
     fn journal_begin(&mut self) {
         let Some(r) = self.rec.as_ref() else { return };
-        if r.rehearse || r.writers.is_empty() {
+        if r.rehearse || (r.writers.is_empty() && r.midi_tracks.is_empty()) {
             return;
         }
         let d_rt = self.audio.round_trip();
@@ -3561,6 +3548,31 @@ impl Engine {
             started: false,
             ended: false,
             tracks,
+            // 1.21 recover: the MIDI played goes to a file of its own.
+            midi: (!r.midi_tracks.is_empty()).then(|| crate::recjournal::JMidi {
+                file: crate::recjournal::midi_file(&id),
+                tracks: r
+                    .midi_tracks
+                    .iter()
+                    .map(|t| crate::recjournal::JMidiTrack {
+                        track: *t,
+                        name: self
+                            .project
+                            .track(*t)
+                            .map(|x| x.name.clone())
+                            .unwrap_or_default(),
+                        plugin: self
+                            .project
+                            .track(*t)
+                            .and_then(|x| x.instrument.as_ref())
+                            .map(|s| s.plugin.clone()),
+                    })
+                    .collect(),
+                md: self.audio.out_latency() + self.host.mix_delay as i64,
+                rq: self.project.click.rec_quantize,
+                over: self.project.click.midi_over,
+                fly: r.fly,
+            }),
         };
         // On the journal's thread: the recording starts at once.
         crate::recjournal::begin_later(&self.dir, e);
@@ -3627,7 +3639,12 @@ impl Engine {
             let r = crate::recjournal::recover_ops(&self.dir, &self.project, &picks);
             let n = r.placed;
             if !r.ops.is_empty() {
-                for f in picks.iter().map(|p| p.1.clone()) {
+                // (1.21: a MIDI take has no audio file.)
+                for f in picks
+                    .iter()
+                    .map(|p| p.1.clone())
+                    .filter(|f| !f.starts_with("recjournal/"))
+                {
                     let _ = crate::engine::media::Peaks::for_file(&self.dir.join(&f));
                     self.broadcast(&FromEngine::Media { file: f });
                 }
@@ -5939,6 +5956,10 @@ impl Engine {
             self.last_status = st;
         }
         self.send_rec_live();
+        // 1.21 recover: the MIDI played since, into the journal.
+        if let Some(r) = self.rec.as_mut() {
+            journal_midi(&self.dir, r);
+        }
     }
 
     /// What the recording added since the last time (the growing clips).
@@ -6694,7 +6715,14 @@ impl Engine {
                 if crate::smf::is_midi_file(&path) {
                     self.import_midi(&path, Some(track), beat)
                 } else {
-                    self.import(&path, track, beat)
+                    // 1.21: decoded on the import thread like a drop of
+                    // several (MP3 and Ogg gapless, with the LOSSY badge).
+                    self.import_files(
+                        vec![path],
+                        Some(track),
+                        beat,
+                        crate::dropimport::ImportMode::Sequence,
+                    )
                 }
             }
             ToEngine::ImportMidi { path, track, beat } => self.import_midi(&path, track, beat),
@@ -9623,50 +9651,6 @@ impl Engine {
         }
     }
 
-    fn import(&mut self, path: &Path, track: u32, beat: f64) {
-        let rate = self.audio.rate();
-        let rel = match crate::engine::media::import(&self.dir, path, rate) {
-            Ok(r) => r,
-            Err(e) => return self.message(&format!("Import: {e}"), true),
-        };
-        let frames = match Media::open(&self.dir.join(&rel)) {
-            Ok(m) => m.frames,
-            Err(e) => return self.message(&format!("Import: {e}"), true),
-        };
-        let name = path
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let clip = Clip {
-            color: None,
-            comp: Vec::new(),
-            x: Default::default(),
-            id: 0,
-            start: beat.max(0.0),
-            name,
-            mute: false,
-            take: 0,
-            data: ClipData::Audio {
-                frames,
-                takes: vec![AudioTake {
-                    file: rel.clone(),
-                    src: 0,
-                }],
-                fade_in: 0,
-                fade_out: 0,
-                gain_db: 0.0,
-                fade_curve: 0,
-                looped: None,
-                ext: Default::default(),
-            },
-        };
-        if let Some(l) = &self.mirror.leader {
-            l.media(&rel);
-        }
-        self.broadcast(&FromEngine::Media { file: rel });
-        self.apply(Op::AddClip { track, clip }, None);
-    }
-
     /// A standard MIDI file in: one undo step (new tracks, clips and,
     /// on a project with no clips yet, the file's tempo and meters).
     /// A part from another project (1.4.1): its audio files are copied
@@ -10705,6 +10689,28 @@ fn audio_clip(
 }
 
 // 1.20 recover
+/// 1.21 recover: the MIDI events and punches `r` has that its journal
+/// file does not, appended to it on the journal's thread (the audio
+/// thread only pushes them to its queue; this is the engine's thread).
+fn journal_midi(dir: &Path, r: &mut Recording) {
+    if r.journal.is_none() || r.midi_tracks.is_empty() {
+        return;
+    }
+    let (e0, p0) = (
+        r.journal_events.min(r.events.len()),
+        r.journal_punches.min(r.punches.len()),
+    );
+    if e0 == r.events.len() && p0 == r.punches.len() {
+        return;
+    }
+    let text = crate::recjournal::midi_lines(&r.events[e0..], &r.punches[p0..]);
+    r.journal_events = r.events.len();
+    r.journal_punches = r.punches.len();
+    if let Some(id) = &r.journal {
+        crate::recjournal::append_later(dir, &crate::recjournal::midi_file(id), text);
+    }
+}
+
 /// What the record journal keeps of where `r` records.
 fn journal_geom(r: &Recording) -> crate::recjournal::Geom {
     crate::recjournal::Geom {
@@ -11051,147 +11057,15 @@ fn punch_plan(
     })
 }
 
-/// A MIDI punch (`c`, recorded over the punch range) inside one MIDI
-/// clip of `t`: that clip with the punch's takes added (lined up) and
-/// the newest comped in over the range. None when no clip holds it.
-fn midi_punch_take(t: &Track, c: &Clip) -> Option<Clip> {
-    let ClipData::Midi { len, takes, .. } = &c.data else {
-        return None;
-    };
-    let (a, b) = (c.start, c.start + len);
-    let host = t
-        .clips
-        .iter()
-        .rev()
-        .filter(|x| !x.mute && x.loop_len().is_none())
-        .find(|x| match &x.data {
-            ClipData::Midi { len: hl, .. } => x.start <= a + 1e-9 && x.start + hl >= b - 1e-9,
-            _ => false,
-        })?;
-    let mut n = (**host).clone();
-    let off = a - host.start;
-    let ClipData::Midi { takes: ht, .. } = &mut n.data else {
-        return None;
-    };
-    if ht.is_empty() {
-        return None;
-    }
-    for tk in takes {
-        let mut tk = tk.clone();
-        for q in tk.notes.iter_mut() {
-            q.0 += off;
-        }
-        for l in tk.cc.iter_mut() {
-            for p in l.points.iter_mut() {
-                p.0 += off;
-            }
-        }
-        ht.push(tk);
-    }
-    let k = n.takes() - 1;
-    crate::comp::swipe(&mut n, off, off + len, k);
-    Some(n)
-}
-
 fn stack_take(old: &Clip, new: &Clip) -> Option<Clip> {
     crate::recjournal::stack_take(old, new)
 }
 
-/// The clip of the MIDI recorded (moved earlier by the output latency
-/// `md`; loop passes as takes; trimmed to the punch range).
+/// The clip of the MIDI recorded (`recjournal::midi_clip`: 1.21 recover
+/// makes the same clip from the journal).
+#[cfg(test)]
 fn midi_clip(tm: &TempoMap, r: &Recording, md: i64, take_each: bool) -> Option<Clip> {
-    if r.events.is_empty() {
-        return None;
-    }
-    let beat = |s: i64| tm.sample_to_beat((s - md).max(0) as f64);
-    let clip = |start: f64, len: f64, takes: Vec<MidiTake>| Clip {
-        color: None,
-        comp: Vec::new(),
-        x: Default::default(),
-        id: 0,
-        start,
-        name: "rec".into(),
-        mute: false,
-        take: takes.len().saturating_sub(1),
-        data: ClipData::Midi {
-            len,
-            takes,
-            looped: None,
-        },
-    };
-    if let (Some((ls, le)), false) = (r.loop_range, r.looped.is_empty()) {
-        let (lb, eb) = (tm.sample_to_beat(ls as f64), tm.sample_to_beat(le as f64));
-        let len = eb - lb;
-        let passes = r.looped.len() + 1;
-        let mut takes = Vec::new();
-        for k in 0..passes {
-            let ev: Vec<(f64, [u8; 3])> = r
-                .events
-                .iter()
-                .filter(|e| e.2 == k)
-                .map(|e| (beat(e.0) - lb, e.1))
-                .collect();
-            let t = midi_take(&ev, len);
-            if !t.notes.is_empty() {
-                takes.push(t);
-            }
-        }
-        if !take_each && takes.len() > 1 {
-            takes = takes.split_off(takes.len() - 1);
-        }
-        return (!takes.is_empty()).then(|| clip(lb, len, takes));
-    }
-    // FROM CURSOR with handles: notes in the count-in count only when
-    // they come in at most a beat early (the player came in early).
-    let early = r
-        .cue
-        .map(|c| tm.sample_to_beat((c - md).max(0) as f64) - 1.0);
-    let kept: Vec<&(i64, [u8; 3], usize)> = r
-        .events
-        .iter()
-        .filter(|e| early.is_none_or(|b| beat(e.0) >= b))
-        .collect();
-    let first_ev = kept.first()?;
-    let first = beat(r.cue.unwrap_or(r.start).min(first_ev.0));
-    let (start, end) = match r.punch {
-        Some((a, b)) => (a, b),
-        None => {
-            let last = kept.iter().map(|e| beat(e.0)).fold(first, f64::max);
-            let s = if tm.free {
-                first.floor()
-            } else {
-                tm.bar_start(tm.bar_of(first).0)
-            };
-            let e = if tm.free {
-                (last + 1.0).ceil()
-            } else {
-                tm.next_bar_line(last + 1e-6)
-            };
-            (s, e)
-        }
-    };
-    let ev: Vec<(f64, [u8; 3])> = kept
-        .iter()
-        .map(|e| (beat(e.0) - start, e.1))
-        .filter(|e| e.0 >= 0.0 && e.0 < end - start)
-        .collect();
-    let t = midi_take(&ev, end - start);
-    (!t.notes.is_empty()).then(|| clip(start, end - start, vec![t]))
-}
-
-/// The time a MIDI recording played over (beats): the punch range, the
-/// loop when it looped, else from where it started to its last message.
-fn midi_range(tm: &TempoMap, r: &Recording, md: i64) -> (f64, f64) {
-    let beat = |s: i64| tm.sample_to_beat((s - md).max(0) as f64);
-    if let Some(p) = r.punch {
-        return p;
-    }
-    if let (Some((ls, le)), false) = (r.loop_range, r.looped.is_empty()) {
-        return (tm.sample_to_beat(ls as f64), tm.sample_to_beat(le as f64));
-    }
-    let a = beat(r.cue.unwrap_or(r.start));
-    let b = r.events.iter().map(|e| beat(e.0)).fold(a, f64::max);
-    (a, b + 1e-6)
+    crate::recjournal::midi_clip(tm, &r.events, &journal_geom(r), md, take_each)
 }
 
 /// The lock that keeps one engine per socket.
@@ -12087,6 +11961,8 @@ mod tests {
             rehearse: false,
             journal: None,
             second_warned: false,
+            journal_events: 0,
+            journal_punches: 0,
         }
     }
 

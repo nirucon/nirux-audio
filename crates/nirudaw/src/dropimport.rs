@@ -32,6 +32,8 @@ pub struct Imported {
     pub file: String,
     pub frames: u64,
     pub channels: usize,
+    /// 1.21: from a lossy file (its format): the clip's LOSSY badge.
+    pub lossy: Option<String>,
 }
 
 /// The files in name order (natural: "2" before "10").
@@ -201,7 +203,10 @@ fn clip_of(f: &Imported, start: f64) -> Clip {
             gain_db: 0.0,
             fade_curve: 0,
             looped: None,
-            ext: Default::default(),
+            ext: AudioExt {
+                lossy: f.lossy.clone(),
+                ..Default::default()
+            },
         },
     }
 }
@@ -268,11 +273,11 @@ pub fn plan(
                 at = after(tm, at, f.frames);
             }
             let tname = b.q.track(id).map(|t| t.name.clone()).unwrap_or_default();
-            format!(
-                "{} {} one after another on {tname}",
-                files.len(),
-                if files.len() == 1 { "file" } else { "files" }
-            )
+            match files {
+                // 1.21: one file dropped on a track.
+                [f] => format!("{} imported on {tname}", f.stem),
+                _ => format!("{} files one after another on {tname}", files.len()),
+            }
         }
         ImportMode::Tracks => {
             let mut fresh = 0;
@@ -394,6 +399,7 @@ mod tests {
             file: format!("media/{stem}.wav"),
             frames,
             channels,
+            lossy: None,
         }
     }
 
@@ -463,6 +469,57 @@ mod tests {
         apply(&mut r, &op).unwrap();
         let names: Vec<&str> = r.tracks.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(names, ["GTR", "VOX", "Kick", "OH L", "Snare", "VERB"]);
+    }
+
+    // 1.21 import
+    #[test]
+    fn one_file_on_a_track_goes_there_and_a_lossy_one_is_marked() {
+        let mut p = proj();
+        let tm = TempoMap::new(&p.time, 48_000);
+        let vox = p.tracks[1].id;
+        let mut mp3 = f("Night Hymn", 24_000, 2);
+        mp3.lossy = Some("MP3".into());
+        let (op, say) = plan(
+            &p,
+            &tm,
+            &[mp3.clone()],
+            Some(vox),
+            2.0,
+            ImportMode::Sequence,
+        )
+        .unwrap();
+        assert_eq!(say, "Night Hymn imported on VOX");
+        apply(&mut p, &op).unwrap();
+        let c = &p.tracks[1].clips[0];
+        assert_eq!((c.name.as_str(), c.start), ("Night Hymn", 2.0));
+        let ClipData::Audio { ext, .. } = &c.data else {
+            panic!()
+        };
+        assert_eq!(ext.lossy.as_deref(), Some("MP3"));
+        // Over a clip there too (as an import on a track always did).
+        let (op, _) = plan(
+            &p,
+            &tm,
+            &[f("wav", 100, 1)],
+            Some(vox),
+            2.0,
+            ImportMode::Sequence,
+        )
+        .unwrap();
+        apply(&mut p, &op).unwrap();
+        assert_eq!(p.tracks[1].clips.len(), 2);
+        let ClipData::Audio { ext, .. } = &p.tracks[1].clips[1].data else {
+            panic!()
+        };
+        assert!(ext.lossy.is_none() && ext.is_plain());
+        // The badge field is not written for other clips (1.20 projects
+        // stay as they were) and reads back.
+        let s = serde_json::to_string(&p.tracks[1].clips[1].data).unwrap();
+        assert!(!s.contains("lossy"), "{s}");
+        let s = serde_json::to_string(&p.tracks[1].clips[0].data).unwrap();
+        assert!(s.contains("\"lossy\":\"MP3\""), "{s}");
+        let back: ClipData = serde_json::from_str(&s).unwrap();
+        assert_eq!(back, p.tracks[1].clips[0].data);
     }
 
     #[test]
