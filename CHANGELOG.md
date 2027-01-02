@@ -131,6 +131,16 @@
   come from `REAL_HOME` (`--real-home`), by default the account's home,
   also when `HOME` is overridden; `--dry-run`. Test:
   `tests/reaper-compare.sh`.
+## Unreleased
+
+### Fixes
+
+- **NIRUSMARTEQ**: LEARN, the role and style pickers, the band list and
+  the curve handles took no click and showed no hover in the editor (the
+  knobs and the preset list worked). The displays looked the point up as
+  if it were absolute, but the editor gives it relative to the display.
+  A learn thread made again over the same state also keeps its wake-up
+  now (an old instance's end no longer removes the new one's).
 
 ## 0.70.0 (2027-01-02, NIRUDAW 1.20.0)
 

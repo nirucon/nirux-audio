@@ -865,7 +865,11 @@ fn take_typed(s: &Shared) {
     }
 }
 
+/// The mouse in display `id`: `x`, `y` are relative to `r`, as the editor
+/// sends them (`Plugin::display_mouse`). The spots are laid out in the
+/// editor's logical pixels, so the point is made absolute first.
 pub fn mouse(id: u32, ev: MouseEvent, x: f32, y: f32, r: R, s: &Shared) -> bool {
+    let (x, y) = (r.x + x, r.y + y);
     let spot = spot_at(id, x, y, r, s);
     match ev {
         MouseEvent::Move => {
@@ -1006,8 +1010,9 @@ fn toggle_band(s: &Shared, b: usize) {
     s.edit(band(b, B_ON), if on { 0.0 } else { 1.0 }, Gesture::Single);
 }
 
+/// Hover help for display `id`; `x`, `y` relative to `r` (as in `mouse`).
 pub fn help(id: u32, x: f32, y: f32, r: R, s: &Shared) -> Option<String> {
-    let sp = spot_at(id, x, y, r, s)?;
+    let sp = spot_at(id, r.x + x, r.y + y, r, s)?;
     Some(match sp {
         Spot::Handle(b) => format!(
             "Band {}: drag for frequency and gain, wheel for Q, double-click on or off",
