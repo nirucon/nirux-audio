@@ -25,7 +25,7 @@ into NIRUDAW. Editor 980 x 650 logical pixels. Latency 0.
 | `src/params.rs` | The parameter table: 42 globals and 16 parts of 34 (append only) |
 | `src/layout.rs`, `src/ui.rs` | The editor: MAIN, PARTS (a page per part), FX, ERA; the LCD, the part cells, the voice list, the pixel scene |
 | `src/presets.rs`, `presets/` | 59 factory presets |
-| `src/tests.rs` | The tests (table, bank, presets, ROM determinism and format, every voice, routing, splits, outputs, eras, own samples, layout) and two run by hand: `survey` (levels and loop joins) and `cpu_sixteen_parts` |
+| `src/tests.rs` | The tests (table, bank, presets, ROM determinism and format, every voice, routing, splits, outputs, eras, own samples, CC0 pack links, the song kits' channels, layout) and two run by hand: `survey` (levels and loop joins) and `cpu_sixteen_parts` |
 
 ## The ROM
 
@@ -51,7 +51,20 @@ a process.
 The cache need not follow the owner between computers (NIRUVAULT): it is
 made again on first use. The user sample folder
 `~/.local/share/nirux-audio/nirudds/samples` holds the owner's own files
-and may be synced like the other sample libraries.
+and may be synced like the other sample libraries. The loader links
+every `NIRU-CC0-*` pack of `~/Music/Instruments/CC0 Instruments/` into
+it (a symbolic link per pack, once, never over the player's own file),
+so the Own sample browser's Library shows the CC0 dungeon pack; its SFZ
+files load like any other.
+
+## Channel layout
+
+INIT and the three song kits follow NIRUOMEN's DUNGEON channels: melody
+1, chords 2, bass 3, pedal or drone 4, fanfare brass 5, second lead 6,
+and drums on 10, where parts 10 to 14 share channel 10 by key range
+(war drums 35 and 36, snare 38, timpani 41 to 43, crash 49, gong 52).
+Parts 7 to 9, 15 and 16 are extras on their own channels. The other
+performances are KEYBOARD patches (one track plays them all).
 
 ## Stable ids for other tracks
 

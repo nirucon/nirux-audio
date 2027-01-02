@@ -16,6 +16,61 @@ use std::path::{Path, PathBuf};
 
 /// The library folder under `~/.local/share/nirux-audio/`.
 pub const LIBRARY: &str = "nirudds/samples";
+
+/// Sample packs made for NIRUDDS outside its library, linked into it so
+/// the browser's Library shows them: every `NIRU-CC0-*` folder of the
+/// CC0 instrument collection (`~/Music/Instruments/CC0 Instruments`).
+pub const PACK_HOME: &str = "Music/Instruments/CC0 Instruments";
+
+/// Link the packs of `home`'s [`PACK_HOME`] into `library` (a symbolic
+/// link per pack, made once, never over a file of the player's). Returns
+/// the links made. Nothing is made when there are no packs.
+pub fn link_packs(home: &Path, library: &Path) -> Vec<PathBuf> {
+    let mut made = Vec::new();
+    let Ok(rd) = std::fs::read_dir(home.join(PACK_HOME)) else {
+        return made;
+    };
+    let mut packs: Vec<PathBuf> = rd
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_dir()
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("NIRU-CC0-"))
+        })
+        .collect();
+    packs.sort();
+    for pack in packs {
+        let Some(name) = pack.file_name() else {
+            continue;
+        };
+        let link = library.join(name);
+        if link.symlink_metadata().is_ok() {
+            continue;
+        }
+        if std::fs::create_dir_all(library).is_err() {
+            break;
+        }
+        #[cfg(unix)]
+        if std::os::unix::fs::symlink(&pack, &link).is_ok() {
+            made.push(link);
+        }
+    }
+    made
+}
+
+/// [`link_packs`] for the player's home and NIRUDDS' library, once per
+/// process (the loader thread calls it, never the audio thread).
+pub fn link_packs_once() {
+    static DONE: std::sync::Once = std::sync::Once::new();
+    DONE.call_once(|| {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        if let (Some(home), Some(lib)) = (home, niruaudio::files::library_dir(LIBRARY)) {
+            link_packs(&home, &lib);
+        }
+    });
+}
 /// What the file browser offers.
 pub const EXTS: &[&str] = &["sfz", "sf2", "wav", "flac", "aif", "aiff", "ogg"];
 /// The most frames (per channel) a part's sample may hold: about 12

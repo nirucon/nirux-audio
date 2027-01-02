@@ -137,7 +137,18 @@ impl Plugin for NiruDds {
     fn new(sr: f32, _max_block: usize, shared: Arc<Shared>) -> Self {
         let sr = sr.max(8000.0);
         let hand = Arc::new(Hand::new());
-        let engine = Engine::new(sr, shared.clone(), hand.clone());
+        let mut engine = Engine::new(sr, shared.clone(), hand.clone());
+        // Voices already made (in memory or in the disk cache) are there
+        // from the first block; the loader makes the rest.
+        let want = loader::wanted(&shared.snapshot());
+        for v in 0..voices::COUNT {
+            if loader::has(&want, v) && rom::cached(v) {
+                if let Some(r) = rom::factory(v) {
+                    engine.roms[v] = Some(r);
+                    hand.handed.set(v);
+                }
+            }
+        }
         let loader = loader::spawn(shared.clone(), hand.clone());
         NiruDds {
             engine,
@@ -184,6 +195,9 @@ impl Plugin for NiruDds {
     }
     fn lcd_note(shared: &Shared) -> String {
         ui::lcd_note(shared)
+    }
+    fn reduction_db(&self) -> f32 {
+        self.engine.master.reduction_db
     }
     fn tail_samples(&self) -> u32 {
         if self.shared.get(params::REV_FREEZE) >= 0.5 {

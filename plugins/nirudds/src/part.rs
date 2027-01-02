@@ -582,8 +582,11 @@ impl Part {
             let b = self.lfo_b.sin() as f32;
             self.vib[k] = vib_own * a + vib_part * b;
             self.trem[k] = 1.0 - s.tremolo * 0.5 * (1.0 + b);
-            self.lfo_a = (self.lfo_a + da) % std::f64::consts::TAU;
-            self.lfo_b = (self.lfo_b + db) % std::f64::consts::TAU;
+            // The last step of a short chunk moves only as far as its
+            // samples: the LFOs run at their rate whatever the block size.
+            let frac = ((m - k * CTL).min(CTL)) as f64 / CTL as f64;
+            self.lfo_a = (self.lfo_a + da * frac) % std::f64::consts::TAU;
+            self.lfo_b = (self.lfo_b + db * frac) % std::f64::consts::TAU;
         }
         let mods = Mods {
             pitch: self.midi.bend * s.bend_semis,

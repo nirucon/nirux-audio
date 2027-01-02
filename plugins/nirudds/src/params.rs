@@ -185,12 +185,13 @@ const fn db(
     ParamInfo::float(key, name, short, min, max, d, Unit::Db)
 }
 
-/// The voice each part starts with (a new instance, INIT): a dungeon
-/// synth band (organ, strings, choir, horn, flute, harpsichord, timpani,
-/// war drums, bells, drone, bass, frame drum, lute, music box, wind,
-/// voices).
+/// The voice each part starts with (a new instance, INIT), on NIRUOMEN's
+/// DUNGEON layout: melody 1 (flute), chords 2 (organ), bass 3, drone 4,
+/// brass 5, second lead 6 (harpsichord), choir 7, strings 8, lute 9, war
+/// drums 10 (the drum channel), timpani, frame drum, bells, music box,
+/// wind and voices on 11 to 16.
 pub const PART_VOICE_DEFAULT: [usize; PARTS] = [
-    0, 26, 12, 40, 52, 64, 96, 139, 84, 108, 146, 97, 66, 77, 124, 25,
+    52, 0, 146, 108, 40, 64, 12, 26, 66, 139, 96, 97, 84, 77, 124, 25,
 ];
 
 macro_rules! part_rows {

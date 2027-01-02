@@ -1430,7 +1430,9 @@ played and takes those parts off the main output.
 (its root and loop from the `smpl` chunk or its name) or a folder of
 files named by their notes, through the same TVF, TVA, era and effects
 (voice USER SAMPLE, Own sample on the PARTS page). The library folder is
-`~/.local/share/nirux-audio/nirudds/samples`.
+`~/.local/share/nirux-audio/nirudds/samples`; the NIRU CC0 dungeon pack
+(`~/Music/Instruments/CC0 Instruments/NIRU-CC0-DUNGEON`, its SFZ files)
+shows up in it by itself.
 
 Pages: **MAIN** (the sixteen parts with level, pan and reverb), **PARTS**
 (a page per part, the voice list with `,` and `.` to step, `[` and `]` for
@@ -1439,7 +1441,10 @@ small pixel scene (a keep at night, torches that flicker with the music,
 fog that follows SPACE, snow, rain or embers with the ATMOS part) can be
 turned off. Presets: 32 performances (Classic Dungeon, Winter, Comfy,
 Black Metal Intro, Crypt And Ritual, Doom Intro, Death Industrial,
-Heavy, and three sixteen-part song kits) and 26 voice presets. CLAP and
+Heavy, and three sixteen-part song kits on NIRUOMEN's DUNGEON channels:
+melody 1, chords 2, bass 3, drone 4, brass 5, second lead 6, drums on 10
+with war drums on 35 and 36, snare 38, timpani 41 and 43, crash 49, gong
+52) and 26 voice presets. INIT uses the same layout. CLAP and
 VST3.
 
 [Notes](plugins/nirudds/NOTES.md)

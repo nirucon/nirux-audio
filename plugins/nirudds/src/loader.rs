@@ -214,7 +214,10 @@ pub fn spawn(shared: Arc<Shared>, hand: Arc<Hand>) -> Option<std::thread::JoinHa
     let h2 = hand.clone();
     let t = std::thread::Builder::new()
         .name("nirudds-loader".into())
-        .spawn(move || run(shared, h2))
+        .spawn(move || {
+            crate::user::link_packs_once();
+            run(shared, h2)
+        })
         .ok();
     if t.is_none() {
         hand.served.store(false, Ordering::Release);

@@ -29,6 +29,12 @@
 - Editor pages MAIN, PARTS (a page per part), FX and ERA, an LCD patch
   display, a voice list, and a small pixel scene that can be turned off.
 - 59 factory presets: 32 performances and 26 voice presets, plus Init.
+  The song kits and INIT follow NIRUOMEN's DUNGEON channel layout (melody
+  1, chords 2, bass 3, drone 4, brass 5, second lead 6, drums on 10:
+  war drums 35/36, snare 38, timpani 41/43, crash 49, gong 52).
+- The NIRU CC0 dungeon pack (`~/Music/Instruments/CC0 Instruments/NIRU-CC0-*`)
+  is linked into the NIRUDDS sample library, so the Own sample browser
+  finds its SFZ files in Library.
 
 ### NIRUDAW
 

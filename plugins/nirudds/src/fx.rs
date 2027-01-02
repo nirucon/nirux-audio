@@ -385,6 +385,7 @@ impl Master {
         let lim_rel = 1.0 - (-1.0 / (0.08 * self.sr)).exp();
         let mut deepest = 1.0f32;
         for i in 0..n {
+            let mut gain_now = 1.0f32;
             let mut a = self
                 .dark_hi
                 .tick(0, self.eq_hi.tick(0, self.eq_lo.tick(0, l[i])));
@@ -402,6 +403,7 @@ impl Master {
                 };
                 a *= g;
                 b *= g;
+                gain_now = g;
             }
             a *= master;
             b *= master;
@@ -415,11 +417,12 @@ impl Master {
                 }
                 a *= self.lim_env;
                 b *= self.lim_env;
-                deepest = deepest.min(self.lim_env);
+                gain_now *= self.lim_env;
                 // The last safety: a soft ceiling just under 0 dB.
                 a = niruaudio::engines::synth::dsp::ceiling(a, 0.98, 0.05);
                 b = niruaudio::engines::synth::dsp::ceiling(b, 0.98, 0.05);
             }
+            deepest = deepest.min(gain_now);
             l[i] = a;
             r[i] = b;
         }

@@ -706,3 +706,59 @@ fn cpu_sixteen_parts() {
     );
     assert!(peaks.iter().all(|p| *p > 0.0));
 }
+
+/// The song kits follow NIRUOMEN's DUNGEON channels: chords on 2, bass on
+/// 3, and on channel 10 each drum key reaches its own part.
+#[test]
+fn song_kits_follow_the_dungeon_channels() {
+    let text = crate::presets::FACTORY
+        .iter()
+        .find(|t| t.contains("name = \"Song Kit: Dungeon\""))
+        .unwrap();
+    let (_, vals) = niruaudio::preset::parse(&PARAMS, text);
+    let cases: [(u8, u8, usize); 7] = [
+        (1, 60, 1),  // chords, part 2
+        (2, 36, 2),  // bass, part 3
+        (9, 35, 9),  // war drum, part 10
+        (9, 38, 10), // snare, part 11
+        (9, 43, 11), // high timpani, part 12
+        (9, 49, 12), // crash, part 13
+        (9, 52, 13), // gong, part 14
+    ];
+    for (ch, key, part) in cases {
+        let mut r = rig();
+        for (i, v) in vals.iter().enumerate() {
+            r.s.set(i, *v);
+        }
+        let (_, _, peaks) = render(&mut r, 0.4, &[(0, on(0, key, 0.9, ch))]);
+        let sounding: Vec<usize> = (0..PARTS).filter(|p| peaks[*p] > 1e-4).collect();
+        assert_eq!(sounding, vec![part], "channel {} key {key}", ch + 1);
+    }
+}
+
+/// The CC0 packs are linked into the library once; a player's own file
+/// of the same name is never replaced.
+#[test]
+fn cc0_packs_are_linked_into_the_library() {
+    let home = scratch("home");
+    let lib = home.join(".local/share/nirux-audio/nirudds/samples");
+    // No packs: nothing is made, not even the library.
+    assert!(crate::user::link_packs(&home, &lib).is_empty());
+    assert!(!lib.exists());
+    let packs = home.join(crate::user::PACK_HOME);
+    std::fs::create_dir_all(packs.join("NIRU-CC0-DUNGEON/Organ")).unwrap();
+    std::fs::create_dir_all(packs.join("Other Pack")).unwrap();
+    std::fs::write(
+        packs.join("NIRU-CC0-DUNGEON/Organ/Organ.sfz"),
+        "<region> sample=a.wav\n",
+    )
+    .unwrap();
+    let made = crate::user::link_packs(&home, &lib);
+    assert_eq!(made, vec![lib.join("NIRU-CC0-DUNGEON")]);
+    assert!(lib.join("NIRU-CC0-DUNGEON/Organ/Organ.sfz").is_file());
+    assert!(!lib.join("Other Pack").exists());
+    // Again: nothing new.
+    assert!(crate::user::link_packs(&home, &lib).is_empty());
+    let found = niruaudio::files::list(&lib, crate::user::EXTS);
+    assert_eq!(found.len(), 1, "{found:?}");
+}
