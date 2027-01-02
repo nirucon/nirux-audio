@@ -26,6 +26,7 @@ pub mod json;
 pub mod library;
 pub mod meta;
 pub mod multi;
+pub mod ownsample;
 pub mod params;
 pub mod peaks;
 pub mod player;

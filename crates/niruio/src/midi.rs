@@ -562,6 +562,44 @@ impl VirtualKeys {
     }
 }
 
+impl VirtualKeys {
+    // 1.19 own instrument
+    /// Connect this port to the MIDI output `name` (a "client: port" name
+    /// as [`crate::clockout::outputs`] lists them, or a part of one, case
+    /// not minded): hardware is then played through it (NIRUSAMPLE's MIDI
+    /// autosampler). Returns the full name connected to.
+    pub fn connect_to(&self, name: &str) -> Result<String, String> {
+        let want = name.trim().to_lowercase();
+        if want.is_empty() {
+            return Err("no MIDI output chosen".into());
+        }
+        let connect = self
+            .api
+            .connect_to
+            .ok_or("snd_seq_connect_to is missing")?;
+        let ports = self.api.scan(self.seq);
+        let pick = ports
+            .iter()
+            .filter(|(client, _, cname, _, caps, _)| {
+                *client != 0
+                    && caps & (CAP_WRITE | CAP_SUBS_WRITE) == (CAP_WRITE | CAP_SUBS_WRITE)
+                    && cname != "Midi Through"
+            })
+            .map(|(c, p, cname, pname, ..)| (*c, *p, format!("{cname}: {pname}")))
+            .find(|(_, _, full)| {
+                let f = full.to_lowercase();
+                f == want || f.contains(&want)
+            })
+            .ok_or_else(|| format!("MIDI output {name} not found"))?;
+        // SAFETY: seq is open; our port exists.
+        let rc = unsafe { connect(self.seq, self.port, pick.0, pick.1) };
+        if rc < 0 && rc != -libc::EBUSY {
+            return Err(format!("cannot connect to {} ({rc})", pick.2));
+        }
+        Ok(pick.2)
+    }
+}
+
 impl Drop for VirtualKeys {
     fn drop(&mut self) {
         // SAFETY: closed once.
