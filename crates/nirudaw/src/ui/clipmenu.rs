@@ -657,6 +657,7 @@ pub fn rows_across(
         // 1.10.0 denoise
         Tool::Denoise,
         Tool::Hum,
+        Tool::Stems, // 1.21 stems
     ]
     .into_iter()
     .filter(|t| *t != Tool::BestTake || clip.takes() > 1)
@@ -1892,6 +1893,7 @@ mod tests {
                 "CLEAN UP",
                 "MIDI AND INSTRUMENTS",
                 "TEXTURE", // 1.10.0 texture
+                "STEMS",   // 1.21 stems
                 "CHANNELS",
                 "CROSSFADES"
             ]

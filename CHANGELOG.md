@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased (NIRUDAW 1.21)
+
+### Stem split
+
+- **STEM SPLIT** (PROCESS > STEMS on an audio clip, PROCESS SELECTION >
+  STEMS, TOOLS > AUDIO, COMMANDS): a finished recording split into
+  VOCALS, DRUMS, BASS and OTHER (MODEL 5 STEMS adds PIANO), added as
+  audio tracks in a folder NAME STEMS under the track, time-aligned to
+  the frame, the clip or selection muted (not deleted), one undo step.
+  The stems add up to the recording exactly (OTHER is the rest). It runs
+  on a worker thread at nice 19 with progress and CANCEL, never while
+  recording (it will not start, and waits while a recording runs), in
+  overlapping 12 s pieces; it refuses when the memory free is too little
+  and asks for a selection. A 4 minute song at 48 kHz takes about 25 s
+  with 8 threads on urdr (i7-11700K, busy with other builds), about a
+  minute on one core; memory peaks at about 0.9 GB.
+- The model is Spleeter's (Deezer Research, code and trained models
+  MIT), run by NIRUDAW's own Rust code (the U-Nets, a tiled matrix
+  product with AVX2/FMA when the CPU has it, the TensorFlow checkpoint
+  reader; the same results as TensorFlow to a few millionths). It is not
+  in the repository or the package: fetched once when asked for (146 MB
+  for 4 stems, 183 MB for 5) from Deezer's GitHub release with curl,
+  SHA-256 checked, into `~/.local/share/nirudaw/models/`
+  (`$NIRUDAW_STEMS_DIR`), offline after that.
+- `nirudaw stems [status|install 4|5|remove 4|5]` and `nirudaw stems
+  split FILE [--model 4|5] [--out DIR] [--threads N]`.
+- `tools/stems-ref.py`: TensorFlow's output of the nets for the tests
+  (developers only).
+
 ## 0.70.0 (2027-01-02, NIRUDAW 1.20.0)
 
 NIRUDAW 1.20: takes that survive a crash, recording without a click,

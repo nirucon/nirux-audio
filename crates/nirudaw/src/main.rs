@@ -49,6 +49,10 @@ const HELP: &str = "nirudaw: the lean DAW of the NIRUX audio suite
   nirudaw tempo-from DIR --tracks 'A,B' [--range BEAT:BEAT]... [--songs A,B]
                      [--smooth BARS] [--edges outside|inside] [--apply]
                              the tempo map from the playing on those tracks
+  nirudaw stems [status|install [4|5]|remove [4|5]]
+                             STEM SPLIT's models (fetched once, about 146 or 183 MB)
+  nirudaw stems split FILE [--model 4|5] [--out DIR] [--threads N]
+                             a file split into vocals, drums, bass, (piano,) other
   nirudaw bass-sounds [--reaper DIR]
                              the NIRUBASS sounds, their chains and the captures
                              they play here; --reaper: as REAPER FX chains in DIR
@@ -150,6 +154,7 @@ fn main() {
         Some("bass-sounds") => nirudaw::bass_sounds::cli(&rest), // 1.12.0 bass sounds
         Some("bass-follow") => nirudaw::bassfollow::cli::run(&rest), // 1.12.0 bass-follow
         Some("trigger") => nirudaw::trigger::cli::run(&rest),    // 1.13.0 trigger
+        Some("stems") => nirudaw::stems::cli::run(&rest),        // 1.21 stems
         Some("ctl") => control::ctl(&rest),
         Some("mcp") => nirudaw::assist::mcp::run(&rest),
         Some("assist") => nirudaw::assist::cli::run(&rest), // 1.6.0 core
