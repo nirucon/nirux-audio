@@ -4665,6 +4665,8 @@ mics. Static EQ, the same every time; nothing is analysed.
 | DARK AMBIENT | Dark ambient and death industrial: drones own the low end, pads above, industrial hits, a whisper or a narrating voice in a pocket | VERB Endless Void, DLY Tape Loop Decay |
 | PAGAN/RITUAL | Frame and shaman drums, rattles, natural instruments (flutes, lyres, fiddles, acoustic strings), chants and a narrating voice | VERB Stave Church, DLY Tape Echo Chants |
 | AMBIENT | Open pads and guitars, soft keys, a voice in front | VERB Frozen Choir, DLY Ambient Wash |
+| DUNGEON SYNTH | Dungeon synth (1.21): ORGAN, CHOIR, STRINGS, BRASS, LEAD (flutes, recorders, harpsichord), DRONE, DRUMS (war drums, timpani, gong) and ATMOS into DUNGEON BUS, a cassette (NIRUTAPE Lo-fi Cassette) and a slow glue | CRYPT The Abyss, CRYPT DLY BBD Murk |
+| DUNGEON WINTER | The same parts colder and wider: more low cut, the air left on strings and choir, a four-track tape on WINTER BUS | FROST Frozen Glacier, FROST DLY Frozen Loop |
 
 The metal kits have every part of a band: KICK, SNARE, TOMS, OVERHEADS,
 ROOM, DRUM BUS, BASS DI, BASS DRIVE, GUITAR WALL L and R, GUITAR LEAD,
@@ -4672,6 +4674,24 @@ GUITAR BUS, a lead vocal (VOCAL DARK in DOOM, VOCAL CLEAN in the others),
 VOCAL DOUBLE, VOCAL SCREAM, VOCAL BUS, PAD, DRONE and KEYS. A part may
 take other roles too (in PAGAN/RITUAL the FRAME DRUM takes the toms and a
 kick, NATURAL takes guitars and keys).
+
+The DUNGEON SYNTH kits (1.21) are made for NIRUDDS on its own tracks
+(multi-out) or one instrument per track, and for NIRUOMEN's DUNGEON mode.
+Their parts also know **words of their own**, tried before the roles
+(the kit file's `words`, optional): ORGAN, ORGEL, HARMONIUM; CHOIR, KÖR,
+CHANT, VOICES, AAH; STRINGS, STRÅK, VIOLIN, CELLO, FIOL; BRASS, HORN,
+TRUMPET, TROMBONE, TUBA, FANFARE, MÄSSING, LUR; FLUTE, FLÖJT, RECORDER,
+LEAD, MELODY, HARPSICHORD, CEMBALO, HARP; BORDUN, PEDAL, DRONE; TIMPANI,
+PAUKE, WAR DRUM, DRUM, TRUMMA, GONG, TAIKO, PERC; ATMOS, AMBIENCE, WIND,
+VIND, STORM, FOG, DIMMA, RAIN, REGN, FIELD, CAVE, GROTTA, NOISE, FX; and
+for the bus DUNGEON, DDS, NIRUDDS, SYNTH, ORCHESTRA, ORKESTER, KEYS. A PAD
+gets the strings, a bass the drone, drum tracks the DRUMS part. Each part
+sends to the kit's own big dark reverb (CRYPT or FROST, made when the
+project has no bus of that name) and the choir, brass, lead and
+atmosphere also to its murky delay. The NIRUSMARTEQ roles are keys
+(organ), chant (choir), pad (strings), synth (brass, lead), drone, perc,
+texture (atmosphere) and mix_bus (the bus), style DARK AMBIENT. The other
+kits and the roles of track names are exactly as in 1.20.
 
 **NIRUSMARTEQ** (1.20, see [NIRUSMARTEQ](#nirusmarteq-an-eq-that-listens-120)):
 each part names the role and style a smart EQ starts from (`smarteq` in
@@ -4697,7 +4717,8 @@ unit of its own, its analog tolerances, on purpose).
 
 The kit file (`kits::Kit`): `name`, `category`, `description`, `style`,
 `returns` (name, kind, effects, fader) and `parts`; a part is `role`,
-`also` (more roles), `names` (track names it was saved from), `strip` (a
+`also` (more roles), `names` (track names it was saved from), `words`
+(1.21, track-name words it takes first), `strip` (a
 whole strip preset), `bus` (the role of the bus it plays into),
 `smarteq` (`{"role": "kick", "style": "doom"}`, optional) and
 `balance_db` (optional). Every field but the name, the parts and a part's
