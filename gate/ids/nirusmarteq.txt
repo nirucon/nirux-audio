@@ -1,4 +1,4 @@
-0	Role	0	21	1
+0	Role	0	24	1
 1	Style	0	7	1
 2	Amount	0	100	0
 3	A/B Bypass	0	1	1
