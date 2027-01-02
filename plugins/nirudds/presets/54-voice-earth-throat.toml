@@ -1,0 +1,9 @@
+# The Earth Throat voice alone on part 1, in its own space.
+name = "Earth Throat"
+category = "Voice"
+
+[params]
+p01_voice = "EARTH THROAT"
+rev_type = "Cavern"
+space = 55
+darkness = 55

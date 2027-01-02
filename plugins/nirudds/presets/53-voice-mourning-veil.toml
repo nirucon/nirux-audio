@@ -1,0 +1,9 @@
+# The Mourning Veil voice alone on part 1, in its own space.
+name = "Mourning Veil"
+category = "Voice"
+
+[params]
+p01_voice = "MOURNING VEIL"
+rev_type = "Hall"
+space = 55
+darkness = 40

@@ -1,0 +1,586 @@
+0	MIDI Mode	0	2	1
+1	Selected Part	0	15	1
+2	Era	0	3	1
+3	Darkness	0	100	0
+4	Age	0	100	0
+5	Space	0	100	0
+6	Motion	0	100	0
+7	Reverb	0	3	1
+8	Reverb Time	500	30000	0
+9	Reverb Tone	0	100	0
+10	Reverb Predelay	0	250	0
+11	Reverb Freeze	0	1	1
+12	Reverb Return	-60	6	0
+13	Chorus	0	1	1
+14	Chorus Rate	0.05000000074505806	6	0
+15	Chorus Depth	0	100	0
+16	Chorus Return	-60	6	0
+17	Delay Time	20	2000	0
+18	Delay Sync	0	7	1
+19	Delay Feedback	0	100	0
+20	Delay Tone	0	100	0
+21	Delay Return	-60	6	0
+22	Cassette	0	1	1
+23	Wow	0	100	0
+24	Flutter	0	100	0
+25	Hiss	0	100	0
+26	Saturation	0	100	0
+27	Generation	0	3	1
+28	Master Low	-12	12	0
+29	Master High	-12	12	0
+30	Glue	0	100	0
+31	Limiter	0	1	1
+32	Master	-30	6	0
+33	Atmos	0	5	1
+34	Atmos Level	-40	6	0
+35	Atmos Tone	0	100	0
+36	Atmos Motion	0	100	0
+37	Atmos Reverb	0	100	0
+38	Scene	0	1	1
+39	Era Noise	0	100	0
+40	Era Output	0	100	0
+41	Bend Range	0	5	1
+42	Part 01 Voice	0	153	1
+43	Part 01 Layer	0	154	1
+44	Part 01 Layer Level	-24	6	0
+45	Part 01 Layer Tune	-24	24	0
+46	Part 01 MIDI Channel	0	16	1
+47	Part 01 Keyboard	0	1	1
+48	Part 01 Key Low	0	127	1
+49	Part 01 Key High	0	127	1
+50	Part 01 Octave	0	6	1
+51	Part 01 Transpose	0	24	1
+52	Part 01 Fine Tune	-50	50	0
+53	Part 01 Mode	0	2	1
+54	Part 01 Portamento	0	3000	0
+55	Part 01 Level	-60	6	0
+56	Part 01 Pan	-100	100	0
+57	Part 01 Mute	0	1	1
+58	Part 01 To Main	0	1	1
+59	Part 01 Cutoff	-100	100	0
+60	Part 01 Resonance	-100	100	0
+61	Part 01 Attack	-100	100	0
+62	Part 01 Decay	-100	100	0
+63	Part 01 Release	-100	100	0
+64	Part 01 Velocity	-100	100	0
+65	Part 01 LFO Rate	0.10000000149011612	12	0
+66	Part 01 Vibrato	0	100	0
+67	Part 01 Tremolo	0	100	0
+68	Part 01 LFO Delay	0	3000	0
+69	Part 01 EQ Low	-15	15	0
+70	Part 01 EQ High	-15	15	0
+71	Part 01 Drive	0	100	0
+72	Part 01 Reverb Send	0	100	0
+73	Part 01 Chorus Send	0	100	0
+74	Part 01 Delay Send	0	100	0
+75	Part 01 Era	0	4	1
+76	Part 02 Voice	0	153	1
+77	Part 02 Layer	0	154	1
+78	Part 02 Layer Level	-24	6	0
+79	Part 02 Layer Tune	-24	24	0
+80	Part 02 MIDI Channel	0	16	1
+81	Part 02 Keyboard	0	1	1
+82	Part 02 Key Low	0	127	1
+83	Part 02 Key High	0	127	1
+84	Part 02 Octave	0	6	1
+85	Part 02 Transpose	0	24	1
+86	Part 02 Fine Tune	-50	50	0
+87	Part 02 Mode	0	2	1
+88	Part 02 Portamento	0	3000	0
+89	Part 02 Level	-60	6	0
+90	Part 02 Pan	-100	100	0
+91	Part 02 Mute	0	1	1
+92	Part 02 To Main	0	1	1
+93	Part 02 Cutoff	-100	100	0
+94	Part 02 Resonance	-100	100	0
+95	Part 02 Attack	-100	100	0
+96	Part 02 Decay	-100	100	0
+97	Part 02 Release	-100	100	0
+98	Part 02 Velocity	-100	100	0
+99	Part 02 LFO Rate	0.10000000149011612	12	0
+100	Part 02 Vibrato	0	100	0
+101	Part 02 Tremolo	0	100	0
+102	Part 02 LFO Delay	0	3000	0
+103	Part 02 EQ Low	-15	15	0
+104	Part 02 EQ High	-15	15	0
+105	Part 02 Drive	0	100	0
+106	Part 02 Reverb Send	0	100	0
+107	Part 02 Chorus Send	0	100	0
+108	Part 02 Delay Send	0	100	0
+109	Part 02 Era	0	4	1
+110	Part 03 Voice	0	153	1
+111	Part 03 Layer	0	154	1
+112	Part 03 Layer Level	-24	6	0
+113	Part 03 Layer Tune	-24	24	0
+114	Part 03 MIDI Channel	0	16	1
+115	Part 03 Keyboard	0	1	1
+116	Part 03 Key Low	0	127	1
+117	Part 03 Key High	0	127	1
+118	Part 03 Octave	0	6	1
+119	Part 03 Transpose	0	24	1
+120	Part 03 Fine Tune	-50	50	0
+121	Part 03 Mode	0	2	1
+122	Part 03 Portamento	0	3000	0
+123	Part 03 Level	-60	6	0
+124	Part 03 Pan	-100	100	0
+125	Part 03 Mute	0	1	1
+126	Part 03 To Main	0	1	1
+127	Part 03 Cutoff	-100	100	0
+128	Part 03 Resonance	-100	100	0
+129	Part 03 Attack	-100	100	0
+130	Part 03 Decay	-100	100	0
+131	Part 03 Release	-100	100	0
+132	Part 03 Velocity	-100	100	0
+133	Part 03 LFO Rate	0.10000000149011612	12	0
+134	Part 03 Vibrato	0	100	0
+135	Part 03 Tremolo	0	100	0
+136	Part 03 LFO Delay	0	3000	0
+137	Part 03 EQ Low	-15	15	0
+138	Part 03 EQ High	-15	15	0
+139	Part 03 Drive	0	100	0
+140	Part 03 Reverb Send	0	100	0
+141	Part 03 Chorus Send	0	100	0
+142	Part 03 Delay Send	0	100	0
+143	Part 03 Era	0	4	1
+144	Part 04 Voice	0	153	1
+145	Part 04 Layer	0	154	1
+146	Part 04 Layer Level	-24	6	0
+147	Part 04 Layer Tune	-24	24	0
+148	Part 04 MIDI Channel	0	16	1
+149	Part 04 Keyboard	0	1	1
+150	Part 04 Key Low	0	127	1
+151	Part 04 Key High	0	127	1
+152	Part 04 Octave	0	6	1
+153	Part 04 Transpose	0	24	1
+154	Part 04 Fine Tune	-50	50	0
+155	Part 04 Mode	0	2	1
+156	Part 04 Portamento	0	3000	0
+157	Part 04 Level	-60	6	0
+158	Part 04 Pan	-100	100	0
+159	Part 04 Mute	0	1	1
+160	Part 04 To Main	0	1	1
+161	Part 04 Cutoff	-100	100	0
+162	Part 04 Resonance	-100	100	0
+163	Part 04 Attack	-100	100	0
+164	Part 04 Decay	-100	100	0
+165	Part 04 Release	-100	100	0
+166	Part 04 Velocity	-100	100	0
+167	Part 04 LFO Rate	0.10000000149011612	12	0
+168	Part 04 Vibrato	0	100	0
+169	Part 04 Tremolo	0	100	0
+170	Part 04 LFO Delay	0	3000	0
+171	Part 04 EQ Low	-15	15	0
+172	Part 04 EQ High	-15	15	0
+173	Part 04 Drive	0	100	0
+174	Part 04 Reverb Send	0	100	0
+175	Part 04 Chorus Send	0	100	0
+176	Part 04 Delay Send	0	100	0
+177	Part 04 Era	0	4	1
+178	Part 05 Voice	0	153	1
+179	Part 05 Layer	0	154	1
+180	Part 05 Layer Level	-24	6	0
+181	Part 05 Layer Tune	-24	24	0
+182	Part 05 MIDI Channel	0	16	1
+183	Part 05 Keyboard	0	1	1
+184	Part 05 Key Low	0	127	1
+185	Part 05 Key High	0	127	1
+186	Part 05 Octave	0	6	1
+187	Part 05 Transpose	0	24	1
+188	Part 05 Fine Tune	-50	50	0
+189	Part 05 Mode	0	2	1
+190	Part 05 Portamento	0	3000	0
+191	Part 05 Level	-60	6	0
+192	Part 05 Pan	-100	100	0
+193	Part 05 Mute	0	1	1
+194	Part 05 To Main	0	1	1
+195	Part 05 Cutoff	-100	100	0
+196	Part 05 Resonance	-100	100	0
+197	Part 05 Attack	-100	100	0
+198	Part 05 Decay	-100	100	0
+199	Part 05 Release	-100	100	0
+200	Part 05 Velocity	-100	100	0
+201	Part 05 LFO Rate	0.10000000149011612	12	0
+202	Part 05 Vibrato	0	100	0
+203	Part 05 Tremolo	0	100	0
+204	Part 05 LFO Delay	0	3000	0
+205	Part 05 EQ Low	-15	15	0
+206	Part 05 EQ High	-15	15	0
+207	Part 05 Drive	0	100	0
+208	Part 05 Reverb Send	0	100	0
+209	Part 05 Chorus Send	0	100	0
+210	Part 05 Delay Send	0	100	0
+211	Part 05 Era	0	4	1
+212	Part 06 Voice	0	153	1
+213	Part 06 Layer	0	154	1
+214	Part 06 Layer Level	-24	6	0
+215	Part 06 Layer Tune	-24	24	0
+216	Part 06 MIDI Channel	0	16	1
+217	Part 06 Keyboard	0	1	1
+218	Part 06 Key Low	0	127	1
+219	Part 06 Key High	0	127	1
+220	Part 06 Octave	0	6	1
+221	Part 06 Transpose	0	24	1
+222	Part 06 Fine Tune	-50	50	0
+223	Part 06 Mode	0	2	1
+224	Part 06 Portamento	0	3000	0
+225	Part 06 Level	-60	6	0
+226	Part 06 Pan	-100	100	0
+227	Part 06 Mute	0	1	1
+228	Part 06 To Main	0	1	1
+229	Part 06 Cutoff	-100	100	0
+230	Part 06 Resonance	-100	100	0
+231	Part 06 Attack	-100	100	0
+232	Part 06 Decay	-100	100	0
+233	Part 06 Release	-100	100	0
+234	Part 06 Velocity	-100	100	0
+235	Part 06 LFO Rate	0.10000000149011612	12	0
+236	Part 06 Vibrato	0	100	0
+237	Part 06 Tremolo	0	100	0
+238	Part 06 LFO Delay	0	3000	0
+239	Part 06 EQ Low	-15	15	0
+240	Part 06 EQ High	-15	15	0
+241	Part 06 Drive	0	100	0
+242	Part 06 Reverb Send	0	100	0
+243	Part 06 Chorus Send	0	100	0
+244	Part 06 Delay Send	0	100	0
+245	Part 06 Era	0	4	1
+246	Part 07 Voice	0	153	1
+247	Part 07 Layer	0	154	1
+248	Part 07 Layer Level	-24	6	0
+249	Part 07 Layer Tune	-24	24	0
+250	Part 07 MIDI Channel	0	16	1
+251	Part 07 Keyboard	0	1	1
+252	Part 07 Key Low	0	127	1
+253	Part 07 Key High	0	127	1
+254	Part 07 Octave	0	6	1
+255	Part 07 Transpose	0	24	1
+256	Part 07 Fine Tune	-50	50	0
+257	Part 07 Mode	0	2	1
+258	Part 07 Portamento	0	3000	0
+259	Part 07 Level	-60	6	0
+260	Part 07 Pan	-100	100	0
+261	Part 07 Mute	0	1	1
+262	Part 07 To Main	0	1	1
+263	Part 07 Cutoff	-100	100	0
+264	Part 07 Resonance	-100	100	0
+265	Part 07 Attack	-100	100	0
+266	Part 07 Decay	-100	100	0
+267	Part 07 Release	-100	100	0
+268	Part 07 Velocity	-100	100	0
+269	Part 07 LFO Rate	0.10000000149011612	12	0
+270	Part 07 Vibrato	0	100	0
+271	Part 07 Tremolo	0	100	0
+272	Part 07 LFO Delay	0	3000	0
+273	Part 07 EQ Low	-15	15	0
+274	Part 07 EQ High	-15	15	0
+275	Part 07 Drive	0	100	0
+276	Part 07 Reverb Send	0	100	0
+277	Part 07 Chorus Send	0	100	0
+278	Part 07 Delay Send	0	100	0
+279	Part 07 Era	0	4	1
+280	Part 08 Voice	0	153	1
+281	Part 08 Layer	0	154	1
+282	Part 08 Layer Level	-24	6	0
+283	Part 08 Layer Tune	-24	24	0
+284	Part 08 MIDI Channel	0	16	1
+285	Part 08 Keyboard	0	1	1
+286	Part 08 Key Low	0	127	1
+287	Part 08 Key High	0	127	1
+288	Part 08 Octave	0	6	1
+289	Part 08 Transpose	0	24	1
+290	Part 08 Fine Tune	-50	50	0
+291	Part 08 Mode	0	2	1
+292	Part 08 Portamento	0	3000	0
+293	Part 08 Level	-60	6	0
+294	Part 08 Pan	-100	100	0
+295	Part 08 Mute	0	1	1
+296	Part 08 To Main	0	1	1
+297	Part 08 Cutoff	-100	100	0
+298	Part 08 Resonance	-100	100	0
+299	Part 08 Attack	-100	100	0
+300	Part 08 Decay	-100	100	0
+301	Part 08 Release	-100	100	0
+302	Part 08 Velocity	-100	100	0
+303	Part 08 LFO Rate	0.10000000149011612	12	0
+304	Part 08 Vibrato	0	100	0
+305	Part 08 Tremolo	0	100	0
+306	Part 08 LFO Delay	0	3000	0
+307	Part 08 EQ Low	-15	15	0
+308	Part 08 EQ High	-15	15	0
+309	Part 08 Drive	0	100	0
+310	Part 08 Reverb Send	0	100	0
+311	Part 08 Chorus Send	0	100	0
+312	Part 08 Delay Send	0	100	0
+313	Part 08 Era	0	4	1
+314	Part 09 Voice	0	153	1
+315	Part 09 Layer	0	154	1
+316	Part 09 Layer Level	-24	6	0
+317	Part 09 Layer Tune	-24	24	0
+318	Part 09 MIDI Channel	0	16	1
+319	Part 09 Keyboard	0	1	1
+320	Part 09 Key Low	0	127	1
+321	Part 09 Key High	0	127	1
+322	Part 09 Octave	0	6	1
+323	Part 09 Transpose	0	24	1
+324	Part 09 Fine Tune	-50	50	0
+325	Part 09 Mode	0	2	1
+326	Part 09 Portamento	0	3000	0
+327	Part 09 Level	-60	6	0
+328	Part 09 Pan	-100	100	0
+329	Part 09 Mute	0	1	1
+330	Part 09 To Main	0	1	1
+331	Part 09 Cutoff	-100	100	0
+332	Part 09 Resonance	-100	100	0
+333	Part 09 Attack	-100	100	0
+334	Part 09 Decay	-100	100	0
+335	Part 09 Release	-100	100	0
+336	Part 09 Velocity	-100	100	0
+337	Part 09 LFO Rate	0.10000000149011612	12	0
+338	Part 09 Vibrato	0	100	0
+339	Part 09 Tremolo	0	100	0
+340	Part 09 LFO Delay	0	3000	0
+341	Part 09 EQ Low	-15	15	0
+342	Part 09 EQ High	-15	15	0
+343	Part 09 Drive	0	100	0
+344	Part 09 Reverb Send	0	100	0
+345	Part 09 Chorus Send	0	100	0
+346	Part 09 Delay Send	0	100	0
+347	Part 09 Era	0	4	1
+348	Part 10 Voice	0	153	1
+349	Part 10 Layer	0	154	1
+350	Part 10 Layer Level	-24	6	0
+351	Part 10 Layer Tune	-24	24	0
+352	Part 10 MIDI Channel	0	16	1
+353	Part 10 Keyboard	0	1	1
+354	Part 10 Key Low	0	127	1
+355	Part 10 Key High	0	127	1
+356	Part 10 Octave	0	6	1
+357	Part 10 Transpose	0	24	1
+358	Part 10 Fine Tune	-50	50	0
+359	Part 10 Mode	0	2	1
+360	Part 10 Portamento	0	3000	0
+361	Part 10 Level	-60	6	0
+362	Part 10 Pan	-100	100	0
+363	Part 10 Mute	0	1	1
+364	Part 10 To Main	0	1	1
+365	Part 10 Cutoff	-100	100	0
+366	Part 10 Resonance	-100	100	0
+367	Part 10 Attack	-100	100	0
+368	Part 10 Decay	-100	100	0
+369	Part 10 Release	-100	100	0
+370	Part 10 Velocity	-100	100	0
+371	Part 10 LFO Rate	0.10000000149011612	12	0
+372	Part 10 Vibrato	0	100	0
+373	Part 10 Tremolo	0	100	0
+374	Part 10 LFO Delay	0	3000	0
+375	Part 10 EQ Low	-15	15	0
+376	Part 10 EQ High	-15	15	0
+377	Part 10 Drive	0	100	0
+378	Part 10 Reverb Send	0	100	0
+379	Part 10 Chorus Send	0	100	0
+380	Part 10 Delay Send	0	100	0
+381	Part 10 Era	0	4	1
+382	Part 11 Voice	0	153	1
+383	Part 11 Layer	0	154	1
+384	Part 11 Layer Level	-24	6	0
+385	Part 11 Layer Tune	-24	24	0
+386	Part 11 MIDI Channel	0	16	1
+387	Part 11 Keyboard	0	1	1
+388	Part 11 Key Low	0	127	1
+389	Part 11 Key High	0	127	1
+390	Part 11 Octave	0	6	1
+391	Part 11 Transpose	0	24	1
+392	Part 11 Fine Tune	-50	50	0
+393	Part 11 Mode	0	2	1
+394	Part 11 Portamento	0	3000	0
+395	Part 11 Level	-60	6	0
+396	Part 11 Pan	-100	100	0
+397	Part 11 Mute	0	1	1
+398	Part 11 To Main	0	1	1
+399	Part 11 Cutoff	-100	100	0
+400	Part 11 Resonance	-100	100	0
+401	Part 11 Attack	-100	100	0
+402	Part 11 Decay	-100	100	0
+403	Part 11 Release	-100	100	0
+404	Part 11 Velocity	-100	100	0
+405	Part 11 LFO Rate	0.10000000149011612	12	0
+406	Part 11 Vibrato	0	100	0
+407	Part 11 Tremolo	0	100	0
+408	Part 11 LFO Delay	0	3000	0
+409	Part 11 EQ Low	-15	15	0
+410	Part 11 EQ High	-15	15	0
+411	Part 11 Drive	0	100	0
+412	Part 11 Reverb Send	0	100	0
+413	Part 11 Chorus Send	0	100	0
+414	Part 11 Delay Send	0	100	0
+415	Part 11 Era	0	4	1
+416	Part 12 Voice	0	153	1
+417	Part 12 Layer	0	154	1
+418	Part 12 Layer Level	-24	6	0
+419	Part 12 Layer Tune	-24	24	0
+420	Part 12 MIDI Channel	0	16	1
+421	Part 12 Keyboard	0	1	1
+422	Part 12 Key Low	0	127	1
+423	Part 12 Key High	0	127	1
+424	Part 12 Octave	0	6	1
+425	Part 12 Transpose	0	24	1
+426	Part 12 Fine Tune	-50	50	0
+427	Part 12 Mode	0	2	1
+428	Part 12 Portamento	0	3000	0
+429	Part 12 Level	-60	6	0
+430	Part 12 Pan	-100	100	0
+431	Part 12 Mute	0	1	1
+432	Part 12 To Main	0	1	1
+433	Part 12 Cutoff	-100	100	0
+434	Part 12 Resonance	-100	100	0
+435	Part 12 Attack	-100	100	0
+436	Part 12 Decay	-100	100	0
+437	Part 12 Release	-100	100	0
+438	Part 12 Velocity	-100	100	0
+439	Part 12 LFO Rate	0.10000000149011612	12	0
+440	Part 12 Vibrato	0	100	0
+441	Part 12 Tremolo	0	100	0
+442	Part 12 LFO Delay	0	3000	0
+443	Part 12 EQ Low	-15	15	0
+444	Part 12 EQ High	-15	15	0
+445	Part 12 Drive	0	100	0
+446	Part 12 Reverb Send	0	100	0
+447	Part 12 Chorus Send	0	100	0
+448	Part 12 Delay Send	0	100	0
+449	Part 12 Era	0	4	1
+450	Part 13 Voice	0	153	1
+451	Part 13 Layer	0	154	1
+452	Part 13 Layer Level	-24	6	0
+453	Part 13 Layer Tune	-24	24	0
+454	Part 13 MIDI Channel	0	16	1
+455	Part 13 Keyboard	0	1	1
+456	Part 13 Key Low	0	127	1
+457	Part 13 Key High	0	127	1
+458	Part 13 Octave	0	6	1
+459	Part 13 Transpose	0	24	1
+460	Part 13 Fine Tune	-50	50	0
+461	Part 13 Mode	0	2	1
+462	Part 13 Portamento	0	3000	0
+463	Part 13 Level	-60	6	0
+464	Part 13 Pan	-100	100	0
+465	Part 13 Mute	0	1	1
+466	Part 13 To Main	0	1	1
+467	Part 13 Cutoff	-100	100	0
+468	Part 13 Resonance	-100	100	0
+469	Part 13 Attack	-100	100	0
+470	Part 13 Decay	-100	100	0
+471	Part 13 Release	-100	100	0
+472	Part 13 Velocity	-100	100	0
+473	Part 13 LFO Rate	0.10000000149011612	12	0
+474	Part 13 Vibrato	0	100	0
+475	Part 13 Tremolo	0	100	0
+476	Part 13 LFO Delay	0	3000	0
+477	Part 13 EQ Low	-15	15	0
+478	Part 13 EQ High	-15	15	0
+479	Part 13 Drive	0	100	0
+480	Part 13 Reverb Send	0	100	0
+481	Part 13 Chorus Send	0	100	0
+482	Part 13 Delay Send	0	100	0
+483	Part 13 Era	0	4	1
+484	Part 14 Voice	0	153	1
+485	Part 14 Layer	0	154	1
+486	Part 14 Layer Level	-24	6	0
+487	Part 14 Layer Tune	-24	24	0
+488	Part 14 MIDI Channel	0	16	1
+489	Part 14 Keyboard	0	1	1
+490	Part 14 Key Low	0	127	1
+491	Part 14 Key High	0	127	1
+492	Part 14 Octave	0	6	1
+493	Part 14 Transpose	0	24	1
+494	Part 14 Fine Tune	-50	50	0
+495	Part 14 Mode	0	2	1
+496	Part 14 Portamento	0	3000	0
+497	Part 14 Level	-60	6	0
+498	Part 14 Pan	-100	100	0
+499	Part 14 Mute	0	1	1
+500	Part 14 To Main	0	1	1
+501	Part 14 Cutoff	-100	100	0
+502	Part 14 Resonance	-100	100	0
+503	Part 14 Attack	-100	100	0
+504	Part 14 Decay	-100	100	0
+505	Part 14 Release	-100	100	0
+506	Part 14 Velocity	-100	100	0
+507	Part 14 LFO Rate	0.10000000149011612	12	0
+508	Part 14 Vibrato	0	100	0
+509	Part 14 Tremolo	0	100	0
+510	Part 14 LFO Delay	0	3000	0
+511	Part 14 EQ Low	-15	15	0
+512	Part 14 EQ High	-15	15	0
+513	Part 14 Drive	0	100	0
+514	Part 14 Reverb Send	0	100	0
+515	Part 14 Chorus Send	0	100	0
+516	Part 14 Delay Send	0	100	0
+517	Part 14 Era	0	4	1
+518	Part 15 Voice	0	153	1
+519	Part 15 Layer	0	154	1
+520	Part 15 Layer Level	-24	6	0
+521	Part 15 Layer Tune	-24	24	0
+522	Part 15 MIDI Channel	0	16	1
+523	Part 15 Keyboard	0	1	1
+524	Part 15 Key Low	0	127	1
+525	Part 15 Key High	0	127	1
+526	Part 15 Octave	0	6	1
+527	Part 15 Transpose	0	24	1
+528	Part 15 Fine Tune	-50	50	0
+529	Part 15 Mode	0	2	1
+530	Part 15 Portamento	0	3000	0
+531	Part 15 Level	-60	6	0
+532	Part 15 Pan	-100	100	0
+533	Part 15 Mute	0	1	1
+534	Part 15 To Main	0	1	1
+535	Part 15 Cutoff	-100	100	0
+536	Part 15 Resonance	-100	100	0
+537	Part 15 Attack	-100	100	0
+538	Part 15 Decay	-100	100	0
+539	Part 15 Release	-100	100	0
+540	Part 15 Velocity	-100	100	0
+541	Part 15 LFO Rate	0.10000000149011612	12	0
+542	Part 15 Vibrato	0	100	0
+543	Part 15 Tremolo	0	100	0
+544	Part 15 LFO Delay	0	3000	0
+545	Part 15 EQ Low	-15	15	0
+546	Part 15 EQ High	-15	15	0
+547	Part 15 Drive	0	100	0
+548	Part 15 Reverb Send	0	100	0
+549	Part 15 Chorus Send	0	100	0
+550	Part 15 Delay Send	0	100	0
+551	Part 15 Era	0	4	1
+552	Part 16 Voice	0	153	1
+553	Part 16 Layer	0	154	1
+554	Part 16 Layer Level	-24	6	0
+555	Part 16 Layer Tune	-24	24	0
+556	Part 16 MIDI Channel	0	16	1
+557	Part 16 Keyboard	0	1	1
+558	Part 16 Key Low	0	127	1
+559	Part 16 Key High	0	127	1
+560	Part 16 Octave	0	6	1
+561	Part 16 Transpose	0	24	1
+562	Part 16 Fine Tune	-50	50	0
+563	Part 16 Mode	0	2	1
+564	Part 16 Portamento	0	3000	0
+565	Part 16 Level	-60	6	0
+566	Part 16 Pan	-100	100	0
+567	Part 16 Mute	0	1	1
+568	Part 16 To Main	0	1	1
+569	Part 16 Cutoff	-100	100	0
+570	Part 16 Resonance	-100	100	0
+571	Part 16 Attack	-100	100	0
+572	Part 16 Decay	-100	100	0
+573	Part 16 Release	-100	100	0
+574	Part 16 Velocity	-100	100	0
+575	Part 16 LFO Rate	0.10000000149011612	12	0
+576	Part 16 Vibrato	0	100	0
+577	Part 16 Tremolo	0	100	0
+578	Part 16 LFO Delay	0	3000	0
+579	Part 16 EQ Low	-15	15	0
+580	Part 16 EQ High	-15	15	0
+581	Part 16 Drive	0	100	0
+582	Part 16 Reverb Send	0	100	0
+583	Part 16 Chorus Send	0	100	0
+584	Part 16 Delay Send	0	100	0
+585	Part 16 Era	0	4	1

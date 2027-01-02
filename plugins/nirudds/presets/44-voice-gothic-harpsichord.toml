@@ -1,0 +1,9 @@
+# The Gothic Harpsichord voice alone on part 1, in its own space.
+name = "Gothic Harpsichord"
+category = "Voice"
+
+[params]
+p01_voice = "GOTHIC HARPSICHORD"
+rev_type = "Dungeon"
+space = 35
+darkness = 30

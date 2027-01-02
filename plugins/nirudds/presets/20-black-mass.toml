@@ -1,0 +1,19 @@
+# The black mass voice, a hell choir and a funeral bell below C3.
+name = "Black Mass"
+category = "Crypt And Ritual"
+
+[params]
+midi_mode = "Keyboard"
+space = 70
+darkness = 60
+rev_type = "Cathedral"
+rev_time = 11000
+p01_voice = "BLACK MASS"
+p01_level = -4
+p02_voice = "HELL CHOIR"
+p02_level = -8
+p02_kbd = "On"
+p03_voice = "FUNERAL BELL"
+p03_key_hi = 47
+p03_level = -6
+p03_kbd = "On"

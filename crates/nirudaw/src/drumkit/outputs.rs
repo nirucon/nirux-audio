@@ -96,6 +96,29 @@ fn played_keys(p: &Project, t: &Track) -> Vec<u8> {
     (0..128u8).filter(|k| keys[*k as usize]).collect()
 }
 
+/// The MIDI channels (0..15) the notes of track `t` play on.
+fn played_channels(p: &Project, t: &Track) -> Vec<usize> {
+    let mut ch = [false; 16];
+    let src = t.x.midi_from.and_then(|m| p.track(m));
+    for c in t
+        .clips
+        .iter()
+        .chain(src.iter().flat_map(|s| s.clips.iter()))
+    {
+        if c.mute {
+            continue;
+        }
+        if let ClipData::Midi { takes, .. } = &c.data {
+            for take in takes {
+                for n in &take.notes {
+                    ch[n.ch() as usize & 15] = true;
+                }
+            }
+        }
+    }
+    (0..16).filter(|c| ch[*c]).collect()
+}
+
 /// The outputs the notes of a 1.x NIRUDRUMS kit reach: each key's drum
 /// (the track's note map; General MIDI for the kit's own map) to its
 /// close mic, and the overheads and the room, which hear every drum.
@@ -163,6 +186,21 @@ pub fn note_outputs(p: &Project, t: &Track) -> Vec<usize> {
 pub fn wanted_outputs(p: &Project, t: &Track, dir: Option<&std::path::Path>) -> Vec<usize> {
     if pack_kit(t, dir) {
         return used_outputs(t);
+    }
+    // 1.21: NIRUDDS says which parts played (`outputs_used`); before it
+    // has played, the MIDI channels of the track's notes (part N plays
+    // channel N unless changed).
+    if t.instrument.as_ref().is_some_and(|s| s.plugin == "nirudds") {
+        let said = t
+            .instrument
+            .as_ref()
+            .and_then(|s| string_slot(&s.state, "outputs_used"))
+            .is_some_and(|u| !u.trim().is_empty());
+        if said {
+            return used_outputs(t);
+        }
+        let ch = played_channels(p, t);
+        return if ch.is_empty() { used_outputs(t) } else { ch };
     }
     let notes = note_outputs(p, t);
     let said = t
@@ -318,6 +356,25 @@ pub fn ops_for(
                 let mut v = v.to_vec();
                 for &k in &want {
                     let i = dp::bus_param(k, dp::B_MAIN);
+                    if i < v.len() {
+                        v[i] = 0.0;
+                    }
+                }
+                v
+            });
+            push(&mut sim, &mut ops, Op::SetSlotState { id: slot.id, state })?;
+        }
+    }
+    // 1.21: NIRUDDS parts with their own track leave the main output too.
+    if slot.plugin == "nirudds" {
+        if let Some(e) = crate::plugins::find("nirudds") {
+            let mains: Vec<usize> = want
+                .iter()
+                .filter_map(|&k| e.param(&format!("p{:02}_main", k + 1)))
+                .collect();
+            let state = e.with_values(&slot.state, |v| {
+                let mut v = v.to_vec();
+                for &i in &mains {
                     if i < v.len() {
                         v[i] = 0.0;
                     }

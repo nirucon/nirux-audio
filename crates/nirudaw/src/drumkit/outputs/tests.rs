@@ -332,3 +332,64 @@ fn a_1x_kit_gets_tracks_for_the_drums_its_notes_play() {
     assert_eq!(wanted_outputs(&q, t, None), [0, 2]);
     let _ = std::fs::remove_dir_all(d);
 }
+
+// 1.21
+/// NIRUDDS: PART OUTPUTS makes a track per part the notes' channels
+/// play, and those parts leave the main output (To Main off).
+#[test]
+fn nirudds_gets_a_track_per_part_it_plays() {
+    let mut p = Project::new("dds");
+    p.master.limiter = false;
+    crate::ops::apply(
+        &mut p,
+        &Op::AddTrack {
+            kind: TrackKind::Instrument,
+            name: "DDS".into(),
+            plugin: Some("nirudds".into()),
+            index: None,
+        },
+    )
+    .unwrap();
+    let id = p.tracks.iter().find(|t| t.name == "DDS").unwrap().id;
+    // Channels 1 and 3: parts 1 and 3.
+    let n = vec![Note(0.0, 2.0, 48, 100, 0), Note(0.0, 2.0, 60, 100, 2)];
+    crate::ops::apply(
+        &mut p,
+        &Op::AddClip {
+            track: id,
+            clip: midi(n),
+        },
+    )
+    .unwrap();
+    let t = p.track(id).unwrap().clone();
+    assert!(can(&t));
+    assert_eq!(outputs_of(&t).len(), 16);
+    assert_eq!(wanted_outputs(&p, &t, None), vec![0, 2]);
+    let op = ops(&p, id).unwrap();
+    let mut h = History::default();
+    h.apply(&mut p, &op).unwrap();
+    let outs = existing(&p, id);
+    let mut got: Vec<usize> = outs.iter().map(|o| o.0).collect();
+    got.sort();
+    assert_eq!(got, vec![0, 2]);
+    let names: Vec<String> = outs
+        .iter()
+        .map(|o| p.track(o.1).unwrap().name.clone())
+        .collect();
+    assert!(names.iter().any(|n| n == "PART 1"), "{names:?}");
+    // Parts 1 and 3 off the main output, part 2 still on it.
+    let slot = p.track(id).unwrap().instrument.clone().unwrap();
+    let e = crate::plugins::find("nirudds").unwrap();
+    let main = |k: usize| {
+        let i = e.param(&format!("p{k:02}_main")).unwrap();
+        let mut v = 1.0;
+        e.with_values(&slot.state, |x| {
+            v = x[i];
+            x.to_vec()
+        });
+        v
+    };
+    assert_eq!(main(1), 0.0);
+    assert_eq!(main(2), 1.0);
+    assert_eq!(main(3), 0.0);
+}

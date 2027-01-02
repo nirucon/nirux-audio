@@ -1,0 +1,20 @@
+# Cathedral organ, a low string section and tolling bells. The intro before the storm.
+name = "Blackened Intro"
+category = "Black Metal Intro"
+
+[params]
+midi_mode = "Keyboard"
+space = 70
+darkness = 45
+rev_type = "Cathedral"
+rev_time = 9000
+tape_gen = "2nd"
+p01_voice = "CATHEDRAL ORGAN"
+p01_level = -5
+p02_voice = "LOW SECTION"
+p02_level = -6
+p02_kbd = "On"
+p03_voice = "TOLLING BELLS"
+p03_key_hi = 47
+p03_level = -8
+p03_kbd = "On"

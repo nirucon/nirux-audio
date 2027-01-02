@@ -33,6 +33,7 @@ nirubass = { path = "../../plugins/nirubass" }
 nirubeat = { path = "../../plugins/nirubeat" }
 nirucomp = { path = "../../plugins/nirucomp" }
 nirudamb = { path = "../../plugins/nirudamb" }
+nirudds = { path = "../../plugins/nirudds" }
 nirudark = { path = "../../plugins/nirudark" }
 nirudecay = { path = "../../plugins/nirudecay" }
 nirudelay = { path = "../../plugins/nirudelay" }

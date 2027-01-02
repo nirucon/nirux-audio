@@ -1,0 +1,22 @@
+# Kingdom strings and a northern horn, timpani on the lowest keys.
+name = "Throne Of Dust"
+category = "Classic Dungeon"
+
+[params]
+midi_mode = "Keyboard"
+space = 50
+rev_type = "Hall"
+rev_time = 4500
+p01_voice = "KINGDOM STRINGS"
+p01_key_lo = 36
+p01_level = -4
+p02_voice = "NORTH HORN"
+p02_key_lo = 36
+p02_level = -8
+p02_attack = 15
+p02_kbd = "On"
+p03_voice = "TIMPANI"
+p03_key_hi = 35
+p03_level = -2
+p03_octave = "+1"
+p03_kbd = "On"

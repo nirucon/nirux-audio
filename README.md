@@ -54,6 +54,7 @@ tracks and mixes.
 | [NIRUBASS](#nirubass) | Modelled electric bass: P-Bass (fingers, pick, flatwounds), Rickenbacker (fingers, pick), Jazz Bass and fretless in E, B and F# standard with four or five strings, played from MIDI by a bassist that chooses strings and frets; a clean DI for NIRURIG | CLAP, VST3 (instrument) |
 | [NIRUTRIGGER](#nirutrigger) | Drum and percussion trigger: finds the hits in a track and layers or replaces them with samples, a kit piece or synthesized SUB, NOISE, TOM TONE, CLICK and BOOM layers, sample exact; eight slots, LEARN or AUTO to split congas or a kit mic into sounds, sidechain key against bleed | CLAP, VST3, LV2 |
 | [NIRUSMARTEQ](#nirusmarteq) | An EQ that listens: pick the channel's role (vocal, scream, guitar, bass, kick, frame drum, drone and more) and its genre (black metal, doom, post-black, dark ambient and death industrial, ambient, pagan), LEARN 15 seconds and get a few bands with a reason each; AMOUNT, level matched A/B, KEEP, your own styles | CLAP, VST3 |
+| [NIRUDDS](#nirudds) | Dungeon synth ROMpler: sixteen parts on MIDI channels 1 to 16 playing a ROM of 153 voices of its own (organs, choirs, strings, brass, winds, harpsichords and lutes, bells, war drums, dark pads, atmospheres and a heavy bank), four 80s and 90s machine eras, dark 90s reverbs, a cassette master, your own SFZ, SoundFont, WAV or FLAC per part, an output per part | CLAP, VST3 (instrument) |
 | [NIRUDAW](#nirudaw) | The lean DAW of the suite: record, edit, mix and play live with every plugin above hosted inside it; piano roll, mixer, automation, stems, REAPER export, and a Live view for the stage | App |
 
 Every plugin has presets grouped by use, A/B compare, your own presets, and
@@ -1377,6 +1378,76 @@ STRIP KITS put it first on every part of a kit with the part's role and
 the kit's genre, ready to LEARN.
 
 [Notes](plugins/nirusmarteq/NOTES.md)
+
+## NIRUDDS
+
+![NIRUDDS](docs/screenshots/nirudds.png)
+
+A dungeon synth ROMpler: the keyboard of a cold winter night in 1993,
+and a whole album in one plugin. Sixteen **parts** play on MIDI channels
+1 to 16, each a **voice** from a ROM of 153: organs (CRYPT ORGAN,
+CATHEDRAL ORGAN, FUNERAL ORGAN), choirs (CRYPT CHOIR, MONK CHANT, FROST
+MAIDENS), strings (DUNGEON STRINGS, CELLO LAMENT, STRING MACHINE, the
+TAGELHARPA), brass (NORTH HORN, BRONZE LUR, FUNERAL TROMBONES), winds
+(WIZARD FLUTE, BONE FLUTE, SHAWM), harpsichords, lutes and harps, keys,
+bells, timpani, frame and war drums, dark pads and drones, atmospheres,
+and a bank of **heavy** ones: ABYSS ORGAN, SUB CHOIR, DOOM BRASS, WAR
+DRUMS, IRON DRONE, BLACK MASS, FUNERAL BELL, LEVIATHAN, BLACK MONOLITH,
+HELL CHOIR and more.
+
+The ROM is NIRUDDS's own: every voice is rendered once from the suite's
+engines (NIRUSYNTH, NIRUSOUNDSCAPES, NIRUKEYS) into short looped 16-bit
+multisamples at 32 kHz, the way a module's ROM was made, and kept in
+`~/.cache/nirux-audio/nirudds/` (a voice takes a moment the very first
+time, then loads at once; a deleted cache is made again). No vendor ROM,
+no samples of unclear origin. It plays like a 90s module: per part a
+**layer** voice, **TVF** (cutoff, resonance), **TVA** (attack, decay,
+release, velocity), an **LFO** for vibrato and tremolo with a delay,
+**portamento**, Poly, Mono or Legato, octave, transpose and fine tune,
+an insert (low and high shelf, drive), level, pan and three sends.
+
+**ERA** puts a machine between the ROM and the output: HOME KEYBOARD 85
+(22 kHz, 8-bit companded words, drop-sample pitch, a dull DAC and its
+hiss), ROMPLER 91 (32 kHz, 12 bits, linear), GM MODULE 95 (16 bits,
+four-point, a steeper DAC) or CLEAN, for the whole instance or per part.
+The master has dark 90s reverbs (**HALL**, **CATHEDRAL**, **CAVERN**,
+**DUNGEON**, with long tails and freeze), a **BBD** or **digital**
+chorus, a **tape delay**, a **cassette** (wow, flutter, hiss,
+saturation, generation loss), EQ, glue and a limiter, and an **ATMOS**
+bed with no notes: wind, fire, rain, cave drips or the deep earth. Four
+macros do the most: **DARKNESS**, **AGE**, **SPACE**, **MOTION**.
+
+**MIDI**: CHANNELS (part N hears its channel), KEYBOARD (every part
+marked KBD plays from one keyboard, split and layered by key range: a
+whole performance from one track) or SELECTED. Program change picks the
+voice; mod wheel, volume, pan, expression, sustain and CC 91/93 work per
+part. Every part has its own stereo output; in NIRUDAW, PART OUTPUTS (A
+TRACK PER PART) in the track menu makes an audio track per part that
+played and takes those parts off the main output.
+
+**Your own sounds**: any part plays an **SFZ**, a **SoundFont 2** preset
+(`file.sf2#N` picks the preset), a **WAV**, **FLAC**, AIFF or Ogg file
+(its root and loop from the `smpl` chunk or its name) or a folder of
+files named by their notes, through the same TVF, TVA, era and effects
+(voice USER SAMPLE, Own sample on the PARTS page). The library folder is
+`~/.local/share/nirux-audio/nirudds/samples`; the NIRU CC0 dungeon pack
+(`~/Music/Instruments/CC0 Instruments/NIRU-CC0-DUNGEON`, its SFZ files)
+shows up in it by itself.
+
+Pages: **MAIN** (the sixteen parts with level, pan and reverb), **PARTS**
+(a page per part, the voice list with `,` and `.` to step, `[` and `]` for
+the part), **FX** and **ERA**. The LCD shows the part and its voice; a
+small pixel scene (a keep at night, torches that flicker with the music,
+fog that follows SPACE, snow, rain or embers with the ATMOS part) can be
+turned off. Presets: 32 performances (Classic Dungeon, Winter, Comfy,
+Black Metal Intro, Crypt And Ritual, Doom Intro, Death Industrial,
+Heavy, and three sixteen-part song kits on NIRUOMEN's DUNGEON channels:
+melody 1, chords 2, bass 3, drone 4, brass 5, second lead 6, drums on 10
+with war drums on 35 and 36, snare 38, timpani 41 and 43, crash 49, gong
+52) and 26 voice presets. INIT uses the same layout. CLAP and
+VST3.
+
+[Notes](plugins/nirudds/NOTES.md)
 
 ## NIRUDAW
 

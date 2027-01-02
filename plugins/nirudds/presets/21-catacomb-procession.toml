@@ -1,0 +1,22 @@
+# Funeral organ, throat singers and a deep skin drum on the low keys.
+name = "Catacomb Procession"
+category = "Crypt And Ritual"
+
+[params]
+midi_mode = "Keyboard"
+space = 60
+darkness = 55
+rev_type = "Dungeon"
+rev_time = 5000
+p01_voice = "FUNERAL ORGAN"
+p01_key_lo = 36
+p01_level = -5
+p02_voice = "THROAT SINGERS"
+p02_key_lo = 36
+p02_level = -9
+p02_kbd = "On"
+p03_voice = "DEEP SKIN DRUM"
+p03_key_hi = 35
+p03_octave = "+1"
+p03_level = -3
+p03_kbd = "On"

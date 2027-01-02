@@ -1,0 +1,18 @@
+# A frozen steppe pad with a bone flute above C4.
+name = "Moonlit Battlements"
+category = "Classic Dungeon"
+
+[params]
+midi_mode = "Keyboard"
+space = 60
+rev_type = "Hall"
+p01_voice = "FROZEN STEPPE"
+p01_key_hi = 59
+p01_level = -4
+p02_voice = "BONE FLUTE"
+p02_key_lo = 60
+p02_level = -5
+p02_vibrato = 10
+p02_porta = 60
+p02_mode = "Legato"
+p02_kbd = "On"

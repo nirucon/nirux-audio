@@ -1,0 +1,15 @@
+# An airy ether flute doubled by a dusty harpsichord. Arpeggios and little melodies.
+name = "The Wizard's Tower"
+category = "Classic Dungeon"
+
+[params]
+midi_mode = "Keyboard"
+space = 60
+motion = 30
+rev_type = "Cathedral"
+p01_voice = "ETHER FLUTE"
+p01_level = -4
+p02_voice = "CRYPT HARPSICHORD"
+p02_level = -8
+p02_rev = 45
+p02_kbd = "On"

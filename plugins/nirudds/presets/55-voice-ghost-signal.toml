@@ -1,0 +1,9 @@
+# The Ghost Signal voice alone on part 1, in its own space.
+name = "Ghost Signal"
+category = "Voice"
+
+[params]
+p01_voice = "GHOST SIGNAL"
+rev_type = "Cavern"
+space = 60
+darkness = 45

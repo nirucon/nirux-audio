@@ -1,0 +1,9 @@
+# The Shawm voice alone on part 1, in its own space.
+name = "Shawm"
+category = "Voice"
+
+[params]
+p01_voice = "SHAWM"
+rev_type = "Dungeon"
+space = 35
+darkness = 25

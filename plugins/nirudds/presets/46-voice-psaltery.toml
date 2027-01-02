@@ -1,0 +1,9 @@
+# The Psaltery voice alone on part 1, in its own space.
+name = "Psaltery"
+category = "Voice"
+
+[params]
+p01_voice = "PSALTERY"
+rev_type = "Hall"
+space = 45
+darkness = 25

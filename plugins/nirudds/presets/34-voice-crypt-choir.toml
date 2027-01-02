@@ -1,0 +1,9 @@
+# The Crypt Choir voice alone on part 1, in its own space.
+name = "Crypt Choir"
+category = "Voice"
+
+[params]
+p01_voice = "CRYPT CHOIR"
+rev_type = "Cathedral"
+space = 55
+darkness = 30

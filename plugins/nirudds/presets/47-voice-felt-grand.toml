@@ -1,0 +1,9 @@
+# The Felt Grand voice alone on part 1, in its own space.
+name = "Felt Grand"
+category = "Voice"
+
+[params]
+p01_voice = "FELT GRAND"
+rev_type = "Hall"
+space = 40
+darkness = 30

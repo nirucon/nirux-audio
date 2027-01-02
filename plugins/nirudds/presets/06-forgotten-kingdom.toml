@@ -1,0 +1,20 @@
+# A hall of voices, a string machine and a far fanfare. The big chord patch.
+name = "Forgotten Kingdom"
+category = "Classic Dungeon"
+
+[params]
+midi_mode = "Keyboard"
+space = 65
+darkness = 30
+age = 35
+rev_type = "Cathedral"
+rev_time = 8000
+p01_voice = "HALL OF VOICES"
+p01_level = -5
+p02_voice = "STRING MACHINE"
+p02_level = -8
+p02_kbd = "On"
+p03_voice = "CASTLE FANFARE"
+p03_level = -12
+p03_attack = 30
+p03_kbd = "On"

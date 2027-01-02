@@ -1,0 +1,16 @@
+# Stopped pipes with strings under them in a long cathedral. Play slow chords in a minor key.
+name = "Crypt Of The Old King"
+category = "Classic Dungeon"
+
+[params]
+midi_mode = "Keyboard"
+space = 55
+darkness = 35
+rev_type = "Cathedral"
+rev_time = 7000
+p01_voice = "CRYPT ORGAN"
+p01_level = -3
+p02_voice = "DUNGEON STRINGS"
+p02_level = -6
+p02_attack = 20
+p02_kbd = "On"

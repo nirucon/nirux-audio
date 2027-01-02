@@ -605,6 +605,13 @@ impl TrackMenu {
         if crate::drumkit::outputs::can(t) {
             items.push(Item::KitOutputs);
             items.push(Item::KitOutputsAll);
+            // 1.21: NIRUDDS has a part per output, not a drum.
+            if t.instrument.as_ref().is_some_and(|s| s.plugin == "nirudds") {
+                labels.push((
+                    Item::KitOutputs,
+                    "PART OUTPUTS (A TRACK PER PART)".to_string(),
+                ));
+            }
         }
         if crate::drumkit::bake::may_bake(t) {
             items.push(Item::Bake);

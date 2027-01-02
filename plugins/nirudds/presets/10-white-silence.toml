@@ -1,0 +1,18 @@
+# Black ice and a sorrowful oboe line over the ice wind.
+name = "White Silence"
+category = "Winter"
+
+[params]
+midi_mode = "Keyboard"
+space = 65
+atmos_kind = "Wind"
+atmos_level = -20
+atmos_tone = 70
+p01_voice = "BLACK ICE"
+p01_key_hi = 59
+p01_level = -5
+p02_voice = "SORROW OBOE"
+p02_key_lo = 60
+p02_level = -5
+p02_vibrato = 6
+p02_kbd = "On"

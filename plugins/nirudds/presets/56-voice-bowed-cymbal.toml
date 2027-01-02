@@ -1,0 +1,9 @@
+# The Bowed Cymbal voice alone on part 1, in its own space.
+name = "Bowed Cymbal"
+category = "Voice"
+
+[params]
+p01_voice = "BOWED CYMBAL"
+rev_type = "Cathedral"
+space = 65
+darkness = 40

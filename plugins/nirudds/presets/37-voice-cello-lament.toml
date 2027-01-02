@@ -1,0 +1,9 @@
+# The Cello Lament voice alone on part 1, in its own space.
+name = "Cello Lament"
+category = "Voice"
+
+[params]
+p01_voice = "CELLO LAMENT"
+rev_type = "Hall"
+space = 45
+darkness = 30

@@ -1,0 +1,19 @@
+# Funeral trombones, grave strings and a funeral bell.
+name = "Funeral Of Giants"
+category = "Doom Intro"
+
+[params]
+midi_mode = "Keyboard"
+space = 65
+darkness = 50
+rev_type = "Cathedral"
+rev_time = 10000
+p01_voice = "FUNERAL TROMBONES"
+p01_level = -5
+p02_voice = "GRAVE STRINGS"
+p02_level = -7
+p02_kbd = "On"
+p03_voice = "FUNERAL BELL"
+p03_key_hi = 47
+p03_level = -7
+p03_kbd = "On"

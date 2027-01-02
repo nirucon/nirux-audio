@@ -2690,6 +2690,24 @@ Muting or soloing the NIRUDRUMS track mutes or solos its outputs. One
 undo step (`Ctrl+Z`). The same NIRUDRUMS in REAPER or another CLAP host
 shows the outputs as extra audio ports.
 
+### PART OUTPUTS: a track per part from one NIRUDDS (1.21)
+
+NIRUDDS has sixteen parts, each with its own stereo output. On a NIRUDDS
+track the same menu entry reads **PART OUTPUTS (A TRACK PER PART)**: an
+audio track for every part that has played (else every part the MIDI
+mode lets play: in KEYBOARD mode the parts marked KBD), named PART 1,
+PART 2 ..., in a folder with the NIRUDDS track, and those parts leave
+the main output (their To Main switch goes off), so nothing is heard
+twice. Sends inside NIRUDDS still reach its own reverb, chorus and
+delay. **SHOW ALL OUTPUTS** makes a track for all sixteen. One undo step.
+
+A NIRUDDS track plays the notes of its clips on their MIDI channel: with
+the plugin in CHANNELS mode a clip recorded on channel 1 plays part 1.
+To play a whole performance (several layered and split parts) from one
+track, pick a performance preset (they use KEYBOARD mode) or set MIDI
+Mode to KEYBOARD. NIRUDDS loads its voices on a thread of its own, so an
+export with it runs on one thread and waits for every voice first.
+
 ### BAKE TO AUDIO and UNBAKE
 
 When the drums are right, before the mix, bake them: right click a kit

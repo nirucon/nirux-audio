@@ -1,0 +1,9 @@
+# The Tremolo Strings voice alone on part 1, in its own space.
+name = "Tremolo Strings"
+category = "Voice"
+
+[params]
+p01_voice = "TREMOLO STRINGS"
+rev_type = "Hall"
+space = 50
+darkness = 35
