@@ -1405,7 +1405,8 @@ impl EditView {
         // The colours: dark, the track's colour, the accent, white.
         let lut: Vec<[u8; 3]> = (0..256)
             .map(|i| {
-                let v = i as f32 / 255.0;
+                // A curve: the room's noise stays dark, the sound shines.
+                let v = (i as f32 / 255.0).powf(1.6);
                 let col = if v < 0.4 {
                     pal.inset.mix(tcol, v / 0.4 * 0.7)
                 } else if v < 0.75 {
@@ -1500,6 +1501,18 @@ impl EditView {
                     pixels[y * w + x] = px;
                 }
             }
+        }
+        // The file outside the clip (its hidden handles) is dimmed, as the
+        // wave is.
+        let (xs, xe) = (
+            self.x_of_frame(ctx, clip, 0.0),
+            self.x_of_frame(ctx, clip, frames as f64),
+        );
+        if xs > x0 {
+            fast_rect(c, R::new(x0, top, xs - x0, bot - top), Rgb::BLACK, 0.55);
+        }
+        if x1 > xe {
+            fast_rect(c, R::new(xe, top, x1 - xe, bot - top), Rgb::BLACK, 0.55);
         }
         // Frequency marks at the left.
         for (f, t) in [(100.0, "100"), (1000.0, "1k"), (10_000.0, "10k")] {
