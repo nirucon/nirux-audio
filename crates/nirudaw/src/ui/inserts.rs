@@ -236,6 +236,12 @@ pub enum MixAct {
     // 1.17 mix
     /// A mix version's menu (the A, B, C buttons in the Mix header).
     Version(super::mixvers_ui::VerAct),
+    // 1.19 mix
+    /// The insert's MIX (wet share 0..1).
+    SetMix {
+        slot: u32,
+        mix: f32,
+    },
 }
 
 /// The tracks COPY TO SELECTED CHANNELS copies an insert of `from` to:
@@ -324,6 +330,29 @@ pub fn chip_menu(
         rows.push(Row::off("REMOVE"));
     } else {
         rows.push(Row::item("REMOVE", MixAct::Remove { slot: s.id }).key("Delete"));
+        // 1.19 mix: the insert's MIX (its dry path stays lined up).
+        if s.plugin != crate::hwinsert::SLUG {
+            let now = p.fx_mix_of(s.id);
+            let on = super::fxcpu::MIX_STEPS
+                .iter()
+                .position(|m| (m - now).abs() < 0.005);
+            rows.push(Row::chips(
+                "MIX",
+                super::fxcpu::MIX_STEPS
+                    .iter()
+                    .map(|m| {
+                        (
+                            format!("{:.0}", m * 100.0),
+                            MixAct::SetMix {
+                                slot: s.id,
+                                mix: *m,
+                            },
+                        )
+                    })
+                    .collect(),
+                on,
+            ));
+        }
     }
     // 1.8.0 strips
     rows.push(Row::Sep);
@@ -653,6 +682,20 @@ pub fn act(a: &MixAct, p: &Project, reqs: &super::app::Reqs, out: &mut Vec<Actio
             super::autolanes::show_lane(p, *track, target, 0.0, out)
         }
         MixAct::Version(v) => super::mixvers_ui::act(*v, p, reqs, out),
+        MixAct::SetMix { slot, mix } => {
+            out.push(Action::Op(Op::SetFxMix {
+                id: *slot,
+                mix: *mix,
+            }));
+            let name = p
+                .slot(*slot)
+                .map(crate::plugins::slot_name)
+                .unwrap_or_default();
+            out.push(Action::Say(format!(
+                "{name} MIX {:.0}% (Alt+wheel on the insert for finer steps)",
+                mix * 100.0
+            )));
+        }
     }
     out.push(Action::Redraw);
 }

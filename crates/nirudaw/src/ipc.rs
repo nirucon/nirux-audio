@@ -10,6 +10,8 @@ use std::path::PathBuf;
 /// Messages larger than this are refused (a project with its notes is
 /// far smaller).
 pub const MAX_MESSAGE: usize = 256 << 20;
+/// 1.19 cpu: the heaviest plugins the CPU popover names.
+pub const HEAVY_FX: usize = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -888,7 +890,9 @@ pub enum ToEngine {
     FeelAb {
         b: bool,
     },
-    /// The CPU popover shows: send the CPU details twice a second.
+    /// The CPU popover or the Mix view shows: send the CPU details
+    /// twice a second, and (1.19 cpu) time every plugin (four times a
+    /// second).
     PerfDetail {
         on: bool,
     },
@@ -1460,6 +1464,19 @@ pub struct Status {
     /// heaviest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub heavy_fx: Vec<(u32, f32)>,
+    // 1.19 cpu
+    /// Every plugin's share of the block time while the Mix view or the
+    /// CPU popover shows (the engine times them only then): (slot id, %
+    /// of the block, its latency in frames), by slot id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fx_load: Vec<(u32, f32, u32)>,
+    /// Anticipative rendering is on (Settings > Audio).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ahead_on: bool,
+    /// The tracks rendered ahead of the playhead now (ids, sorted); the
+    /// others run live.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ahead_ids: Vec<u32>,
     /// 1.6.5 ui: the worker threads ready for the tracks (0: one thread
     /// only, by setting or a machine with one core to spare).
     #[serde(default)]

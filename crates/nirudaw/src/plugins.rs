@@ -92,6 +92,97 @@ pub trait Slot: Send {
         let _ = (k, slice);
         None
     }
+    // 1.19 mix
+    /// The insert's MIX dry path (`DryLine`), when it has one.
+    fn dry(&mut self) -> Option<&mut DryLine> {
+        None
+    }
+    /// Put in (or take out, None) the MIX dry path; the old one comes
+    /// back (a slot without one gives `d` back). Real time: no
+    /// allocation or free here (the caller sends the old one home).
+    fn set_dry(&mut self, d: Option<Box<DryLine>>) -> Option<Box<DryLine>> {
+        d
+    }
+}
+
+// 1.19 mix
+/// The longest plugin latency MIX keeps its dry path aligned with
+/// (longer ones are aligned to this much, as PDC is).
+pub const DRY_MAX: usize = crate::engine::rt::MAX_DELAY;
+/// The dry path's ring: room for the longest latency and a block.
+const DRY_LEN: usize = 2 * DRY_MAX;
+
+/// 1.19 mix: an insert's MIX knob below 100 %: the input before the
+/// plugin, delayed by the plugin's latency, blended with what the plugin
+/// gives back, so the two stay phase aligned. Made on the control
+/// thread (`Cmd::Dry`); the audio thread never allocates.
+pub struct DryLine {
+    l: Vec<f32>,
+    r: Vec<f32>,
+    /// Where the next input frame goes, and where this block's went.
+    w: usize,
+    start: usize,
+    /// The wet share heard now (it glides to the knob over a block).
+    cur: f32,
+}
+
+impl DryLine {
+    pub fn new() -> Box<DryLine> {
+        Box::new(DryLine {
+            l: vec![0.0; DRY_LEN],
+            r: vec![0.0; DRY_LEN],
+            w: 0,
+            start: 0,
+            cur: 1.0,
+        })
+    }
+
+    /// Whether the knob at `mix` needs the blend this block (below 100 %,
+    /// or still gliding up to it).
+    #[inline]
+    pub fn active(&self, mix: f32) -> bool {
+        mix < 1.0 || self.cur < 1.0
+    }
+
+    /// Before the plugin: keep its input.
+    pub fn push(&mut self, l: &[f32], r: &[f32]) {
+        let n = l.len().min(r.len()).min(DRY_LEN);
+        self.start = self.w;
+        let first = n.min(DRY_LEN - self.w);
+        self.l[self.w..self.w + first].copy_from_slice(&l[..first]);
+        self.r[self.w..self.w + first].copy_from_slice(&r[..first]);
+        if first < n {
+            self.l[..n - first].copy_from_slice(&l[first..n]);
+            self.r[..n - first].copy_from_slice(&r[first..n]);
+        }
+        self.w = (self.w + n) % DRY_LEN;
+    }
+
+    /// After the plugin: `l`, `r` (what it gave back) become `mix` of it
+    /// and the rest of its input `lat` frames ago (equal gain, the way a
+    /// plugin's own mix knob blends).
+    pub fn blend(&mut self, l: &mut [f32], r: &mut [f32], lat: usize, mix: f32) {
+        let n = l.len().min(r.len()).min(DRY_LEN);
+        if n == 0 {
+            return;
+        }
+        let lat = lat.min(DRY_MAX);
+        let target = mix.clamp(0.0, 1.0);
+        let step = (target - self.cur) / n as f32;
+        let mut g = self.cur;
+        let mut rd = (self.start + DRY_LEN - lat) % DRY_LEN;
+        for k in 0..n {
+            g += step;
+            let (dl, dr) = (self.l[rd], self.r[rd]);
+            l[k] = dl + g * (l[k] - dl);
+            r[k] = dr + g * (r[k] - dr);
+            rd += 1;
+            if rd == DRY_LEN {
+                rd = 0;
+            }
+        }
+        self.cur = target;
+    }
 }
 
 /// 1.16 drums2: the most extra outputs NIRUDAW takes from a plugin.
@@ -173,6 +264,9 @@ struct SlotImpl<P: Plugin> {
     auxb: Vec<[Vec<f32>; 2]>,
     aux_next: u64,
     aux_done: u64,
+    // 1.19 mix
+    /// The MIX knob's dry path (None: at 100 %, nothing to do).
+    dry: Option<Box<DryLine>>,
 }
 
 impl<P: Plugin> SlotImpl<P> {
@@ -411,6 +505,12 @@ impl<P: Plugin> Slot for SlotImpl<P> {
         // The same flag a preview sets: the next block runs, and the
         // plugin goes on sleeping if it stays silent.
         self.wake.store(true, Ordering::Relaxed);
+    }
+    fn dry(&mut self) -> Option<&mut DryLine> {
+        self.dry.as_deref_mut()
+    }
+    fn set_dry(&mut self, d: Option<Box<DryLine>>) -> Option<Box<DryLine>> {
+        std::mem::replace(&mut self.dry, d)
     }
 }
 
@@ -651,6 +751,7 @@ fn make<P: Plugin>(
             .collect(),
         aux_next: 0,
         aux_done: 0,
+        dry: None,
     })
 }
 

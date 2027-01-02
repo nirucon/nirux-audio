@@ -271,6 +271,14 @@ pub struct Status {
     /// 1.6.5 ui: per plugin (slot index): nanoseconds spent in it since
     /// the engine last read it (the CPU popover's heaviest plugins).
     pub slot_ns: Vec<AtomicU64>,
+    // 1.19 cpu
+    /// Plugins are timed (`slot_ns`) only while this is on: the Mix view
+    /// or the CPU popover shows (`ToEngine::PerfDetail`). Off, the audio
+    /// thread reads no clock per plugin.
+    pub fx_time: AtomicBool,
+    /// While `fx_time`: the tracks (state index, `PTrack::rt`) rendered
+    /// ahead now, a bit each (1.18 antic).
+    pub ahead_bits: [AtomicU64; super::ahead::WORDS],
     /// The device outputs are faded fully down (`Cmd::OutGain` 0).
     pub out_silent: AtomicBool,
     /// MIDI clock in: [`FOLLOW_OFF`], [`FOLLOW_NONE`] (no clock),
@@ -474,6 +482,8 @@ impl Status {
             load_peak: AF::default(),
             track_ns: (0..MAX_TRACKS).map(|_| AtomicU64::new(0)).collect(),
             slot_ns: (0..MAX_SLOTS).map(|_| AtomicU64::new(0)).collect(),
+            fx_time: AtomicBool::new(false),
+            ahead_bits: Default::default(),
             out_silent: AtomicBool::new(false),
             follow: AtomicU32::new(FOLLOW_OFF),
             follow_bpm: AF::default(),
@@ -935,6 +945,10 @@ pub enum Cmd {
     /// buffers while the transport rolls (None: stop it); it comes back
     /// full, or the old one at once (`Back::Capture`).
     Capture(Option<Box<Capture>>),
+    // 1.19 mix
+    /// Slot `idx`'s MIX dry path (None: take it out); the old one comes
+    /// back (`Back::Dry`).
+    Dry(usize, Option<Box<crate::plugins::DryLine>>),
 }
 
 // 1.9.0 hw
@@ -1027,6 +1041,8 @@ pub enum Back {
     // 1.9.0 hw
     /// A real-time render's buffers, full or cancelled.
     Capture(Box<Capture>),
+    // 1.19 mix
+    Dry(Box<crate::plugins::DryLine>),
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -1584,6 +1600,13 @@ impl Rt {
     }
 
     /// The anticipative renderer (tests).
+    // 1.19 mix
+    /// The program playing now (tests).
+    #[cfg(test)]
+    pub fn program(&self) -> Option<&Program> {
+        self.prog.as_deref()
+    }
+
     pub fn ahead(&self) -> Option<&super::ahead::Ahead> {
         self.ahead.as_deref()
     }
@@ -1851,6 +1874,20 @@ impl Rt {
         self.status
             .ahead_tracks
             .store(a.nahead as u32, Ordering::Relaxed);
+        // 1.19 cpu: which tracks are ahead, for the Mix view's marks.
+        if self.status.fx_time.load(Ordering::Relaxed) {
+            let mut bits = [0u64; super::ahead::WORDS];
+            if a.nahead > 0 {
+                for (r, st) in a.state.iter().enumerate().take(MAX_TRACKS) {
+                    if *st == super::ahead::AHEAD {
+                        bits[r / 64] |= 1 << (r % 64);
+                    }
+                }
+            }
+            for (w, b) in self.status.ahead_bits.iter().zip(bits) {
+                w.store(b, Ordering::Relaxed);
+            }
+        }
         a.wake();
     }
 
@@ -2058,6 +2095,16 @@ impl Rt {
                 Cmd::DropSlot(i) => {
                     if let Some(old) = self.slots.get_mut(i).and_then(|x| x.take()) {
                         self.give_back(Back::Slot(old));
+                    }
+                }
+                // 1.19 mix
+                Cmd::Dry(i, d) => {
+                    let old = match self.slots.get_mut(i).and_then(|x| x.as_deref_mut()) {
+                        Some(s) => s.set_dry(d),
+                        None => d,
+                    };
+                    if let Some(old) = old {
+                        self.give_back(Back::Dry(old));
                     }
                 }
                 Cmd::Track(i, t) => {
@@ -3114,6 +3161,7 @@ impl Rt {
             events,
             master,
             master_fx,
+            master_mix,
             master_lanes,
             heavy,
             ..
@@ -3122,6 +3170,8 @@ impl Rt {
         // and mixed into the busses and the master in track order, so the
         // sums are the same whichever thread processed a track.
         let block_ns = len as f32 / self.rate * 1e9;
+        // 1.19 cpu: plugins timed only while someone looks.
+        let fx_time = self.status.fx_time.load(Ordering::Relaxed);
         let ctx = Ctx {
             tracks: tracks.as_slice(),
             trts: self.tracks.as_mut_ptr(),
@@ -3164,6 +3214,7 @@ impl Rt {
             ahead: ahead_sh,
             amode: amode_p,
             aoff: ahead_off,
+            fx_time,
         };
         let master_p: *mut [Vec<f32>; 2] = master;
         let mut rec = self.rec.as_deref_mut();
@@ -3292,7 +3343,9 @@ impl Rt {
             self.heat_bus
                 .process(&heat, desk, mlb, mrb, compare, heat.crosstalk);
         }
-        for &f in master_fx.iter() {
+        for (j, &f) in master_fx.iter().enumerate() {
+            let mix = master_mix.get(j).copied().unwrap_or(1.0);
+            let t1 = if fx_time { mono_ns() } else { 0 };
             if let Some(s) = self.slots[f].as_deref_mut() {
                 events.clear();
                 for lane in master_lanes.iter() {
@@ -3306,7 +3359,25 @@ impl Rt {
                 // 1.9.0 hw: a hardware insert on the master.
                 match s.hw() {
                     Some(h) => h.run(mlb, mrb, ins, transport),
-                    None => s.process(mlb, mrb, &[], transport, events),
+                    None => {
+                        // 1.19 mix: as a track's insert.
+                        let lat = s.latency() as usize;
+                        let dry = s.dry().filter(|d| d.active(mix)).map(|d| {
+                            d.push(mlb, mrb);
+                            d as *mut crate::plugins::DryLine
+                        });
+                        s.process(mlb, mrb, &[], transport, events);
+                        if let Some(d) = dry {
+                            // SAFETY: the slot's own line, used only here.
+                            unsafe { (*d).blend(mlb, mrb, lat, mix) };
+                        }
+                    }
+                }
+            }
+            // 1.19 cpu: the master's plugins are timed too.
+            if fx_time {
+                if let Some(a) = self.status.slot_ns.get(f) {
+                    a.fetch_add(mono_ns().saturating_sub(t1), Ordering::Relaxed);
                 }
             }
         }
@@ -4105,6 +4176,17 @@ fn push_steps(
     }
 }
 
+/// 1.19 cpu: the clock for a plugin's time, only while plugins are
+/// timed (else 0, no clock read).
+#[inline]
+fn fx_clock(c: &Ctx) -> u64 {
+    if c.fx_time {
+        mono_ns()
+    } else {
+        0
+    }
+}
+
 /// CLOCK_MONOTONIC in nanoseconds.
 pub fn mono_ns() -> u64 {
     let mut ts = libc::timespec {
@@ -4171,6 +4253,9 @@ struct Ctx<'a> {
     ahead: *const super::ahead::Shared,
     amode: *const u8,
     aoff: usize,
+    // 1.19 cpu
+    /// Time each plugin (`Status::fx_time`).
+    fx_time: bool,
 }
 
 // SAFETY: the raw pointers are only dereferenced as `process_track` and
@@ -4264,9 +4349,13 @@ unsafe fn process_track(c: &Ctx, i: usize) {
 }
 
 /// 1.6.5 ui: add the time since `t0` to plugin `slot`'s count
-/// (`Status::slot_ns`); returns now.
+/// (`Status::slot_ns`); returns now. 1.19 cpu: only while plugins are
+/// timed (`Ctx::fx_time`), else no clock is read.
 #[inline]
 fn slot_time(c: &Ctx, slot: usize, t0: u64) -> u64 {
+    if !c.fx_time {
+        return t0;
+    }
     let now = mono_ns();
     if let Some(a) = c.status.slot_ns.get(slot) {
         a.fetch_add(now.saturating_sub(t0), Ordering::Relaxed);
@@ -4499,7 +4588,7 @@ unsafe fn pre_fader(c: &Ctx, t: &PTrack, p: *mut TrackRt, l: &mut [f32], r: &mut
                 mod_events(c, t, g, events);
                 // A generator passes its audio input through; it runs on
                 // the track buffer (silence so far).
-                let t1 = mono_ns();
+                let t1 = fx_clock(c);
                 s.process(l, r, notes, transport, events);
                 slot_time(c, g, t1);
                 let out = s.out_notes();
@@ -4518,7 +4607,7 @@ unsafe fn pre_fader(c: &Ctx, t: &PTrack, p: *mut TrackRt, l: &mut [f32], r: &mut
                     morph_events(t, i, events, mcur);
                 }
                 mod_events(c, t, i, events);
-                let t1 = mono_ns();
+                let t1 = fx_clock(c);
                 s.aux_slice(c.slice);
                 s.process(l, r, notes, transport, events);
                 slot_time(c, i, t1);
@@ -4611,8 +4700,8 @@ unsafe fn pre_fader(c: &Ctx, t: &PTrack, p: *mut TrackRt, l: &mut [f32], r: &mut
         (*p).heat.process(c.heat, c.desk, l, r, c.compare, false);
     }
     // 1.6.5 ui: each effect's time (with its automation), one clock
-    // read per effect.
-    let mut t1 = mono_ns();
+    // read per effect (1.19 cpu: only while they are timed).
+    let mut t1 = fx_clock(c);
     // 1.8 live: the live MIDI (a foot controller) reaches the effects that
     // want it (NIRURIG) on an audio track played live (armed or
     // monitored, with an input).
@@ -4639,12 +4728,37 @@ unsafe fn pre_fader(c: &Ctx, t: &PTrack, p: *mut TrackRt, l: &mut [f32], r: &mut
                 t1 = slot_time(c, f, t1);
                 continue;
             }
-            match t.keys.iter().find(|k| k.fx == j) {
+            // 1.19 mix: the insert's MIX below 100 %: its input, delayed
+            // by its latency, blended with what it gives back.
+            let mix = t.fx_mix.get(j).copied().unwrap_or(1.0);
+            let blend = !t.fx_mix.is_empty();
+            let keyed = t.keys.iter().find(|k| k.fx == j);
+            // A keyed effect whose sound is delayed to meet its key has
+            // that delay before it too.
+            let lat = if blend {
+                s.latency() as usize + keyed.map_or(0, |k| (-k.delay).max(0) as usize)
+            } else {
+                0
+            };
+            let dry = if blend {
+                s.dry().filter(|d| d.active(mix)).map(|d| {
+                    d.push(l, r);
+                    d as *mut crate::plugins::DryLine
+                })
+            } else {
+                None
+            };
+            match keyed {
                 Some(k) => {
                     let key = key_of(c, k.src, len);
                     s.process_keyed(l, r, key, k.delay, fx_notes, transport, events);
                 }
                 None => s.process(l, r, fx_notes, transport, events),
+            }
+            if let Some(d) = dry {
+                // SAFETY: the slot's own line, no other reference alive
+                // (the slot is only used by this thread for this track).
+                (*d).blend(l, r, lat, mix);
             }
             t1 = slot_time(c, f, t1);
         }
@@ -5256,6 +5370,7 @@ pub(super) unsafe fn ahead_render(
         ahead: std::ptr::null(),
         amode: std::ptr::null(),
         aoff: 0,
+        fx_time: s.status.fx_time.load(Ordering::Relaxed),
     };
     // An edit of a plugin parameter since the last chunk: the ring runs
     // shallow for a while, so the next edits are heard soon.

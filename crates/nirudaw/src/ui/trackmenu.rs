@@ -138,6 +138,12 @@ pub enum Item {
     /// SHOW ALL OUTPUTS: KIT OUTPUTS for the outputs still without a
     /// track (a 1.x kit gets tracks only for the drums its notes play).
     KitOutputsAll,
+    // 1.19 mix
+    /// SEND PICKED TO  >: its page: a new return (NIRUVERB) or the k-th
+    /// return there is (its track id), every picked track sending to it.
+    SendPicked,
+    SendNewReturn,
+    SendTo(u8, u32),
     /// BAKE ALL DRUMS: every drum track of the project baked in one go;
     /// UNBAKE ALL: every baked track back.
     BakeAllDrums,
@@ -267,6 +273,9 @@ impl Item {
             Item::DuplicateEmpty => "DUPLICATE WITHOUT CLIPS",
             Item::Rename => "RENAME",
             Item::Freeze => "FREEZE",
+            Item::SendPicked => "SEND PICKED TO  >",
+            Item::SendNewReturn => "NEW RETURN (NIRUVERB)",
+            Item::SendTo(..) => "TO A RETURN",
             Item::Unfreeze => "UNFREEZE",
             Item::SaveTemplate => "SAVE AS TEMPLATE",
             Item::Delete => "DELETE TRACK",
@@ -462,6 +471,9 @@ pub struct TrackMenu {
     /// A baked track's source kept muted and hidden (its name): DELETE
     /// asks whether to restore it.
     restore: Option<String>,
+    // 1.19 mix
+    /// The returns SEND PICKED TO lists.
+    returns: Vec<(u32, String)>,
 }
 
 fn swatches() -> usize {
@@ -502,6 +514,7 @@ impl TrackMenu {
                 after_quick: None,
                 offset: 0,
                 restore: None,
+                returns: Vec::new(),
             };
         }
         let mut items = vec![Item::Duplicate];
@@ -640,6 +653,7 @@ impl TrackMenu {
             after_quick: None,
             offset,
             restore: None,
+            returns: Vec::new(),
         }
     }
 
@@ -959,6 +973,18 @@ impl TrackMenu {
             .push((Item::NewFolder, format!("NEW FOLDER FROM {n} TRACKS")));
         self.labels
             .push((Item::MoveToFolder, format!("MOVE {n} TRACKS TO FOLDER  >")));
+        // 1.19 mix: SEND PICKED TO, before the folder rows.
+        if !self.items.contains(&Item::SendPicked) {
+            let at = self
+                .items
+                .iter()
+                .position(|i| *i == Item::NewFolder)
+                .unwrap_or(self.items.len());
+            self.items.insert(at, Item::SendPicked);
+            self.labels
+                .push((Item::SendPicked, format!("SEND {n} TRACKS TO  >")));
+            self.returns = super::gang::returns(p);
+        }
         // 1.7.0 kit: NIRUSAMPLE tracks among them make one drum kit.
         let pieces = picked
             .iter()
@@ -1150,6 +1176,21 @@ impl TrackMenu {
                     self.items = (0..crate::strip::PRESETS.len())
                         .map(|k| Item::StripPreset(k as u8))
                         .collect();
+                    self.items.push(Item::Back);
+                    self.hover = Some(Pos::Item(0));
+                    self.fit();
+                    Out::Keep
+                }
+                // 1.19 mix
+                Item::SendPicked => {
+                    self.main = std::mem::take(&mut self.items);
+                    self.labels.retain(|(i, _)| !matches!(i, Item::SendTo(..)));
+                    self.items.push(Item::SendNewReturn);
+                    for (k, (id, name)) in self.returns.iter().enumerate().take(MAX_FOLDERS) {
+                        let it = Item::SendTo(k as u8, *id);
+                        self.items.push(it);
+                        self.labels.push((it, format!("TO {name}")));
+                    }
                     self.items.push(Item::Back);
                     self.hover = Some(Pos::Item(0));
                     self.fit();
@@ -1497,6 +1538,8 @@ pub fn act(
         Pick::Item(Item::Sizes | Item::SizeTo(_)) => {}
         // 1.7.0 kit: only with picked tracks (above).
         Pick::Item(Item::MakeKit) => {}
+        // 1.19 mix: only with picked tracks (above).
+        Pick::Item(Item::SendPicked | Item::SendNewReturn | Item::SendTo(..)) => {}
         Pick::Item(Item::Freeze) => out.push(Action::Send(ToEngine::Render {
             track: id,
             freeze: true,
@@ -1820,6 +1863,37 @@ fn many_act(p: &crate::model::Project, ids: &[u32], pick: Pick, out: &mut Vec<Ac
         }));
         out.push(Action::Say("Making a drum kit from the tracks ...".into()));
         return true;
+    }
+    // 1.19 mix: SEND PICKED TO a new return or one there is.
+    match pick {
+        Pick::Item(Item::SendNewReturn) => {
+            if let Some((op, name)) = super::gang::send_to_new_return(p, ids) {
+                out.push(Action::Op(op));
+                out.push(Action::Say(format!(
+                    "{name}: a new reverb return, {n} tracks send to it at -12 dB (Ctrl+Z takes it back)"
+                )));
+            }
+            return true;
+        }
+        Pick::Item(Item::SendTo(_, bus)) => {
+            let name = p
+                .track(bus)
+                .map(|x| super::widgets::track_name(x))
+                .unwrap_or_default();
+            match super::gang::send_to(p, ids, bus) {
+                Some(op) => {
+                    out.push(Action::Op(op));
+                    out.push(Action::Say(format!(
+                        "The picked tracks send to {name} at -12 dB"
+                    )));
+                }
+                None => out.push(Action::Say(format!(
+                    "Every picked track sends to {name} already"
+                ))),
+            }
+            return true;
+        }
+        _ => {}
     }
     let (op, say) = match pick {
         Pick::Color(ci) => (fu::color_many(p, ids, ci), None),

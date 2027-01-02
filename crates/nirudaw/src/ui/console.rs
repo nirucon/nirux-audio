@@ -923,6 +923,9 @@ pub struct Console {
     /// HEAT's A/B: the stages heard clean.
     pub compare: bool,
     hover: Option<(u32, Ctl)>,
+    /// 1.19 mix: the channel under the pointer (a return lights its
+    /// senders).
+    hover_strip: Option<u32>,
     /// 1.11.0 nav: the mouse over the scroll bar (it lights).
     bar_hot: bool,
     /// Channels that reached full scale (the clip LED, until clicked).
@@ -1027,6 +1030,7 @@ impl Console {
             name_cut: RefCell::new(HashMap::new()),
             compare: false,
             hover: None,
+            hover_strip: None,
             bar_hot: false,
             clips: RefCell::new(Default::default()),
             leds: RefCell::new(HashMap::new()),
@@ -1148,17 +1152,27 @@ impl Console {
         v
     }
 
-    fn widths(&self, ctx: &Ctx, area: R) -> Vec<f32> {
+    /// Each track's channel width in the desk `r` (0: no channel among
+    /// the others).
+    fn widths(&self, ctx: &Ctx, r: R) -> Vec<f32> {
+        let area = self.area(r, ctx);
         let mut base: f32 = if area.h < 700.0 { 76.0 } else { 84.0 };
         // A few channels grow (up to a third wider) to use the desk;
         // what is still left gets blanking plates.
         // 1.6.2 folders: a hidden track (or one in a folder closed in
         // Mix) has no channel: width 0, skipped.
         let p = ctx.project;
+        // 1.19 mix: the returns in the RETURNS section have no place
+        // among the channels either (the section is as tall as the area).
+        let sec = self.section_returns(r, ctx);
         let vis: Vec<bool> = p
             .tracks
             .iter()
-            .map(|t| (t.x.hide == 0 && t.x.parent.is_none()) || !p.hidden_in_mix(t.id))
+            .enumerate()
+            .map(|(i, t)| {
+                ((t.x.hide == 0 && t.x.parent.is_none()) || !p.hidden_in_mix(t.id))
+                    && !sec.contains(&i)
+            })
             .collect();
         let n = vis.iter().filter(|v| **v).count() as f32;
         if n > 0.0 {
@@ -1184,34 +1198,82 @@ impl Console {
             .collect()
     }
 
-    /// The channels' area (between the cheeks, left of the master).
-    fn area(&self, r: R, wood: bool) -> R {
-        let c = if wood { CHEEK } else { 0.0 };
-        R::new(r.x + c, r.y, r.w - MASTER_W - 2.0 * c, r.h)
+    /// The channels' area (between the cheeks, left of the master and
+    /// the RETURNS section).
+    fn area(&self, r: R, ctx: &Ctx) -> R {
+        let c = if ctx.ui.wood.is_some() { CHEEK } else { 0.0 };
+        let sec = self.section_w(r, ctx);
+        R::new(r.x + c, r.y, r.w - MASTER_W - sec - 2.0 * c, r.h)
     }
 
-    fn content(&self, ctx: &Ctx, a: R) -> f32 {
-        self.widths(ctx, a).iter().sum::<f32>()
+    // 1.19 mix
+    /// A return channel's width in the RETURNS section.
+    fn return_w(r: R) -> f32 {
+        if r.h < 700.0 {
+            76.0
+        } else {
+            84.0
+        }
+    }
+
+    /// The returns the RETURNS section right of the master holds (track
+    /// indices, in track order): every return on show, as many as fit in
+    /// two fifths of the desk; none when Settings says PLATE ONLY. The
+    /// rest keep their place among the channels.
+    pub(super) fn section_returns(&self, r: R, ctx: &Ctx) -> Vec<usize> {
+        if ctx.ui.returns_plate {
+            return Vec::new();
+        }
+        let p = ctx.project;
+        let c = if ctx.ui.wood.is_some() { CHEEK } else { 0.0 };
+        let room = ((r.w - MASTER_W - 2.0 * c) * 0.4).max(0.0);
+        let fit = (room / Self::return_w(r)).floor() as usize;
+        p.tracks
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| {
+                let shown = (t.x.hide == 0 && t.x.parent.is_none()) || !p.hidden_in_mix(t.id);
+                shown && crate::ui::mixlook::role(p, t) == Some(crate::ui::mixlook::Role::Return)
+            })
+            .map(|(i, _)| i)
+            .take(fit)
+            .collect()
+    }
+
+    /// The RETURNS section's width (0: none).
+    fn section_w(&self, r: R, ctx: &Ctx) -> f32 {
+        self.section_returns(r, ctx).len() as f32 * Self::return_w(r)
+    }
+
+    /// The RETURNS section (None: none).
+    fn section_r(&self, r: R, ctx: &Ctx) -> Option<R> {
+        let w = self.section_w(r, ctx);
+        let c = if ctx.ui.wood.is_some() { CHEEK } else { 0.0 };
+        (w > 0.0).then(|| R::new(r.right() - c - w, r.y, w, r.h))
+    }
+
+    fn content(&self, ctx: &Ctx, r: R) -> f32 {
+        self.widths(ctx, r).iter().sum::<f32>()
     }
 
     /// 1.11.0 nav: the desk's scroll bar under the channels (shown only
     /// when they do not fit).
     pub(super) fn scroll_bar(&self, r: R, ctx: &Ctx) -> super::scrollbar::Bar {
-        let a = self.area(r, ctx.ui.wood.is_some());
+        let a = self.area(r, ctx);
         let t = super::scrollbar::THICK;
         super::scrollbar::Bar::new(
             R::new(a.x + 4.0, a.bottom() - t - 2.5, a.w - 8.0, t),
             false,
-            self.content(ctx, a) as f64,
+            self.content(ctx, r) as f64,
             a.w as f64,
             self.scroll as f64,
         )
     }
 
     fn strips(&self, r: R, ctx: &Ctx) -> Vec<(usize, StripL)> {
-        let a = self.area(r, ctx.ui.wood.is_some());
-        let ws = self.widths(ctx, a);
-        let bar = if self.content(ctx, a) > a.w {
+        let a = self.area(r, ctx);
+        let ws = self.widths(ctx, r);
+        let bar = if self.content(ctx, r) > a.w {
             12.0
         } else {
             0.0
@@ -1238,12 +1300,33 @@ impl Console {
             }
             x += wd;
         }
+        // 1.19 mix: the RETURNS section's channels, right of the master.
+        if let Some(sr) = self.section_r(r, ctx) {
+            let body = R::new(sr.x, a.y, sr.w, a.h - bar);
+            let w = Self::return_w(r);
+            for (k, i) in self.section_returns(r, ctx).into_iter().enumerate() {
+                let t = &ctx.project.tracks[i];
+                out.push((
+                    i,
+                    strip_layout_full(
+                        sr.x + k as f32 * w,
+                        w,
+                        body,
+                        false,
+                        inserts(t).len(),
+                        true,
+                        false,
+                    ),
+                ));
+            }
+        }
         out
     }
 
     /// Forget the control under the mouse (its tooltip goes; a menu opens).
     pub fn unhover(&mut self) {
         self.hover = None;
+        self.hover_strip = None;
         self.bar_hot = false;
     }
 
@@ -1365,15 +1448,32 @@ impl Console {
 
     /// The room right of the last channel (None: the channels fill it).
     pub(super) fn free_bay(&self, r: R, ctx: &Ctx) -> Option<R> {
-        let a = self.area(r, ctx.ui.wood.is_some());
-        let end = a.x + self.content(ctx, a) - self.scroll;
+        let a = self.area(r, ctx);
+        let end = a.x + self.content(ctx, r) - self.scroll;
         let x0 = end.max(a.x).round();
         (x0 + 1.0 < a.right()).then(|| R::new(x0, r.y, a.right() - x0, r.h))
     }
 
     fn master(&self, r: R, ctx: &Ctx) -> MasterL {
         let c = if ctx.ui.wood.is_some() { CHEEK } else { 0.0 };
-        master_layout_ins(r.right() - c - MASTER_W, r, ctx.project.master.fx.len())
+        let sec = self.section_w(r, ctx);
+        master_layout_ins(
+            r.right() - c - sec - MASTER_W,
+            r,
+            ctx.project.master.fx.len(),
+        )
+    }
+
+    // 1.19 mix
+    /// The channels the pointer lights: a return's senders, or the bus
+    /// of the send under it.
+    fn lit(&self, ctx: &Ctx) -> Vec<u32> {
+        let send = match self.hover {
+            Some((_, Ctl::Send(k))) => Some(k),
+            _ => None,
+        };
+        let on = self.hover.map(|h| h.0).or(self.hover_strip);
+        crate::ui::mixlook::lit_by(ctx.project, on, send)
     }
 
     // ------------------------------------------------------------ drawing
@@ -1381,8 +1481,8 @@ impl Console {
     pub fn draw(&mut self, c: &mut Canvas, r: R, ctx: &Ctx) {
         let pal = ctx.pal;
         let desk = ctx.project.master.desk as usize;
-        let a = self.area(r, ctx.ui.wood.is_some());
-        let content = self.content(ctx, a);
+        let a = self.area(r, ctx);
+        let content = self.content(ctx, r);
         self.scroll = self.scroll.clamp(0.0, (content - a.w).max(0.0));
         // The desk's bed: the desk model's colour, darker.
         c.rect(r, panel_color(desk).mix(Rgb::BLACK, 0.55), 1.0);
@@ -1395,9 +1495,28 @@ impl Console {
             Rgb(18, 16, 14),
         );
         c.rect(R::new(r.x, r.y + bh - 1.0, r.w, 1.0), Rgb::WHITE, 0.06);
+        // 1.19 mix: the RETURNS section's own bed and label.
+        if let Some(sr) = self.section_r(r, ctx) {
+            c.rect(R::new(sr.x, sr.y, 2.0, sr.h), Rgb::BLACK, 0.55);
+            c.text_spaced(
+                Face::Sans,
+                6.5,
+                sr.x + 6.0,
+                r.y + 3.0,
+                Align::Left,
+                crate::ui::mixlook::Role::Return.color(Rgb::WHITE),
+                0.95,
+                "RETURNS",
+                1.0,
+            );
+        }
+        let lit = self.lit(ctx);
         for (i, g) in self.strips(r, ctx) {
             let t = ctx.project.tracks[i].clone();
             self.draw_strip(c, &g, &t, ctx);
+            if lit.contains(&t.id) {
+                crate::ui::mixlook::lit_outline(c, g.all, 2.0);
+            }
             // 1.6.2 folders
             if t.x.folder || t.x.parent.is_some() {
                 let hot = self.hover == Some((t.id, Ctl::Fold));
@@ -1563,6 +1682,22 @@ impl Console {
             Rgb(214, 200, 162).mix(col, 0.32),
         );
         let sel = ctx.ui.is_picked(t.id);
+        // 1.19 mix: the VCA's plate and tint.
+        let vca = crate::ui::mixlook::Role::Vca;
+        crate::ui::mixlook::role_tint(
+            c,
+            R::new(
+                g.all.x,
+                tape.bottom() + 2.0,
+                g.all.w,
+                g.all.bottom() - tape.bottom() - 2.0,
+            ),
+            0.0,
+            vca,
+            col,
+        );
+        let tw = crate::ui::mixlook::role_tag(c, tape.x + 3.0, tape.cy(), vca, col, false);
+        let tape = R::new(tape.x + tw + 2.0, tape.y, tape.w - tw - 2.0, tape.h);
         w::text_in(
             c,
             tape.shrink(3.0),
@@ -1661,9 +1796,11 @@ impl Console {
             c.circle(a.x + 5.0, y, 1.8, Rgb(20, 20, 20), 0.6);
             c.circle(a.right() - 5.0, y, 1.8, Rgb(20, 20, 20), 0.6);
         }
-        // 1.17 mix: a folder channel is tinted in its colour.
-        if t.x.folder {
-            crate::ui::mixlook::folder_tint(c, a, 0.0, w::track_color(t.color, pal));
+        // 1.17 mix: a folder channel is tinted in its colour. 1.19 mix:
+        // a return, a group, a VCA in theirs.
+        let role = crate::ui::mixlook::role(ctx.project, t);
+        if let Some(rl) = role {
+            crate::ui::mixlook::role_tint(c, a, 0.0, rl, w::track_color(t.color, pal));
         }
         // The meter's housing (the needle is the overlay's).
         vu_face(c, g.vu, panel, Self::strip_slot(t).is_some());
@@ -1694,11 +1831,25 @@ impl Console {
         // 1.5.0 left: the edit group's tag on the tape's left end; the
         // name keeps the rest.
         let mut name_r = tape.shrink(3.0);
-        // 1.17 mix: a folder's FOLDER tag on the tape's left end.
-        if t.x.folder {
-            let tw = crate::ui::mixlook::folder_tag(c, tape.x + 3.0, tape.cy(), col, false);
+        // 1.17 mix: a folder's FOLDER tag on the tape's left end. 1.19
+        // mix: RETURN (with how many send to it) and GROUP too.
+        if let Some(rl) = role {
+            let tw = crate::ui::mixlook::role_tag(c, tape.x + 3.0, tape.cy(), rl, col, false);
             name_r.x += tw + 2.0;
             name_r.w -= tw + 2.0;
+            if rl == crate::ui::mixlook::Role::Return {
+                let n = crate::ui::mixlook::senders(ctx.project, t.id);
+                if n > 0 {
+                    let bw = crate::ui::mixlook::count_badge(
+                        c,
+                        tape.right() - 3.0,
+                        tape.cy(),
+                        n,
+                        rl.color(col),
+                    );
+                    name_r.w -= bw + 2.0;
+                }
+            }
         }
         if let Some(gid) = t.x.group {
             let tw = w::group_tag(c, tape.x + 3.0, tape.cy(), gid, ctx.status.groups_off, pal);
@@ -1980,6 +2131,8 @@ impl Console {
                         }
                         // 1.6.6 mix: what kind of effect it is.
                         super::inserts::draw_slot_mark(c, *r, sl);
+                        // 1.19 cpu: its load bar.
+                        super::fxcpu::draw_bar(c, *r, ctx.status, sl.id);
                         let full = crate::plugins::slot_name(sl).to_uppercase();
                         // A normal channel shows the short name (RIG,
                         // COMP); the wide one the whole of it.
@@ -1996,6 +2149,9 @@ impl Console {
                                 || matches!(&self.drag, Some(Drag::Macro { slot, .. }) if *slot == sl.id);
                             w::small_knob(c, kr.cx(), kr.cy(), kr.w, n, false, pal, hk);
                             tw -= kr.w + 1.0;
+                        } else if super::fxcpu::draw_mix_tag(c, *r, ctx.project, sl.id, ink_hi) {
+                            // 1.19 mix: MIX below 100 %.
+                            tw -= 20.0;
                         }
                         w::text_in(
                             c,
@@ -2302,7 +2458,7 @@ impl Console {
                         Ctl::Output => "Output: click for the next bus".into(),
                         Ctl::Fx(k) => inserts(t)
                             .get(k)
-                            .map(|sl| insert_tip(sl, false))
+                            .map(|sl| insert_tip(sl, false, ctx))
                             .unwrap_or_default(),
                         Ctl::Macro(k) => inserts(t)
                             .get(k)
@@ -2536,7 +2692,7 @@ impl Console {
                 Ctl::Fx(k) => fx
                     .get(k)
                     .zip(row(k))
-                    .map(|(sl, rr)| (rr, insert_tip(sl, true))),
+                    .map(|(sl, rr)| (rr, insert_tip(sl, true, ctx))),
                 Ctl::FxBypass(k) => row(k).map(|rr| (rr, "Bypass the insert".to_string())),
                 Ctl::Macro(k) => fx
                     .get(k)
@@ -2688,6 +2844,8 @@ impl Console {
                         c.rrect_stroke(*r, 2.0, ink_hi, 0.8, 1.0);
                     }
                     super::inserts::draw_slot_mark(c, *r, sl);
+                    // 1.19 cpu: its load bar.
+                    super::fxcpu::draw_bar(c, *r, ctx.status, sl.id);
                     let mut tw = r.w - 8.0;
                     // 1.8.0 master: a character shows its AMOUNT.
                     let (label, col) = match ms.look.character_of(sl.id) {
@@ -2772,7 +2930,7 @@ impl Console {
         let mut out = Vec::new();
         crate::ui::mixlook::step_all(ctx.status);
         let mut needles = self.needles.borrow_mut();
-        let a = self.area(r, ctx.ui.wood.is_some());
+        let a = self.area(r, ctx);
         for (i, g) in self.strips(r, ctx) {
             let t = &ctx.project.tracks[i];
             // 1.6.1 route: a VCA fader has no meter.
@@ -3227,10 +3385,37 @@ impl Console {
                 // 1.10.0 console: the master section's controls.
                 let ms = self.master(r, ctx);
                 if ms.all.contains(m.x, m.y) {
+                    // 1.19 mix: Alt+wheel on an insert: its MIX.
+                    if m.mods.alt && dy != 0.0 {
+                        if let Some(Ctl::Fx(k)) = self.master_hit(&ms, ctx, m.x, m.y) {
+                            if let Some(sl) = ctx.project.master.fx.get(k) {
+                                out.extend(super::fxcpu::wheel_mix(
+                                    ctx.project,
+                                    sl.id,
+                                    dy,
+                                    m.mods.ctrl,
+                                ));
+                                return true;
+                            }
+                        }
+                    }
                     if dy != 0.0 && !m.mods.shift {
                         let _ = self.master_wheel(m, dy, &ms, ctx, out);
                     }
                     return true;
+                }
+                if m.mods.alt && dy != 0.0 {
+                    if let Some((track, Ctl::Fx(k) | Ctl::Macro(k), _)) = self.hit(r, ctx, m.x, m.y)
+                    {
+                        if let Some(sl) = ctx
+                            .project
+                            .track(track)
+                            .and_then(|t| inserts(t).get(k).map(|s| s.id))
+                        {
+                            out.extend(super::fxcpu::wheel_mix(ctx.project, sl, dy, m.mods.ctrl));
+                            return true;
+                        }
+                    }
                 }
                 if dy != 0.0 && !m.mods.shift {
                     if let Some((track, ctl, _)) = self.hit(r, ctx, m.x, m.y) {
@@ -3341,6 +3526,15 @@ impl Console {
                     self.hover = h;
                     out.push(Action::Redraw);
                 }
+                // 1.19 mix: a return under the pointer lights its senders.
+                let hs = self.strip_at(r, ctx, m.x, m.y);
+                if hs != self.hover_strip {
+                    let before = self.lit(ctx);
+                    self.hover_strip = hs;
+                    if self.lit(ctx) != before {
+                        out.push(Action::Redraw);
+                    }
+                }
                 // 1.11.0 nav: the scroll bar lights under the mouse.
                 let bar = self.scroll_bar(r, ctx);
                 let on_bar = bar.needed() && bar.at.grow(3.0).contains(m.x, m.y);
@@ -3351,7 +3545,10 @@ impl Console {
                 false
             }
             MouseEv::Leave => {
-                if self.hover.take().is_some() | std::mem::take(&mut self.bar_hot) {
+                if self.hover.take().is_some()
+                    | self.hover_strip.take().is_some()
+                    | std::mem::take(&mut self.bar_hot)
+                {
                     out.push(Action::Redraw);
                 }
                 false
@@ -4128,8 +4325,8 @@ impl Console {
 
     /// Left and Right keep the selected channel in sight.
     pub fn reveal(&mut self, ctx: &Ctx, r: R, track: u32) {
-        let a = self.area(r, ctx.ui.wood.is_some());
-        let ws = self.widths(ctx, a);
+        let a = self.area(r, ctx);
+        let ws = self.widths(ctx, r);
         let Some(i) = ctx.project.track_index(track) else {
             return;
         };
@@ -4212,10 +4409,17 @@ fn fold_tip(p: &Project, t: &Track) -> String {
 }
 
 /// An insert row's tooltip; a hardware insert says how it is (1.9.0 hw).
-fn insert_tip(sl: &Slot, master: bool) -> String {
+fn insert_tip(sl: &Slot, master: bool, ctx: &Ctx) -> String {
     let name = crate::plugins::find(&sl.plugin)
         .map(|e| e.name.to_string())
         .unwrap_or_else(|| crate::plugins::slot_name(sl));
+    // 1.19 cpu: its share of the block, latency, ahead or live, MIX.
+    if let Some(t) = super::fxcpu::tip(ctx.status, ctx.project, sl.id) {
+        return format!(
+            "{name}: {t}{}  ·  click: open, right-click: menu",
+            if sl.bypass { " (bypassed)" } else { "" }
+        );
+    }
     if sl.plugin == crate::hwinsert::SLUG {
         let name = crate::plugins::slot_name(sl);
         return match super::inserts::hw_note(sl) {
@@ -4767,6 +4971,67 @@ mod tests {
         assert_eq!(over.get(&(4, sp::COMP_IN)).map(|v| v.0), Some(1.0));
         assert_eq!(over.get(&(4, sp::EQ_IN)).map(|v| v.0), Some(1.0));
         assert_eq!(over.len(), 5);
+    }
+
+    /// 1.19 mix: returns stand right of the master (or keep their place
+    /// with PLATE ONLY), buses get their role, a return lights its
+    /// senders.
+    #[test]
+    fn returns_stand_right_of_the_master_unless_plate_only() {
+        use crate::ui::mixlook::{lit_by, role, senders, Role};
+        let d = crate::ui::edit_tests::tmpdir("console-returns");
+        let mut fx = crate::ui::edit_tests::demo(&d);
+        let src = fx.p.tracks[0].id;
+        let (op, verb, _) = crate::ui::inserts::new_return(
+            &fx.p,
+            src,
+            crate::ui::inserts::ReturnKind::Reverb,
+        );
+        crate::ops::apply(&mut fx.p, &op).unwrap();
+        crate::ops::apply(
+            &mut fx.p,
+            &Op::AddTrack {
+                kind: TrackKind::Bus,
+                name: "GTR BUS".into(),
+                plugin: None,
+                index: None,
+            },
+        )
+        .unwrap();
+        let grp = fx.p.tracks.last().unwrap().id;
+        let other = fx.p.tracks[1].id;
+        crate::ops::apply(
+            &mut fx.p,
+            &Op::SetTrack {
+                id: other,
+                field: crate::ops::TrackField::Output(Some(grp)),
+            },
+        )
+        .unwrap();
+        let p = &fx.p;
+        assert_eq!(role(p, p.track(verb).unwrap()), Some(Role::Return));
+        assert_eq!(role(p, p.track(grp).unwrap()), Some(Role::Group));
+        assert_eq!(role(p, p.track(src).unwrap()), None);
+        assert_eq!(senders(p, verb), 1);
+        assert_eq!(lit_by(p, Some(verb), None), vec![src]);
+        let k = p.track(src).unwrap().sends.iter().position(|s| s.to == verb);
+        assert_eq!(lit_by(p, Some(src), k), vec![verb]);
+        let cs = Console::new(Default::default());
+        let r = R::new(0.0, 74.0, 1920.0, 900.0);
+        let vi = p.tracks.iter().position(|t| t.id == verb).unwrap();
+        assert_eq!(cs.section_returns(r, &fx.ctx()), vec![vi]);
+        let sec = cs.section_r(r, &fx.ctx()).unwrap();
+        let strips = cs.strips(r, &fx.ctx());
+        let (_, g) = strips.iter().find(|(i, _)| *i == vi).unwrap();
+        let x = g.ctls.first().unwrap().1.cx();
+        assert!(x >= sec.x && x <= sec.right(), "the return in RETURNS");
+        assert!(strips.iter().filter(|(i, _)| *i == vi).count() == 1);
+        // PLATE ONLY: no section, the return among the channels.
+        fx.ui.returns_plate = true;
+        assert!(cs.section_returns(r, &fx.ctx()).is_empty());
+        assert!(cs.section_r(r, &fx.ctx()).is_none());
+        let strips = cs.strips(r, &fx.ctx());
+        assert_eq!(strips.iter().filter(|(i, _)| *i == vi).count(), 1);
     }
 
     #[test]

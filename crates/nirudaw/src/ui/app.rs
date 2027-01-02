@@ -505,6 +505,9 @@ pub struct App {
     feel_ui: Option<(super::feelui::FeelPanel, u64)>,
     /// A/B: B (FEEL bypassed) is heard.
     feel_b: bool,
+    /// 1.19 mix: Alt was held at the last press or key (a picked
+    /// track's fader moved alone).
+    alt_held: bool,
     top_edit: Option<(TopField, TextEdit)>,
     split: bool,
     prof: Option<Prof>,
@@ -647,6 +650,7 @@ impl App {
             quit_ask: None,
             feel_ui: None,
             feel_b: false,
+            alt_held: false,
             new_clip: None,
             pending: Vec::new(),
             quit: false,
@@ -673,6 +677,8 @@ impl App {
         app.ui.zero = !app.cfg.no_zero;
         // 1.17 session
         app.ui.session_line = !app.cfg.no_session_line;
+        // 1.19 mix
+        app.ui.returns_plate = app.cfg.returns_plate;
         // 1.6.2 snap: the snap mode, grid, ADAPTIVE and magnetic.
         if let Some(s) = app.cfg.snap {
             app.ui.set_snap_saved(&s);
@@ -1235,6 +1241,12 @@ impl App {
         self.perf.pin || matches!(self.hover, Some(TopHit::Cpu | TopHit::Pop))
     }
 
+    // 1.19 cpu
+    /// The Mix view shows (in the main window or its own).
+    fn mix_shown(&self) -> bool {
+        self.main_view == Some(ViewId::Mix) || self.detached(ViewId::Mix).is_some()
+    }
+
     fn perf_rect(&self, size: (f32, f32)) -> R {
         self.perf.rect(top_layout(size.0).cpu, size.0)
     }
@@ -1287,9 +1299,12 @@ impl App {
     /// The popover's figures (and the engine's detail) follow its showing.
     fn perf_tick(&mut self) {
         let shown = self.perf_shown();
-        if shown != self.perf.asked {
-            self.perf.asked = shown;
-            self.conn.send(&ToEngine::PerfDetail { on: shown });
+        // 1.19 cpu: the Mix view's insert bars want the plugins timed
+        // too; nothing shows them: the engine times none.
+        let want = shown || self.mix_shown();
+        if want != self.perf.asked {
+            self.perf.asked = want;
+            self.conn.send(&ToEngine::PerfDetail { on: want });
         }
         if !shown {
             self.perf.hide();
@@ -2046,6 +2061,7 @@ impl App {
     }
 
     fn key(&mut self, win: u32, k: KeyEvent) {
+        self.alt_held = k.alt;
         let is_main = win == self.main_id();
         // 1.12.1 quit: the dialog takes every key, in every window.
         if let Some(mut q) = self.quit_ask.take() {
@@ -3219,6 +3235,13 @@ impl App {
     }
 
     fn mouse(&mut self, win: u32, m: Mouse) {
+        // 1.19 mix: Alt on a picked track's control moves it alone.
+        if matches!(
+            m.ev,
+            MouseEv::Down { .. } | MouseEv::Wheel { .. } | MouseEv::Smooth { .. }
+        ) {
+            self.alt_held = m.mods.alt;
+        }
         // 1.11.0 nav: smooth scrolling (a touchpad): a view that scrolls
         // smoothly takes it as it is; everything else (panels, the top
         // bar, knobs, menus) gets whole wheel clicks.
@@ -3974,7 +3997,16 @@ impl App {
     fn act(&mut self, out: Vec<Action>) {
         for a in out {
             match a {
-                Action::Op(op) => self.op(op),
+                Action::Op(op) => {
+                    // 1.19 mix: picked tracks act together.
+                    let op = super::gang::expand(
+                        &self.conn.st.project,
+                        &self.ui.tracks,
+                        op,
+                        self.alt_held,
+                    );
+                    self.op(op)
+                }
                 Action::Send(m) => self.send_engine(m),
                 Action::SelectTrack(t) => {
                     // 1.6.5 tracks: a track outside the picked ones drops
@@ -4202,6 +4234,23 @@ impl App {
                         false,
                     );
                     self.slots[0].full = true;
+                }
+                // 1.19 mix
+                PanelOut::ReturnsPlate(on) => {
+                    self.ui.returns_plate = on;
+                    if self.cfg.returns_plate != on {
+                        self.cfg.returns_plate = on;
+                        let _ = self.cfg.save();
+                    }
+                    self.say(
+                        if on {
+                            "Returns keep their place among the tracks (their RETURN plate shows them)"
+                        } else {
+                            "Returns sit right of the master in the CONSOLE (RETURNS)"
+                        },
+                        false,
+                    );
+                    self.all_full();
                 }
                 PanelOut::Remeasure => {
                     self.panels.machine_line.clear();

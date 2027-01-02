@@ -64,6 +64,9 @@ pub enum PanelOut {
     Zero(bool),
     /// 1.17 session: Settings > TIME: the SESSION line shown or not.
     SessionLine(bool),
+    /// 1.19 mix: Settings > TIME: the CONSOLE's returns right of the
+    /// master (false) or only their plate, in track order (true).
+    ReturnsPlate(bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -178,6 +181,8 @@ enum Hit {
     Zero,
     /// 1.17 session
     SessionLine,
+    /// 1.19 mix
+    ReturnsPlate,
     XFades,
     OnTop,
     ClickOut(ClickOut),
@@ -2903,6 +2908,19 @@ impl Panels {
                     1.0,
                     "Free time: minutes and seconds, no grid, no click.",
                 );
+                // 1.19 mix: where the CONSOLE shows its returns.
+                self.btn(
+                    c,
+                    R::new(b.x + 468.0, y - 7.0, 150.0, 22.0),
+                    pal,
+                    if ctx.ui.returns_plate {
+                        "RETURNS: PLATE ONLY"
+                    } else {
+                        "RETURNS: RIGHT"
+                    },
+                    !ctx.ui.returns_plate,
+                    Hit::ReturnsPlate,
+                );
                 y += 22.0;
                 // 1.6.3 rec: how audio edits and overlaps behave (they
                 // were in the clip menu, but they are for every clip).
@@ -5523,6 +5541,7 @@ impl Panels {
             // 1.6.3 rec
             Hit::Zero => out.push(PanelOut::Zero(!ctx.ui.zero)),
             Hit::SessionLine => out.push(PanelOut::SessionLine(!ctx.ui.session_line)),
+            Hit::ReturnsPlate => out.push(PanelOut::ReturnsPlate(!ctx.ui.returns_plate)),
             Hit::XFades => {
                 let on = !ctx.project.xfades;
                 out.push(PanelOut::Op(Op::SetXFades { on }));

@@ -9,7 +9,7 @@
 //!   here from the meter readings the engine sends anyway (no work on
 //!   the audio thread): the mean power of the peaks over about 300 ms.
 use super::widgets as w;
-use crate::model::Track;
+use crate::model::{Project, Track, TrackKind};
 use niruaudio::gui::canvas::{Align, Canvas, Face, R};
 use niruaudio::gui::theme::Palette;
 use niruaudio::gui::theme::Rgb;
@@ -100,7 +100,11 @@ pub fn folder_tint(c: &mut Canvas, r: R, rad: f32, col: Rgb) {
 /// The FOLDER tag at `x` (its middle at `cy`), in the folder's colour;
 /// its width. `right`: `x` is its right end.
 pub fn folder_tag(c: &mut Canvas, x: f32, cy: f32, col: Rgb, right: bool) -> f32 {
-    let label = "FOLDER";
+    tag(c, x, cy, "FOLDER", col, right)
+}
+
+/// A plate with `label` at `x` (its middle at `cy`) in `col`: its width.
+fn tag(c: &mut Canvas, x: f32, cy: f32, label: &str, col: Rgb, right: bool) -> f32 {
     let tw = c.text_width(Face::Sans, 6.5, label, 0.6) + 7.0;
     let r = R::new(if right { x - tw } else { x }, (cy - 5.5).round(), tw, 11.0);
     c.rrect(r, 2.5, col, 0.85);
@@ -121,6 +125,147 @@ pub fn folder_tag(c: &mut Canvas, x: f32, cy: f32, col: Rgb, right: bool) -> f32
         0.6,
     );
     tw
+}
+
+// 1.19 mix
+/// What a strip is for, shown as a plate (a tag on its scribble strip)
+/// and a subtle tint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// A folder (it holds tracks): its own colour, as in 1.17.
+    Folder,
+    /// A return: a bus that tracks send to (reverbs, delays).
+    Return,
+    /// A group: a bus tracks play into (their output).
+    Group,
+    /// A VCA fader.
+    Vca,
+}
+
+impl Role {
+    pub fn label(self) -> &'static str {
+        match self {
+            Role::Folder => "FOLDER",
+            Role::Return => "RETURN",
+            Role::Group => "GROUP",
+            Role::Vca => "VCA",
+        }
+    }
+
+    /// The plate's colour (a folder's is its own, `col`).
+    pub fn color(self, col: Rgb) -> Rgb {
+        match self {
+            Role::Folder => col,
+            Role::Return => Rgb(72, 170, 188),
+            Role::Group => Rgb(150, 118, 206),
+            Role::Vca => Rgb(214, 160, 64),
+        }
+    }
+}
+
+/// A bus's name says it is a return (REVERB, DELAY, FX, RETURN, ...),
+/// before anything sends to it.
+fn return_name(name: &str) -> bool {
+    let n = name.to_uppercase();
+    n.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| {
+        ["FX", "RET", "REV", "DLY", "VRB"].contains(&w)
+            || ["VERB", "DELAY", "ECHO", "RETURN", "HALL", "PLATE", "SPACE"]
+                .iter()
+                .any(|k| w.contains(k))
+    })
+}
+
+/// Track `t`'s role (None: a plain track, or a bus with nothing in it
+/// yet and no return's name).
+pub fn role(p: &Project, t: &Track) -> Option<Role> {
+    if t.kind == TrackKind::Vca {
+        return Some(Role::Vca);
+    }
+    if t.x.folder {
+        return Some(Role::Folder);
+    }
+    if t.kind != TrackKind::Bus {
+        return None;
+    }
+    if senders(p, t.id) > 0 {
+        return Some(Role::Return);
+    }
+    if p.tracks.iter().any(|o| o.output == Some(t.id)) {
+        return Some(Role::Group);
+    }
+    return_name(&t.name).then_some(Role::Return)
+}
+
+/// How many tracks send to bus `id`.
+pub fn senders(p: &Project, id: u32) -> usize {
+    p.tracks
+        .iter()
+        .filter(|o| o.sends.iter().any(|s| s.to == id))
+        .count()
+}
+
+/// The tracks a strip under the pointer lights (1.19 mix): a return's
+/// senders, or a send's bus (`send` the send under the pointer).
+pub fn lit_by(p: &Project, hover: Option<u32>, send: Option<usize>) -> Vec<u32> {
+    let Some(t) = hover.and_then(|id| p.track(id)) else {
+        return Vec::new();
+    };
+    if let Some(s) = send.and_then(|k| t.sends.get(k)) {
+        return vec![s.to];
+    }
+    if role(p, t) == Some(Role::Return) {
+        return p
+            .tracks
+            .iter()
+            .filter(|o| o.sends.iter().any(|s| s.to == t.id))
+            .map(|o| o.id)
+            .collect();
+    }
+    Vec::new()
+}
+
+/// A role's tint over its panel `r` (radius `rad`): a folder's as in
+/// 1.17, the others a little fainter.
+pub fn role_tint(c: &mut Canvas, r: R, rad: f32, role: Role, col: Rgb) {
+    match role {
+        Role::Folder => folder_tint(c, r, rad, col),
+        _ => {
+            let k = role.color(col);
+            c.rrect(r, rad, k, 0.09);
+            c.rrect_stroke(r.shrink(0.5), rad, k, 0.45, 1.0);
+        }
+    }
+}
+
+/// A role's plate (tag) at `x`, its middle at `cy`: its width. `right`:
+/// `x` is its right end.
+pub fn role_tag(c: &mut Canvas, x: f32, cy: f32, role: Role, col: Rgb, right: bool) -> f32 {
+    tag(c, x, cy, role.label(), role.color(col), right)
+}
+
+/// A send count badge (a return's senders) with its right end at `x`:
+/// its width.
+pub fn count_badge(c: &mut Canvas, x: f32, cy: f32, n: usize, col: Rgb) -> f32 {
+    let label = n.to_string();
+    let tw = (c.text_width(Face::Sans, 6.5, &label, 0.0) + 7.0).max(11.0);
+    let r = R::new(x - tw, (cy - 5.5).round(), tw, 11.0);
+    c.rrect(r, 5.5, col, 0.9);
+    c.text(
+        Face::Sans,
+        6.5,
+        r.cx(),
+        r.y + 1.8,
+        Align::Center,
+        Rgb(24, 24, 28),
+        0.95,
+        &label,
+    );
+    tw
+}
+
+/// A strip lit by the pointer on a return or a send: an outline.
+pub fn lit_outline(c: &mut Canvas, r: R, rad: f32) {
+    c.rrect_stroke(r.shrink(1.0), rad, Rgb(120, 220, 236), 0.95, 2.0);
 }
 
 /// One track's meter state between frames.

@@ -71,7 +71,7 @@ const HELP: &str = "nirudaw: the lean DAW of the NIRUX audio suite
                              (exit 0 PASS, 1 FAIL, 3 nothing came back, 2 cannot run)
   nirudaw rtbench [--frames N] [--secs S] [--tracks N] [--armed N] [--load N]
                   [--workers N|auto] [--prio N] [--cpu-wake US] [--no-record] [--jack] [--json]
-                  [--anticipative] [--ahead-ms MS]
+                  [--anticipative] [--ahead-ms MS] [--no-plugin-times]
                              the real-time path on a generated heavy project:
                              block DSP p50/p99/max, deadline misses, CPU and
                              wakeups playing and stopped, heaviest plugins
