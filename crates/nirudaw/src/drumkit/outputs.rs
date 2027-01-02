@@ -238,6 +238,48 @@ fn track_name(name: &str) -> String {
     name.to_uppercase().chars().take(32).collect()
 }
 
+/// 1.21: the names of NIRUDDS' part tracks: each part after what it
+/// plays (`nirudds::voices::role_name`: ORGAN, CHOIR, WAR DRUMS ...), so
+/// the DUNGEON strip kits know them; a part's own sample by its file name.
+/// Other instruments: their output names.
+fn output_track_names(slot: &Slot, names: &[&str]) -> Vec<String> {
+    let mut out: Vec<String> = names.iter().map(|n| track_name(n)).collect();
+    if slot.plugin != "nirudds" {
+        return out;
+    }
+    let Some(e) = crate::plugins::find("nirudds") else {
+        return out;
+    };
+    let mut voices = vec![None; out.len()];
+    e.with_values(&slot.state, |v| {
+        for (k, x) in voices.iter_mut().enumerate() {
+            *x = e
+                .param(&format!("p{:02}_voice", k + 1))
+                .and_then(|i| v.get(i))
+                .map(|f| f.round().max(0.0) as usize);
+        }
+        v.to_vec()
+    });
+    for (k, name) in out.iter_mut().enumerate() {
+        let Some(v) = voices[k] else { continue };
+        if let Some(r) = nirudds::voices::role_name(v) {
+            *name = r.to_string();
+        } else if v == nirudds::voices::USER_SAMPLE {
+            let file = string_slot(&slot.state, &format!("p{:02}_sample", k + 1))
+                .and_then(|s| {
+                    std::path::Path::new(s.trim())
+                        .file_stem()
+                        .map(|f| f.to_string_lossy().into_owned())
+                })
+                .filter(|s| !s.trim().is_empty());
+            if let Some(f) = file {
+                *name = track_name(&f);
+            }
+        }
+    }
+    out
+}
+
 /// The one undo step of KIT OUTPUTS for track `src`.
 pub fn ops(p: &Project, src: u32) -> Result<Op, String> {
     ops_for(p, src, None, false)
@@ -257,6 +299,7 @@ pub fn ops_for(
     }
     let slot = t.instrument.as_ref().ok_or("no instrument")?;
     let names = outputs_of(t);
+    let track_names = output_track_names(slot, names);
     let have = existing(p, src);
     let wanted = if all {
         (0..names.len()).collect()
@@ -296,7 +339,7 @@ pub fn ops_for(
             &mut ops,
             Op::AddTrack {
                 kind: TrackKind::Audio,
-                name: free_name(&before, &track_name(names[k])),
+                name: free_name(&before, &track_names[k]),
                 plugin: None,
                 index: Some(at + n),
             },

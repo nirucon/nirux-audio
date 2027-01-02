@@ -197,6 +197,7 @@ impl Gather {
             pcm,
             zones,
             gain: 1.0,
+            release_s: None,
         }
     }
 }
@@ -517,8 +518,70 @@ pub fn split_preset(text: &str) -> (&str, Option<usize>) {
     (text, None)
 }
 
-/// Load a part's sample.
+/// What a sample pack's `pack.toml` says about how it plays (the NIRU
+/// instrument pack format and the NIRU CC0 packs): the release after note
+/// off and one gain for the whole pack.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PackInfo {
+    pub release_ms: Option<f32>,
+    pub gain_db: Option<f32>,
+}
+
+/// The `pack.toml` beside a sample (in its folder, or in the folder
+/// itself), when there is one. Only the plain number keys are read.
+pub fn pack_info(path: &Path) -> PackInfo {
+    let dir = if path.is_dir() {
+        Some(path)
+    } else {
+        path.parent()
+    };
+    let Some(text) = dir.and_then(|d| std::fs::read_to_string(d.join("pack.toml")).ok()) else {
+        return PackInfo::default();
+    };
+    parse_pack_info(&text)
+}
+
+/// `release_ms` and `gain_db` of a `pack.toml` text (top level only).
+pub fn parse_pack_info(text: &str) -> PackInfo {
+    let mut info = PackInfo::default();
+    for line in text.lines() {
+        let l = line.trim();
+        if l.starts_with('[') {
+            break;
+        }
+        let Some((k, v)) = l.split_once('=') else {
+            continue;
+        };
+        let v = v.split('#').next().unwrap_or("").trim();
+        let Ok(x) = v.parse::<f32>() else {
+            continue;
+        };
+        if !x.is_finite() {
+            continue;
+        }
+        match k.trim() {
+            "release_ms" => info.release_ms = Some(x.clamp(0.0, 60_000.0)),
+            "gain_db" => info.gain_db = Some(x.clamp(-60.0, 24.0)),
+            _ => {}
+        }
+    }
+    info
+}
+
+/// Load a part's sample, with what its pack's `pack.toml` says.
 pub fn load(text: &str) -> Result<Rom, String> {
+    let (p, _) = split_preset(text);
+    let resolved = niruaudio::preset::resolve_path(p, None);
+    let info = pack_info(Path::new(&resolved));
+    let mut rom = load_plain(text)?;
+    if let Some(db) = info.gain_db {
+        rom.gain *= 10f32.powf(db / 20.0);
+    }
+    rom.release_s = info.release_ms.map(|ms| ms * 0.001);
+    Ok(rom)
+}
+
+fn load_plain(text: &str) -> Result<Rom, String> {
     let (p, preset) = split_preset(text);
     let resolved = niruaudio::preset::resolve_path(p, None);
     let path = Path::new(&resolved);

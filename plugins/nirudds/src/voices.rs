@@ -517,6 +517,42 @@ pub const VOICE_NAMES: [&str; COUNT + 1] = {
 /// The Voice value that plays the part's own sample.
 pub const USER_SAMPLE: usize = COUNT;
 
+/// The track name for a part that plays voice `v` (NIRUDAW's PART
+/// OUTPUTS): its job in a dungeon synth piece, in the words the DUNGEON
+/// SYNTH and DUNGEON WINTER strip kits know (ORGAN, CHOIR, STRINGS, BRASS,
+/// FLUTE, HARP, DRONE, WAR DRUMS, ATMOS ...). None: the part's own sample
+/// or no such voice.
+pub fn role_name(v: usize) -> Option<&'static str> {
+    let d = VOICES.get(v)?;
+    let has = |w: &str| d.name.split(' ').any(|x| x == w);
+    Some(match d.cat {
+        ORGAN => "ORGAN",
+        CHOIR => "CHOIR",
+        STRINGS => "STRINGS",
+        BRASS => "BRASS",
+        WINDS => "FLUTE",
+        PLUCKED if has("HARPSICHORD") || has("CLAVICHORD") => "HARPSICHORD",
+        PLUCKED => "HARP",
+        KEYS => "KEYS",
+        BELLS => "BELLS",
+        DRUMS if d.key == "timpani" => "TIMPANI",
+        DRUMS => "WAR DRUMS",
+        PADS if has("DRONE") => "DRONE",
+        PADS => "PAD",
+        ATMOS => "ATMOS",
+        _ => match d.key {
+            "abyss_organ" | "cursed_pipes" => "ORGAN",
+            "sub_choir" | "black_mass" | "hell_choir" => "CHOIR",
+            "doom_brass" | "titan_horns" => "BRASS",
+            "war_drums" => "WAR DRUMS",
+            "funeral_bell" => "BELLS",
+            "grave_strings" => "STRINGS",
+            "abyss_bass" | "doom_sub" => "BASS",
+            _ => "DRONE",
+        },
+    })
+}
+
 /// The Layer parameter's names: Off, then the voices.
 pub const LAYER_NAMES: [&str; COUNT + 2] = {
     let mut a = [""; COUNT + 2];

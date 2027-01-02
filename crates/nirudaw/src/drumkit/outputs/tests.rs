@@ -376,7 +376,15 @@ fn nirudds_gets_a_track_per_part_it_plays() {
         .iter()
         .map(|o| p.track(o.1).unwrap().name.clone())
         .collect();
-    assert!(names.iter().any(|n| n == "PART 1"), "{names:?}");
+    // Named after what the parts play (the DUNGEON kits know the words).
+    let role = |k: usize| {
+        nirudds::voices::role_name(nirudds::params::PART_VOICE_DEFAULT[k])
+            .unwrap()
+            .to_string()
+    };
+    assert!(names.contains(&role(0)), "{names:?}");
+    assert!(names.contains(&role(2)), "{names:?}");
+    assert!(!names.iter().any(|n| n.starts_with("PART")), "{names:?}");
     // Parts 1 and 3 off the main output, part 2 still on it.
     let slot = p.track(id).unwrap().instrument.clone().unwrap();
     let e = crate::plugins::find("nirudds").unwrap();
@@ -392,4 +400,63 @@ fn nirudds_gets_a_track_per_part_it_plays() {
     assert_eq!(main(1), 0.0);
     assert_eq!(main(2), 1.0);
     assert_eq!(main(3), 0.0);
+}
+
+// 1.21
+/// NIRUDDS part tracks take the part's voice (ORGAN, WAR DRUMS ...), a
+/// part's own sample its file name, and a second part of the same kind a
+/// free name.
+#[test]
+fn nirudds_part_tracks_are_named_after_their_voices() {
+    let mut p = Project::new("dds");
+    crate::ops::apply(
+        &mut p,
+        &Op::AddTrack {
+            kind: TrackKind::Instrument,
+            name: "DDS".into(),
+            plugin: Some("nirudds".into()),
+            index: None,
+        },
+    )
+    .unwrap();
+    let id = p.tracks.iter().find(|t| t.name == "DDS").unwrap().id;
+    let e = crate::plugins::find("nirudds").unwrap();
+    let voice = |key: &str| {
+        nirudds::voices::VOICES
+            .iter()
+            .position(|v| v.key == key)
+            .unwrap() as f32
+    };
+    let slot = p.track(id).unwrap().instrument.clone().unwrap();
+    let mut state = e.with_values(&slot.state, |v| {
+        let mut v = v.to_vec();
+        let set = |v: &mut Vec<f32>, k: &str, x: f32| v[e.param(k).unwrap()] = x;
+        set(&mut v, "p01_voice", voice("crypt_organ"));
+        set(&mut v, "p02_voice", voice("abyss_organ"));
+        set(&mut v, "p03_voice", voice("war_drums"));
+        set(&mut v, "p04_voice", nirudds::voices::USER_SAMPLE as f32);
+        v
+    });
+    state.push_str("\nstring.p04_sample = \"/x/Bone Horn.sfz\"\n");
+    crate::ops::apply(&mut p, &Op::SetSlotState { id: slot.id, state }).unwrap();
+    let n = (0..4)
+        .map(|c| Note(0.0, 2.0, 48, 100, c))
+        .collect::<Vec<_>>();
+    crate::ops::apply(
+        &mut p,
+        &Op::AddClip {
+            track: id,
+            clip: midi(n),
+        },
+    )
+    .unwrap();
+    let op = ops(&p, id).unwrap();
+    crate::ops::apply(&mut p, &op).unwrap();
+    let mut outs = existing(&p, id);
+    outs.sort();
+    let names: Vec<String> = outs
+        .iter()
+        .map(|o| p.track(o.1).unwrap().name.clone())
+        .collect();
+    assert_eq!(names, ["ORGAN", "ORGAN 2", "WAR DRUMS", "BONE HORN"]);
 }

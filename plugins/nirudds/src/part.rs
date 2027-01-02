@@ -395,6 +395,10 @@ impl Part {
             let len_s = zone.len as f32 / zone.rate.max(1.0);
             let mut patch = Self::patch(def, s, len_s);
             patch.gain *= gain;
+            // An own sample's pack may say its release (pack.toml).
+            if let Some(r) = rom.release_s {
+                patch.r_s = r * 2f32.powf(s.release * 3.0);
+            }
             let idx = match (reuse, k) {
                 (Some(i), 0) => i,
                 _ => self.free_voice(),

@@ -1665,7 +1665,10 @@ pub fn process_running(comm: &str) -> bool {
         return false;
     };
     dir.flatten().any(|e| {
-        e.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit())
+        e.file_name()
+            .to_string_lossy()
+            .bytes()
+            .all(|b| b.is_ascii_digit())
             && std::fs::read_to_string(e.path().join("comm")).is_ok_and(|c| c.trim() == comm)
     })
 }
@@ -1969,7 +1972,10 @@ mod tests {
         assert!(rtprio_warning(None, None).is_none());
         assert!(rtprio_warning(Some(95), Some(95)).is_none());
         let w = rtprio_warning(Some(0), Some(95)).unwrap();
-        assert!(w.contains("prlimit --pid $$ --rtprio=95") && !w.contains("sudo"), "{w}");
+        assert!(
+            w.contains("prlimit --pid $$ --rtprio=95") && !w.contains("sudo"),
+            "{w}"
+        );
         let w = rtprio_warning(Some(0), Some(0)).unwrap();
         assert!(w.contains("sudo prlimit"), "{w}");
         assert!(w.lines().all(|l| l.starts_with("WARNING: ")), "{w}");
@@ -1978,7 +1984,10 @@ mod tests {
             ..Report::default()
         };
         let t = text(&r);
-        assert!(t.starts_with("WARNING: the real-time priority limit"), "{t}");
+        assert!(
+            t.starts_with("WARNING: the real-time priority limit"),
+            "{t}"
+        );
         assert!(t.contains("results: INVALID"), "{t}");
         let ok = Report {
             rtprio_limit: Some(95),

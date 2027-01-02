@@ -896,3 +896,31 @@ fn the_dungeon_synth_kits_take_their_own_words_and_make_their_crypt() {
         Some("DUNGEON BUS")
     );
 }
+
+// 1.21
+/// Every name NIRUDDS' PART OUTPUTS gives a part track finds a part of
+/// both DUNGEON kits.
+#[test]
+fn nirudds_part_track_names_find_their_dungeon_kit_part() {
+    let mut names: Vec<&str> = (0..nirudds::voices::COUNT)
+        .filter_map(nirudds::voices::role_name)
+        .collect();
+    names.sort();
+    names.dedup();
+    assert!(names.len() >= 10, "{names:?}");
+    for kit_name in ["DUNGEON SYNTH", "DUNGEON WINTER"] {
+        let mut p = Project::new("DDS");
+        for n in &names {
+            audio(&mut p, n);
+        }
+        let k = kit(kit_name);
+        let (t, _) = targets(&p, None, &[]);
+        let rows = propose(&p, &k, &t);
+        for n in &names {
+            assert!(
+                part_name(&k, &rows, &p, n).is_some(),
+                "{kit_name}: {n} finds no part"
+            );
+        }
+    }
+}

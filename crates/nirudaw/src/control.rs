@@ -12093,6 +12093,33 @@ mod tests {
         assert_eq!(*len, 4.0);
         assert_eq!(c.midi().unwrap().notes[0], Note(1.25, 1.0, 60, 100, 0));
     }
+
+    // 1.21
+    /// From the cursor on a bar line with output latency: the clip starts
+    /// on that bar (the latency moves the notes back, not the cursor), and
+    /// a note played on the bar is at the clip's start.
+    #[test]
+    fn a_midi_take_from_a_bar_line_starts_on_that_bar() {
+        let md = 480;
+        for cue in [None, Some(96_000)] {
+            let mut r = rec(if cue.is_some() { 48_000 } else { 96_000 });
+            r.cue = cue;
+            r.events = vec![
+                (96_000 + md, [0x90, 60, 100]),
+                (120_000 + md, [0x80, 60, 0]),
+            ]
+            .into_iter()
+            .map(|(s, d)| (s, d, 0))
+            .collect();
+            let c = midi_clip(&tm(), &r, md, true).unwrap();
+            assert_eq!(c.start, 4.0, "cue {cue:?}");
+            assert_eq!(c.midi().unwrap().notes[0], Note(0.0, 1.0, 60, 100, 0));
+            // Played a little early: the clip takes the bar before.
+            r.events[0].0 = 96_000 - 6_000 + md;
+            let c = midi_clip(&tm(), &r, md, true).unwrap();
+            assert_eq!(c.start, 0.0, "cue {cue:?}");
+        }
+    }
 }
 
 /// Xruns counted from a reset, the last one's time and likely cause, and

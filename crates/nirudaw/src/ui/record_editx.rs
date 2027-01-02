@@ -464,7 +464,10 @@ mod tests {
         assert!(tip.contains("lossy"), "{tip}");
         assert_eq!(v.ex_tip(r.cx(), r.cy()).map(|t| t.0), Some(tip));
         // Only that clip has one.
-        assert_eq!(v.ex_marks.iter().filter(|m| m.1.contains("lossy")).count(), 1);
+        assert_eq!(
+            v.ex_marks.iter().filter(|m| m.1.contains("lossy")).count(),
+            1
+        );
     }
 
     fn key(ch: &str, ctrl: bool, alt: bool, shift: bool) -> KeyEvent {

@@ -1493,7 +1493,10 @@ mod tests {
         r.invalid = invalid_reasons(Some(0));
         assert_eq!(r.verdict(), "INVALID");
         let t = text(&r);
-        assert!(t.contains("perf gate: INVALID (the real-time priority limit is 0"), "{t}");
+        assert!(
+            t.contains("perf gate: INVALID (the real-time priority limit is 0"),
+            "{t}"
+        );
         assert!(t.contains("WARNING: the real-time priority limit"), "{t}");
         r.pass = false;
         assert_eq!(r.verdict(), "INVALID", "INVALID wins over FAIL");

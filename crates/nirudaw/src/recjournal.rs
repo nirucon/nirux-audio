@@ -408,15 +408,17 @@ pub fn midi_clip(
     }
     // FROM CURSOR with handles: notes in the count-in count only when
     // they come in at most a beat early (the player came in early).
-    let early = g
-        .cue
-        .map(|c| tm.sample_to_beat((c - md).max(0) as f64) - 1.0);
+    // 1.21: the cursor and the start are timeline places, not events:
+    // the output latency moves only the events back (a take from a bar
+    // line began a bar early).
+    let at = |s: i64| tm.sample_to_beat(s.max(0) as f64);
+    let early = g.cue.map(|c| at(c) - 1.0);
     let kept: Vec<&(i64, [u8; 3], usize)> = events
         .iter()
         .filter(|e| early.is_none_or(|b| beat(e.0) >= b))
         .collect();
     let first_ev = kept.first()?;
-    let first = beat(g.cue.unwrap_or(g.start).min(first_ev.0));
+    let first = at(g.cue.unwrap_or(g.start)).min(beat(first_ev.0));
     let (start, end) = match g.punch {
         Some((a, b)) => (a, b),
         None => {
@@ -458,7 +460,7 @@ pub fn midi_range(
     if let (Some((ls, le)), false) = (g.loop_range, g.looped.is_empty()) {
         return (tm.sample_to_beat(ls as f64), tm.sample_to_beat(le as f64));
     }
-    let a = beat(g.cue.unwrap_or(g.start));
+    let a = tm.sample_to_beat(g.cue.unwrap_or(g.start).max(0) as f64);
     let b = events.iter().map(|e| beat(e.0)).fold(a, f64::max);
     (a, b + 1e-6)
 }

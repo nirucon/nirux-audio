@@ -63,6 +63,9 @@ pub struct Rom {
     /// Loudness match: the gain that brings a held middle note to the
     /// bank's level.
     pub gain: f32,
+    /// An own sample's release after note off in seconds, as its pack
+    /// says (`pack.toml` `release_ms`); None: the patch's.
+    pub release_s: Option<f32>,
 }
 
 impl Rom {
@@ -436,6 +439,7 @@ pub fn finish(
         pcm: pcm16,
         zones,
         gain,
+        release_s: None,
     }
 }
 
@@ -655,5 +659,6 @@ pub fn decode(b: &[u8]) -> Option<Rom> {
         pcm,
         zones,
         gain,
+        release_s: None,
     })
 }

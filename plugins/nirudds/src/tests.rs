@@ -583,6 +583,77 @@ fn a_part_plays_its_own_sample() {
     assert!(rms(&l[2 * 48000..]) > 0.01, "and loops");
 }
 
+// 1.21
+/// A pack's `pack.toml` (the NIRU CC0 packs have one beside each SFZ):
+/// its release after note off and its one gain are used; without it the
+/// sample plays as before.
+#[test]
+fn a_pack_toml_sets_the_release_and_the_gain() {
+    use crate::user::{pack_info, parse_pack_info, PackInfo};
+    assert_eq!(
+        parse_pack_info("name = \"X\"\nrelease_ms = 302 # tail\ngain_db = -1.0\nsfz = \"X.sfz\"\n"),
+        PackInfo {
+            release_ms: Some(302.0),
+            gain_db: Some(-1.0)
+        }
+    );
+    assert_eq!(
+        parse_pack_info("[loop]\nrelease_ms = 5\n"),
+        PackInfo::default()
+    );
+    assert_eq!(parse_pack_info("gain_db = nan\n").gain_db, None);
+    // A generated pack: a looped tone, an SFZ and a pack.toml.
+    let make = |name: &str, toml: Option<&str>| {
+        let d = scratch(name);
+        let x = sine(261.63, 1.0, 48000);
+        std::fs::write(
+            d.join("Tone_C4.wav"),
+            wav_with_smpl(&x, 48000, 60, (4800, 40000)),
+        )
+        .unwrap();
+        std::fs::write(
+            d.join("Tone.sfz"),
+            "<region> sample=Tone_C4.wav lokey=0 hikey=127 pitch_keycenter=60\n",
+        )
+        .unwrap();
+        let _ = std::fs::remove_file(d.join("pack.toml"));
+        if let Some(t) = toml {
+            std::fs::write(d.join("pack.toml"), t).unwrap();
+        }
+        d.join("Tone.sfz")
+    };
+    let plain = make("pack-plain", None);
+    let packed = make(
+        "pack-toml",
+        Some("name = \"Tone\"\nrelease_ms = 3000\ngain_db = -6.0\n"),
+    );
+    assert_eq!(pack_info(&plain), PackInfo::default());
+    assert_eq!(pack_info(&packed).release_ms, Some(3000.0));
+    let a = crate::user::load(plain.to_str().unwrap()).unwrap();
+    let b = crate::user::load(packed.to_str().unwrap()).unwrap();
+    assert_eq!(a.release_s, None);
+    assert!(b.release_s.is_some_and(|r| (r - 3.0).abs() < 1e-4));
+    let ratio = b.gain / a.gain;
+    assert!((ratio - 10f32.powf(-6.0 / 20.0)).abs() < 1e-4, "{ratio}");
+    // Played: the pack's 3 s release rings on where the patch's has
+    // died away, at the pack's lower level while held.
+    let play = |path: &PathBuf| {
+        let mut r = rig();
+        r.s.set_string(0, path.to_str().unwrap());
+        r.s.set(pp(0, P_VOICE), USER_SAMPLE as f32);
+        let (l, _, _) = render(&mut r, 1.6, &[(0, on(0, 60, 0.9, 0)), (94, off(0, 60, 0))]);
+        (rms(&l[24000 / 2..24000]), rms(&l[28800..43200]))
+    };
+    let (held_a, tail_a) = play(&plain);
+    let (held_b, tail_b) = play(&packed);
+    assert!(held_a > 0.01 && held_b > 0.01, "{held_a} {held_b}");
+    assert!(held_b < held_a * 0.7, "the pack's gain: {held_a} {held_b}");
+    assert!(
+        tail_b / held_b > 3.0 * (tail_a / held_a).max(1e-4),
+        "the pack's release: {tail_a}/{held_a} vs {tail_b}/{held_b}"
+    );
+}
+
 // ---- the editor ------------------------------------------------------------
 
 #[test]
