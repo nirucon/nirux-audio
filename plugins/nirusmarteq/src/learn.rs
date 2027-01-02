@@ -407,6 +407,15 @@ fn key(s: &Shared) -> usize {
     s as *const Shared as usize
 }
 
+/// How many learn threads `wake` reaches for this `Shared` (tests).
+pub fn wakeable(s: &Shared) -> usize {
+    let k = key(s);
+    WORKERS
+        .lock()
+        .map(|w| w.iter().filter(|(kk, _)| *kk == k).count())
+        .unwrap_or(0)
+}
+
 /// Wake the learn thread of the instance with this `Shared`.
 pub fn wake(s: &Shared) {
     let k = key(s);
@@ -429,11 +438,15 @@ impl Drop for Worker {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
         if let Some(t) = self.thread.take() {
+            let id = t.thread().id();
             t.thread().unpark();
             let _ = t.join();
-        }
-        if let Ok(mut w) = WORKERS.lock() {
-            w.retain(|(k, _)| *k != self.key);
+            // Only this worker's entry: a host that makes the plugin again
+            // over the same `Shared` (a wrapper's activate) has the new
+            // worker under the same key, and it must stay wakeable.
+            if let Ok(mut w) = WORKERS.lock() {
+                w.retain(|(k, t)| !(*k == self.key && t.id() == id));
+            }
         }
     }
 }

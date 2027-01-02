@@ -918,15 +918,17 @@ fn clicks_pick_roles_and_styles_and_toggle_bands() {
         let mut x = pick.x;
         while x < pick.right() {
             if !hit_role
-                && ui::help(ui::PICK, x, y, pick, &sh)
+                && ui::help(ui::PICK, x - pick.x, y - pick.y, pick, &sh)
                     .is_some_and(|h| h == "Role FRAME DRUM: its target curve")
             {
-                ui::mouse(ui::PICK, down, x, y, pick, &sh);
+                ui::mouse(ui::PICK, down, x - pick.x, y - pick.y, pick, &sh);
                 hit_role = true;
             }
-            if !hit_style && ui::help(ui::PICK, x, y, pick, &sh).is_some_and(|h| h == "Style PAGAN")
+            if !hit_style
+                && ui::help(ui::PICK, x - pick.x, y - pick.y, pick, &sh)
+                    .is_some_and(|h| h == "Style PAGAN")
             {
-                ui::mouse(ui::PICK, down, x, y, pick, &sh);
+                ui::mouse(ui::PICK, down, x - pick.x, y - pick.y, pick, &sh);
                 hit_style = true;
             }
             x += 4.0;
@@ -939,12 +941,99 @@ fn clicks_pick_roles_and_styles_and_toggle_bands() {
     // The lamp of band 2 in the list.
     let list = rect_of(ui::LIST);
     sh.set(band(1, B_TYPE), T_BELL as f32);
-    let (lx, ly) = (list.x + 14.0, list.y + 24.0 + 28.0 + 13.0);
+    // Points relative to the display, as the editor sends them.
+    let (lx, ly) = (14.0, 24.0 + 28.0 + 13.0);
     assert!(ui::mouse(ui::LIST, down, lx, ly, list, &sh));
     assert_eq!(sh.get(band(1, B_ON)), 0.0);
     // The type cycles.
-    assert!(ui::mouse(ui::LIST, down, list.x + 60.0, ly, list, &sh));
+    assert!(ui::mouse(ui::LIST, down, 60.0, ly, list, &sh));
     assert_eq!(sh.get(band(1, B_TYPE)) as usize, T_HIGH_SHELF);
     // Drawing every display works in every state.
     let _ = (ui::CURVE, ui::ACTIONS);
+}
+
+/// 1.20.0 on the owner's screen: LEARN, the roles, the styles, the band
+/// list and the curve took no click and showed no hover, because the
+/// editor sends points relative to a display and the spots were looked up
+/// as if they were absolute. Driven here through the real editor (the
+/// path a host window uses), at 1.0 and HiDPI scales.
+#[test]
+fn the_editor_s_clicks_reach_learn_roles_styles_and_the_list() {
+    use niruaudio::gui::probe::Probe;
+    for scale in [1.0f32, 1.5, 2.0] {
+        let mut p = Probe::new::<NiruSmartEq>(scale);
+        p.editor.tick();
+        let sh = p.shared.clone();
+        // LEARN: the top button of the actions display.
+        let a = p.display_rect(ui::ACTIONS).unwrap();
+        let (lx, ly) = (a.x + a.w * 0.5, a.y + 8.0 + 16.0);
+        p.move_to(lx, ly);
+        let help = p.editor.spec().help.unwrap()(ui::ACTIONS, lx - a.x, ly - a.y, a, &sh);
+        assert!(
+            help.as_deref().is_some_and(|h| h.starts_with("Listen to")),
+            "{scale}: {help:?}"
+        );
+        p.click(1, lx, ly);
+        let cmd = sh.scope[learn::scope::CMD].get();
+        let listening = learn::listening(&sh);
+        assert!(
+            cmd == learn::CMD_START || listening,
+            "{scale}: LEARN took no click (cmd {cmd})"
+        );
+        learn::command(&sh, learn::CMD_CANCEL);
+        // A role and a style in the picker.
+        let pk = p.display_rect(ui::PICK).unwrap();
+        let mut role = None;
+        let mut style = None;
+        let mut y = pk.y;
+        while y < pk.bottom() && (role.is_none() || style.is_none()) {
+            let mut x = pk.x;
+            while x < pk.right() {
+                let h = ui::help(ui::PICK, x - pk.x, y - pk.y, pk, &sh);
+                if role.is_none() && h.as_deref() == Some("Role FRAME DRUM: its target curve") {
+                    role = Some((x, y));
+                }
+                if style.is_none() && h.as_deref() == Some("Style PAGAN") {
+                    style = Some((x, y));
+                }
+                x += 4.0;
+            }
+            y += 4.0;
+        }
+        let (rx, ry) = role.expect("FRAME DRUM is in the picker");
+        let (sx, sy) = style.expect("PAGAN is in the picker");
+        p.click(1, rx, ry);
+        p.click(1, sx, sy);
+        assert_eq!(sh.get(ROLE) as usize, ROLE_FRAME_DRUM, "{scale}");
+        assert_eq!(sh.get(STYLE) as usize, STYLE_PAGAN, "{scale}");
+        // The lamp of band 2 in the list.
+        let l = p.display_rect(ui::LIST).unwrap();
+        sh.set(band(1, B_TYPE), T_BELL as f32);
+        sh.set(band(1, B_ON), 1.0);
+        p.click(1, l.x + 14.0, l.y + 24.0 + 28.0 + 13.0);
+        assert_eq!(
+            sh.get(band(1, B_ON)),
+            0.0,
+            "{scale}: the lamp took no click"
+        );
+    }
+}
+
+/// A host that makes the plugin again over the same `Shared` (the
+/// wrappers' activate): the old worker's drop must not take the new
+/// worker's wake entry with it.
+#[test]
+fn a_new_instance_over_the_same_shared_stays_wakeable() {
+    let sh = niruaudio::plugin::new_shared::<NiruSmartEq>();
+    let a = NiruSmartEq::new(SR, 256, sh.clone());
+    let b = NiruSmartEq::new(SR, 256, sh.clone());
+    assert_eq!(learn::wakeable(&sh), 2);
+    drop(a);
+    assert_eq!(
+        learn::wakeable(&sh),
+        1,
+        "the new worker lost its wake entry"
+    );
+    drop(b);
+    assert_eq!(learn::wakeable(&sh), 0);
 }
