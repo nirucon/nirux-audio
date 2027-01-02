@@ -1041,11 +1041,7 @@ fn mixes(
             if lufs > -70.0 {
                 energy.push(lufs);
             }
-            let tmp = std::env::temp_dir().join(format!(
-                "nirudaw-export-{}-{k}-{}.f32",
-                std::process::id(),
-                stamp()
-            ));
+            let tmp = temp_file("export", "f32");
             spill_write(&tmp, &l, &r)?;
             spill.push(tmp);
         }
@@ -1149,11 +1145,7 @@ fn mixes(
                     listing.push(side_listing(p, tm, pc, l.len() as f64 / orate as f64));
                 }
                 if Some(orate) == image_rate && !dry {
-                    let tmp = std::env::temp_dir().join(format!(
-                        "nirudaw-image-{}-{k}-{}.f32",
-                        std::process::id(),
-                        stamp()
-                    ));
+                    let tmp = temp_file("image", "f32");
                     spill_write(&tmp, &l, &r)?;
                     image_spill.push((tmp, l.len() - body));
                 }
@@ -1335,7 +1327,7 @@ fn album_image(
     let name = file_title(&album);
     let ext = o.format.ext();
     let path = folder.join(format!("{name}.{ext}"));
-    let pcm = cdda.then(|| std::env::temp_dir().join(format!("nirudaw-cd-{}.pcm", stamp())));
+    let pcm = cdda.then(|| temp_file("cd", "pcm"));
     let mut tracks = Vec::new();
     let mut at = 0u64;
     for (k, pc) in list.iter().enumerate() {
@@ -3222,6 +3214,19 @@ pub fn safe_name(s: &str) -> String {
 
 /// The local time now as `YYYYMMDD-HHMMSS` (UTC when the local offset
 /// is unknown).
+/// A temporary file of its own: the process and a number of this process
+/// (two exports at once in one process, as the tests run them, never share
+/// one), then the time.
+fn temp_file(what: &str, ext: &str) -> PathBuf {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    std::env::temp_dir().join(format!(
+        "nirudaw-{what}-{}-{n}-{}.{ext}",
+        std::process::id(),
+        stamp()
+    ))
+}
+
 pub fn stamp() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
