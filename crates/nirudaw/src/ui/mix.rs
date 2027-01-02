@@ -509,6 +509,9 @@ pub struct MixView {
     /// The slot clicked last (Delete removes it).
     slot_sel: Option<u32>,
     hover_slot: Option<u32>,
+    /// 1.19 cpu: the insert chips as drawn last (slot, rectangle), for
+    /// the hover's load tooltip.
+    chip_rects: RefCell<Vec<(u32, R)>>,
     meters: RefCell<HashMap<u32, Hold>>,
     last_r: std::cell::Cell<R>,
     // 1.6.3 edmix
@@ -709,6 +712,7 @@ impl MixView {
             track_menu: None,
             slot_sel: None,
             hover_slot: None,
+            chip_rects: RefCell::new(Vec::new()),
             meters: RefCell::new(HashMap::new()),
             last_r: std::cell::Cell::new(R::default()),
             bay_hover: None,
@@ -807,6 +811,8 @@ impl MixView {
             ^ super::outs_ui::look(ctx, self.cue).wrapping_mul(0x2545_F491)
             ^ super::mixvers_ui::look(ctx.project).wrapping_mul(0x9E37_79B1)
             ^ (Self::hot_by(ctx).unwrap_or(-1.0) as i64 as u64).wrapping_mul(0x5851_F42D)
+            // 1.19 cpu: the insert chips' load bars (four times a second).
+            ^ super::fxcpu::look(ctx.status).wrapping_mul(0x2127_599B)
     }
 
     // 1.17 mix
@@ -1421,8 +1427,9 @@ impl MixView {
         r: R,
         s: Option<&Slot>,
         instrument: bool,
-        pal: &niruaudio::gui::theme::Palette,
+        ctx: &Ctx,
     ) {
+        let pal = ctx.pal;
         match s {
             Some(s) => {
                 let e = crate::plugins::find(&s.plugin);
@@ -1447,10 +1454,19 @@ impl MixView {
                 w::lamp(c, r.x + 7.5, r.cy(), 3.0, pal, !s.bypass);
                 let _ = e;
                 let name = crate::plugins::slot_name(s);
+                // 1.19 cpu + mix: the load bar, the MIX below 100 %.
+                super::fxcpu::draw_bar(c, r, ctx.status, s.id);
+                self.chip_rects.borrow_mut().push((s.id, r));
+                let hov = self.hover_slot == Some(s.id);
+                let mixed = !hov
+                    && !(!instrument && r.w >= 80.0 && self.macro_value(s).is_some())
+                    && super::fxcpu::draw_mix_tag(c, r, ctx.project, s.id, pal.accent);
                 let tw = r.w
                     - 18.0
-                    - if self.hover_slot == Some(s.id) {
+                    - if hov {
                         12.0
+                    } else if mixed {
+                        22.0
                     } else {
                         0.0
                     };
@@ -1703,6 +1719,8 @@ impl MixView {
                 }
                 super::inserts::draw_slot_mark(c, cr, sl);
                 w::lamp(c, cr.x + 7.5, cr.cy(), 2.5, pal, !sl.bypass);
+                // 1.19 cpu: the load bar.
+                super::fxcpu::draw_bar(c, cr, ctx.status, sl.id);
                 let full = crate::plugins::slot_name(sl);
                 w::text_in(
                     c,
@@ -1891,10 +1909,10 @@ impl MixView {
                     );
                     break;
                 }
-                self.draw_slot(c, rr, rows[k], inst && k == 0, pal);
+                self.draw_slot(c, rr, rows[k], inst && k == 0, ctx);
             } else {
                 if k == rows.len() {
-                    self.draw_slot(c, rr, None, false, pal);
+                    self.draw_slot(c, rr, None, false, ctx);
                 }
                 break;
             }
@@ -2180,7 +2198,7 @@ impl MixView {
                     let i = m.look.character_of(s.id).unwrap_or(0);
                     self.draw_character(c, rr, s, i, &m.look.characters[i], pal);
                 }
-                Some(s) if k < 3 || m.fx.len() == 4 => self.draw_slot(c, rr, Some(s), false, pal),
+                Some(s) if k < 3 || m.fx.len() == 4 => self.draw_slot(c, rr, Some(s), false, ctx),
                 Some(_) => {
                     c.text(
                         Face::Sans,
@@ -2194,7 +2212,7 @@ impl MixView {
                     );
                 }
                 None => {
-                    self.draw_slot(c, rr, None, false, pal);
+                    self.draw_slot(c, rr, None, false, ctx);
                     break;
                 }
             }
@@ -2801,11 +2819,28 @@ impl View for MixView {
             }
             self.reveal(id, ctx);
         }
+        self.chip_rects.borrow_mut().clear();
         if self.mode == MixMode::Console {
             self.last_r.set(body);
             self.console.draw(c, body, ctx);
         } else {
             self.body_draw(c, body, ctx);
+        }
+        // 1.19 cpu: the insert under the mouse: its share of the block,
+        // its latency, ahead or live, its MIX.
+        if self.mode != MixMode::Console && self.track_menu.is_none() && self.menu.is_none() {
+            let hit = self.hover_slot.and_then(|id| {
+                self.chip_rects
+                    .borrow()
+                    .iter()
+                    .find(|x| x.0 == id)
+                    .map(|x| (id, x.1))
+            });
+            if let Some((id, cr)) = hit {
+                if let Some(tip) = super::fxcpu::tip(ctx.status, ctx.project, id) {
+                    w::tooltip(c, cr, body, ctx.pal, &tip);
+                }
+            }
         }
         // 1.6.5 tracks: the name being typed, over its channel.
         if let Some((id, ed)) = &self.rename {

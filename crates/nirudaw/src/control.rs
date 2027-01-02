@@ -5083,6 +5083,7 @@ impl Engine {
         };
         let load_peak = s.load_peak.take();
         self.perf_window(&s);
+        self.fx_window(&s);
         let bluetooth = self.audio.profile.as_ref().is_some_and(|p| p.bluetooth);
         if self.perf.xruns_seen(raw_xruns) {
             self.perf.xrun_cause = self.xrun_cause(load_peak, buffer, bluetooth);
@@ -5170,6 +5171,9 @@ impl Engine {
             engine_cpu: self.perf.engine_cpu,
             heavy: self.perf.heavy.clone(),
             heavy_fx: self.perf.heavy_fx.clone(),
+            fx_load: self.perf.fx_load.clone(),
+            ahead_on: self.perf.ahead_on,
+            ahead_ids: self.perf.ahead_ids.clone(),
             dsp_ready: self.dsp_workers as u32,
             audio_prio: Some(s.audio_prio.load(Ordering::Relaxed)).filter(|p| *p >= 0),
             worker_prio: s.worker_prio.load(Ordering::Relaxed),
@@ -5464,6 +5468,65 @@ impl Engine {
         self.last_status_at = Instant::now() - Duration::from_secs(1);
     }
 
+    // 1.19 cpu
+    /// Four times a second while plugins are timed (the Mix view or the
+    /// CPU popover shows): every plugin's share of the block time, its
+    /// latency, the five heaviest, and the tracks rendered ahead.
+    fn fx_window(&mut self, s: &crate::engine::rt::Status) {
+        if !self.perf.detail {
+            return;
+        }
+        let el = self.perf.fx_at.elapsed();
+        if el < Duration::from_millis(240) {
+            return;
+        }
+        self.perf.fx_at = Instant::now();
+        let ns = el.as_nanos().max(1) as f64;
+        let mut load: Vec<(u32, f32, u32)> = Vec::with_capacity(self.host.slots.len());
+        for (id, info) in &self.host.slots {
+            let Some(a) = s.slot_ns.get(info.idx) else {
+                continue;
+            };
+            let now = (a.swap(0, Ordering::Relaxed) as f64 / ns * 100.0) as f32;
+            // Smoothed a little, so a bar does not flicker.
+            let old = self.perf.fx.get(id).copied().unwrap_or(now);
+            let v = old + 0.5 * (now - old);
+            self.perf.fx.insert(*id, v);
+            load.push((*id, (v * 10.0).round() / 10.0, info.latency));
+        }
+        self.perf.fx.retain(|id, _| self.host.slots.contains_key(id));
+        load.sort_by_key(|x| x.0);
+        let mut f: Vec<(u32, f32)> = load
+            .iter()
+            .filter(|x| x.1 >= 0.05)
+            .map(|x| (x.0, x.1))
+            .collect();
+        f.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        f.truncate(crate::ipc::HEAVY_FX);
+        self.perf.heavy_fx = f;
+        self.perf.fx_load = load;
+        // 1.18 antic: which tracks render ahead now.
+        self.perf.ahead_on = self.settings.ahead().is_some();
+        self.perf.ahead_ids = if self.perf.ahead_on {
+            let bits: Vec<u64> = s
+                .ahead_bits
+                .iter()
+                .map(|b| b.load(Ordering::Relaxed))
+                .collect();
+            let mut v: Vec<u32> = self
+                .host
+                .tracks
+                .iter()
+                .filter(|(_, &r)| bits.get(r / 64).is_some_and(|w| w >> (r % 64) & 1 == 1))
+                .map(|(id, _)| *id)
+                .collect();
+            v.sort_unstable();
+            v
+        } else {
+            Vec::new()
+        };
+    }
+
     /// Every second: the engine's process CPU and the heaviest tracks.
     fn perf_window(&mut self, s: &crate::engine::rt::Status) {
         let el = self.perf.at.elapsed();
@@ -5489,20 +5552,7 @@ impl Engine {
         v.sort_by(|a, b| b.1.total_cmp(&a.1));
         v.truncate(3);
         self.perf.heavy = v;
-        // 1.6.5 ui: the heaviest plugins the same way.
-        let mut f: Vec<(u32, f32)> = Vec::new();
-        for (id, info) in &self.host.slots {
-            let Some(a) = s.slot_ns.get(info.idx) else {
-                continue;
-            };
-            let pct = (a.swap(0, Ordering::Relaxed) as f64 / ns * 100.0) as f32;
-            if pct >= 0.05 {
-                f.push((*id, (pct * 10.0).round() / 10.0));
-            }
-        }
-        f.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-        f.truncate(3);
-        self.perf.heavy_fx = f;
+        // 1.6.5 ui: the heaviest plugins: 1.19 cpu `fx_window`.
         // 1.15 perf: the slowest blocks of the last second (p99), and
         // the threads' classes, logged once per device.
         let h = s.cb.since(&self.perf.cb_seen);
@@ -5927,7 +5977,21 @@ impl Engine {
                 self.perf.reset(raw);
                 self.last_status_at = Instant::now() - Duration::from_secs(1);
             }
-            ToEngine::PerfDetail { on } => self.perf.detail = on,
+            ToEngine::PerfDetail { on } => {
+                // 1.19 cpu: the audio thread times its plugins only now.
+                self.perf.detail = on;
+                self.host.status.fx_time.store(on, Ordering::Relaxed);
+                if !on {
+                    self.perf.fx.clear();
+                    self.perf.fx_load.clear();
+                    self.perf.heavy_fx.clear();
+                    self.perf.ahead_ids.clear();
+                }
+                self.perf.fx_at = Instant::now();
+                for a in self.host.status.slot_ns.iter() {
+                    a.store(0, Ordering::Relaxed);
+                }
+            }
             ToEngine::ClickPreview { sound, accent } => {
                 self.host.send(Cmd::ClickPreview(sound, accent))
             }
@@ -11776,6 +11840,14 @@ struct Perf {
     /// 1.6.5 ui: the heaviest plugins (slot id, % of one core).
     heavy_fx: Vec<(u32, f32)>,
     detail: bool,
+    // 1.19 cpu
+    /// `fx_window`: when it last ran, each plugin's smoothed share, and
+    /// what it found.
+    fx_at: Instant,
+    fx: HashMap<u32, f32>,
+    fx_load: Vec<(u32, f32, u32)>,
+    ahead_on: bool,
+    ahead_ids: Vec<u32>,
     // 1.15 perf
     /// `Status::cb` at the last window.
     cb_seen: Vec<u32>,
@@ -11820,6 +11892,11 @@ impl Perf {
             heavy: Vec::new(),
             heavy_fx: Vec::new(),
             detail: false,
+            fx_at: Instant::now(),
+            fx: HashMap::new(),
+            fx_load: Vec::new(),
+            ahead_on: false,
+            ahead_ids: Vec::new(),
             cb_seen: Vec::new(),
             cb_p99: 0.0,
             prio_logged: false,

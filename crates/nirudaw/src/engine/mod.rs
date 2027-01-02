@@ -68,3 +68,6 @@ mod feel_tests;
 // 1.9.0 hw
 #[cfg(test)]
 mod hw_tests;
+// 1.19 mix + cpu
+#[cfg(test)]
+mod fxmix_tests;

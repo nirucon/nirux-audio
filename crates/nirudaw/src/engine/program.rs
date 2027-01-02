@@ -248,6 +248,10 @@ pub struct PTrack {
     /// The track whose live MIDI decides whether it is live now: its
     /// instrument track for a kit output, else itself (its place).
     pub ahead_root: usize,
+    // 1.19 mix
+    /// Each effect's MIX (wet share 0..1, by place in `fx`); empty when
+    /// every effect is at 100 % (nothing to do).
+    pub fx_mix: Vec<f32>,
 }
 
 // 1.6.1 route
@@ -314,6 +318,8 @@ pub struct Program {
     pub tempo: TempoMap,
     pub tracks: Vec<PTrack>,
     pub master_fx: Vec<usize>,
+    /// 1.19 mix: each master effect's MIX (empty: all at 100 %).
+    pub master_mix: Vec<f32>,
     pub master_vol: f32,
     pub master_lanes: Vec<PLane>,
     pub limiter: bool,
@@ -658,6 +664,7 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
         let Some(rt) = r.track_rt(t.id) else { continue };
         let mut gens = Vec::new();
         let mut fx = Vec::new();
+        let mut fx_mix: Vec<f32> = Vec::new();
         let mut latency = 0;
         // 1.6.1 route: keyed effects (place in `fx`, key track, the
         // latency before it in the chain).
@@ -673,6 +680,7 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
                     keyed.push((fx.len(), k.from, inst_lat + latency));
                 }
                 fx.push(idx);
+                fx_mix.push(p.fx_mix_of(s.id));
                 latency += r.latency(s.id);
             }
         }
@@ -921,6 +929,11 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
             follows: Vec::new(),
             ahead_ok: false,
             ahead_root: 0,
+            fx_mix: if fx_mix.iter().all(|m| *m >= 1.0) {
+                Vec::new()
+            } else {
+                fx_mix
+            },
         });
         key_before.push(pkeys.iter().map(|(_, b)| *b).collect());
     }
@@ -1001,13 +1014,19 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
         .iter()
         .filter(|t| t.instrument.is_some() || !t.fx.is_empty() || !t.gens.is_empty())
         .count();
-    let master_fx = p
+    let master_on: Vec<(usize, f32)> = p
         .master
         .fx
         .iter()
         .filter(|s| !s.bypass)
-        .filter_map(|s| r.slot_rt(s.id))
+        .filter_map(|s| r.slot_rt(s.id).map(|i| (i, p.fx_mix_of(s.id))))
         .collect();
+    let master_fx = master_on.iter().map(|x| x.0).collect();
+    let master_mix = if master_on.iter().all(|x| x.1 >= 1.0) {
+        Vec::new()
+    } else {
+        master_on.iter().map(|x| x.1).collect()
+    };
     let master_lat: usize = p
         .master
         .fx
@@ -1066,6 +1085,7 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
         rate,
         tracks,
         master_fx,
+        master_mix,
         master_vol: db_to_gain(p.master.volume_db),
         heat: p.master.heat,
         desk: p.master.desk,

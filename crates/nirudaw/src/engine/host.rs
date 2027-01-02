@@ -25,6 +25,9 @@ pub struct SlotInfo {
     // 1.9.0 hw
     /// A hardware insert's link to the audio thread.
     pub hw: Option<Arc<crate::hwinsert::HwCtl>>,
+    // 1.19 mix
+    /// The slot has its MIX dry path (`Cmd::Dry`).
+    pub dry: bool,
 }
 
 pub struct Host {
@@ -413,6 +416,7 @@ impl Host {
                             state,
                             track: *track,
                             hw,
+                            dry: false,
                         },
                     );
                     continue;
@@ -462,6 +466,7 @@ impl Host {
                             state,
                             track: *track,
                             hw,
+                            dry: false,
                         },
                     );
                 }
@@ -481,6 +486,22 @@ impl Host {
                     info.latency = if run.enabled { run.latency } else { 0 };
                 }
             }
+        }
+        // 1.19 mix: a dry path for each insert whose MIX is below 100 %
+        // (made here, never on the audio thread), none for the others.
+        let dry: Vec<(usize, bool)> = want
+            .iter()
+            .filter_map(|(_, id, _)| {
+                let on = p.fx_mix_of(*id) < 1.0;
+                let info = self.slots.get_mut(id)?;
+                (info.dry != on && info.hw.is_none()).then(|| {
+                    info.dry = on;
+                    (info.idx, on)
+                })
+            })
+            .collect();
+        for (idx, on) in dry {
+            self.send(Cmd::Dry(idx, on.then(crate::plugins::DryLine::new)));
         }
         let gone_slots: Vec<u32> = self
             .slots

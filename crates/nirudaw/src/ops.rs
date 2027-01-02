@@ -183,6 +183,12 @@ pub enum Op {
         id: u32,
         on: bool,
     },
+    // 1.19 mix
+    /// An insert's MIX: its wet share 0..1 (1: 100 %, the plugin alone).
+    SetFxMix {
+        id: u32,
+        mix: f32,
+    },
     AddSend {
         track: u32,
         to: u32,
@@ -534,6 +540,7 @@ impl Op {
             Op::SetSend { track, index, .. } => Some(format!("send:{track}:{index}")),
             Op::SetCueMix { cue, field } => field.merge_key(*cue),
             Op::SetSlotState { id, .. } => Some(format!("slot:{id}")),
+            Op::SetFxMix { id, .. } => Some(format!("fxmix:{id}")),
             Op::SetMaster {
                 field: MasterField::Volume(_),
             } => Some("master:vol".into()),
@@ -615,6 +622,7 @@ impl Op {
             Op::SetSlotState { .. } => "Plugin settings".into(),
             Op::SetPreset { name, .. } => format!("Preset {name}"),
             Op::BypassSlot { .. } => "Bypass".into(),
+            Op::SetFxMix { .. } => "Insert mix".into(),
             Op::SetKey { from: Some(_), .. } => "Sidechain key".into(),
             Op::SetKey { from: None, .. } => "No sidechain key".into(),
             Op::NewVca { .. } => "New VCA".into(),
@@ -753,6 +761,10 @@ impl Op {
             Op::BypassSlot { id, on } => {
                 join(if *on { "Bypass" } else { "Wake" }.into(), slot(*id))
             }
+            Op::SetFxMix { id, mix } => join(
+                format!("Mix {:.0} % of", mix.clamp(0.0, 1.0) * 100.0),
+                slot(*id),
+            ),
             Op::AddSend { track, .. }
             | Op::SetSend { track, .. }
             | Op::RemoveSend { track, .. } => join("Send".into(), tname(*track)),
@@ -1310,6 +1322,8 @@ fn apply_op(p: &mut Project, op: &Op) -> Result<(), String> {
             }
         }
         Op::RemoveSlot { id } => {
+            // 1.19 mix
+            p.fx_mix.remove(id);
             if let Some(i) = p.master.fx.iter().position(|s| s.id == *id) {
                 p.master.fx.remove(i);
             } else {
@@ -1352,6 +1366,22 @@ fn apply_op(p: &mut Project, op: &Op) -> Result<(), String> {
         }
         Op::BypassSlot { id, on } => {
             p.slot_mut(*id).ok_or("no such plugin")?.bypass = *on;
+        }
+        // 1.19 mix
+        Op::SetFxMix { id, mix } => {
+            if p.slot(*id).is_none() {
+                return Err("no such plugin".into());
+            }
+            let m = if mix.is_finite() {
+                mix.clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            if m >= 0.995 {
+                p.fx_mix.remove(id);
+            } else {
+                p.fx_mix.insert(*id, (m * 1000.0).round() / 1000.0);
+            }
         }
         Op::AddSend {
             track,

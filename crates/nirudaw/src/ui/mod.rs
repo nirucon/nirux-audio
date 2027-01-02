@@ -41,6 +41,7 @@ mod edmix_tests; // 1.6.3 edmix
 pub mod fake;
 pub mod feelui; // 1.16 feel
 pub mod folders_ui; // 1.6.2 folders
+pub mod fxcpu; // 1.19 cpu + mix
 pub mod glide;
 pub mod handles;
 pub mod inserts; // 1.6.6 mix

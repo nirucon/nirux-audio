@@ -1235,6 +1235,12 @@ impl App {
         self.perf.pin || matches!(self.hover, Some(TopHit::Cpu | TopHit::Pop))
     }
 
+    // 1.19 cpu
+    /// The Mix view shows (in the main window or its own).
+    fn mix_shown(&self) -> bool {
+        self.main_view == Some(ViewId::Mix) || self.detached(ViewId::Mix).is_some()
+    }
+
     fn perf_rect(&self, size: (f32, f32)) -> R {
         self.perf.rect(top_layout(size.0).cpu, size.0)
     }
@@ -1287,9 +1293,12 @@ impl App {
     /// The popover's figures (and the engine's detail) follow its showing.
     fn perf_tick(&mut self) {
         let shown = self.perf_shown();
-        if shown != self.perf.asked {
-            self.perf.asked = shown;
-            self.conn.send(&ToEngine::PerfDetail { on: shown });
+        // 1.19 cpu: the Mix view's insert bars want the plugins timed
+        // too; nothing shows them: the engine times none.
+        let want = shown || self.mix_shown();
+        if want != self.perf.asked {
+            self.perf.asked = want;
+            self.conn.send(&ToEngine::PerfDetail { on: want });
         }
         if !shown {
             self.perf.hide();

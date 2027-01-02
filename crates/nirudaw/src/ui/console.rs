@@ -1980,6 +1980,8 @@ impl Console {
                         }
                         // 1.6.6 mix: what kind of effect it is.
                         super::inserts::draw_slot_mark(c, *r, sl);
+                        // 1.19 cpu: its load bar.
+                        super::fxcpu::draw_bar(c, *r, ctx.status, sl.id);
                         let full = crate::plugins::slot_name(sl).to_uppercase();
                         // A normal channel shows the short name (RIG,
                         // COMP); the wide one the whole of it.
@@ -1996,6 +1998,9 @@ impl Console {
                                 || matches!(&self.drag, Some(Drag::Macro { slot, .. }) if *slot == sl.id);
                             w::small_knob(c, kr.cx(), kr.cy(), kr.w, n, false, pal, hk);
                             tw -= kr.w + 1.0;
+                        } else if super::fxcpu::draw_mix_tag(c, *r, ctx.project, sl.id, ink_hi) {
+                            // 1.19 mix: MIX below 100 %.
+                            tw -= 20.0;
                         }
                         w::text_in(
                             c,
@@ -2302,7 +2307,7 @@ impl Console {
                         Ctl::Output => "Output: click for the next bus".into(),
                         Ctl::Fx(k) => inserts(t)
                             .get(k)
-                            .map(|sl| insert_tip(sl, false))
+                            .map(|sl| insert_tip(sl, false, ctx))
                             .unwrap_or_default(),
                         Ctl::Macro(k) => inserts(t)
                             .get(k)
@@ -2536,7 +2541,7 @@ impl Console {
                 Ctl::Fx(k) => fx
                     .get(k)
                     .zip(row(k))
-                    .map(|(sl, rr)| (rr, insert_tip(sl, true))),
+                    .map(|(sl, rr)| (rr, insert_tip(sl, true, ctx))),
                 Ctl::FxBypass(k) => row(k).map(|rr| (rr, "Bypass the insert".to_string())),
                 Ctl::Macro(k) => fx
                     .get(k)
@@ -2688,6 +2693,8 @@ impl Console {
                         c.rrect_stroke(*r, 2.0, ink_hi, 0.8, 1.0);
                     }
                     super::inserts::draw_slot_mark(c, *r, sl);
+                    // 1.19 cpu: its load bar.
+                    super::fxcpu::draw_bar(c, *r, ctx.status, sl.id);
                     let mut tw = r.w - 8.0;
                     // 1.8.0 master: a character shows its AMOUNT.
                     let (label, col) = match ms.look.character_of(sl.id) {
@@ -4212,10 +4219,17 @@ fn fold_tip(p: &Project, t: &Track) -> String {
 }
 
 /// An insert row's tooltip; a hardware insert says how it is (1.9.0 hw).
-fn insert_tip(sl: &Slot, master: bool) -> String {
+fn insert_tip(sl: &Slot, master: bool, ctx: &Ctx) -> String {
     let name = crate::plugins::find(&sl.plugin)
         .map(|e| e.name.to_string())
         .unwrap_or_else(|| crate::plugins::slot_name(sl));
+    // 1.19 cpu: its share of the block, latency, ahead or live, MIX.
+    if let Some(t) = super::fxcpu::tip(ctx.status, ctx.project, sl.id) {
+        return format!(
+            "{name}: {t}{}  ·  click: open, right-click: menu",
+            if sl.bypass { " (bypassed)" } else { "" }
+        );
+    }
     if sl.plugin == crate::hwinsert::SLUG {
         let name = crate::plugins::slot_name(sl);
         return match super::inserts::hw_note(sl) {

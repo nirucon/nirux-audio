@@ -2028,9 +2028,25 @@ pub struct Project {
     /// (`mixversions`; None: never used).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mixing: Option<Box<crate::mixversions::Mixing>>,
+    // 1.19 mix
+    /// Each insert's MIX knob below 100 % (slot id -> wet share 0..1);
+    /// a slot not here is at 100 %. Empty in projects from before.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub fx_mix: std::collections::BTreeMap<u32, f32>,
 }
 
 impl Project {
+    // 1.19 mix
+    /// Slot `id`'s MIX (1.0: 100 %, the plugin alone).
+    pub fn fx_mix_of(&self, id: u32) -> f32 {
+        self.fx_mix
+            .get(&id)
+            .copied()
+            .filter(|m| m.is_finite())
+            .map(|m| m.clamp(0.0, 1.0))
+            .unwrap_or(1.0)
+    }
+
     /// Part `part`'s morphing, if it has any.
     pub fn scene(&self, part: u32) -> Option<&PartScene> {
         self.scenes.iter().find(|s| s.part == part)
@@ -2067,6 +2083,7 @@ impl Project {
             noise: None,
             feel: None,
             mixing: None,
+            fx_mix: std::collections::BTreeMap::new(),
         }
     }
 

@@ -476,7 +476,7 @@ fn nirusvartsynth_does_not_care_about_the_block_size() {
     let _ = std::fs::remove_dir_all(d);
 }
 
-fn run(rt: &mut Rt, host: &mut Host, blocks: usize, n: usize, input: Option<&[f32]>) -> Vec<f32> {
+pub(super) fn run(rt: &mut Rt, host: &mut Host, blocks: usize, n: usize, input: Option<&[f32]>) -> Vec<f32> {
     let mut out = Vec::new();
     let mut l = vec![0.0; n];
     let mut r = vec![0.0; n];
@@ -2063,6 +2063,10 @@ fn a_light_project_never_wakes_the_workers() {
     rt.set_pool(super::pool::Pool::new(3, 0), false);
     host.sync(&p, &d);
     host.send(Cmd::Play);
+    // 1.19 cpu: plugins are timed while the Mix view or the popover shows.
+    rt.status
+        .fx_time
+        .store(true, std::sync::atomic::Ordering::Relaxed);
     let mut used = 0;
     for _ in 0..400 {
         run(&mut rt, &mut host, 1, 480, None);
