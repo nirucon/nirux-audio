@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased (NIRUDAW 1.21)
+## 0.71.0 (2027-01-02, NIRUDAW 1.21.0)
+
+NIRUDAW 1.21: NIRUDDS, an instrument for whole dungeon synth albums,
+with NIRUOMEN's DUNGEON mode and the DUNGEON strip kits beside it; MIDI
+takes that survive a crash, gapless MP3 and Ogg drops, STEM SPLIT, and
+perf tools that refuse a verdict without real time (43 plugins).
+Projects saved by 1.21 open in 1.20; what 1.20 does not know it ignores.
 
 ### NIRUDDS (new instrument)
 
@@ -68,6 +74,7 @@
   AMBIENT style. Kit parts may carry `words` of their own (ORGAN, KÖR,
   HORN, TIMPANI, WIND, NIRUDDS ...), tried before the roles; the roles of
   track names and the other kits are unchanged.
+
 ### Recording
 
 - **MIDI take recovery**: the MIDI played into armed instrument tracks
@@ -89,6 +96,7 @@
   float WAV like every import, the original untouched. One file dropped
   on a track is now decoded on the import thread too. Ogg Opus and M4A
   (AAC) are named as not supported.
+
 ### Stem split
 
 - **STEM SPLIT** (PROCESS > STEMS on an audio clip, PROCESS SELECTION >
@@ -115,7 +123,6 @@
   split FILE [--model 4|5] [--out DIR] [--threads N]`.
 - `tools/stems-ref.py`: TensorFlow's output of the nets for the tests
   (developers only).
-## Unreleased
 
 ### Perf tools
 
@@ -131,7 +138,13 @@
   come from `REAL_HOME` (`--real-home`), by default the account's home,
   also when `HOME` is overridden; `--dry-run`. Test:
   `tests/reaper-compare.sh`.
-## Unreleased
+
+### Studio mode (NIRUWM 0.61)
+
+- The animated screensaver never starts while studio mode or the perf
+  gate's real-time shield is on: a plain blank instead (it raised the
+  worst audio blocks on studio). `[studio] screensaver = true` in NIRUWM
+  brings the old behaviour back.
 
 ### Fixes
 
@@ -141,6 +154,22 @@
   if it were absolute, but the editor gives it relative to the display.
   A learn thread made again over the same state also keeps its wake-up
   now (an old instance's end no longer removes the new one's).
+- **PART OUTPUTS names the tracks after what the parts play**: ORGAN,
+  CHOIR, STRINGS, BRASS, FLUTE, HARP, HARPSICHORD, KEYS, BELLS, WAR DRUMS,
+  TIMPANI, DRONE, PAD, BASS or ATMOS from the part's voice (the HEAVY bank
+  by each voice), a part playing its own sample by the file name, a
+  second one of a kind ORGAN 2; so the DUNGEON SYNTH and DUNGEON WINTER
+  strip kits find every part track (tested for every voice).
+- **NIRUDDS reads a pack's `pack.toml`**: beside an SFZ, a WAV or in a
+  sample folder, its `release_ms` (the release after note off, still
+  scaled by the part's Release) and `gain_db` (one gain for the pack) are
+  used, as the NIRU CC0 packs and the NIRU instrument pack format write
+  them. Without one a sample plays as before.
+- **A MIDI take recorded from a bar line starts on that bar**: the
+  output latency moved the cursor back with the notes, so a take from
+  the cursor (or from a start on a bar line) got a clip one bar early;
+  the notes were right. Only new takes (and recovered ones) change;
+  clips in saved projects stay as they are.
 
 ## 0.70.0 (2027-01-02, NIRUDAW 1.20.0)
 

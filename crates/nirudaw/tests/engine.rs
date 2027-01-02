@@ -8808,7 +8808,11 @@ fn a_midi_take_survives_a_killed_engine() {
         panic!("{ops:?}")
     };
     assert_eq!(*t, synth);
-    assert!((clip.start - o.at_secs * 2.0).abs() < 1e-6, "start {}", clip.start);
+    assert!(
+        (clip.start - o.at_secs * 2.0).abs() < 1e-6,
+        "start {}",
+        clip.start
+    );
     let m = clip.midi().unwrap();
     // The first note where it was played: after the 150 ms from beat 4.
     let first = clip.start + m.notes[0].0;

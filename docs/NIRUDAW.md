@@ -2741,8 +2741,12 @@ shows the outputs as extra audio ports.
 NIRUDDS has sixteen parts, each with its own stereo output. On a NIRUDDS
 track the same menu entry reads **PART OUTPUTS (A TRACK PER PART)**: an
 audio track for every part that has played (else every part the MIDI
-mode lets play: in KEYBOARD mode the parts marked KBD), named PART 1,
-PART 2 ..., in a folder with the NIRUDDS track, and those parts leave
+mode lets play: in KEYBOARD mode the parts marked KBD), named after
+what the part plays (ORGAN, CHOIR, STRINGS, BRASS, FLUTE, HARP,
+HARPSICHORD, KEYS, BELLS, WAR DRUMS, TIMPANI, DRONE, PAD, BASS, ATMOS; a
+part's own sample by its file name, a second organ ORGAN 2), so STRIP
+KIT... with DUNGEON SYNTH or DUNGEON WINTER finds every part, in a
+folder with the NIRUDDS track, and those parts leave
 the main output (their To Main switch goes off), so nothing is heard
 twice. Sends inside NIRUDDS still reach its own reverb, chorus and
 delay. **SHOW ALL OUTPUTS** makes a track for all sixteen. One undo step.

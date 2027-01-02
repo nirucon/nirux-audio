@@ -6,7 +6,7 @@ your desktop theme. Made for dark, heavy music (doom, death, dark ambient,
 death industrial, ritual percussion) and just as much at home on ordinary
 tracks and mixes.
 
-**Status: 0.70.0 (NIRUDAW 1.20.0: take recovery and a second copy while recording, FREE TIME recording, four references with COMPARE and a reference library, LISTEN monitor modes, STRIP KITS, NIRUSMARTEQ; 1.19.0: per-plugin CPU, console returns and ROUTING, markers, ripple, razor, lock, action chains, one Export panel with genre masters and deliverables (Bandcamp, streaming, MP3 320, CD, vinyl, tape), SAMPLE MY INSTRUMENT, the media explorer; 1.18.0: anticipative rendering, off by default; 1.17.0: the real-time shield, the project rate, CPU at full speed, the NIRUDAW library in NIRUVAULT, LIMB CHECK, FIT TO KIT, perf runs that leave PipeWire running; 1.16.2: quitting always ends the engine; 1.16.1: PLAY and RECORD buffer that really run, worker threads early at 128 frames, drum rows that scroll; 1.16.0 and NIRUDRUMS 2.0: every NIRU drum pack, KIT OUTPUTS, BAKE TO AUDIO, DRUMMER; 1.15.1: the audio thread seen as real time, sleeping plugins checked apart; 1.15.0: recording at 128 frames through plugins, real-time worker threads, CPUs kept awake while sound runs, nirudaw rtbench), forty-two plugins, the NIRUDAW app and the NIRUMASTERLAB, NIRURACK, NIRUDAMB, NIRU 4T DARKNESS, NIRUPULSE, NIRUDRONE and NIRUSVARTSYNTH apps** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
+**Status: 0.71.0 (NIRUDAW 1.21.0: NIRUDDS, NIRUOMEN DUNGEON mode and the DUNGEON strip kits, MIDI take recovery, gapless MP3 and Ogg drops, STEM SPLIT, perf tools that need real time; 1.20.0: take recovery and a second copy while recording, FREE TIME recording, four references with COMPARE and a reference library, LISTEN monitor modes, STRIP KITS, NIRUSMARTEQ; 1.19.0: per-plugin CPU, console returns and ROUTING, markers, ripple, razor, lock, action chains, one Export panel with genre masters and deliverables (Bandcamp, streaming, MP3 320, CD, vinyl, tape), SAMPLE MY INSTRUMENT, the media explorer; 1.18.0: anticipative rendering, off by default; 1.17.0: the real-time shield, the project rate, CPU at full speed, the NIRUDAW library in NIRUVAULT, LIMB CHECK, FIT TO KIT, perf runs that leave PipeWire running; 1.16.2: quitting always ends the engine; 1.16.1: PLAY and RECORD buffer that really run, worker threads early at 128 frames, drum rows that scroll; 1.16.0 and NIRUDRUMS 2.0: every NIRU drum pack, KIT OUTPUTS, BAKE TO AUDIO, DRUMMER; 1.15.1: the audio thread seen as real time, sleeping plugins checked apart; 1.15.0: recording at 128 frames through plugins, real-time worker threads, CPUs kept awake while sound runs, nirudaw rtbench), forty-three plugins, the NIRUDAW app and the NIRUMASTERLAB, NIRURACK, NIRUDAMB, NIRU 4T DARKNESS, NIRUPULSE, NIRUDRONE and NIRUSVARTSYNTH apps** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
 
 ![NIRUVERB in Niru Noir](docs/screenshots/niruverb.png)
 
@@ -1429,7 +1429,8 @@ whole performance from one track) or SELECTED. Program change picks the
 voice; mod wheel, volume, pan, expression, sustain and CC 91/93 work per
 part. Every part has its own stereo output; in NIRUDAW, PART OUTPUTS (A
 TRACK PER PART) in the track menu makes an audio track per part that
-played and takes those parts off the main output.
+played, named after what it plays (ORGAN, CHOIR, WAR DRUMS ...), so the
+DUNGEON strip kits find them, and takes those parts off the main output.
 
 **Your own sounds**: any part plays an **SFZ**, a **SoundFont 2** preset
 (`file.sf2#N` picks the preset), a **WAV**, **FLAC**, AIFF or Ogg file
@@ -1438,7 +1439,9 @@ files named by their notes, through the same TVF, TVA, era and effects
 (voice USER SAMPLE, Own sample on the PARTS page). The library folder is
 `~/.local/share/nirux-audio/nirudds/samples`; the NIRU CC0 dungeon pack
 (`~/Music/Instruments/CC0 Instruments/NIRU-CC0-DUNGEON`, its SFZ files)
-shows up in it by itself.
+shows up in it by itself. A `pack.toml` beside the sample (as the CC0
+packs and NIRU instrument packs have) gives its release after note off
+(`release_ms`) and one gain for the pack (`gain_db`).
 
 Pages: **MAIN** (the sixteen parts with level, pan and reverb), **PARTS**
 (a page per part, the voice list with `,` and `.` to step, `[` and `]` for
