@@ -1,6 +1,7 @@
 //! Small, allocation-free DSP building blocks shared by the plugins.
 pub mod fft;
 pub mod oversample;
+pub mod sos;
 
 use std::f64::consts::PI;
 

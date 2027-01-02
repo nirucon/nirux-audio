@@ -1,0 +1,36 @@
+0	Role	0	21	1
+1	Style	0	7	1
+2	Amount	0	100	0
+3	A/B Bypass	0	1	1
+4	Level Match	0	1	1
+5	Output	-12	12	0
+6	Band 1 Type	0	7	1
+7	Band 1 On	0	1	1
+8	Band 1 Frequency	20	20000	0
+9	Band 1 Gain	-18	18	0
+10	Band 1 Q	0.30000001192092896	12	0
+11	Band 2 Type	0	7	1
+12	Band 2 On	0	1	1
+13	Band 2 Frequency	20	20000	0
+14	Band 2 Gain	-18	18	0
+15	Band 2 Q	0.30000001192092896	12	0
+16	Band 3 Type	0	7	1
+17	Band 3 On	0	1	1
+18	Band 3 Frequency	20	20000	0
+19	Band 3 Gain	-18	18	0
+20	Band 3 Q	0.30000001192092896	12	0
+21	Band 4 Type	0	7	1
+22	Band 4 On	0	1	1
+23	Band 4 Frequency	20	20000	0
+24	Band 4 Gain	-18	18	0
+25	Band 4 Q	0.30000001192092896	12	0
+26	Band 5 Type	0	7	1
+27	Band 5 On	0	1	1
+28	Band 5 Frequency	20	20000	0
+29	Band 5 Gain	-18	18	0
+30	Band 5 Q	0.30000001192092896	12	0
+31	Band 6 Type	0	7	1
+32	Band 6 On	0	1	1
+33	Band 6 Frequency	20	20000	0
+34	Band 6 Gain	-18	18	0
+35	Band 6 Q	0.30000001192092896	12	0

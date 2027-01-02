@@ -1,0 +1,32 @@
+# Buzzsaw rhythm guitar: tight low end, less mud, bite kept, fizz held back.
+name = "Black Metal Guitar"
+category = "Guitars"
+
+[params]
+role = "Guitar"
+style = "Black Metal"
+b1_type = "Low Cut 24"
+b1_freq = 110
+b1_q = 0.71
+b2_type = "Bell"
+b2_freq = 300
+b2_gain = -3
+b2_q = 1.0
+b3_type = "Bell"
+b3_freq = 2800
+b3_gain = 1.5
+b3_q = 1.2
+b4_type = "High Shelf"
+b4_freq = 9000
+b4_gain = -2.5
+b4_q = 0.7
+b5_type = "High Cut 12"
+b5_freq = 13000
+b5_q = 0.71
+
+[strings]
+reason1 = "rumble below 110 Hz"
+reason2 = "mud at 300 Hz"
+reason3 = "bite at 2.8 kHz"
+reason4 = "fizz above 9 kHz"
+reason5 = "fizz above 13 kHz"

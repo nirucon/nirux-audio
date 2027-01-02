@@ -1,0 +1,23 @@
+# Fast kick: boxiness out, the click up so it reads at speed.
+name = "Black Metal Kick"
+category = "Drums"
+
+[params]
+role = "Kick"
+style = "Black Metal"
+b1_type = "Low Cut 24"
+b1_freq = 35
+b1_q = 0.71
+b2_type = "Bell"
+b2_freq = 350
+b2_gain = -4
+b2_q = 1.2
+b3_type = "Bell"
+b3_freq = 4000
+b3_gain = 3
+b3_q = 1.4
+
+[strings]
+reason1 = "subsonic rumble below 35 Hz"
+reason2 = "boxy at 350 Hz"
+reason3 = "click at 4 kHz"

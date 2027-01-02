@@ -1,0 +1,28 @@
+# Tremolo lead with shimmer: low cut, a cleaner middle, air on top.
+name = "Post-Black Tremolo"
+category = "Guitars"
+
+[params]
+role = "Guitar Lead"
+style = "Post-Black"
+b1_type = "Low Cut 12"
+b1_freq = 120
+b1_q = 0.71
+b2_type = "Bell"
+b2_freq = 400
+b2_gain = -2
+b2_q = 1.0
+b3_type = "Bell"
+b3_freq = 3500
+b3_gain = -1.5
+b3_q = 2.0
+b4_type = "High Shelf"
+b4_freq = 10000
+b4_gain = 2
+b4_q = 0.7
+
+[strings]
+reason1 = "rumble below 120 Hz"
+reason2 = "mud at 400 Hz"
+reason3 = "harsh at 3.5 kHz"
+reason4 = "air above 10 kHz"

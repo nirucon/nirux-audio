@@ -73,6 +73,23 @@
   the chain (SMART EQ in the panel turns that off).
 - A render test checks every factory kit part and bus: no clipping,
   never silent, a sane level, the same bits every time.
+### NIRUSMARTEQ (new plugin)
+
+- **NIRUSMARTEQ 0.70** (CLAP, VST3, and in NIRUDAW): an EQ that listens.
+  ROLE (22: vocal, scream, chant, vocal bus, guitar, guitar lead, guitar
+  bus, acoustic, bass, kick, snare, toms, overheads, room, drum bus,
+  frame drum, keys, synth, pad, drone, texture, mix bus) and STYLE
+  (neutral, black metal, doom / death-doom, post-black, dark ambient /
+  death industrial, ambient, pagan / ritual, own) choose a target curve;
+  LEARN listens 15 s off the audio thread (the audio thread only copies
+  into a lock-free ring while listening) and proposes at most six bands
+  with a reason each. AMOUNT, per-band switches, level matched A/B,
+  KEEP (a plain static EQ), SAVE STYLE (own styles in
+  `~/.config/nirux-audio/nirusmarteq/styles/`), TO NIRUEQ (a NIRUEQ user
+  preset), fifteen presets per role and genre. The role and style ids
+  are stable for STRIP KITS and other code (`nirusmarteq::api`).
+- NIRUEQ's filter sections moved to `niruaudio::dsp::sos` (shared with
+  NIRUSMARTEQ); NIRUEQ sounds the same.
 
 ## 0.69.0 (2027-01-02, NIRUDAW 1.19.0)
 

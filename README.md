@@ -53,6 +53,7 @@ tracks and mixes.
 | [NIRUSVARTSYNTH](#nirusvartsynth) | Dark instrument where the room is the instrument: eight impossible resonating objects struck, bowed, scraped or breathed, a bed and a melody part, a shadow of noise with the notes carved out of it, a ghost that plays your phrases back half forgotten, in a DAW or as a standalone app | App, CLAP, VST3 (instrument) |
 | [NIRUBASS](#nirubass) | Modelled electric bass: P-Bass (fingers, pick, flatwounds), Rickenbacker (fingers, pick), Jazz Bass and fretless in E, B and F# standard with four or five strings, played from MIDI by a bassist that chooses strings and frets; a clean DI for NIRURIG | CLAP, VST3 (instrument) |
 | [NIRUTRIGGER](#nirutrigger) | Drum and percussion trigger: finds the hits in a track and layers or replaces them with samples, a kit piece or synthesized SUB, NOISE, TOM TONE, CLICK and BOOM layers, sample exact; eight slots, LEARN or AUTO to split congas or a kit mic into sounds, sidechain key against bleed | CLAP, VST3, LV2 |
+| [NIRUSMARTEQ](#nirusmarteq) | An EQ that listens: pick the channel's role (vocal, scream, guitar, bass, kick, frame drum, drone and more) and its genre (black metal, doom, post-black, dark ambient and death industrial, ambient, pagan), LEARN 15 seconds and get a few bands with a reason each; AMOUNT, level matched A/B, KEEP, your own styles | CLAP, VST3 |
 | [NIRUDAW](#nirudaw) | The lean DAW of the suite: record, edit, mix and play live with every plugin above hosted inside it; piano roll, mixer, automation, stems, REAPER export, and a Live view for the stage | App |
 
 Every plugin has presets grouped by use, A/B compare, your own presets, and
@@ -1339,6 +1340,41 @@ SPLIT 3. Samples are your own: BROWSE starts in `~/Music/Drum-machines`,
 `~/Music/Samples` and the NIRUDRUMS kits; nothing ships with it.
 
 [Notes](plugins/nirutrigger/NOTES.md)
+
+## NIRUSMARTEQ
+
+![NIRUSMARTEQ](docs/screenshots/nirusmarteq.png)
+
+An EQ that listens. Pick what the channel is (**ROLE**: VOCAL, SCREAM,
+CHANT, VOCAL BUS, GUITAR, GUITAR LEAD, GUITAR BUS, ACOUSTIC, BASS, KICK,
+SNARE, TOMS, OVERHEADS, ROOM, DRUM BUS, FRAME DRUM, KEYS, SYNTH, PAD,
+DRONE, TEXTURE, MIX BUS) and what it is for (**STYLE**: NEUTRAL, BLACK
+METAL, DOOM / DEATH-DOOM, POST-BLACK, DARK AMBIENT / DEATH INDUSTRIAL,
+AMBIENT, PAGAN / RITUAL, or an OWN style), play the track and press
+**LEARN**. After 15 seconds of signal (STOP proposes earlier) it compares
+the track's long-term spectrum with the role's target curve for the style
+and proposes a few bands, at most six (a low or high cut, shelves,
+bells, narrow cuts where it rings), each with its reason: "rumble below
+80 Hz", "mud at 250 Hz", "ringing at 3.1 kHz", "dull above 8 kHz".
+
+The curve view shows the learned spectrum, the target (dashed), the
+spectrum through the EQ and the EQ itself; drag a band's handle, turn its
+Q with the wheel, double-click it off. **AMOUNT** scales the whole
+proposal, every band has its own switch, **A/B** compares with the input
+at the same loudness (**LEVEL MATCH**), and another role or style
+proposes again at once from what was heard. **KEEP** puts AMOUNT into the
+bands: a plain static EQ (the cost of NIRUEQ's filters, no latency) to
+edit or save as a preset. **TO NIRUEQ** saves the bands as a NIRUEQ user
+preset. **SAVE STYLE** keeps how a channel you like sounds as a style of
+your own for its role ("TFO"), to pick under OWN on other channels.
+
+The analysis runs on its own thread, never on the audio thread; nothing
+is sent anywhere. Fifteen presets are starting points per role and genre
+with their reasons (BLACK METAL GUITAR, DOOM GUITAR WALL, GROWL VOCAL,
+BLACK METAL SHRIEK, RITUAL CHANT, SHAMAN DRUM, DOOM BASS, DARK AMBIENT
+DRONE, DEATH INDUSTRIAL TEXTURE and more). CLAP and VST3.
+
+[Notes](plugins/nirusmarteq/NOTES.md)
 
 ## NIRUDAW
 

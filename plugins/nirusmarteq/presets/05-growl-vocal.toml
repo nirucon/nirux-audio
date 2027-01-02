@@ -1,0 +1,28 @@
+# Death growl: pops gone, body kept, mud out, words a little clearer.
+name = "Growl Vocal"
+category = "Vocals"
+
+[params]
+role = "Vocal"
+style = "Doom / Death-Doom"
+b1_type = "Low Cut 12"
+b1_freq = 85
+b1_q = 0.71
+b2_type = "Bell"
+b2_freq = 350
+b2_gain = -2.5
+b2_q = 1.2
+b3_type = "Bell"
+b3_freq = 1800
+b3_gain = 2
+b3_q = 1.0
+b4_type = "High Shelf"
+b4_freq = 9000
+b4_gain = -2
+b4_q = 0.7
+
+[strings]
+reason1 = "rumble below 85 Hz"
+reason2 = "mud at 350 Hz"
+reason3 = "words at 1.8 kHz"
+reason4 = "sibilance above 9 kHz"

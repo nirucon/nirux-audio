@@ -1,0 +1,23 @@
+# Whole mix a shade deeper and darker.
+name = "Dark Mix Bus"
+category = "Bus"
+
+[params]
+role = "Mix Bus"
+style = "Dark Ambient / Death Industrial"
+b1_type = "Low Cut 12"
+b1_freq = 22
+b1_q = 0.71
+b2_type = "Low Shelf"
+b2_freq = 100
+b2_gain = 1.5
+b2_q = 0.7
+b3_type = "High Shelf"
+b3_freq = 8000
+b3_gain = -2
+b3_q = 0.7
+
+[strings]
+reason1 = "subsonic rumble below 22 Hz"
+reason2 = "weight below 100 Hz"
+reason3 = "darker above 8 kHz"

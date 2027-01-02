@@ -1,0 +1,7 @@
+# Nothing set: pick a role and a style, play the track and press LEARN.
+name = "Init"
+category = "Init"
+
+[params]
+role = "Vocal"
+style = "Neutral"

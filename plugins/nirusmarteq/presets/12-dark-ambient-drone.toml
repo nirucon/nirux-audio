@@ -1,0 +1,23 @@
+# Drone: subsonic out, a little less mud, a darker top.
+name = "Dark Ambient Drone"
+category = "Ambient"
+
+[params]
+role = "Drone"
+style = "Dark Ambient / Death Industrial"
+b1_type = "Low Cut 24"
+b1_freq = 22
+b1_q = 0.71
+b2_type = "Bell"
+b2_freq = 300
+b2_gain = -2
+b2_q = 0.8
+b3_type = "High Shelf"
+b3_freq = 5000
+b3_gain = -4
+b3_q = 0.7
+
+[strings]
+reason1 = "subsonic rumble below 22 Hz"
+reason2 = "mud at 300 Hz"
+reason3 = "darker above 5 kHz"
