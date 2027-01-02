@@ -321,7 +321,17 @@ pub fn clap(path: &str, gui: bool, slug: &str) -> Vec<HostParam> {
         let outb = outbs.as_mut_ptr();
         let mut finite = true;
         let mut energy = 0.0f64;
-        for block in 0..190 {
+        // An instrument that makes its sounds on a thread of its own the
+        // first time (NIRUDDS renders its voices into a cache) may be
+        // silent at first in a fresh home: play the run again, up to 20 s.
+        let passes = if slug == "nirudds" { 80 } else { 1 };
+        for block in (0..190 * passes).map(|b| b % 190) {
+            if block == 0 && energy > 1.0 {
+                break;
+            }
+            if block == 0 && passes > 1 {
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
             let notes = if !instrument {
                 Vec::new()
             } else if block % 24 == 1 {

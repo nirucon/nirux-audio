@@ -428,7 +428,7 @@ fn nirudds_part_tracks_are_named_after_their_voices() {
             .unwrap() as f32
     };
     let slot = p.track(id).unwrap().instrument.clone().unwrap();
-    let mut state = e.with_values(&slot.state, |v| {
+    let state = e.with_values(&slot.state, |v| {
         let mut v = v.to_vec();
         let set = |v: &mut Vec<f32>, k: &str, x: f32| v[e.param(k).unwrap()] = x;
         set(&mut v, "p01_voice", voice("crypt_organ"));
@@ -437,7 +437,13 @@ fn nirudds_part_tracks_are_named_after_their_voices() {
         set(&mut v, "p04_voice", nirudds::voices::USER_SAMPLE as f32);
         v
     });
-    state.push_str("\nstring.p04_sample = \"/x/Bone Horn.sfz\"\n");
+    // The part's own sample (the saved state has the slot, empty).
+    let mut state: String = state
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("string.p04_sample"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    state.push_str("string.p04_sample = \"/x/Bone Horn.sfz\"\n");
     crate::ops::apply(&mut p, &Op::SetSlotState { id: slot.id, state }).unwrap();
     let n = (0..4)
         .map(|c| Note(0.0, 2.0, 48, 100, c))
