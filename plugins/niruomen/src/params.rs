@@ -53,8 +53,85 @@ pub const SIZE: usize = 53;
 pub const CHANGE: usize = 54;
 pub const WALK: usize = 55;
 pub const DRONE: usize = 56;
+// 1.21 DUNGEON mode (appended: the ids above never move).
+pub const MODE: usize = 57;
+pub const VOICING: usize = 58;
+pub const FAN_ON: usize = 59;
+pub const FAN_CH: usize = 60;
+pub const FAN_RATE: usize = 61;
+pub const FAN_FIG: usize = 62;
+pub const FAN_REST: usize = 63;
+pub const FAN_VEL: usize = 64;
+pub const FAN_OCT: usize = 65;
+pub const DBL_ON: usize = 66;
+pub const DBL_CH: usize = 67;
+pub const DBL_INT: usize = 68;
+pub const DBL_VEL: usize = 69;
+pub const DRM_ON: usize = 70;
+pub const DRM_CH: usize = 71;
+pub const DRM_FIG: usize = 72;
+pub const DRM_VEL: usize = 73;
+pub const DRM_FILL: usize = 74;
 
-pub const COUNT: usize = 57;
+pub const COUNT: usize = 75;
+
+/// OMEN: the slow dark composer as it always was. DUNGEON: medieval
+/// harmony (modal progressions), and the fanfare, double and drum lanes.
+pub const MODES: &[&str] = &["Omen", "Dungeon"];
+pub const MODE_OMEN: usize = 0;
+pub const MODE_DUNGEON: usize = 1;
+
+/// How the chord lane stacks a chord: in thirds (voice-led), or open
+/// fifths and bare fifths that move in parallel.
+pub const VOICINGS: &[&str] = &["Thirds", "Open fifths", "Bare fifths"];
+pub const VOI_THIRDS: usize = 0;
+pub const VOI_OPEN: usize = 1;
+pub const VOI_BARE: usize = 2;
+
+/// The DUNGEON lanes after the four (their own parameters, not `lane()`).
+pub const FANFARE: usize = 4;
+pub const DOUBLE: usize = 5;
+pub const DRUMS: usize = 6;
+pub const ALL_LANES: usize = 7;
+pub const ALL_LANE_NAMES: [&str; ALL_LANES] = [
+    "Melody", "Chords", "Bass", "Pedal", "Fanfare", "Double", "Drums",
+];
+
+/// How often a fanfare may sound.
+pub const FAN_RATES: &[&str] = &["2 bars", "4 bars", "8 bars", "16 bars"];
+pub const FAN_RATE_BARS: [f64; 4] = [2.0, 4.0, 8.0, 16.0];
+pub const FAN_FIGS: &[&str] = &["Call", "Herald", "Procession", "Horn fifths", "Any"];
+pub const FAN_ANY: usize = 4;
+
+/// The double: the melody again, a fixed interval away (parallel motion).
+pub const DBL_INTS: &[&str] = &[
+    "Fifth below",
+    "Fourth below",
+    "Octave below",
+    "Octave above",
+    "Fifth and octave below",
+];
+/// In semitones (the last is two notes).
+pub const DBL_SEMIS: [[i32; 2]; 5] = [[-7, 0], [-5, 0], [-12, 0], [12, 0], [-7, -12]];
+
+pub const DRM_FIGS: &[&str] = &["Procession", "March", "War", "Timpani", "Heartbeat"];
+
+/// The drum lane's keys (General MIDI drum map, channel 10 by default):
+/// a NIRUDDS drum part, NIRUDRUMS or any GM kit plays them.
+pub mod drum_keys {
+    /// The big war drum (GM acoustic bass drum).
+    pub const WAR_LOW: u8 = 35;
+    /// A second war drum (GM bass drum 1).
+    pub const WAR: u8 = 36;
+    /// The processional snare (GM acoustic snare).
+    pub const SNARE: u8 = 38;
+    /// Timpani low and high (GM low and high floor tom): tonic and fifth.
+    pub const TIMP_LOW: u8 = 41;
+    pub const TIMP_HIGH: u8 = 43;
+    /// A crash, and the gong at a cycle's start (GM chinese cymbal).
+    pub const CRASH: u8 = 49;
+    pub const GONG: u8 = 52;
+}
 
 pub const CLOCKS: &[&str] = &["Host", "Free"];
 pub const CLK_HOST: usize = 0;
@@ -411,4 +488,80 @@ pub static PARAMS: [ParamInfo; COUNT] = [
         .help("What the bass plays under a chord"),
     ParamInfo::choice("drone", "Pedal Notes", "Drone", DRONES, 0)
         .help("Which notes the pedal holds"),
+    ParamInfo::choice("mode", "Mode", "Mode", MODES, MODE_OMEN)
+        .help("Omen: slow and dark. Dungeon: medieval harmony, fanfares, a double and drums"),
+    ParamInfo::choice("voicing", "Chord Voicing", "Voicing", VOICINGS, VOI_THIRDS)
+        .help("Thirds (voice-led) or open and bare fifths in parallel"),
+    ParamInfo::toggle("fan_on", "Fanfare On", "Fanfare", true)
+        .help("Dungeon: brass calls on the chord"),
+    ParamInfo::choice("fan_ch", "Fanfare Channel", "Fan Ch", CHANNELS, 4)
+        .help("The MIDI channel the fanfare plays on"),
+    ParamInfo::choice("fan_rate", "Fanfare Rate", "Fan Rate", FAN_RATES, 2)
+        .help("How often a fanfare may sound"),
+    ParamInfo::choice("fan_fig", "Fanfare Figure", "Fan Fig", FAN_FIGS, FAN_ANY)
+        .help("The call it plays (Any: the seed picks)"),
+    ParamInfo::float(
+        "fan_rest",
+        "Fanfare Rest",
+        "Fan Rest",
+        0.0,
+        95.0,
+        40.0,
+        Unit::Percent,
+    )
+    .help("Chance a fanfare stays silent"),
+    ParamInfo::float(
+        "fan_vel",
+        "Fanfare Velocity",
+        "Fan Vel",
+        1.0,
+        100.0,
+        58.0,
+        Unit::Percent,
+    )
+    .help("How hard the fanfare plays"),
+    ParamInfo::choice("fan_oct", "Fanfare Octave", "Fan Oct", OCTAVES, 3)
+        .help("The fanfare's octave"),
+    ParamInfo::toggle("dbl_on", "Double On", "Double", true)
+        .help("Dungeon: the melody again in parallel fifths or octaves"),
+    ParamInfo::choice("dbl_ch", "Double Channel", "Dbl Ch", CHANNELS, 5)
+        .help("The MIDI channel the double plays on"),
+    ParamInfo::choice("dbl_int", "Double Interval", "Dbl Int", DBL_INTS, 0)
+        .help("How far from the melody the double plays"),
+    ParamInfo::float(
+        "dbl_vel",
+        "Double Velocity",
+        "Dbl Vel",
+        1.0,
+        100.0,
+        45.0,
+        Unit::Percent,
+    )
+    .help("How hard the double plays"),
+    ParamInfo::toggle("drm_on", "Drums On", "Drums", true)
+        .help("Dungeon: war drums and timpani (General MIDI keys)"),
+    ParamInfo::choice("drm_ch", "Drums Channel", "Drm Ch", CHANNELS, 9)
+        .help("The MIDI channel the drums play on (10 for General MIDI)"),
+    ParamInfo::choice("drm_fig", "Drums Figure", "Drm Fig", DRM_FIGS, 0)
+        .help("What the drums play"),
+    ParamInfo::float(
+        "drm_vel",
+        "Drums Velocity",
+        "Drm Vel",
+        1.0,
+        100.0,
+        70.0,
+        Unit::Percent,
+    )
+    .help("How hard the drums play"),
+    ParamInfo::float(
+        "drm_fill",
+        "Drums Fill",
+        "Drm Fill",
+        0.0,
+        100.0,
+        30.0,
+        Unit::Percent,
+    )
+    .help("Chance of a fill or a roll at the end of four bars"),
 ];

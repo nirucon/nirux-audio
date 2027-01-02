@@ -1,0 +1,22 @@
+name = "Banners at Dusk"
+category = "Dungeon"
+# G dorian on the march: a herald every four bars, a snare march with rolls,
+# open fifths a bar each, the melody with its fourth below.
+
+[params]
+mode = "Dungeon"
+root = "G"
+scale = "Dorian"
+voicing = "Open fifths"
+mel_rate = "1/2"
+mel_rest = 25
+chd_rate = "1 bar"
+change = 55
+fan_fig = "Herald"
+fan_rate = "4 bars"
+fan_rest = 20
+dbl_int = "Fourth below"
+drm_fig = "March"
+drm_fill = 50
+bas_rate = "1/2"
+walk = "Root and fifth"

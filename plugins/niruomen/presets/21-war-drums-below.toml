@@ -1,0 +1,23 @@
+name = "War Drums Below"
+category = "Dungeon"
+# A harmonic minor with war drums and tom fills, horn calls in two voices,
+# bare fifths and the bass on root and fifth. Heavy and low.
+
+[params]
+mode = "Dungeon"
+root = "A"
+scale = "Harmonic minor"
+voicing = "Bare fifths"
+mel_rate = "1 bar"
+chd_rate = "2 bars"
+chd_oct = "2"
+bas_oct = "1"
+walk = "Root and fifth"
+fan_fig = "Horn fifths"
+fan_rate = "8 bars"
+fan_oct = "2"
+dbl_int = "Octave below"
+drm_fig = "War"
+drm_vel = 82
+drm_fill = 60
+silence = 12

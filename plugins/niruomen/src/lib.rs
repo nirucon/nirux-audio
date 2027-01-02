@@ -36,6 +36,14 @@ pub static FACTORY: &[&str] = &[
     include_str!("../presets/14-follow-my-hand.toml"),
     include_str!("../presets/15-free-time-ritual.toml"),
     include_str!("../presets/16-bass-and-bones.toml"),
+    include_str!("../presets/17-torchlit-procession.toml"),
+    include_str!("../presets/18-frozen-keep.toml"),
+    include_str!("../presets/19-crypt-bordun.toml"),
+    include_str!("../presets/20-banners-at-dusk.toml"),
+    include_str!("../presets/21-war-drums-below.toml"),
+    include_str!("../presets/22-hearth-and-candle.toml"),
+    include_str!("../presets/23-before-the-storm.toml"),
+    include_str!("../presets/24-abyss-throne.toml"),
 ];
 
 pub const INFO: PluginInfo = PluginInfo {
@@ -57,7 +65,16 @@ pub const INFO: PluginInfo = PluginInfo {
 };
 
 pub const WIDTH: f32 = 860.0;
-pub const HEIGHT: f32 = 760.0;
+pub const HEIGHT: f32 = 898.0;
+
+/// A DUNGEON lane's group: x, width, label, its On and its knobs.
+type DungeonGroup = (
+    f32,
+    f32,
+    &'static str,
+    usize,
+    &'static [(usize, &'static str)],
+);
 
 pub fn editor_spec() -> EditorSpec {
     let knob = |param, x, y, size, label| Widget::Knob {
@@ -81,7 +98,7 @@ pub fn editor_spec() -> EditorSpec {
         rect: R::new(x, y, w, 22.0),
         label,
     };
-    let (r1, r2, r3) = (292.0, 452.0, 658.0);
+    let (r1, r2, r3, r4) = (292.0, 452.0, 658.0, 754.0);
     let mut w = vec![
         Widget::Display {
             rect: display::RECT,
@@ -150,6 +167,56 @@ pub fn editor_spec() -> EditorSpec {
             30.0,
             LABELS[d],
         ));
+    }
+    // 1.21 DUNGEON: the mode, the voicing and the three lanes it adds.
+    w.push(group(16.0, r4, 136.0, 130.0, "Mode"));
+    w.push(switch(MODE, 28.0, r4 + 40.0, 112.0, "Mode"));
+    w.push(knob(VOICING, 84.0, r4 + 100.0, 28.0, "Voicing"));
+    let dungeon_lanes: [DungeonGroup; 3] = [
+        (
+            158.0,
+            298.0,
+            "Fanfare",
+            FAN_ON,
+            &[
+                (FAN_CH, "Channel"),
+                (FAN_RATE, "Rate"),
+                (FAN_FIG, "Figure"),
+                (FAN_REST, "Rest"),
+                (FAN_VEL, "Velocity"),
+                (FAN_OCT, "Octave"),
+            ],
+        ),
+        (
+            462.0,
+            166.0,
+            "Double",
+            DBL_ON,
+            &[
+                (DBL_CH, "Channel"),
+                (DBL_INT, "Interval"),
+                (DBL_VEL, "Velocity"),
+            ],
+        ),
+        (
+            634.0,
+            210.0,
+            "Drums",
+            DRM_ON,
+            &[
+                (DRM_CH, "Channel"),
+                (DRM_FIG, "Figure"),
+                (DRM_VEL, "Velocity"),
+                (DRM_FILL, "Fill"),
+            ],
+        ),
+    ];
+    for (gx, gw, label, on, cells) in dungeon_lanes {
+        w.push(group(gx, r4, gw, 130.0, label));
+        w.push(toggle(on, gx + 12.0, r4 + 22.0, 70.0, "On"));
+        for (k, (p, l)) in cells.iter().enumerate() {
+            w.push(knob(*p, gx + 30.0 + k as f32 * 48.0, r4 + 86.0, 28.0, l));
+        }
     }
     EditorSpec {
         width: WIDTH,

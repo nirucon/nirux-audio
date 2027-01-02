@@ -1110,9 +1110,15 @@ same music, so a locate lands in the same phrase; Lock repeats one cycle.
 Follow lets the notes you play set the root or the whole chord, Hold
 freezes it, and it never leaves a note hanging. The screen shows four bars
 played and four to come. A CLAP note effect and a VST3 MIDI effect; how to
-route it to four instruments in REAPER is in the notes. 16 presets such as
-Vigil in Aeolian, Procession of the Hooded, Rain on the Detective, Rite of
-the Iron Choir and Follow My Hand.
+route it to four instruments in REAPER is in the notes. DUNGEON mode (1.21)
+turns it medieval for dungeon synth: modal progressions (i VI VII i, i iv i
+VII ...), open or bare fifths moving in parallel, and three more lanes: a
+fanfare (brass calls on the chord), a double (the melody in parallel fifths,
+fourths or octaves) and drums (war drums, a march, timpani rolls and a gong
+on General MIDI keys, channel 10), on the channels of a NIRUDDS performance.
+24 presets such as Vigil in Aeolian, Procession of the Hooded, Rain on the
+Detective, Follow My Hand, Torchlit Procession, Frozen Keep, War Drums Below
+and Abyss Throne.
 [Notes](plugins/niruomen/NOTES.md)
 
 ## NIRUPULSE
