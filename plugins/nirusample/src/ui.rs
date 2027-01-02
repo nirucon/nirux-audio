@@ -28,6 +28,8 @@ pub const ID_LIBRARY: u32 = 4;
 pub const ID_TRANSPORT: u32 = 5;
 /// The PACKS page (drawn by `multi::page`).
 pub const ID_PACKS: u32 = 6;
+/// The INSTRUMENT page (SAMPLE MY INSTRUMENT, drawn by `ownsample::page`).
+pub const ID_OWN: u32 = 7;
 pub const TRANSPORT_R: R = R::new(772.0, 58.0, 192.0, 28.0);
 
 /// What a mouse drag is doing.

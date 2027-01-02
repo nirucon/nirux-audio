@@ -59,6 +59,9 @@ pub struct Graph {
     pub default_sink: Option<String>,
     /// Applications playing (Stream/Output/Audio), running first.
     pub apps: Vec<Node>,
+    // 1.19 own instrument
+    /// Audio inputs (Audio/Source: microphones, interface inputs), by label.
+    pub inputs: Vec<Node>,
 }
 
 fn prop_str<'a>(props: &'a Value, key: &str) -> Option<&'a str> {
@@ -119,6 +122,29 @@ pub fn parse_dump(text: &str) -> Result<Graph, String> {
         let Some(props) = props else { continue };
         match kind {
             "PipeWire:Interface:Node" => {
+                // 1.19 own instrument: the inputs (not monitors).
+                if prop_str(props, "media.class") == Some("Audio/Source") {
+                    let name = prop_str(props, "node.name").unwrap_or("").to_string();
+                    let Some(serial) = prop_u32(props, "object.serial") else {
+                        continue;
+                    };
+                    if name.is_empty() || name.starts_with("nirusample") {
+                        continue;
+                    }
+                    let label = prop_str(props, "node.description")
+                        .or_else(|| prop_str(props, "node.nick"))
+                        .unwrap_or(&name)
+                        .to_string();
+                    let running = info.and_then(|i| i.get("state")).and_then(Value::as_str)
+                        == Some("running");
+                    g.inputs.push(Node {
+                        serial,
+                        name,
+                        label: cut(&label, LABEL_CHARS),
+                        running,
+                    });
+                    continue;
+                }
                 if prop_str(props, "media.class") != Some("Stream/Output/Audio") {
                     continue;
                 }
@@ -168,6 +194,7 @@ pub fn parse_dump(text: &str) -> Result<Graph, String> {
             .cmp(&a.running)
             .then_with(|| a.label.cmp(&b.label))
     });
+    g.inputs.sort_by(|a, b| a.label.cmp(&b.label));
     Ok(g)
 }
 
@@ -244,6 +271,9 @@ pub enum Target {
     Desktop,
     /// One application's output stream.
     App { serial: u32, label: String },
+    // 1.19 own instrument
+    /// An audio input (a microphone, an interface's input), by node name.
+    Source { name: String, label: String },
 }
 
 /// The pw-record arguments for `target`: raw stereo f32 at `rate` to stdout.
@@ -280,6 +310,13 @@ pub fn args(target: &Target, graph: &Graph, rate: u32) -> Vec<String> {
             a.push(props);
             a.push("--target".into());
             a.push(serial.to_string());
+        }
+        Target::Source { name, .. } => {
+            props.push_str(" }");
+            a.push("-P".into());
+            a.push(props);
+            a.push("--target".into());
+            a.push(name.clone());
         }
     }
     a.push("-".into());

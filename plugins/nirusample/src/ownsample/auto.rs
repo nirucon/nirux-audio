@@ -244,7 +244,12 @@ pub fn latency(m: &[f32], rate: f32, steps: &[Step]) -> (Vec<Option<usize>>, Opt
 /// from the run's start): every step's cell gets its hit at the note's
 /// send plus the measured latency, and each slot is a pass of its own so
 /// no tail runs into the next note.
-pub fn to_session(ap: &AutoPlan, steps: &[Step], audio: Vec<Vec<f32>>, rate: f32) -> (Session, usize) {
+pub fn to_session(
+    ap: &AutoPlan,
+    steps: &[Step],
+    audio: Vec<Vec<f32>>,
+    rate: f32,
+) -> (Session, usize) {
     let mut s = Session::new(ap.plan(), rate);
     let n = audio.first().map(Vec::len).unwrap_or(0);
     s.audio = audio;

@@ -357,7 +357,9 @@ impl Session {
     /// The first empty cell from `from` on (wrapping).
     fn next_empty(&self, from: usize) -> Option<usize> {
         let n = self.hits.len();
-        (0..n).map(|k| (from + k) % n).find(|&i| self.hits[i].is_none())
+        (0..n)
+            .map(|k| (from + k) % n)
+            .find(|&i| self.hits[i].is_none())
     }
 
     /// A recording pass starts (the detector forgets the last one).

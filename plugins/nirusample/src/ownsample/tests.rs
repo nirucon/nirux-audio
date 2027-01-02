@@ -27,7 +27,11 @@ fn drum(len_s: f32, amp: f32, hz: f32, decay: f32, n: &mut Noise) -> Vec<f32> {
         .map(|i| {
             let t = i as f32 / SR;
             let env = (-t / decay).exp();
-            let click = if t < 0.004 { n.next() * (1.0 - t / 0.004) } else { 0.0 };
+            let click = if t < 0.004 {
+                n.next() * (1.0 - t / 0.004)
+            } else {
+                0.0
+            };
             amp * env * (0.8 * (std::f32::consts::TAU * hz * t).sin() + 0.4 * click)
         })
         .collect()
@@ -105,9 +109,30 @@ fn the_grid_asks_in_order() {
     let p = perc_plan();
     let cells = p.cells();
     assert_eq!(cells.len(), 2 * 3 * 2);
-    assert_eq!(cells[0], Cell { row: 0, layer: 1, rr: 1 });
-    assert_eq!(cells[1], Cell { row: 0, layer: 1, rr: 2 });
-    assert_eq!(cells[6], Cell { row: 1, layer: 1, rr: 1 });
+    assert_eq!(
+        cells[0],
+        Cell {
+            row: 0,
+            layer: 1,
+            rr: 1
+        }
+    );
+    assert_eq!(
+        cells[1],
+        Cell {
+            row: 0,
+            layer: 1,
+            rr: 2
+        }
+    );
+    assert_eq!(
+        cells[6],
+        Cell {
+            row: 1,
+            layer: 1,
+            rr: 1
+        }
+    );
     assert_eq!(p.ask(cells[3]), "Hit CENTER, MEDIUM, take 2 of 2");
     assert_eq!(p.rows()[1].key, PERC_BASE_KEY + 1);
     let mut q = Plan::new(Kind::Pitched);
@@ -135,7 +160,11 @@ fn hits_go_to_their_cells_and_trim_at_the_attack() {
     assert!(s.layer_order_problems().is_empty());
     let (smp, rep) = process::process(&s, &Job::new());
     assert_eq!(smp.len(), 12);
-    assert!(rep.noise_floor_db < -60.0 && rep.noise_floor_db > -85.0, "{}", rep.noise_floor_db);
+    assert!(
+        rep.noise_floor_db < -60.0 && rep.noise_floor_db > -85.0,
+        "{}",
+        rep.noise_floor_db
+    );
     for (k, x) in smp.iter().enumerate() {
         // Starts at the attack: the pre-roll is 2 ms, never over 5.
         let pre = truth[k] as i64 - x.from as i64;
@@ -263,7 +292,11 @@ fn redo_replaces_one_cell_and_sorting_fixes_the_layers() {
     assert!(s.done());
     assert!(!s.layer_order_problems().is_empty());
     let (_, rep) = process::process(&s, &Job::new());
-    assert!(rep.notes.iter().any(|n| n.contains("SORT BY LEVEL")), "{:?}", rep.notes);
+    assert!(
+        rep.notes.iter().any(|n| n.contains("SORT BY LEVEL")),
+        "{:?}",
+        rep.notes
+    );
     // Sorted by level: soft, medium, loud.
     s.plan.sort_layers = true;
     let a = s.assigned();
@@ -298,8 +331,7 @@ fn tone(hz: f32, amp: f32, hold_s: f32, rel_s: f32, lfo: f32) -> Vec<f32> {
             };
             let wob = 1.0 + 0.1 * (std::f32::consts::TAU * lfo * t).sin();
             let p = std::f32::consts::TAU * hz * t;
-            amp * att * rel * wob * (p.sin() + 0.4 * (2.0 * p).sin() + 0.2 * (3.0 * p).sin())
-                / 1.6
+            amp * att * rel * wob * (p.sin() + 0.4 * (2.0 * p).sin() + 0.2 * (3.0 * p).sin()) / 1.6
         })
         .collect()
 }
@@ -339,7 +371,11 @@ fn pitched_notes_are_named_by_their_pitch() {
     let (smp, rep) = process::process(&s, &Job::new());
     let keys: Vec<u8> = smp.iter().map(|x| x.key).collect();
     assert_eq!(keys, vec![48, 48, 52, 52, 57, 57], "{:?}", rep.notes);
-    assert!(rep.notes.iter().any(|n| n.contains("heard A3")), "{:?}", rep.notes);
+    assert!(
+        rep.notes.iter().any(|n| n.contains("heard A3")),
+        "{:?}",
+        rep.notes
+    );
     let home = tmp("pitched");
     let dir = write::target_dir(&plan, &home);
     write::write_pack(&plan, &smp, &dir, "test").unwrap();
@@ -414,7 +450,9 @@ struct Loopback {
 impl MidiOut for Loopback {
     fn send(&mut self, msg: [u8; 3]) -> Result<(), String> {
         match msg[0] & 0xF0 {
-            0x90 => self.notes.push((self.now + self.latency, msg[1], msg[2], None)),
+            0x90 => self
+                .notes
+                .push((self.now + self.latency, msg[1], msg[2], None)),
             0x80 => {
                 let off = self.now + self.latency;
                 if let Some(n) = self
@@ -549,4 +587,157 @@ fn a_session_is_kept_and_read_back() {
     assert_eq!(t.frames(), s.frames());
     assert!((t.audio[0][1000] - s.audio[0][1000]).abs() < 1e-7);
     let _ = std::fs::remove_dir_all(&d);
+}
+
+// ------------------------------------------------ the page in the plugin
+
+mod in_plugin {
+    use super::super::page::{self, Act};
+    use super::*;
+    use crate::params::*;
+    use crate::NiruSample;
+    use niruaudio::plugin::{Context, Plugin, Transport};
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+
+    /// A private home (instrument home, data dir) for one test.
+    struct Home(std::path::PathBuf);
+    impl Home {
+        fn new(name: &str) -> Home {
+            let d =
+                std::env::temp_dir().join(format!("nirusample-own-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&d);
+            std::fs::create_dir_all(d.join("data")).unwrap();
+            std::env::set_var("XDG_DATA_HOME", d.join("data"));
+            std::env::set_var("XDG_CONFIG_HOME", d.join("config"));
+            std::env::set_var("HOME", &d);
+            Home(d)
+        }
+    }
+    impl Drop for Home {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn ctx(shared: &niruaudio::shared::Shared) -> Context<'_> {
+        Context {
+            transport: Transport::default(),
+            shared,
+            sample_rate: SR,
+            notes: &[],
+            block_offset: 0,
+            sidechain: None,
+        }
+    }
+
+    #[test]
+    fn the_wizard_records_the_track_input_and_makes_a_pack_that_plays() {
+        let _g = crate::tests::serial();
+        let h = Home::new("wizard");
+        let shared = niruaudio::plugin::new_shared::<NiruSample>();
+        let mut p = NiruSample::new(SR, 512, shared.clone());
+        let s = p.studio.clone();
+        {
+            let mut w = s.own.lock().unwrap();
+            w.plan.zones = vec!["CENTER".into(), "RIM".into()];
+            w.plan.layers = 2;
+            w.plan.rrs = 1;
+        }
+        shared.set_string(page::SLOT_OWN_NAME, "Frame Drum");
+        page::act(&s, Act::Record);
+        assert!(page::owns_recording(&s));
+        assert_eq!(s.rec.load(Ordering::Acquire), crate::studio::REC_ON);
+        // Four hits, soft and loud on each zone, through the track input.
+        let mut n = Noise(11);
+        let hits: Vec<(f32, Vec<f32>)> = [(90.0, 0.1), (90.0, 0.6), (300.0, 0.1), (300.0, 0.6)]
+            .iter()
+            .enumerate()
+            .map(|(k, (hz, a))| (0.4 + k as f32 * 0.8, drum(0.7, *a, *hz, 0.07, &mut n)))
+            .collect();
+        let (x, _) = recording(4.0, &hits);
+        let v: Vec<f32> = PARAMS.iter().map(|p| p.default).collect();
+        for c in x.chunks(256) {
+            let mut l = c.to_vec();
+            let mut r = c.to_vec();
+            p.process(&v, &ctx(&shared), &mut l, &mut r);
+            s.work();
+            if !page::owns_recording(&s) {
+                break;
+            }
+        }
+        // All four cells filled: it stopped by itself.
+        assert!(!page::owns_recording(&s));
+        assert_eq!(s.rec.load(Ordering::Acquire), crate::studio::REC_IDLE);
+        {
+            let w = s.own.lock().unwrap();
+            let se = w.session.as_ref().unwrap();
+            assert!(se.done());
+            assert!(se.layer_order_problems().is_empty());
+        }
+        // The RECORD page's take was never touched.
+        assert!(s.state().take.data.is_empty());
+        page::act(&s, Act::Make);
+        let t = Instant::now();
+        while s.own.lock().unwrap().busy || s.is_busy() {
+            s.work();
+            assert!(t.elapsed() < Duration::from_secs(30));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let dir = crate::multi::home::home().join("FRAME-DRUM");
+        assert!(
+            dir.join("FRAME-DRUM_C2_v1.wav").is_file(),
+            "{:?}",
+            s.own.lock().unwrap().report
+        );
+        assert!(dir.join("FRAME-DRUM_C#2_v2.wav").is_file());
+        assert!(write::check_pack(&dir).is_empty());
+        // Played in MULTI at once, and the raw session kept in the data dir.
+        assert_eq!(shared.get(MODE) as usize, M_MULTI);
+        assert!(!shared.string(crate::multi::SLOT_PACK).is_empty());
+        let kept = h.0.join("data/nirux-audio/own-instruments/FRAME-DRUM");
+        assert!(kept.join("recording.wav").is_file());
+        assert!(kept.join("session.txt").is_file());
+        // RESUME brings it back.
+        s.own.lock().unwrap().session = None;
+        page::act(&s, Act::Resume);
+        assert!(s.own.lock().unwrap().session.as_ref().unwrap().done());
+        // REDO a cell: the next hit goes there.
+        page::act(&s, Act::Cell(1));
+        page::act(&s, Act::Redo);
+        assert!(!s.own.lock().unwrap().session.as_ref().unwrap().done());
+    }
+
+    #[test]
+    fn the_page_draws_and_every_button_has_help() {
+        let _g = crate::tests::serial();
+        let _h = Home::new("draw");
+        let shared = niruaudio::plugin::new_shared::<NiruSample>();
+        let p = NiruSample::new(SR, 512, shared.clone());
+        let mut ed = niruaudio::gui::Editor::new(
+            niruaudio::plugin::editor_spec::<NiruSample>(),
+            NiruSample::info(),
+            NiruSample::params(),
+            NiruSample::factory_presets(),
+            shared.clone(),
+            1.0,
+        );
+        let rect = crate::PAGE_RECT;
+        shared.scope[crate::sample::S_PAGE].set(crate::studio::PAGE_OWN as f32);
+        for k in 0..4 {
+            page::act(&p.studio, Act::Kind(k));
+            ed.tick();
+            // Walk the page: every button answers the hover help.
+            let mut found = 0;
+            for yy in (0..rect.h as i32).step_by(6) {
+                for xx in (0..rect.w as i32).step_by(10) {
+                    if page::help(xx as f32, yy as f32, rect, &shared).is_some() {
+                        found += 1;
+                    }
+                }
+            }
+            assert!(found > 100, "kind {k}: {found}");
+        }
+        drop(p);
+    }
 }

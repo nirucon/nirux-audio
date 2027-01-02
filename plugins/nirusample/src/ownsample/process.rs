@@ -245,8 +245,8 @@ pub fn process(s: &Session, job: &Job) -> (Vec<Sample>, Report) {
             audio = repair::denoise(&audio, p, DENOISE_DB, DENOISE_SENS, &Job::new());
         }
         let tail = to - at;
-        let fade = ((tail as f32 * 0.1) as usize)
-            .clamp((0.005 * rate) as usize, (0.2 * rate) as usize);
+        let fade =
+            ((tail as f32 * 0.1) as usize).clamp((0.005 * rate) as usize, (0.2 * rate) as usize);
         fades(&mut audio, at - from, fade);
         let row_key = rows.get(cell.row).map(|r| r.key).unwrap_or(60);
         let mut smp = Sample {

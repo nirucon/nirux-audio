@@ -26,7 +26,11 @@ pub fn save(s: &Session, dir: &Path) -> Result<(), String> {
     t.push_str(&format!("kind\t{}\n", p.kind.key()));
     t.push_str(&format!(
         "zones\t{}\n",
-        p.zones.iter().map(|z| esc(z)).collect::<Vec<_>>().join("\t")
+        p.zones
+            .iter()
+            .map(|z| esc(z))
+            .collect::<Vec<_>>()
+            .join("\t")
     ));
     t.push_str(&format!("notes\t{}\t{}\t{}\n", p.lo, p.hi, p.step));
     t.push_str(&format!("grid\t{}\t{}\n", p.layers, p.rrs));

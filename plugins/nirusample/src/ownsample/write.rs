@@ -110,7 +110,9 @@ pub fn pack_toml(plan: &Plan, samples: &[Sample], source: &str) -> String {
             let mut keys: Vec<u8> = samples.iter().map(|s| s.key).collect();
             keys.sort_unstable();
             keys.dedup();
-            keys.iter().map(|k| format!("\"{}\"", note_name(*k))).collect()
+            keys.iter()
+                .map(|k| format!("\"{}\"", note_name(*k)))
+                .collect()
         }
     };
     t.push_str(&format!("zones = [{}]\n", zones.join(", ")));
@@ -181,8 +183,11 @@ pub fn write_pack(
             }
         }
     }
-    std::fs::write(dir.join(MARKER), b"made by NIRUSAMPLE SAMPLE MY INSTRUMENT\n")
-        .map_err(|e| e.to_string())?;
+    std::fs::write(
+        dir.join(MARKER),
+        b"made by NIRUSAMPLE SAMPLE MY INSTRUMENT\n",
+    )
+    .map_err(|e| e.to_string())?;
     let stereo = samples.iter().any(|s| {
         s.audio.channels() > 1
             && s.audio.ch[0]

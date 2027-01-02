@@ -573,10 +573,7 @@ impl VirtualKeys {
         if want.is_empty() {
             return Err("no MIDI output chosen".into());
         }
-        let connect = self
-            .api
-            .connect_to
-            .ok_or("snd_seq_connect_to is missing")?;
+        let connect = self.api.connect_to.ok_or("snd_seq_connect_to is missing")?;
         let ports = self.api.scan(self.seq);
         let pick = ports
             .iter()

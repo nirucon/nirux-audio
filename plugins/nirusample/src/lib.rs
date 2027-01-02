@@ -133,6 +133,9 @@ pub const STRINGS: &[&str] = &[
     // play (`Closed=42,Open=46`; empty: the pack's own).
     "piece",
     "piece_map",
+    // 1.19 own instrument: SAMPLE MY INSTRUMENT's name and zones.
+    "own_name",
+    "own_zones",
 ];
 
 pub const WIDTH_PX: f32 = 980.0;
@@ -142,7 +145,7 @@ pub const TOP: f32 = 34.0;
 /// The waveform display.
 pub const WAVE_RECT: R = R::new(16.0, 112.0 + TOP, 832.0, 122.0);
 /// The page tabs.
-pub const TABS: R = R::new(16.0, 60.0, 560.0, 24.0);
+pub const TABS: R = R::new(16.0, 60.0, 640.0, 24.0);
 /// Where the other pages draw.
 pub const PAGE_RECT: R = R::new(16.0, 96.0, 948.0, 486.0);
 
@@ -321,6 +324,7 @@ pub fn editor_spec() -> EditorSpec {
         (studio::PAGE_RECORD, ui::ID_RECORD),
         (studio::PAGE_LIBRARY, ui::ID_LIBRARY),
         (studio::PAGE_PACKS, ui::ID_PACKS),
+        (studio::PAGE_OWN, ui::ID_OWN),
     ] {
         w.push(Widget::Display {
             rect: PAGE_RECT,
@@ -671,6 +675,8 @@ impl Plugin for NiruSample {
             display::draw(id, c, rect, shared, pal);
         } else if id == ui::ID_PACKS {
             multi::page::draw(c, rect, shared, pal);
+        } else if id == ui::ID_OWN {
+            ownsample::page::draw(c, rect, shared, pal);
         } else {
             ui::draw(id, c, rect, shared, pal);
         }
@@ -689,6 +695,8 @@ impl Plugin for NiruSample {
             display::look(id, shared)
         } else if id == ui::ID_PACKS {
             multi::page::look(shared)
+        } else if id == ui::ID_OWN {
+            ownsample::page::look(shared)
         } else {
             ui::look(id, shared)
         }
@@ -698,6 +706,8 @@ impl Plugin for NiruSample {
             display::mouse(id, ev, x, y, rect, shared)
         } else if id == ui::ID_PACKS {
             multi::page::mouse(ev, x, y, rect, shared)
+        } else if id == ui::ID_OWN {
+            ownsample::page::mouse(ev, x, y, rect, shared)
         } else {
             ui::mouse(id, ev, x, y, rect, shared)
         }
@@ -707,6 +717,8 @@ impl Plugin for NiruSample {
             display::help(x, y, rect, shared)
         } else if id == ui::ID_PACKS {
             multi::page::help(x, y, rect, shared)
+        } else if id == ui::ID_OWN {
+            ownsample::page::help(x, y, rect, shared)
         } else {
             ui::help(id, x, y, rect, shared)
         }
