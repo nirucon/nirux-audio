@@ -1,0 +1,23 @@
+# Shriek: thin on purpose, boxiness out, the sting tamed.
+name = "Black Metal Shriek"
+category = "Vocals"
+
+[params]
+role = "Scream"
+style = "Black Metal"
+b1_type = "Low Cut 12"
+b1_freq = 140
+b1_q = 0.71
+b2_type = "Bell"
+b2_freq = 550
+b2_gain = -3
+b2_q = 1.0
+b3_type = "Bell"
+b3_freq = 3200
+b3_gain = -2.5
+b3_q = 2.5
+
+[strings]
+reason1 = "rumble below 140 Hz"
+reason2 = "boxy at 550 Hz"
+reason3 = "harsh at 3.2 kHz"

@@ -1,0 +1,28 @@
+# Low chant or choir: warm body, a softer edge and top.
+name = "Ritual Chant"
+category = "Vocals"
+
+[params]
+role = "Chant"
+style = "Pagan / Ritual"
+b1_type = "Low Cut 12"
+b1_freq = 70
+b1_q = 0.71
+b2_type = "Bell"
+b2_freq = 200
+b2_gain = 2
+b2_q = 0.9
+b3_type = "Bell"
+b3_freq = 2500
+b3_gain = -2
+b3_q = 1.2
+b4_type = "High Shelf"
+b4_freq = 8000
+b4_gain = -2
+b4_q = 0.7
+
+[strings]
+reason1 = "rumble below 70 Hz"
+reason2 = "body at 200 Hz"
+reason3 = "harsh at 2.5 kHz"
+reason4 = "soft above 8 kHz"

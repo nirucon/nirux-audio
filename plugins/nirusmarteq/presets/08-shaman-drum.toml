@@ -1,0 +1,28 @@
+# Frame drum: subsonic out, the boom and the skin up, the box down.
+name = "Shaman Drum"
+category = "Drums"
+
+[params]
+role = "Frame Drum"
+style = "Pagan / Ritual"
+b1_type = "Low Cut 24"
+b1_freq = 28
+b1_q = 0.71
+b2_type = "Bell"
+b2_freq = 70
+b2_gain = 2.5
+b2_q = 1.0
+b3_type = "Bell"
+b3_freq = 400
+b3_gain = -3
+b3_q = 1.2
+b4_type = "Bell"
+b4_freq = 2800
+b4_gain = 2
+b4_q = 1.2
+
+[strings]
+reason1 = "subsonic rumble below 28 Hz"
+reason2 = "boom at 70 Hz"
+reason3 = "boxy at 400 Hz"
+reason4 = "skin at 2.8 kHz"

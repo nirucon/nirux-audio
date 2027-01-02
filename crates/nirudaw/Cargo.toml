@@ -57,6 +57,7 @@ niruref = { path = "../../plugins/niruref" }
 nirurepair = { path = "../../plugins/nirurepair" }
 nirusample = { path = "../../plugins/nirusample" }
 nirushape = { path = "../../plugins/nirushape" }
+nirusmarteq = { path = "../../plugins/nirusmarteq" }
 nirusoundscapes = { path = "../../plugins/nirusoundscapes" }
 niruspace = { path = "../../plugins/niruspace" }
 nirustrip = { path = "../../plugins/nirustrip" }

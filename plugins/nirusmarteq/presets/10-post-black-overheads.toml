@@ -1,0 +1,23 @@
+# Cymbals open: low cut, less box, air.
+name = "Post-Black Overheads"
+category = "Drums"
+
+[params]
+role = "Overheads"
+style = "Post-Black"
+b1_type = "Low Cut 12"
+b1_freq = 150
+b1_q = 0.71
+b2_type = "Bell"
+b2_freq = 600
+b2_gain = -2
+b2_q = 1.0
+b3_type = "High Shelf"
+b3_freq = 10000
+b3_gain = 2
+b3_q = 0.7
+
+[strings]
+reason1 = "rumble below 150 Hz"
+reason2 = "boxy at 600 Hz"
+reason3 = "air above 10 kHz"

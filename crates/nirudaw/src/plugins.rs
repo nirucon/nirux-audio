@@ -843,6 +843,7 @@ registry!(
     nirulofi::NiruLofi,
     nirushape::NiruShape,
     nirueq::NiruEq,
+    nirusmarteq::NiruSmartEq,
     nirucomp::NiruComp,
     nirugate::NiruGate,
     nirutrigger::NiruTrigger,

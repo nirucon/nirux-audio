@@ -1,0 +1,28 @@
+# Down-tuned wall: weight kept, boxiness out, a darker top.
+name = "Doom Guitar Wall"
+category = "Guitars"
+
+[params]
+role = "Guitar"
+style = "Doom / Death-Doom"
+b1_type = "Low Cut 24"
+b1_freq = 55
+b1_q = 0.71
+b2_type = "Low Shelf"
+b2_freq = 110
+b2_gain = 2
+b2_q = 0.7
+b3_type = "Bell"
+b3_freq = 450
+b3_gain = -3
+b3_q = 1.1
+b4_type = "High Shelf"
+b4_freq = 7000
+b4_gain = -3
+b4_q = 0.7
+
+[strings]
+reason1 = "rumble below 55 Hz"
+reason2 = "weight below 110 Hz"
+reason3 = "boxy at 450 Hz"
+reason4 = "fizz above 7 kHz"

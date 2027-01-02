@@ -58,7 +58,7 @@ pub fn kind_of(slug: &str) -> FxKind {
         // 1.9.0 hw: outboard is mostly colour and dynamics.
         crate::hwinsert::SLUG => FxKind::Amp,
         "nirurig" | "nirunam" | "nirurack" | "nirudist" | "nirutape" => FxKind::Amp,
-        "nirueq" | "nirustrip" => FxKind::Eq,
+        "nirueq" | "nirusmarteq" | "nirustrip" => FxKind::Eq,
         "nirucomp" | "nirugate" | "nirumaster" | "nirumasterlab" => FxKind::Dynamics,
         "niruverb" | "niruspace" | "nirudelay" | "nirudecay" | "nirufx" | "nirushape" => {
             FxKind::Space
@@ -744,6 +744,7 @@ mod tests {
     fn kinds_and_short_names() {
         assert_eq!(kind_of("nirurig"), FxKind::Amp);
         assert_eq!(kind_of("nirueq"), FxKind::Eq);
+        assert_eq!(kind_of("nirusmarteq"), FxKind::Eq);
         assert_eq!(kind_of("nirucomp"), FxKind::Dynamics);
         assert_eq!(kind_of("nirudelay"), FxKind::Space);
         assert_eq!(kind_of("nirutuner"), FxKind::Other);

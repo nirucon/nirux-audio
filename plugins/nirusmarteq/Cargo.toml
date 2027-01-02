@@ -1,0 +1,17 @@
+[package]
+name = "nirusmarteq"
+description = "NIRUSMARTEQ: an EQ that listens. Learns the track, compares it with the target curve of its role and genre, and proposes a few EQ bands with reasons (CLAP, VST3) for the NIRUX desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+niruaudio.workspace = true
+
+[dev-dependencies]
+niruaudio = { workspace = true, features = ["snap"] }

@@ -482,6 +482,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nirusmarteq"
+version = "0.69.0"
+dependencies = [
+ "niruaudio",
+]
+
+[[package]]
 name = "nirusoundscapes"
 version = "0.69.0"
 dependencies = [

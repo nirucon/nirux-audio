@@ -1,0 +1,32 @@
+# Doom bass: weight, mud out, the growl that reads under guitars.
+name = "Doom Bass"
+category = "Bass"
+
+[params]
+role = "Bass"
+style = "Doom / Death-Doom"
+b1_type = "Low Cut 24"
+b1_freq = 30
+b1_q = 0.71
+b2_type = "Bell"
+b2_freq = 80
+b2_gain = 2
+b2_q = 1.0
+b3_type = "Bell"
+b3_freq = 250
+b3_gain = -3
+b3_q = 1.2
+b4_type = "Bell"
+b4_freq = 900
+b4_gain = 2
+b4_q = 1.2
+b5_type = "High Cut 12"
+b5_freq = 6000
+b5_q = 0.71
+
+[strings]
+reason1 = "subsonic rumble below 30 Hz"
+reason2 = "weight at 80 Hz"
+reason3 = "mud at 250 Hz"
+reason4 = "growl at 900 Hz"
+reason5 = "hiss above 6 kHz"

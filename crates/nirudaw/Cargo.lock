@@ -319,6 +319,7 @@ dependencies = [
  "nirurig",
  "nirusample",
  "nirushape",
+ "nirusmarteq",
  "nirusoundscapes",
  "niruspace",
  "nirustrip",
@@ -541,6 +542,13 @@ dependencies = [
 
 [[package]]
 name = "nirushape"
+version = "0.69.0"
+dependencies = [
+ "niruaudio",
+]
+
+[[package]]
+name = "nirusmarteq"
 version = "0.69.0"
 dependencies = [
  "niruaudio",

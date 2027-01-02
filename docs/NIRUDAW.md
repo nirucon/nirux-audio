@@ -4413,6 +4413,42 @@ within about 3 dB of what goes in (the returns are quieter by design).
 The outboard strips are checked with the real pack and without it, and
 render the same bits every time.
 
+### NIRUSMARTEQ: an EQ that listens (1.20)
+
+NIRUSMARTEQ is a NIRU effect like the others (FX panel, insert chips; it
+counts as an EQ on the chips). Put it on a track, pick the track's
+**ROLE** and **STYLE** (the genre) in its window, play the song and press
+**LEARN**: after 15 seconds of signal it proposes a few bands (at most
+six) with a reason each ("mud at 250 Hz", "ringing at 3.1 kHz"). It
+listens to its input, so put it where the EQ belongs in the chain (after
+NIRURIG, before the compressor).
+
+- **AMOUNT** scales the proposal, each band has a switch in the list,
+  **A/B** plays the input at the same loudness (**LEVEL MATCH**).
+- Another ROLE or STYLE proposes again from what was heard, at once,
+  until you change a band by hand, choose a preset or press **KEEP**.
+- **KEEP** puts AMOUNT into the bands: a static EQ with the cost of
+  NIRUEQ, to edit, save as a preset, or save as a NIRUEQ preset with **TO
+  NIRUEQ**.
+- **SAVE STYLE** keeps how this channel sounds now (what was learned,
+  through the EQ as set) as an own style for its role, say "TFO"; pick it
+  on other channels with OWN (click again for the next own style).
+
+What was learned is saved with the project (the plugin's data), so the
+curve view, the level match and new proposals work after reopening. The
+learn thread sleeps unless LEARN listens; the audio thread only copies
+the input into a ring while it does, so anticipative processing and
+exports are unaffected.
+
+Role and style ids for other code (STRIP KITS picks them per track):
+roles `vocal`, `scream`, `chant`, `vocal_bus`, `guitar`, `guitar_lead`,
+`guitar_bus`, `acoustic`, `bass`, `kick`, `snare`, `toms`, `overheads`,
+`room`, `drum_bus`, `frame_drum`, `keys`, `synth`, `pad`, `drone`,
+`texture`, `mix_bus`; styles `neutral`, `black_metal`, `doom`,
+`post_black`, `dark_ambient`, `ambient`, `pagan`, `own`. The parameters
+`role` and `style` take their index in these lists;
+`nirusmarteq::api::role_style_params` gives the pair.
+
 ### Master presets
 
 **MASTER...** on the master channel (beside EXPORT, in every look of Mix,

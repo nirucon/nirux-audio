@@ -1,0 +1,28 @@
+# Noise wall: weight under it, the grit forward, the hiss down.
+name = "Death Industrial Texture"
+category = "Ambient"
+
+[params]
+role = "Texture"
+style = "Dark Ambient / Death Industrial"
+b1_type = "Low Cut 12"
+b1_freq = 30
+b1_q = 0.71
+b2_type = "Low Shelf"
+b2_freq = 90
+b2_gain = 2
+b2_q = 0.7
+b3_type = "Bell"
+b3_freq = 1500
+b3_gain = 2
+b3_q = 0.9
+b4_type = "High Shelf"
+b4_freq = 6000
+b4_gain = -4
+b4_q = 0.7
+
+[strings]
+reason1 = "subsonic rumble below 30 Hz"
+reason2 = "weight below 90 Hz"
+reason3 = "grit at 1.5 kHz"
+reason4 = "hiss above 6 kHz"
