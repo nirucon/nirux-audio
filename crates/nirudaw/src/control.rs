@@ -6548,6 +6548,22 @@ impl Engine {
                     Err(e) => self.message(&format!("Strip: {e}"), true),
                 }
             }
+            // 1.20 kits
+            ToEngine::SaveKit { tracks, name } => {
+                self.flush_states();
+                let k = crate::kits::Kit::of(&self.project, &tracks, &name);
+                match crate::kits::save(&k) {
+                    Ok(_) => self.message(
+                        &format!(
+                            "Kit {} kept with {} track(s) (STRIP KIT... > USER)",
+                            k.name,
+                            k.parts.len()
+                        ),
+                        false,
+                    ),
+                    Err(e) => self.message(&format!("Kit: {e}"), true),
+                }
+            }
             ToEngine::AbTrim { db } => {
                 self.ab_gain = db_to_gain(db.clamp(-12.0, 12.0));
                 self.send_trims();

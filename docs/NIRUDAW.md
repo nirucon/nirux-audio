@@ -753,7 +753,8 @@ REAMP... (audio tracks with clips, see [Reamp](#reamp)), **RENDER /
 EXPORT >** (RENDER IN PLACE, RENDER IN PLACE DRY and EXPORT TRACK... on
 their own page), the edit group rows (below), the folder and HIDE rows
 (see [Folders](#folders-tracks-inside-a-track)), **STRIP...** and
-**SAVE STRIP AS...** (1.8.0, see [Strip presets](#strip-presets)), SAVE AS
+**SAVE STRIP AS...** (1.8.0, see [Strip presets](#strip-presets)),
+**STRIP KIT...** (1.20, see [Strip kits](#strip-kits)), SAVE AS
 TEMPLATE and DELETE TRACK, with the sixteen colours as swatches below (the track's own
 colour is marked). The arrow keys, `Return` and `Escape` work in it. The
 colours show on the menu's own page only: RENDER / EXPORT, MOVE TO
@@ -4567,6 +4568,129 @@ loop, a pad, a mix): none clips, none is silent, and the level stays
 within about 3 dB of what goes in (the returns are quieter by design).
 The outboard strips are checked with the real pack and without it, and
 render the same bits every time.
+
+### Strip kits
+
+A strip kit (1.20) is a set of strips made to work together, put on
+several tracks at once with the routing they need: the bus or folder
+they play into and the shared returns. **STRIP KIT...** in the track menu
+(right click a track's header in Record, or a channel in Mix) opens the
+**STRIP KITS** panel for:
+
+- the picked tracks (`Ctrl`+click or `Shift`+click their names first;
+  a picked folder brings its tracks);
+- else, opened on a folder, that folder and everything in it;
+- else every track of the project (VCA faders and returns never).
+
+The head of the panel says which (STRIP KIT FOR ALL TRACKS, FOR FOLDER
+DRUMS, FOR 4 PICKED TRACKS).
+
+GROUP, GENRE and USER at the top choose the list. Under the chosen kit's
+description is the **confirm list**: every target track and the strip
+its name gives it. NIRUDAW reads the names in English and Swedish (KICK,
+KIK, BD, BASTRUMMA; SNR, VIRVEL; TOM, GOLVTOM; OH, HH, CYM; ROOM, RUM;
+BAS, BASS DI, BASS AMP; GTR L, GITARR VÄNSTER, GUITAR R, HÖGER; LEAD,
+SOLO; VOX, SÅNG, VOX 2, DBL, KÖR, SKRIK, GROWL; BERÄTTARE, NARRATOR;
+PAD, DRONE, KEYS, SYNTH; RAMTRUMMA, SHAMAN DRUM; FLÖJT, NYCKELHARPA,
+SKALLRA and more). Guitars without a side take L and R in turn, a second
+plain vocal (VOX 2) gets the doubles' strip. A track nothing matches says
+**untouched** and is left as it is. `PgUp` and `PgDn` choose a row,
+`Left` and `Right` (or the row's arrows) give it another strip of the
+kit or none. Busses and folders only get the kit's bus strips. The list
+ends with the folders APPLY would make (+ NEW FOLDER DRUMS (5 tracks) >
+DRUM BUS).
+
+- **APPLY** (or `Enter`, or a second click on the kit) is **one undo
+  step**. For each row: the strip, as a strip preset's REPLACE (the amp,
+  NIRURIG or NIRUNAM, stays first). A bus part nothing matched gets a new
+  folder with its tracks when at least two are there and none is in a
+  folder yet (DRUMS, GUITARS, VOCALS, BASS); **FOLDERS** off makes none.
+  Tracks in one folder of their own make that folder the bus. A track
+  that plays straight to the master goes into its bus; one routed
+  elsewhere on purpose keeps that. The kit's returns (DRUM ROOM, a
+  genre's VERB and DLY) are made when the project has none of that name
+  (a VERB or DLY it has, or another reverb or delay return, is used as it
+  is, never changed).
+- **A/B** (or `Ctrl+B`) after APPLY hears the whole kit against what was
+  there, B at A's loudness once both were measured while playing, as the
+  strips' A/B. KEEP (or closing the panel) keeps what you hear.
+- **BALANCE** (kits with balance targets; all factory kits have them)
+  listens to the kit's tracks while the song plays (about ten seconds of
+  a loud part; stopping pauses it), then suggests fader moves toward the
+  kit's balance: where the kick, the guitars, the vocal and the pads sit
+  against each other in that genre. The moves add up to about nothing, so
+  the whole stays as loud. Nothing moves until **ACCEPT** (one undo step,
+  at most 9 dB a fader).
+- **SAVE KIT** with a name keeps the target tracks as
+  `~/.config/nirudaw/kits/NAME.json` under USER: each track's strip (as
+  SAVE STRIP AS keeps it, colour included), its role by its name, the
+  bus it plays into when that is one of them, and the returns it sends to.
+  The file is whole on its own: the kit goes onto another song, the
+  returns and folder are made there, and a track of the same name gets
+  its part first. DELETE removes a kit of your own. A project copies a
+  kit when it is applied and never links to the file. `nirudaw library`
+  lists the kits folder, for NIRUVAULT to keep on every computer like the
+  strip presets (a NIRUVAULT that knows the folder).
+
+**Group kits:**
+
+| Kit | Parts |
+| --- | --- |
+| DRUMS | KICK, SNARE, TOMS, OVERHEADS (also hats), ROOM, DRUM BUS; a shared DRUM ROOM return for the snare and toms |
+| GUITAR PACK | GUITAR WALL L and R, GUITAR LEAD, GUITAR BUS |
+| VOCALS | VOCAL CLEAN (lead), VOCAL DOUBLE, VOCAL SCREAM, VOCAL WHISPER (narration), VOCAL BUS |
+| BASS | BASS DI, BASS DRIVE (the amp or drive side), BASS BUS |
+
+**Genre band kits** carve the spectrum so the parts leave room for each
+other. Every part's chain starts with a **KIT EQ** (NIRUEQ) before its
+strip: the guitars cut the low end for the bass (from 90 Hz in DOOM to
+140 Hz in BLACK METAL) and dip around 2.5 to 3 kHz, a presence pocket the
+vocal fills with a small lift; the bass dips where the kick's sub sits
+(55 to 60 Hz) and leaves the top to the guitars; the kick's click is lifted
+where the genre needs it; pads and keys stay above 180 to 220 Hz and out
+of the vocal's pocket; overheads and rooms leave the low end to the close
+mics. Static EQ, the same every time; nothing is analysed.
+
+| Kit | For | Returns |
+| --- | --- | --- |
+| DOOM | Slow and heavy: a guitar wall from 90 Hz, the bass owns the weight, a dark vocal | VERB Doom Riff Cavern, DLY Doom Riff Echo |
+| BLACK METAL | Thin bright guitars wide, fizz tamed, a clicky kick | VERB Cathedral of Ash, DLY Dotted Eighth |
+| DEATH/DOOM | Scooped guitars from 100 Hz, growls up front, the kick through | VERB Death Growl Chamber, DLY Death Vocal Throw |
+| POST-BLACK | Wide shimmering walls, buried screams, pads | VERB Frozen Glacier, DLY Ambient Wash |
+| DARK AMBIENT | Dark ambient and death industrial: drones own the low end, pads above, industrial hits, a whisper or a narrating voice in a pocket | VERB Endless Void, DLY Tape Loop Decay |
+| PAGAN/RITUAL | Frame and shaman drums, rattles, natural instruments (flutes, lyres, fiddles, acoustic strings), chants and a narrating voice | VERB Stave Church, DLY Tape Echo Chants |
+| AMBIENT | Open pads and guitars, soft keys, a voice in front | VERB Frozen Choir, DLY Ambient Wash |
+
+The metal kits have every part of a band: KICK, SNARE, TOMS, OVERHEADS,
+ROOM, DRUM BUS, BASS DI, BASS DRIVE, GUITAR WALL L and R, GUITAR LEAD,
+GUITAR BUS, a lead vocal (VOCAL DARK in DOOM, VOCAL CLEAN in the others),
+VOCAL DOUBLE, VOCAL SCREAM, VOCAL BUS, PAD, DRONE and KEYS. A part may
+take other roles too (in PAGAN/RITUAL the FRAME DRUM takes the toms and a
+kick, NATURAL takes guitars and keys).
+
+**NIRUSMARTEQ** (1.20): each part names the role and style a smart EQ
+starts from (`smarteq` in the kit file: the role such as `kick`,
+`vocal`, `guitar`, and for genre kits the genre's style). Where
+NIRUSMARTEQ is in the build, APPLY puts it first in each chain (after an
+amp, before the KIT EQ) with that ROLE and STYLE, ready to LEARN;
+**SMART EQ** in the panel's head turns that off. Without it the kit plays
+as described.
+
+Every factory kit is checked by a test that renders each part (its KIT
+EQ and strip) on a test signal for its job and each bus on its parts
+summed: none clips, none is silent, the level stays sane (within about 4
+dB; gated drums and an overhead's low cut on a whole kit's signal by
+design more), and a kit renders the same bits every time (with NIRUSTRIP
+on console unit 1, as the audio gate plays it: a new NIRUSTRIP takes a
+unit of its own, its analog tolerances, on purpose).
+
+The kit file (`kits::Kit`): `name`, `category`, `description`, `style`,
+`returns` (name, kind, effects, fader) and `parts`; a part is `role`,
+`also` (more roles), `names` (track names it was saved from), `strip` (a
+whole strip preset), `bus` (the role of the bus it plays into),
+`smarteq` (`{"role": "kick", "style": "doom"}`, optional) and
+`balance_db` (optional). Every field but the name, the parts and a part's
+role and strip may be left out.
 
 ### Master presets
 

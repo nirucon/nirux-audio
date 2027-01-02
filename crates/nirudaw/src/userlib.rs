@@ -5,6 +5,8 @@
 //! of these rules (niruvault `userlib::Dirs`) to the truth:
 //!
 //! - `<config>/strips/*.json`: strip presets (`strips::dir`);
+//! - `<config>/kits/*.json`: strip kits (1.20, `kits::dir`), one file
+//!   each like the strips;
 //! - `<config>/templates/*.json`: track templates (`templates::dir`);
 //! - `<config>/project-templates/*.json`: project templates;
 //! - `<config>/assist/recipes/*.recipe`: ASSIST recipes;
@@ -61,6 +63,8 @@ pub const SETTINGS_KEYS: &[&str] = &["artist", "retro_secs"];
 #[derive(Clone, Debug, PartialEq)]
 pub struct Paths {
     pub strips: PathBuf,
+    // 1.20 kits
+    pub kits: PathBuf,
     pub templates: PathBuf,
     pub project_templates: PathBuf,
     pub recipes: PathBuf,
@@ -87,6 +91,7 @@ pub fn paths() -> Paths {
         .unwrap_or_default();
     Paths {
         strips: crate::strips::dir(),
+        kits: crate::kits::dir(),
         templates: crate::templates::dir(),
         project_templates: crate::projtemplates::dir(),
         recipes: crate::assist::recipes::user_dir(),
@@ -109,6 +114,7 @@ pub fn cli(args: &[String]) -> i32 {
     let p = paths();
     let rows: Vec<(&str, &PathBuf, &str)> = vec![
         ("strips", &p.strips, "strip presets"),
+        ("kits", &p.kits, "strip kits"),
         ("templates", &p.templates, "track templates"),
         (
             "project-templates",

@@ -164,6 +164,10 @@ pub enum Item {
     /// same panel with the name to keep this channel under.
     Strips,
     SaveStrip,
+    // 1.20 kits
+    /// STRIP KIT...: matched strips for the picked tracks, this folder's
+    /// tracks or every track (the STRIP KITS panel).
+    Kits,
     // 1.12.0 bass-follow
     /// BASS FOLLOW...: a bass line from the kick or the guitar, written
     /// on this track (an instrument track; the dialog opens).
@@ -371,6 +375,7 @@ impl Item {
             Item::DeleteKeepHidden => "KEEP THE SOURCE HIDDEN",
             Item::Strips => "STRIP...",
             Item::SaveStrip => "SAVE STRIP AS...",
+            Item::Kits => "STRIP KIT...",
             Item::BassFollow => "BASS FOLLOW...", // 1.12.0 bass-follow
             Item::BassSounds => "BASS SOUND...",  // 1.12.1 bass
             // The sound's name is in the menu's own labels.
@@ -645,6 +650,7 @@ impl TrackMenu {
         // 1.8.0 strips
         items.push(Item::Strips);
         items.push(Item::SaveStrip);
+        items.push(Item::Kits);
         items.push(Item::SaveTemplate);
         items.push(Item::Delete);
         let h = Self::height(items.len(), true);
@@ -1712,6 +1718,10 @@ pub fn act(
                 save: p == Pick::Item(Item::SaveStrip),
             })
         }),
+        // 1.20 kits
+        Pick::Item(Item::Kits) => {
+            OPEN.with(|c| *c.borrow_mut() = Some(super::app::PanelKind::Kits { track: Some(id) }))
+        }
         // 1.5.1 di
         // 1.12.0 bass-follow
         Pick::Item(Item::BassFollow) => super::cliptools::bassfollow::request(Some(id), None),
@@ -2130,6 +2140,7 @@ mod tests {
                 Item::Modulate,
                 Item::Strips,
                 Item::SaveStrip,
+                Item::Kits,
                 Item::SaveTemplate,
                 Item::Delete
             ]
@@ -2137,7 +2148,8 @@ mod tests {
         assert!(m.at.right() <= 1280.0 && m.at.bottom() <= 720.0);
         // 1.12.0 bass-follow: one row more (BASS FOLLOW...).
         // 1.19 editx: and LOCK.
-        assert!(m.at.h < 400.0, "short: {}", m.at.h);
+        // 1.20 kits: and STRIP KIT... (still inside a 720 high window).
+        assert!(m.at.h < 425.0, "short: {}", m.at.h);
         // Every swatch inside, below the rows, none overlapping.
         let last = m.item_rect(m.items.len() - 1);
         for k in 0..16 {
